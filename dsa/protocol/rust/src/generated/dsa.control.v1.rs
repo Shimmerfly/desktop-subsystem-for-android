@@ -1645,6 +1645,12 @@ pub struct ProcessMemory {
     /// the Google apps image brings).
     #[prost(bool, tag = "5")]
     pub google_play: bool,
+    /// How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+    /// KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+    /// control daemon fills it in from the process's /proc/<pid>/smaps as the report passes. 0
+    /// when the daemon could not read it.
+    #[prost(uint64, tag = "6")]
+    pub dax_pss_kb: u64,
 }
 /// Guest to host, from the agent: how the guest uses its memory. Sent every few minutes, and
 /// in answer to RequestGuestMemory. Sizes are in KiB, as the guest kernel counts them, and 0
