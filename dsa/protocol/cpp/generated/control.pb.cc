@@ -1520,6 +1520,7 @@ PROTOBUF_CONSTEXPR ProcessMemory::ProcessMemory(
   , /*decltype(_impl_.pid_)*/0
   , /*decltype(_impl_.google_play_)*/false
   , /*decltype(_impl_.swap_pss_kb_)*/uint64_t{0u}
+  , /*decltype(_impl_.dax_pss_kb_)*/uint64_t{0u}
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct ProcessMemoryDefaultTypeInternal {
   PROTOBUF_CONSTEXPR ProcessMemoryDefaultTypeInternal()
@@ -33352,6 +33353,7 @@ ProcessMemory::ProcessMemory(const ProcessMemory& from)
     , decltype(_impl_.pid_){}
     , decltype(_impl_.google_play_){}
     , decltype(_impl_.swap_pss_kb_){}
+    , decltype(_impl_.dax_pss_kb_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -33364,8 +33366,8 @@ ProcessMemory::ProcessMemory(const ProcessMemory& from)
       _this->GetArenaForAllocation());
   }
   ::memcpy(&_impl_.pss_kb_, &from._impl_.pss_kb_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.swap_pss_kb_) -
-    reinterpret_cast<char*>(&_impl_.pss_kb_)) + sizeof(_impl_.swap_pss_kb_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.dax_pss_kb_) -
+    reinterpret_cast<char*>(&_impl_.pss_kb_)) + sizeof(_impl_.dax_pss_kb_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.ProcessMemory)
 }
 
@@ -33379,6 +33381,7 @@ inline void ProcessMemory::SharedCtor(
     , decltype(_impl_.pid_){0}
     , decltype(_impl_.google_play_){false}
     , decltype(_impl_.swap_pss_kb_){uint64_t{0u}}
+    , decltype(_impl_.dax_pss_kb_){uint64_t{0u}}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.name_.InitDefault();
@@ -33413,8 +33416,8 @@ void ProcessMemory::Clear() {
 
   _impl_.name_.ClearToEmpty();
   ::memset(&_impl_.pss_kb_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.swap_pss_kb_) -
-      reinterpret_cast<char*>(&_impl_.pss_kb_)) + sizeof(_impl_.swap_pss_kb_));
+      reinterpret_cast<char*>(&_impl_.dax_pss_kb_) -
+      reinterpret_cast<char*>(&_impl_.pss_kb_)) + sizeof(_impl_.dax_pss_kb_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -33462,6 +33465,14 @@ const char* ProcessMemory::_InternalParse(const char* ptr, ::_pbi::ParseContext*
       case 5:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
           _impl_.google_play_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 dax_pss_kb = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.dax_pss_kb_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -33529,6 +33540,12 @@ uint8_t* ProcessMemory::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteBoolToArray(5, this->_internal_google_play(), target);
   }
 
+  // uint64 dax_pss_kb = 6;
+  if (this->_internal_dax_pss_kb() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(6, this->_internal_dax_pss_kb(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -33572,6 +33589,11 @@ size_t ProcessMemory::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_swap_pss_kb());
   }
 
+  // uint64 dax_pss_kb = 6;
+  if (this->_internal_dax_pss_kb() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_dax_pss_kb());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -33608,6 +33630,9 @@ void ProcessMemory::MergeFrom(const ProcessMemory& from) {
   if (from._internal_swap_pss_kb() != 0) {
     _this->_internal_set_swap_pss_kb(from._internal_swap_pss_kb());
   }
+  if (from._internal_dax_pss_kb() != 0) {
+    _this->_internal_set_dax_pss_kb(from._internal_dax_pss_kb());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -33632,8 +33657,8 @@ void ProcessMemory::InternalSwap(ProcessMemory* other) {
       &other->_impl_.name_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(ProcessMemory, _impl_.swap_pss_kb_)
-      + sizeof(ProcessMemory::_impl_.swap_pss_kb_)
+      PROTOBUF_FIELD_OFFSET(ProcessMemory, _impl_.dax_pss_kb_)
+      + sizeof(ProcessMemory::_impl_.dax_pss_kb_)
       - PROTOBUF_FIELD_OFFSET(ProcessMemory, _impl_.pss_kb_)>(
           reinterpret_cast<char*>(&_impl_.pss_kb_),
           reinterpret_cast<char*>(&other->_impl_.pss_kb_));

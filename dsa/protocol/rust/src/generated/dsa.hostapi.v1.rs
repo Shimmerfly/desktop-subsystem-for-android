@@ -1829,6 +1829,10 @@ pub struct GuestProcessMemory {
     /// The process belongs to Google Play services (the Google apps the user installed).
     #[prost(bool, tag = "5")]
     pub google_play: bool,
+    /// How much of pss_kb is files on a disk the guest maps in place (the system disk), in KiB:
+    /// the host's file cache, not memory the VM holds. 0 when the guest could not say.
+    #[prost(uint64, tag = "6")]
+    pub dax_pss_kb: u64,
 }
 /// How Android uses the guest's memory, as it last reported it. Sizes in KiB; 0 when Android
 /// could not read the value.
