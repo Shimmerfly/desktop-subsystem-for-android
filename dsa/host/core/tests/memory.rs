@@ -1439,7 +1439,6 @@ fn nfr1_the_default_heap_says_how_much_is_the_libraries_and_how_much_is_free() {
     // its own allocations were 8.
     let heap = HeapUse {
         busy_kb: 31 * MIB,
-        busy_blocks: 52_000,
         free_kb: 8 * MIB,
     };
     let committed = CommittedMemory {
@@ -1452,9 +1451,8 @@ fn nfr1_the_default_heap_says_how_much_is_the_libraries_and_how_much_is_free() {
     };
     assert!(
         committed_line(&committed).contains(
-            "default heap 39 (the window manager's own allocations 8; handed out 31 in 52000 \
-             blocks, of which 23 to the libraries and drivers in the process; free but kept \
-             committed 8); "
+            "default heap 39 (the window manager's own allocations 8; handed out 31, of which 23 \
+             to the libraries and drivers in the process; free but kept committed 8); "
         ),
         "{}",
         committed_line(&committed)
@@ -1668,16 +1666,13 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
     let walked = FloorMemory {
         process_heap_use: Some(dsa_host_core::memory::HeapUse {
             busy_kb: 20 * MIB,
-            busy_blocks: 90_000,
             free_kb: 9 * MIB,
         }),
         ..floor
     };
     assert!(
-        renderer_memory_line(None, &walked, 0, 0).contains(
-            "default heap 30 (handed out 20 in 90000 blocks, free but kept committed 9); 3 other \
-             heaps"
-        ),
+        renderer_memory_line(None, &walked, 0, 0)
+            .contains("default heap 30 (handed out 20, free but kept committed 9); 3 other heaps"),
         "{}",
         renderer_memory_line(None, &walked, 0, 0)
     );

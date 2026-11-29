@@ -1946,35 +1946,33 @@ pub struct CommittedMemory {
     pub own_live_kb: Option<u64>,
     pub gpu_local_kb: Option<u64>,
     pub gpu_non_local_kb: Option<u64>,
-    /// The default heap walked block by block, where the platform can: what is handed out and
-    /// what is free but still committed.
+    /// What the default heap has handed out and what it keeps free but committed, where the
+    /// platform says.
     pub process_heap_use: Option<HeapUse>,
 }
 
-/// One heap walked block by block, in KiB: the blocks handed out (to the process's own
-/// allocator and to every library that allocates from the same heap) and the free blocks the
-/// heap keeps committed for the next allocation.
+/// What one heap holds, in KiB: what it has handed out (to the process's own allocator and to
+/// every library that allocates from the same heap) and the free memory it keeps committed for
+/// the next allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HeapUse {
     pub busy_kb: u64,
-    pub busy_blocks: u64,
     pub free_kb: u64,
 }
 
 /// The part of a log line that says whose a default heap's memory is: the process's own
 /// allocations (`own_kb`, when its allocator counts them), the rest of what is handed out
 /// (the system libraries and drivers loaded in the process, which allocate from the same
-/// heap), and the free blocks kept committed. `None` when the heap was not walked.
+/// heap), and the free memory kept committed. `None` when the heap's use is not known.
 pub fn heap_use_part(own_kb: Option<u64>, heap: Option<&HeapUse>) -> Option<String> {
     let heap = heap?;
     let others = own_kb.map_or("?".to_string(), |own| {
         mib(heap.busy_kb.saturating_sub(own)).to_string()
     });
     Some(format!(
-        "handed out {} in {} blocks, of which {} to the libraries and drivers in the process; \
-         free but kept committed {}",
+        "handed out {}, of which {} to the libraries and drivers in the process; free but kept \
+         committed {}",
         mib(heap.busy_kb),
-        heap.busy_blocks,
         others,
         mib(heap.free_kb)
     ))
@@ -2008,7 +2006,8 @@ pub struct FloorMemory {
     /// name, largest first.
     pub module_data_kb: u64,
     pub largest_modules: Vec<(String, u64)>,
-    /// The default heap walked block by block, where the platform can.
+    /// What the default heap has handed out and keeps free but committed, where the platform
+    /// says.
     pub process_heap_use: Option<HeapUse>,
 }
 
@@ -2016,9 +2015,8 @@ pub struct FloorMemory {
 pub fn floor_line(f: &FloorMemory) -> String {
     let walked = f.process_heap_use.as_ref().map_or(String::new(), |heap| {
         format!(
-            " (handed out {} in {} blocks, free but kept committed {})",
+            " (handed out {}, free but kept committed {})",
             mib(heap.busy_kb),
-            heap.busy_blocks,
             mib(heap.free_kb)
         )
     });
