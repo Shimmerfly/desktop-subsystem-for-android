@@ -147,8 +147,13 @@ class ImageLayoutTests(unittest.TestCase):
         "/proc/swaps": [("proc_swaps", "file")],
         "/sys/class/zram-control/hot_add": [("sysfs", "dir"), ("sysfs", "file")],
         # The loop devices' backing files and direct I/O flags, which the daemon logs once
-        # Android has booted.
+        # Android has booted. The folder itself is plain sysfs (Android's genfscon is
+        # "/devices/virtual/block/", with the slash); its entries are sysfs_devices_block, or
+        # sysfs_loop and sysfs_zram for the loop and zram devices.
         "/sys/devices/virtual/block": [
+            ("sysfs", "dir"),
+            ("sysfs", "dir", "read"),
+            ("sysfs", "dir", "open"),
             ("sysfs_devices_block", "dir"),
             ("sysfs_devices_block", "dir", "read"),
             ("sysfs_loop", "dir"),
