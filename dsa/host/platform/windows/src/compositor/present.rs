@@ -50,8 +50,8 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
 use dsa_host_core::compositor::frame_buffers::{
-    buffers_after_frame, frame_scale, swapchain_buffers, wanted_swapchain_buffers, HiddenBuffers,
-    HiddenFrame,
+    buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
+    wanted_swapchain_buffers, HiddenBuffers, HiddenFrame,
 };
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
 use dsa_host_core::compositor::present_watch::{FrameStatistics, PresentWatch};
@@ -334,6 +334,9 @@ struct State {
     buffer_count: u32,
     wanted_buffers: u32,
     last_frame_at: Option<Instant>,
+    /// When a frame last kept pace with the display (`frame_keeps_pace`): the third swapchain
+    /// buffer goes once this is long enough ago.
+    paced_at: Option<Instant>,
     /// The size of the last frame shown: the swapchain's source size.
     frame: (u32, u32),
     asked: (u32, u32),
@@ -502,6 +505,7 @@ impl WindowPresenter {
                 buffer_count: 0,
                 wanted_buffers: swapchain_buffers(),
                 last_frame_at: None,
+                paced_at: None,
                 frame: (0, 0),
                 asked: view,
                 committed: None,
@@ -1076,10 +1080,10 @@ impl WindowPresenter {
         if state.hidden.hidden() || state.buffers.is_none() || state.follow.kept().is_some() {
             return;
         }
-        let Some(quiet) = state.last_frame_at.map(|at| at.elapsed()) else {
+        let Some(since_paced) = state.paced_at.map(|at| at.elapsed()) else {
             return;
         };
-        let wanted = wanted_swapchain_buffers(quiet);
+        let wanted = wanted_swapchain_buffers(since_paced);
         if wanted >= state.buffer_count {
             return;
         }
@@ -1319,6 +1323,9 @@ impl WindowPresenter {
             .last_frame_at
             .map(|at| now.saturating_duration_since(at));
         state.wanted_buffers = buffers_after_frame(state.wanted_buffers, since_last);
+        if frame_keeps_pace(since_last) {
+            state.paced_at = Some(now);
+        }
         state.last_frame_at = Some(now);
         state.frames_since_tick = true;
         if state.hidden.frame() == HiddenFrame::Hold {
