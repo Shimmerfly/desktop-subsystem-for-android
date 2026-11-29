@@ -5,6 +5,7 @@
 //!     dsa-channeld --cacerts-setup
 //!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
+//!     dsa-channeld --page-cache-files
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -17,7 +18,9 @@
 //! `--dns-redirect` (as root) it only makes the packet filter rules that send the guest's DNS
 //! queries to its DNS stub match `vendor.dsa.dns`, and exits.
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
-//! when the shell asks) and exits.
+//! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
+//! only writes to standard output what the page cache holds of each file and loop device, and
+//! exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -538,6 +541,10 @@ mod daemon {
         // What /proc/vmstat counted at the last trim, so each trim's line says what was read
         // back and swapped since.
         let mut last_trim_counters: Option<VmCounters> = None;
+        // Whether the loop devices have been logged since Android booted, and whether the last
+        // look let a due trim wait (logged once a stretch).
+        let mut loops_logged = false;
+        let mut trim_waiting = false;
         loop {
             let now_closed = router.wait_for_closed_app(closed, CHECK_INTERVAL);
             let app_closed = now_closed != closed;
@@ -593,7 +600,22 @@ mod daemon {
                 say!("{line}");
             }
             // What Android reads back while it boots and settles is not an app's working set.
-            reclaimer.booted(read_property("vendor.dsa.boot_completed") == "1");
+            let booted = read_property("vendor.dsa.boot_completed") == "1";
+            reclaimer.booted(booted);
+            // Once Android has booted, every loop device it uses is set up (the APEX images,
+            // zram's backing file): say which read their backing file with direct I/O, since a
+            // backing file read without it is cached a second time.
+            if booted && !loops_logged {
+                loops_logged = true;
+                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                say!(
+                    "{}",
+                    dsa_guest_channeld::loop_devices::summary_line(
+                        &dsa_guest_channeld::loop_devices::read(),
+                        &mountinfo
+                    )
+                );
+            }
             let learnt_before = reclaimer.learns_working_set();
             // Nor is what an app reads while it starts; a minimized task keeps less cache.
             let launching_before = reclaimer.launching();
@@ -602,8 +624,8 @@ mod daemon {
                 say!(
                     "{}",
                     if reclaimer.launching() {
-                        "an app is starting: what it reads back for the next minute does not \
-                         raise the working set target"
+                        "an app is starting: the trim waits until it has started, and what it \
+                         reads back for the next minute does not raise the working set target"
                     } else {
                         "the app has started: evicted page cache read back raises the working \
                          set target again"
@@ -626,6 +648,16 @@ mod daemon {
                     reclaimer.working_set_target_kb() / 1024
                 );
             }
+            if let Some(learnt) = reclaimer.take_read_back_learnt() {
+                say!(
+                    "most of the last trim came back within a minute ({} of its {} MiB, {tasks} \
+                     tasks in use): the apps use {} MiB of page cache, working set target {} MiB",
+                    learnt.back_kb / 1024,
+                    learnt.took_kb / 1024,
+                    learnt.need_kb / 1024,
+                    reclaimer.working_set_target_kb() / 1024
+                );
+            }
             if reclaimer.learns_working_set() != learnt_before {
                 say!(
                     "Android has settled after its boot: evicted page cache read back now raises \
@@ -638,6 +670,33 @@ mod daemon {
             } else {
                 reclaimer.decide_under(start.elapsed(), tasks, &memory, pressure)
             };
+            // A due trim that waits because its cache is being read back: said once a stretch,
+            // with what was read from the disks since the last trim, so the log shows the trim
+            // that did not run as well as those that did.
+            match reclaimer.trim_skipped() {
+                Some(skip) if !trim_waiting => {
+                    trim_waiting = true;
+                    let since = vmstat
+                        .as_deref()
+                        .map(|text| {
+                            trim_counters_line(
+                                last_trim_counters.as_ref(),
+                                &VmCounters::parse(text, page_kb),
+                            )
+                        })
+                        .unwrap_or_else(|| "nothing read back is known".to_string());
+                    say!(
+                        "the trim waits ({tasks} tasks in use): {} MiB of evicted page cache was \
+                         read back in the last minute, at least half of the {} MiB it would take \
+                         down to the working set target of {} MiB; {since}",
+                        skip.read_back_kb / 1024,
+                        skip.would_take_kb / 1024,
+                        skip.target_kb / 1024
+                    );
+                }
+                Some(_) => {}
+                None => trim_waiting = false,
+            }
             if let Some(reason) = reason {
                 let property = if reason == Reason::Gradual {
                     let size = reclaimer.trim_mib().to_string();
@@ -1293,6 +1352,9 @@ mod daemon {
         }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::page_cache_files::MODE) {
+            return dsa_guest_channeld::page_cache_files::run();
         }
         let options = match options() {
             Ok(options) => options,
