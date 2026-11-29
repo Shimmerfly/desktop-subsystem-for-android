@@ -63,13 +63,20 @@
         <Media Id="2" Cabinet="image.cab" EmbedCab="no" CompressionLevel="high" />
         <?endif?>
 
-        <!-- Virtual Machine Platform brings vmcompute.exe. Without it no VM can run, so setup
-             stops and says how to turn the feature on; it never turns it on by itself. -->
-        <Property Id="VMCOMPUTE">
-            <DirectorySearch Id="System64Search" Path="[System64Folder]" Depth="0">
-                <FileSearch Name="vmcompute.exe" />
-            </DirectorySearch>
-        </Property>
+        <!-- Virtualization being off does not stop setup. DSA installs either way; setup.exe
+             shows what is off (Virtual Machine Platform, or hypervisorlaunchtype Off in the boot
+             entry Windows started from) and asks whether to turn it on now. On yes it passes
+             DSA_ENABLE_VIRTUALIZATION with the causes the user approved, and the
+             EnableVirtualization action below turns on those of them that read as off. An
+             unattended installation (msiexec /quiet, setup.exe /quiet) changes none of it
+             unless DSA_ENABLE_VIRTUALIZATION=1 is given, and it does not fail when it is off:
+             the service then says what is off, and DSA Settings offers to turn it on. -->
+        <Property Id="DSA_ENABLE_VIRTUALIZATION" Secure="yes" />
+        <!-- Setup never restarts the computer itself. A restart it needs, after turning
+             virtualization on, is only recommended: setup.exe asks, and msiexec ends with
+             3010. This holds for msiexec run directly too, where Windows Installer would
+             otherwise restart at once in a quiet installation. -->
+        <Property Id="REBOOT" Value="ReallySuppress" />
         <!-- The folders an earlier installation chose. setup.exe always passes folders, its
              defaults when nobody chose others, so these win: an upgrade, run by the service
              without anyone to choose, stays where DSA is and finds its data. -->
@@ -89,9 +96,6 @@
         <Launch Condition="Installed OR NATIVEARCH = &quot;ARM64&quot;"
                 Message="This is the ARM64 package of Desktop Subsystem for Android, and this PC does not have an ARM64 processor. Install the x64 package instead." />
         <?endif?>
-
-        <Launch Condition="Installed OR VMCOMPUTE"
-                Message="Desktop Subsystem for Android needs the Windows feature Virtual Machine Platform. Turn it on in Settings, System, Optional features, More Windows features (or run: dism /online /enable-feature /featurename:VirtualMachinePlatform /all), restart, and run setup again." />
 
         <StandardDirectory Id="ProgramFiles64Folder">
             <Directory Id="INSTALLFOLDER" Name="DSA">
@@ -687,6 +691,20 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- Turns on what keeps the hypervisor off, when the user agreed in setup.exe or an
+             unattended installation set DSA_ENABLE_VIRTUALIZATION=1: the installed dsa reads
+             the computer as the system and changes only the causes named that read as off now
+             (Virtual Machine Platform through the DISM API, hypervisorlaunchtype of the running
+             boot entry set to Auto). Its lines go to virtualization-fix.log in the logs folder.
+             It never fails the installation: DSA works once virtualization is on, however it
+             is turned on later. It runs after the registry values, so it finds the data folder
+             this installation chose. -->
+        <CustomAction Id="EnableVirtualization"
+                      FileRef="DsaExe"
+                      ExeCommand="virtualization fix --from-setup &quot;[DSA_ENABLE_VIRTUALIZATION]&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- A same-version build installs over another build of that version as a major
              upgrade: its product code is new, so for Windows Installer it is a different
              product. REINSTALL on the command line (as in REINSTALL=ALL REINSTALLMODE=vamus,
@@ -714,6 +732,11 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <!-- Only when the user or the command line said yes, and dsa is being installed.
+                 Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
+                 installation ends with 3010 and setup.exe asks. -->
+            <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
+            <ScheduleReboot After="InstallFinalize" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3" />
         </InstallExecuteSequence>
 
         <Feature Id="Main" Title="Desktop Subsystem for Android" Level="1">
