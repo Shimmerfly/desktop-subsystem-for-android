@@ -418,6 +418,116 @@ pub fn renderer_memory_line(
     }
 }
 
+/// One guest process's Vulkan device and what it cost the renderer beside its allocations, as
+/// the renderer lists it (`dsa_gfx_describe_device_costs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCost {
+    pub pid: u32,
+    pub name: String,
+    pub devices: u32,
+    /// How much the renderer's private memory grew from the process saying who it is to its
+    /// first device being ready, in bytes: the GPU driver's instance and device for it. `None`
+    /// when the renderer did not see both moments.
+    pub start_growth: Option<u64>,
+    pub pipelines: u32,
+    /// How much the private memory grew while its pipelines were made, in bytes: what the
+    /// driver's shader compiler keeps. Negative when more was given back meanwhile.
+    pub pipeline_growth: i64,
+    /// The bytes of its Vulkan allocations, which the renderer's other lines count already.
+    pub allocated: u64,
+}
+
+/// The renderer's list of what each guest device cost, one tab-separated line per process
+/// (number, pid, devices, whether the start growth is known, start growth, pipelines, pipeline
+/// growth, allocated bytes, name). A line that does not read is left out.
+pub fn parse_device_costs(text: &str) -> Vec<DeviceCost> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.splitn(9, '\t').collect();
+            if fields.len() != 9 {
+                return None;
+            }
+            let known = fields[3] == "1";
+            let start: u64 = fields[4].parse().ok()?;
+            Some(DeviceCost {
+                pid: fields[1].parse().ok()?,
+                devices: fields[2].parse().ok()?,
+                start_growth: known.then_some(start),
+                pipelines: fields[5].parse().ok()?,
+                pipeline_growth: fields[6].parse().ok()?,
+                allocated: fields[7].parse().ok()?,
+                name: fields[8].to_string(),
+            })
+        })
+        .collect()
+}
+
+/// How many guest processes the device cost line names, those that cost the most first.
+const DEVICE_COSTS_NAMED: usize = 6;
+
+/// The log line that names the renderer's memory that is not its buffers: for each guest
+/// process with a Vulkan device, what the GPU driver took to make it and what the driver's
+/// shader compiler kept after its pipelines, beside its Vulkan allocations. `None` when no guest
+/// process has a device.
+pub fn device_costs_line(costs: &[DeviceCost]) -> Option<String> {
+    if costs.is_empty() {
+        return None;
+    }
+    let mib = |bytes: f64| format!("{:.1}", bytes / (1024.0 * 1024.0));
+    let beside =
+        |cost: &DeviceCost| cost.start_growth.unwrap_or(0) as i64 + cost.pipeline_growth.max(0);
+    let mut sorted: Vec<&DeviceCost> = costs.iter().collect();
+    sorted.sort_by_key(|cost| std::cmp::Reverse(beside(cost)));
+    let total: i64 = costs.iter().map(beside).sum();
+    let named: Vec<String> = sorted
+        .iter()
+        .take(DEVICE_COSTS_NAMED)
+        .map(|cost| {
+            let who = match (cost.name.is_empty(), cost.pid) {
+                (true, 0) => "an unnamed process".to_string(),
+                (true, pid) => format!("pid {pid}"),
+                (false, 0) => cost.name.clone(),
+                (false, pid) => format!("{} (pid {pid})", cost.name),
+            };
+            let start = cost.start_growth.map_or("? MiB".to_string(), |bytes| {
+                format!("{} MiB", mib(bytes as f64))
+            });
+            format!(
+                "{who}: {} device{}, +{start} to make it, {} pipelines with {:+.1} MiB, Vulkan \
+                 allocations {} MiB",
+                cost.devices,
+                if cost.devices == 1 { "" } else { "s" },
+                cost.pipelines,
+                cost.pipeline_growth as f64 / (1024.0 * 1024.0),
+                mib(cost.allocated as f64),
+            )
+        })
+        .collect();
+    Some(format!(
+        "what the guest processes' Vulkan devices cost beside their \
+         allocations (the GPU driver's memory for each device, and what its shader compiler kept \
+         after their pipelines, with what the renderer did meanwhile): {} MiB in all; {}",
+        mib(total.max(0) as f64),
+        named.join("; ")
+    ))
+}
+
+/// The log line for the renderer's give-back of what its command pool and heaps keep, with its
+/// private memory `before` and `after`, in bytes (0 where the system did not say).
+pub fn spare_given_back_line(before: u64, after: u64) -> String {
+    let mib = |bytes: u64| format!("{:.1}", bytes as f64 / (1024.0 * 1024.0));
+    if before == 0 || after == 0 {
+        return "trimmed its command pool and compacted every heap".to_string();
+    }
+    format!(
+        "trimmed its command pool and compacted every heap; private memory \
+         {} -> {} MiB ({} MiB given back)",
+        mib(before),
+        mib(after),
+        mib(before.saturating_sub(after))
+    )
+}
+
 /// The log line that says what the renderer process holds, beside the window manager's own
 /// breakdown, in MiB.
 pub fn renderer_line(memory: Option<&RendererProcessMemory>) -> String {

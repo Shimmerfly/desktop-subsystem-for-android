@@ -15,7 +15,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dsa_host_core::memory::{CommittedMemory, FloorMemory};
+use dsa_host_core::memory::{CommittedMemory, FloorMemory, HeapUse};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Memory::{
@@ -117,6 +117,28 @@ fn heap_committed(heap: HANDLE) -> u64 {
     }
 }
 
+/// What the default heap has handed out and what it keeps free but committed, from its
+/// summary. A walk of the heap block by block would say more, but it holds the heap's lock for
+/// tens of milliseconds in a heap of tens of MiB, and every thread that allocates (the
+/// renderer's stream decoders, the window manager's frame path) would wait for it.
+fn default_heap_use() -> Option<HeapUse> {
+    // SAFETY: a summary of the documented size for the default heap, which serializes its
+    // callers.
+    unsafe {
+        let mut summary: HEAP_SUMMARY = std::mem::zeroed();
+        summary.cb = std::mem::size_of::<HEAP_SUMMARY>() as u32;
+        if HeapSummary(GetProcessHeap(), 0, &mut summary) == 0 {
+            return None;
+        }
+        let allocated = summary.cbAllocated as u64;
+        let committed = summary.cbCommitted as u64;
+        Some(HeapUse {
+            busy_kb: allocated / 1024,
+            free_kb: committed.saturating_sub(allocated) / 1024,
+        })
+    }
+}
+
 /// The committed private pages of this process: in all, mapped for the GPU, and grouped by
 /// the allocation they belong to, in bytes.
 fn walk() -> (u64, u64, Vec<u64>) {
@@ -174,6 +196,7 @@ pub fn breakdown(private_kb: Option<u64>, gpu: (Option<u64>, Option<u64>)) -> Co
         own_live_kb: own_live_kb(),
         gpu_local_kb: gpu.0,
         gpu_non_local_kb: gpu.1,
+        process_heap_use: default_heap_use(),
     }
 }
 
@@ -283,6 +306,7 @@ pub fn floor(private_kb: Option<u64>) -> FloorMemory {
                 )
             })
             .collect(),
+        process_heap_use: default_heap_use(),
     }
 }
 
@@ -299,6 +323,19 @@ mod tests {
         assert!(floor.module_data_kb > 0, "{floor:?}");
         assert!(!floor.largest_modules.is_empty(), "{floor:?}");
         assert!(floor.walked_private_kb >= floor.direct_kb, "{floor:?}");
+    }
+
+    #[test]
+    fn nfr1_the_default_heap_says_what_it_has_handed_out() {
+        // 4 MiB from the system allocator, which allocates from the default heap, in small
+        // blocks so they stay in the heap's own segments.
+        let blocks: Vec<Vec<u8>> = (0..1024).map(|_| vec![1u8; 4096]).collect();
+        let heap = default_heap_use().expect("the default heap gives its summary");
+        assert!(heap.busy_kb >= 4 * 1024, "{heap:?}");
+        assert!(blocks.iter().all(|block| block[4095] == 1));
+        // The breakdown carries it, and the floor too.
+        assert!(breakdown(None, (None, None)).process_heap_use.is_some());
+        assert!(floor(None).process_heap_use.is_some());
     }
 
     #[test]

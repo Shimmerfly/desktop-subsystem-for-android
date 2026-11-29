@@ -105,6 +105,10 @@ use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 
+/// How often the window manager reads the input trace setting again while it runs: a trace
+/// turned off lets go of what it keeps within this.
+const TRACE_SETTING_EVERY: Duration = Duration::from_secs(30);
+
 /// Configuration for the user-session compositor.
 #[derive(Debug, Clone)]
 pub struct CompositorConfig {
@@ -570,6 +574,7 @@ impl Compositor {
                 let mut connector = monitor_connector_factory;
                 let mut client_opt: Option<HostApiClient> = None;
                 let mut monitors = crate::monitors::MonitorWatch::default();
+                let mut trace_asked: Option<Instant> = None;
 
                 while !monitor_stop.load(Ordering::Relaxed) {
                     // The next start of Android sizes its display from this record.
@@ -643,6 +648,21 @@ impl Compositor {
                             *slot = dsa_host_core::renderer::vm_after_asking(*slot, None);
                             drop(slot);
                             observe(None);
+                        }
+                    }
+
+                    // The input trace follows its setting while the window manager runs, so
+                    // turning it off lets go of the copy of each window's last frame it keeps
+                    // without a restart.
+                    if trace_asked.is_none_or(|at| at.elapsed() >= TRACE_SETTING_EVERY) {
+                        trace_asked = Some(Instant::now());
+                        if let Some(client) = client_opt.as_mut() {
+                            match client.settings() {
+                                Ok(report) => crate::compositor::log::follow_input_trace_setting(
+                                    report.settings.input_trace,
+                                ),
+                                Err(_) => client_opt = None,
+                            }
                         }
                     }
 

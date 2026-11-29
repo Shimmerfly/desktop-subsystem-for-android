@@ -1946,6 +1946,36 @@ pub struct CommittedMemory {
     pub own_live_kb: Option<u64>,
     pub gpu_local_kb: Option<u64>,
     pub gpu_non_local_kb: Option<u64>,
+    /// What the default heap has handed out and what it keeps free but committed, where the
+    /// platform says.
+    pub process_heap_use: Option<HeapUse>,
+}
+
+/// What one heap holds, in KiB: what it has handed out (to the process's own allocator and to
+/// every library that allocates from the same heap) and the free memory it keeps committed for
+/// the next allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeapUse {
+    pub busy_kb: u64,
+    pub free_kb: u64,
+}
+
+/// The part of a log line that says whose a default heap's memory is: the process's own
+/// allocations (`own_kb`, when its allocator counts them), the rest of what is handed out
+/// (the system libraries and drivers loaded in the process, which allocate from the same
+/// heap), and the free memory kept committed. `None` when the heap's use is not known.
+pub fn heap_use_part(own_kb: Option<u64>, heap: Option<&HeapUse>) -> Option<String> {
+    let heap = heap?;
+    let others = own_kb.map_or("?".to_string(), |own| {
+        mib(heap.busy_kb.saturating_sub(own)).to_string()
+    });
+    Some(format!(
+        "handed out {}, of which {} to the libraries and drivers in the process; free but kept \
+         committed {}",
+        mib(heap.busy_kb),
+        others,
+        mib(heap.free_kb)
+    ))
 }
 
 /// A host process's committed memory split finer than [`CommittedMemory`], for a process whose
@@ -1976,10 +2006,20 @@ pub struct FloorMemory {
     /// name, largest first.
     pub module_data_kb: u64,
     pub largest_modules: Vec<(String, u64)>,
+    /// What the default heap has handed out and keeps free but committed, where the platform
+    /// says.
+    pub process_heap_use: Option<HeapUse>,
 }
 
 /// The part of a log line that breaks `f` down by owner, in MiB.
 pub fn floor_line(f: &FloorMemory) -> String {
+    let walked = f.process_heap_use.as_ref().map_or(String::new(), |heap| {
+        format!(
+            " (handed out {}, free but kept committed {})",
+            mib(heap.busy_kb),
+            mib(heap.free_kb)
+        )
+    });
     let tenths = |kb: u64| format!("{:.1}", kb as f64 / 1024.0);
     let largest: Vec<String> = f.largest_private_kb.iter().map(|kb| tenths(*kb)).collect();
     let modules: Vec<String> = f
@@ -1988,9 +2028,9 @@ pub fn floor_line(f: &FloorMemory) -> String {
         .map(|(name, kb)| format!("{name} {}", tenths(*kb)))
         .collect();
     format!(
-        "private {} MiB ({} found in private pages); default heap {}; {} other heaps among what \
-         was allocated directly; GPU-mapped {}; thread stacks {} in {}; allocated directly {} \
-         (largest allocations {} MiB); module data {} ({} MiB)",
+        "private {} MiB ({} found in private pages); default heap {}{walked}; {} other heaps \
+         among what was allocated directly; GPU-mapped {}; thread stacks {} in {}; allocated \
+         directly {} (largest allocations {} MiB); module data {} ({} MiB)",
         f.private_kb
             .map_or("?".to_string(), |kb| mib(kb).to_string()),
         mib(f.walked_private_kb),
@@ -2022,10 +2062,12 @@ pub fn committed_line(c: &CommittedMemory) -> String {
         .iter()
         .map(|kb| format!("{:.1}", *kb as f64 / 1024.0))
         .collect();
+    let walked = heap_use_part(c.own_live_kb, c.process_heap_use.as_ref())
+        .map_or(String::new(), |part| format!("; {part}"));
     let mut line = format!(
         "committed memory by owner: private {} MiB ({} found); default heap {} (the window \
-         manager's own allocations {}); {} other heaps {}; GPU-mapped {}; allocated directly {} \
-         (largest allocations {} MiB)",
+         manager's own allocations {}{walked}); {} other heaps {}; GPU-mapped {}; allocated \
+         directly {} (largest allocations {} MiB)",
         show(c.private_kb),
         mib(c.walked_private_kb),
         mib(c.process_heap_kb),
@@ -2139,7 +2181,23 @@ pub struct IdleTrim {
     let_go_at: Option<Instant>,
     /// When the windows shown last had their periodic give-back, while some are shown.
     shown_trim_at: Option<Instant>,
+    /// When a window last opened or the windows were last shown again, and whether that start
+    /// has had its give-back ([`settled_due`](Self::settled_due)).
+    shown_since: Option<Instant>,
+    settled_trimmed: bool,
 }
+
+/// How long after a window opened (or the windows were shown again) the window manager and the
+/// renderer give back what its start touched and no longer uses.
+///
+/// A window's start touches far more than its frames need afterwards: the splash and its
+/// swapchain, the first frames' buffers made and remade, the renderer's new Vulkan device for
+/// the app and the pipelines its driver compiles, the window manager's Direct3D device made
+/// again. Before, those pages stayed in both processes' working sets for as long as the window
+/// was shown (FLO: 55 MiB in the window manager and 88 MiB in the renderer, against 13 and 21
+/// with no window). Twenty seconds is past an app's start on the owner's PC (FLO's first frame
+/// came at 2 s, its slow frames ended by 5 s) and well before anyone measures a window.
+pub const SETTLED_TRIM_DELAY: Duration = Duration::from_secs(20);
 
 /// How long shown windows must go without a new frame before the window manager gives back the
 /// GPU driver's spare memory. An app that shows a still screen draws nothing; one that is
@@ -2166,7 +2224,33 @@ impl IdleTrim {
             quiet_trimmed: false,
             let_go_at: None,
             shown_trim_at: None,
+            shown_since: None,
+            settled_trimmed: false,
         }
+    }
+
+    /// A window opened, or the windows were shown again: its start runs from `now`.
+    fn window_came(&mut self, now: Instant) {
+        self.shown_since = Some(now);
+        self.settled_trimmed = false;
+    }
+
+    /// Whether to give back what the start of the windows shown left behind, now: once,
+    /// [`SETTLED_TRIM_DELAY`] after a window opened or the windows were shown again, while they
+    /// are shown. The working set goes too: what the windows touch on every frame comes back
+    /// on the next one, from the standby list, and what only their start touched stays out.
+    pub fn settled_due(&mut self, now: Instant) -> bool {
+        let shown = !self.open.is_empty() && !self.all_hidden;
+        if !shown || self.settled_trimmed {
+            return false;
+        }
+        let due = self
+            .shown_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= SETTLED_TRIM_DELAY);
+        if due {
+            self.settled_trimmed = true;
+        }
+        due
     }
 
     /// Takes in that the process let go of something large, such as its video decoders once
@@ -2221,7 +2305,9 @@ impl IdleTrim {
     pub fn task_event(&mut self, event: Option<&TaskEvent>, now: Instant) {
         match event {
             Some(TaskEvent::Updated(task)) => {
-                self.open.insert(task.task_id);
+                if self.open.insert(task.task_id) {
+                    self.window_came(now);
+                }
             }
             Some(TaskEvent::Removed { task_id }) => {
                 self.open.remove(task_id);
@@ -2234,11 +2320,14 @@ impl IdleTrim {
 
     /// Replaces what it knows with the tasks there are now.
     pub fn sync(&mut self, events: &[TaskEvent], now: Instant) {
-        self.open.clear();
+        let before = std::mem::take(&mut self.open);
         for event in events {
             if let TaskEvent::Updated(task) = event {
                 self.open.insert(task.task_id);
             }
+        }
+        if self.open.iter().any(|task| !before.contains(task)) {
+            self.window_came(now);
         }
         self.settle(now);
     }
@@ -2246,6 +2335,9 @@ impl IdleTrim {
     /// Takes in whether any window is shown. With every window minimized there is no frame to
     /// show, so the memory behind them is as idle as if they had closed.
     pub fn windows_shown(&mut self, shown: bool, now: Instant) {
+        if shown && self.all_hidden {
+            self.window_came(now);
+        }
         self.all_hidden = !shown;
         self.settle(now);
     }
@@ -2261,8 +2353,9 @@ impl IdleTrim {
     }
 
     /// Whether windows are shown but have shown no new frame for `quiet_for`, at least
-    /// [`QUIET_TRIM_DELAY`]: the GPU driver's spare memory can go back then without touching
-    /// what the next frame needs. True once per quiet stretch; a frame starts a new one.
+    /// [`QUIET_TRIM_DELAY`]: the GPU driver's spare memory and the working set can go back
+    /// then, since a still window touches nothing until its next frame, which brings back what
+    /// it needs from the standby list. True once per quiet stretch; a frame starts a new one.
     pub fn quiet_due(&mut self, quiet_for: Duration) -> bool {
         let shown = !self.open.is_empty() && !self.all_hidden;
         if !shown || quiet_for < QUIET_TRIM_DELAY {

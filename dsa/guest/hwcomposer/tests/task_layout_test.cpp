@@ -511,12 +511,24 @@ TEST(fr4_a_task_buffers_follow_the_task_not_the_display) {
     EXPECT_EQ(first.height, 1536);
 }
 
+TEST(nfr1_a_task_buffers_overshoot_the_task_by_less_than_a_quarter_step) {
+    // FLO's window on the owner's PC, 1.0.1-dev.42: 717x1239 took 1024x1536 buffers (6.0 MiB
+    // each) when they rounded to 512.
+    const Rect display{0, 0, 2880, 1800};
+    const BufferSize buffers = taskBufferSize({}, display, 717, 1239);
+    EXPECT_EQ(buffers.width, 768);
+    EXPECT_EQ(buffers.height, 1280);
+    EXPECT_TRUE(buffers.width * buffers.height * 4 <= 4 * 1024 * 1024);
+    // A side that is already a whole step takes no more.
+    EXPECT_TRUE(taskBufferSize({}, display, 768, 1280) == buffers);
+}
+
 TEST(fr4_resizing_a_task_within_a_step_keeps_its_buffers) {
     BufferSize buffers = taskBufferSize({}, kDisplay, 600, 400);
-    EXPECT_EQ(buffers.width, 1024);
+    EXPECT_EQ(buffers.width, 768);
     EXPECT_EQ(buffers.height, 512);
     // A drag through many sizes, smaller and larger.
-    const int64_t sizes[][2] = {{610, 405}, {580, 390}, {1000, 500}, {1024, 512}, {700, 300}};
+    const int64_t sizes[][2] = {{610, 405}, {580, 390}, {760, 500}, {768, 512}, {700, 300}};
     for (const auto& size : sizes) {
         const BufferSize next = taskBufferSize(buffers, kDisplay, size[0], size[1]);
         EXPECT_TRUE(next == buffers);
@@ -525,8 +537,8 @@ TEST(fr4_resizing_a_task_within_a_step_keeps_its_buffers) {
 }
 
 TEST(fr4_a_task_past_its_buffers_gets_the_next_step_in_that_direction) {
-    const BufferSize buffers = taskBufferSize({1024, 512}, kDisplay, 1030, 500);
-    EXPECT_EQ(buffers.width, 1536);
+    const BufferSize buffers = taskBufferSize({768, 512}, kDisplay, 770, 500);
+    EXPECT_EQ(buffers.width, 1024);
     EXPECT_EQ(buffers.height, 512);
 }
 
@@ -534,12 +546,12 @@ TEST(fr4_a_maximised_task_gets_buffers_no_longer_than_the_display) {
     const Rect square{0, 0, 2880, 2880};
     const BufferSize buffers = taskBufferSize({1024, 1536}, square, 2880, 1700);
     EXPECT_EQ(buffers.width, 2880);
-    EXPECT_EQ(buffers.height, 2048);
+    EXPECT_EQ(buffers.height, 1792);
 }
 
 TEST(fr4_a_window_made_much_smaller_gives_its_buffers_back) {
     const Rect square{0, 0, 2880, 2880};
-    const BufferSize restored = taskBufferSize({2880, 2048}, square, 824, 1464);
+    const BufferSize restored = taskBufferSize({2880, 1792}, square, 824, 1464);
     EXPECT_EQ(restored.width, 1024);
     EXPECT_EQ(restored.height, 1536);
     // Less than twice what it needs stays, so a drag does not remake it back and forth.

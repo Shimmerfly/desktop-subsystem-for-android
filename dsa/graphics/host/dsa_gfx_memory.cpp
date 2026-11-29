@@ -94,6 +94,25 @@ struct Identity {
 struct DeviceEntries {
     PFN_vkAllocateMemory allocate = nullptr;
     PFN_vkFreeMemory free = nullptr;
+    PFN_vkCreateGraphicsPipelines graphics = nullptr;
+    PFN_vkCreateComputePipelines compute = nullptr;
+};
+
+/* What a guest process's Vulkan device costs the renderer beside its allocations: the GPU
+ * driver's own memory for the instance and device it makes for the process, and what its
+ * shader compiler keeps after the process's pipelines. Neither is a Vulkan allocation, so the
+ * counts above never saw them; on the owner's PC the renderer's private memory grew by some
+ * 50 MiB more than its buffers when FLO opened. Each is the growth of the renderer's private
+ * memory over a span, so what other threads did in that span is in it too. */
+struct ProcessCost {
+    /* The renderer's private memory when the process said who it is, and when its first
+     * device's table was filled. 0 for not seen. */
+    uint64_t identified_private = 0;
+    uint64_t device_private = 0;
+    uint32_t devices = 0;
+    /* The pipelines it made, and how much the private memory grew while they were made. */
+    uint32_t pipelines = 0;
+    int64_t pipeline_growth = 0;
 };
 
 std::mutex s_mutex;
@@ -114,6 +133,9 @@ std::map<VkDevice, uint64_t> s_device_process;
 /* The guest processes that said who they are, by the renderer's number for them. Under
  * s_mutex; one goes when its process pipe closes. */
 std::map<uint64_t, Identity> s_identities;
+/* What each guest process's device costs beside its allocations, by the renderer's number for
+ * the process. Under s_mutex; one goes when its process pipe closes. */
+std::map<uint64_t, ProcessCost> s_costs;
 
 /* The driver's vkDestroyDevice behind the two tables a device is destroyed through: the
  * decoder's (a guest's device) and the renderer's instance table (its own device). */
@@ -230,6 +252,50 @@ VKAPI_ATTR void VKAPI_CALL counted_free(VkDevice device,
     }
 }
 
+/* `count` pipelines of the calling guest process were made while the renderer's private memory
+ * went from `before` to `after` bytes. */
+void count_pipelines(uint32_t count, uint64_t before, uint64_t after) {
+    const uint64_t process = calling_process();
+    if (process == 0 || before == 0 || after == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_counting) {
+        return;
+    }
+    ProcessCost& cost = s_costs[process];
+    cost.pipelines += count;
+    cost.pipeline_growth += static_cast<int64_t>(after) - static_cast<int64_t>(before);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL counted_graphics_pipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* callbacks,
+    VkPipeline* pipelines) {
+    const DeviceEntries entries = entries_of(device);
+    if (!entries.graphics) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    const uint64_t before = dsa_gfx_private_bytes();
+    const VkResult result = entries.graphics(device, cache, count, infos, callbacks, pipelines);
+    count_pipelines(count, before, dsa_gfx_private_bytes());
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL counted_compute_pipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* callbacks,
+    VkPipeline* pipelines) {
+    const DeviceEntries entries = entries_of(device);
+    if (!entries.compute) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    const uint64_t before = dsa_gfx_private_bytes();
+    const VkResult result = entries.compute(device, cache, count, infos, callbacks, pipelines);
+    count_pipelines(count, before, dsa_gfx_private_bytes());
+    return result;
+}
+
 /* A device is destroyed: what it still held goes with it. */
 void forget_device(VkDevice device) {
     std::lock_guard<std::mutex> lock(s_mutex);
@@ -269,16 +335,35 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
     if (dispatch->vkAllocateMemory == counted_allocate) {
         return;
     }
+    /* A guest's device is filled on the render thread of the process that made it; the
+     * renderer's own, and one made again after a lost device, on a thread of the renderer's. */
+    const uint64_t process = calling_process();
+    const uint64_t private_now = process != 0 ? dsa_gfx_private_bytes() : 0;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         DeviceEntries entries{dispatch->vkAllocateMemory, dispatch->vkFreeMemory};
+        entries.graphics = dispatch->vkCreateGraphicsPipelines;
+        entries.compute = dispatch->vkCreateComputePipelines;
         s_devices[device] = entries;
         if (!s_fallback.allocate) {
             s_fallback = entries;
         }
+        if (process != 0 && s_counting) {
+            ProcessCost& cost = s_costs[process];
+            cost.devices++;
+            if (cost.device_private == 0) {
+                cost.device_private = private_now;
+            }
+        }
     }
     dispatch->vkAllocateMemory = counted_allocate;
     dispatch->vkFreeMemory = counted_free;
+    if (dispatch->vkCreateGraphicsPipelines) {
+        dispatch->vkCreateGraphicsPipelines = counted_graphics_pipelines;
+    }
+    if (dispatch->vkCreateComputePipelines) {
+        dispatch->vkCreateComputePipelines = counted_compute_pipelines;
+    }
 }
 
 void wrap_destroy(VulkanDispatch* table, PFN_vkDestroyDevice wrapper,
@@ -533,13 +618,19 @@ void dsa_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* 
     Identity identity;
     identity.pid = pid;
     identity.name = name ? name : "";
+    const uint64_t private_now = dsa_gfx_private_bytes();
     std::lock_guard<std::mutex> lock(s_mutex);
     s_identities[puid] = std::move(identity);
+    ProcessCost& cost = s_costs[puid];
+    if (cost.identified_private == 0) {
+        cost.identified_private = private_now;
+    }
 }
 
 void dsa_gfx_memory_process_forget(uint64_t puid) {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_identities.erase(puid);
+    s_costs.erase(puid);
 }
 
 namespace {
@@ -704,6 +795,76 @@ extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_color_buffers(char* out, size_
         out[n] = '\0';
     }
     return text.size() + 1;
+}
+
+extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(char* out, size_t capacity) {
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!s_counting) {
+            return 0;
+        }
+        /* Each guest process's Vulkan allocations, through the device each one is on. */
+        std::map<uint64_t, uint64_t> allocated;
+        for (const auto& [key, allocation] : s_live) {
+            const auto process = s_device_process.find(key.first);
+            if (process != s_device_process.end()) {
+                allocated[process->second] += allocation.bytes;
+            }
+        }
+        char line[160];
+        for (const auto& [puid, cost] : s_costs) {
+            if (cost.devices == 0 && cost.pipelines == 0) {
+                continue;
+            }
+            const auto identity = s_identities.find(puid);
+            const uint32_t pid = identity != s_identities.end() ? identity->second.pid : 0;
+            std::string name = identity != s_identities.end() ? identity->second.name : "";
+            for (char& c : name) {
+                if (c == '\t' || c == '\n' || c == '\r') {
+                    c = ' ';
+                }
+            }
+            /* Known only when both moments were seen, in that order. */
+            const bool start_known = cost.identified_private != 0 && cost.device_private != 0 &&
+                                     cost.device_private >= cost.identified_private;
+            const long long start_growth =
+                start_known ? static_cast<long long>(cost.device_private - cost.identified_private)
+                            : 0;
+            const auto held = allocated.find(puid);
+            std::snprintf(line, sizeof(line), "%llu\t%u\t%u\t%d\t%lld\t%u\t%lld\t%llu\t",
+                          static_cast<unsigned long long>(puid), pid, cost.devices,
+                          start_known ? 1 : 0, start_growth, cost.pipelines,
+                          static_cast<long long>(cost.pipeline_growth),
+                          static_cast<unsigned long long>(
+                              held != allocated.end() ? held->second : 0));
+            text += line;
+            text += name;
+            text += "\n";
+        }
+    }
+    if (out && capacity > 0) {
+        const size_t n = std::min(capacity - 1, text.size());
+        std::memcpy(out, text.data(), n);
+        out[n] = '\0';
+    }
+    return text.size() + 1;
+}
+
+extern "C" DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after) {
+    const uint64_t was = dsa_gfx_private_bytes();
+    if (VkEmulation* emu = emulation()) {
+        emu->trimCommandPool();
+    }
+    dsa_gfx_compact_heaps();
+    const uint64_t now = dsa_gfx_private_bytes();
+    if (before) {
+        *before = was;
+    }
+    if (after) {
+        *after = now;
+    }
+    return 0;
 }
 
 extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_guest_allocations(char* out, size_t capacity) {

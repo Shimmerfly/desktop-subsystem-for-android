@@ -456,8 +456,12 @@ std::optional<TaskDisplays::Pairing> TaskDisplays::acquire(int32_t task) {
 namespace {
 
 // A drag remakes the buffers each time it crosses a multiple of this. Remaking takes tens of
-// milliseconds; each buffer's overshoot past the task costs up to this much of a side.
-constexpr int64_t kBufferStep = 512;
+// milliseconds; each buffer's overshoot past the task costs up to this much of a side, in the
+// task's ColorBuffers here and in the window manager's texture and swapchain, which take their
+// size. At 512 a 717x1239 window had 1024x1536 buffers (6.0 MiB each, 72% over the task); at
+// 256 it has 768x1280 (3.75 MiB, 11% over). A drag across a 2880-pixel monitor crosses at most
+// 12 steps a side instead of 6, each one frame that waits for the buffers to be made.
+constexpr int64_t kBufferStep = 256;
 
 // `task` rounded up to a step, no longer than the display unless the task itself is.
 int64_t bufferLength(int64_t task, int64_t display) {

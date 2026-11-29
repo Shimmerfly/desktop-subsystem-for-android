@@ -132,6 +132,8 @@ impl Default for GuestDeviceRaw {
 
 type GetGuestDevicesFn = unsafe extern "C" fn(*mut GuestDeviceRaw, u32, *mut u32) -> c_int;
 type DescribeColorBuffersFn = unsafe extern "C" fn(*mut c_char, usize) -> usize;
+/// `dsa_gfx_give_back_spare`.
+type GiveBackSpareFn = unsafe extern "C" fn(*mut u64, *mut u64) -> c_int;
 
 /// The text one of the backend's `dsa_gfx_describe_*` calls writes, or `None` when the
 /// renderer is not running.
@@ -422,6 +424,19 @@ pub trait GfxBackend: Send + Sync {
         None
     }
 
+    /// What each guest process's Vulkan device cost the renderer beside its allocations, as
+    /// tab-separated text (`dsa_host_core::renderer::parse_device_costs`). `None` from a backend
+    /// that cannot say.
+    fn device_costs(&self) -> Option<String> {
+        None
+    }
+
+    /// Trims the renderer's command pool and gives back the free memory of every heap, and
+    /// returns its private bytes before and after. `None` from a backend that cannot.
+    fn give_back_spare(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Makes every Vulkan device of the renderer act lost, as a GPU reset leaves them, for a
     /// test. Returns whether the backend could.
     fn simulate_device_loss(&self) -> bool {
@@ -490,6 +505,10 @@ pub struct NativeBackend {
     /// Absent from a backend built before it listed each guest allocation and why it was not
     /// shared: the color buffer list then comes alone.
     fn_describe_guest_allocations: Option<DescribeColorBuffersFn>,
+    /// Absent from a backend built before it said what each guest device cost beside its
+    /// allocations, and before it gave back its command pool and every heap on request.
+    fn_describe_device_costs: Option<DescribeColorBuffersFn>,
+    fn_give_back_spare: Option<GiveBackSpareFn>,
     /// Absent from a backend built before it survived a GPU reset.
     fn_simulate_device_loss: Option<unsafe extern "C" fn() -> c_int>,
     fn_device_generation: Option<unsafe extern "C" fn() -> u64>,
@@ -581,6 +600,10 @@ impl NativeBackend {
                 Self::get_symbol(handle, b"dsa_gfx_describe_color_buffers\0").ok();
             let fn_describe_guest_allocations: Option<DescribeColorBuffersFn> =
                 Self::get_symbol(handle, b"dsa_gfx_describe_guest_allocations\0").ok();
+            let fn_describe_device_costs: Option<DescribeColorBuffersFn> =
+                Self::get_symbol(handle, b"dsa_gfx_describe_device_costs\0").ok();
+            let fn_give_back_spare: Option<GiveBackSpareFn> =
+                Self::get_symbol(handle, b"dsa_gfx_give_back_spare\0").ok();
             let fn_simulate_device_loss =
                 Self::get_symbol(handle, b"dsa_gfx_simulate_device_loss\0").ok();
             let fn_device_generation =
@@ -638,6 +661,8 @@ impl NativeBackend {
                 fn_get_guest_devices,
                 fn_describe_color_buffers,
                 fn_describe_guest_allocations,
+                fn_describe_device_costs,
+                fn_give_back_spare,
                 fn_simulate_device_loss,
                 fn_device_generation,
                 fn_device_losses,
@@ -916,6 +941,18 @@ impl GfxBackend for NativeBackend {
         Some(color_buffers_with_allocations(colors, allocations))
     }
 
+    fn device_costs(&self) -> Option<String> {
+        describe_text(self.fn_describe_device_costs?)
+    }
+
+    fn give_back_spare(&self) -> Option<(u64, u64)> {
+        let give_back = self.fn_give_back_spare?;
+        let (mut before, mut after) = (0u64, 0u64);
+        // SAFETY: two integers the call writes; the renderer is running while the backend is
+        // loaded.
+        (unsafe { give_back(&mut before, &mut after) } == 0).then_some((before, after))
+    }
+
     fn simulate_device_loss(&self) -> bool {
         // SAFETY: takes nothing; the renderer is running while the backend is loaded.
         self.fn_simulate_device_loss
@@ -1173,6 +1210,22 @@ impl GfxstreamAdapter {
         self.backend
             .as_ref()
             .and_then(|backend| backend.color_buffers())
+    }
+
+    /// What each guest process's Vulkan device cost beside its allocations, as the backend
+    /// lists it; `None` when it cannot say.
+    pub fn device_costs(&self) -> Option<String> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.device_costs())
+    }
+
+    /// Trims the renderer's command pool and gives back the free memory of every heap; its
+    /// private bytes before and after, or `None` when the backend cannot.
+    pub fn give_back_spare(&self) -> Option<(u64, u64)> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.give_back_spare())
     }
 
     /// Whether the graphics backend is available and ready to serve streams.
