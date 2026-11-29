@@ -43,6 +43,17 @@ public partial class InstallerWindow : FluentWindow
         // Width and Height are the size it prefers; on a screen too small for that it opens
         // smaller, inside the work area, so its title bar can be grabbed.
         Dsa.Settings.StartupPlacement.Attach(this);
+        // Then the window is only as tall as what it shows, up to that placed height: a small
+        // app with a few permissions does not open in a tall, mostly empty window. Past the
+        // limit the list of what the app asks for scrolls inside the window, as before. The
+        // height follows the content as it changes (reading, the details, More and Less, the
+        // result). This runs after the placement, which sets Height, as handlers run in order.
+        SourceInitialized += (_, _) =>
+        {
+            MaxHeight = Height;
+            MinHeight = 0;
+            SizeToContent = SizeToContent.Height;
+        };
         // The title bar dims while another window has the focus, as Windows' own do, and the
         // icon's tile with it; the tile's colours follow the theme.
         Dsa.Settings.TitleBarActivation.Attach(this, AppIconTileColours);
