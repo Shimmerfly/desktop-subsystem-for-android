@@ -627,9 +627,14 @@ pub fn create_user_android(
         build,
     );
     // A computer that runs no hypervisor cannot start Android at all: the status says so, and
-    // how to turn virtualization on, before the user's first start is refused for it.
+    // how to turn virtualization on, before the user's first start is refused for it. Once the
+    // service has read what keeps the hypervisor off, it names only that.
     if hypervisor_present() == Some(false) {
-        session.report_host_unready(dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING);
+        let why = dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING;
+        session.report_host_unready(&match crate::host_virtualization::reading_at_start() {
+            Some(reading) => dsa_host_core::host_virtualization::with_reading(why, &reading),
+            None => why.to_string(),
+        });
     }
     let session = Arc::new(session);
     {
@@ -1054,9 +1059,12 @@ where
         eprintln!(
             "{build}: {}; Android cannot start until virtualization is turned on in the \
              computer's firmware, the Windows feature Virtual Machine Platform is on, and the \
-             boot configuration does not turn the hypervisor off (hypervisorlaunchtype)",
+             boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
+             reading which of them it is",
             dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING
         );
+        // Without waiting: WMI can take seconds, and the service answers meanwhile.
+        crate::host_virtualization::read_in_background();
     }
     // Images an older build blamed for this computer's fault are tried again once it can run
     // VMs.

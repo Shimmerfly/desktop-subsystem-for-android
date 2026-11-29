@@ -888,6 +888,12 @@ impl GuestLauncher for AndroidVmLauncher {
             .or_else(|| self.console.as_ref().map(ConsoleCapture::failure_report))
     }
 
+    /// Read again at each refused start, not kept from the service's start: the user may have
+    /// changed the boot configuration or a feature meanwhile.
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        crate::host_virtualization::read()
+    }
+
     fn vm_id(&self) -> Option<String> {
         self.runtime_id().ok().map(|g| g.to_string())
     }

@@ -123,6 +123,9 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_UI_Accessibility",
     "Win32_System_Variant",
+    # What keeps the hypervisor from running, read when Android cannot start without one:
+    # Windows' optional features and the boot configuration, through WMI.
+    "Win32_System_Wmi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
