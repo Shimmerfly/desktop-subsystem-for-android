@@ -174,6 +174,19 @@ class ImageLayoutTests(unittest.TestCase):
     # What a source's mode needs from a path where it is not what the daemon needs: the memory
     # report lists the processes through /proc with the permission every domain has on it.
     CHANNELD_SOURCE_PATHS = {
+        # The block devices the host's disk for zram is found among, the processes whose
+        # swapped pages stay in zram, what is swapped, the backing device's read time, and the
+        # free page report after a run.
+        "zram_backing.rs": {
+            "/sys/class/block": [("sysfs", "dir"), ("sysfs", "lnk_file"), ("sysfs", "file")],
+            "/proc": [("proc", "dir"), ("domain", "dir"), ("domain", "file")],
+            "/proc/swaps": [("proc_swaps", "file")],
+            "/proc/diskstats": [("proc_diskstats", "file")],
+            "/sys/module/page_reporting/parameters/rereport": [
+                ("sysfs", "dir"),
+                ("dsa_sysfs_page_reporting", "file", "write"),
+            ],
+        },
         "memory_report.rs": {
             "/proc": [("proc", "dir")],
             "/proc/slabinfo": [("proc_slabinfo", "file")],
@@ -198,6 +211,9 @@ class ImageLayoutTests(unittest.TestCase):
         "memory_report.rs": ("dsa_memory_report", "channeld.cil"),
         # The second zram device's helper (dsa-channeld --zram-extra).
         "zram_grow.rs": ("dsa_zram_extra", "memory.cil"),
+        # zram's backing device and its writeback runs (dsa-channeld --zram-backing and
+        # --zram-writeback).
+        "zram_backing.rs": ("dsa_zram_backing", "memory.cil"),
         "share_mount.rs": ("dsa_sharemount", "files.cil"),
         "android_files.rs": ("dsa_files", "files.cil"),
         "webdav.rs": ("dsa_files", "files.cil"),
@@ -2709,50 +2725,50 @@ class GuestMemoryTests(unittest.TestCase):
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
             self.assertIn("(allow vendor_init sysfs_zram (file (write open getattr)))", policy)
 
-    def test_nfr1_zram_has_a_backing_file_on_the_data_disk(self):
-        # fs_mgr makes /data/per_boot/zram_swap before it sizes zram, but only in a folder that
-        # exists; a system script makes it (vendor_init may not write the top of /data), with a
-        # label the loop driver may read and write, and removes the last boot's file first.
+    def test_nfr1_zram_backs_on_the_hosts_disk_not_a_file_on_data(self):
+        # A file on /data, encrypted without inline encryption, is cached a second time as the
+        # file's pages: zram has no backing file there any more, and nothing makes one.
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
         entries = [line.split() for line in fstab.splitlines() if line.startswith("/dev/block/zram0")]
         self.assertEqual(len(entries), 1)
-        self.assertIn("zram_backingdev_size=512M", entries[0][4].split(","))
+        self.assertNotIn("zram_backingdev_size", entries[0][4])
+        self.assertFalse((Path(make_image.__file__).with_name("dsa-zram-backing.rc")).exists())
+        self.assertFalse(hasattr(make_image, "ZRAM_BACKING_RC"))
         contexts = {
             "SYSTEM/etc/selinux/plat_file_contexts": "/system/bin/sh u:object_r:shell_exec:s0\n",
             "META/filesystem_config.txt": "system/bin/sh 0 2000 755 capabilities=0x0\n",
         }
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=contexts) as archive:
             for directory in make_image.FSTAB_DIRS:
-                self.assertIn(b"zram_backingdev_size=512M", archive.read(directory + "fstab.dsa"))
-            rc = archive.read(make_image.ZRAM_BACKING_RC).decode()
-            trigger = rc[rc.index("on post-fs-data\n"):]
-            # As Android's init.rc makes it when the boot completes: the last boot's folder
-            # goes, and the new one has init.rc's owner and per-boot key. A folder left with
-            # another key makes init.rc's mkdir ask for a wipe of the user's data.
-            remove = trigger.index("exec - system system -- /bin/rm -rf /data/per_boot")
-            mkdir = trigger.index(
-                "mkdir /data/per_boot 0700 system system encryption=Require key=per_boot_ref"
-            )
-            self.assertLess(remove, mkdir)
-            self.assertIn(
-                "system/etc/init/dsa-zram-backing.rc 0 0 644 capabilities=0x0",
-                archive.read("META/filesystem_config.txt").decode(),
-            )
+                self.assertNotIn(b"zram_backingdev_size", archive.read(directory + "fstab.dsa"))
+            self.assertNotIn("SYSTEM/etc/init/dsa-zram-backing.rc", archive.namelist())
+            self.assertNotIn(
+                "dsa-zram-backing.rc", archive.read("META/filesystem_config.txt").decode())
+            # The helper names the host's disk, encrypted, zram's backing device before the swap
+            # starts, and only on a boot the host attached it to.
+            rc = archive.read("VENDOR/etc/init/dsa-memory.rc").decode()
+            commands = [line.strip() for line in rc.splitlines() if not line.lstrip().startswith("#")]
+            setup = commands.index("exec_start dsa_zram_backing")
+            self.assertEqual(commands[setup - 1], "on boot && property:ro.boot.dsa.zram_backing=on")
+            swapon = next(i for i, command in enumerate(commands) if command.startswith("swapon_all "))
+            self.assertLess(setup, swapon)
+            for service, mode in [("dsa_zram_backing", "--zram-backing"),
+                                  ("dsa_zram_writeback", "--zram-writeback")]:
+                start = rc.index(f"service {service} /vendor/bin/dsa-channeld {mode}\n")
+                block = rc[start:].split("\n\n")[0]
+                for line in ["user root", "seclabel u:r:dsa_zram_backing:s0", "oneshot", "disabled",
+                             "stdio_to_kmsg"]:
+                    self.assertIn(f"    {line}\n", block + "\n", service)
+            # The folder an earlier image left its backing file in keeps its label and the rules
+            # that let init.rc's rm empty it; nothing may open what is in it, and the loop
+            # driver no longer touches it.
             contexts = archive.read("SYSTEM/etc/selinux/plat_file_contexts").decode().splitlines()
             self.assertEqual(contexts.count(make_image.ZRAM_BACKING_CONTEXT), 1)
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
             self.assertIn("(type dsa_zram_backing_file)", policy)
-            self.assertIn("(allow kernel dsa_zram_backing_file (file (read write getattr)))", policy)
-            self.assertIn(
-                "(allow init dsa_zram_backing_file (file (create open read write getattr setattr unlink relabelto)))",
-                policy,
-            )
-            # No other domain may open what zram wrote: it is apps' memory. toolbox's rm may
-            # only unlink it and remove the folder.
+            self.assertNotIn("(allow kernel dsa_zram_backing_file", policy)
             file_rules = re.findall(r"\(allow (\S+) dsa_zram_backing_file \(file \(([^)]*)\)\)\)", policy)
-            readers = {domain for domain, perms in file_rules if {"open", "read"} & set(perms.split())}
-            self.assertEqual(readers, {"init", "kernel"})
-            self.assertIn("(allow toolbox dsa_zram_backing_file (file (getattr unlink)))", policy)
+            self.assertEqual(file_rules, [("toolbox", "getattr unlink")])
             self.assertIn(
                 "(allow toolbox dsa_zram_backing_file (dir (getattr open read search write remove_name rmdir)))",
                 policy,
@@ -2760,6 +2776,31 @@ class GuestMemoryTests(unittest.TestCase):
         # A label the build already has for the folder goes, as two would conflict.
         text = make_image.with_zram_backing_context("/data/per_boot(/.*)? u:object_r:system_data_file:s0\n")
         self.assertEqual(text.splitlines(), [make_image.ZRAM_BACKING_CONTEXT])
+
+    def test_nfr1_the_zram_backing_helper_may_do_its_job_and_no_more(self):
+        # The device-mapper (sys_admin, dm_device), zram's files, the notification path's
+        # processes (read only) and zram's own device (read only); the host's disk itself is
+        # never opened: the mapping takes it by number.
+        policy = (Path(make_image.__file__).with_name("sepolicy") / "memory.cil").read_text()
+        for rule in [
+            "(allow init dsa_zram_backing (process (transition siginh rlimitinh)))",
+            "(allow dsa_zram_backing self (capability (sys_admin)))",
+            "(allow dsa_zram_backing dm_device (chr_file (read write open ioctl getattr)))",
+            "(allow dsa_zram_backing dm_device (blk_file (read write open getattr)))",
+            "(allow dsa_zram_backing sysfs_zram (file (read write open getattr)))",
+            "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
+            "(allow dsa_zram_backing domain (file (read open getattr)))",
+            "(allow dsa_zram_backing dsa_memory_prop (property_service (set)))",
+        ]:
+            self.assertIn(rule, policy)
+        self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
+        self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")
+        self.assertNotRegex(policy, r"\(allow dsa_zram_backing domain \(file \([^)]*write")
+        channeld = (Path(make_image.__file__).with_name("sepolicy") / "channeld.cil").read_text()
+        self.assertIn(
+            "(allow dsa_zram_backing dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            channeld,
+        )
 
     def test_nfr1_zram_writes_nothing_back_until_the_daemon_gives_it_a_budget(self):
         # The limit goes on as the swap starts, with no budget, so nothing writes to the disk
@@ -2770,34 +2811,26 @@ class GuestMemoryTests(unittest.TestCase):
             enable = rc.index("write /sys/devices/virtual/block/zram0/writeback_limit_enable 1")
             self.assertLess(rc.index("swapon_all /vendor/etc/fstab.dsa"), enable)
             self.assertIn(
-                "setprop vendor.dsa.memory.writeback_after ${ro.boot.dsa.zram_writeback_after:-600}", rc)
+                "setprop vendor.dsa.memory.writeback_after ${ro.boot.dsa.zram_writeback_after:-240}", rc)
             self.assertIn(
-                "setprop vendor.dsa.memory.writeback_age ${ro.boot.dsa.zram_writeback_age:-1800}", rc)
+                "setprop vendor.dsa.memory.writeback_age ${ro.boot.dsa.zram_writeback_age:-240}", rc)
 
-    def test_nfr1_the_zram_writeback_writes_only_old_pages_within_its_budget(self):
-        # The run's budget is set first and taken away last; only pages unused for the age are
-        # marked idle, incompressible ones go first, and the freed memory is reported again.
+    def test_nfr1_the_zram_writeback_runs_in_its_helper_not_in_init(self):
+        # zram writes one page at a time and waits for each: a run of 64 MiB to a disk takes
+        # seconds, which init must not spend. init only starts the helper, which sets the
+        # property back to 0 when it is done.
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), channeld=True) as archive:
             rc = archive.read("VENDOR/etc/init/dsa-channeld.rc").decode()
             start = rc.index("on property:vendor.dsa.memory.writeback=1 && property:sys.boot_completed=1")
             trigger = rc[start:].split("\n\n")[0]
-            zram = "write /sys/devices/virtual/block/zram0/"
-            budget = trigger.index(zram + "writeback_limit ${vendor.dsa.memory.writeback_pages}")
-            age = trigger.index(zram + "idle ${vendor.dsa.memory.writeback_age}")
-            huge = trigger.index(zram + "writeback huge_idle")
-            idle = trigger.index(zram + "writeback idle")
-            closed = trigger.index(zram + "writeback_limit 0")
-            compact = trigger.index(zram + "compact 1")
-            again = trigger.index("write /sys/module/page_reporting/parameters/rereport 1")
-            done = trigger.index("setprop vendor.dsa.memory.writeback 0")
-            self.assertEqual(sorted([budget, age, huge, idle, closed, compact, again, done]),
-                             [budget, age, huge, idle, closed, compact, again, done])
-            self.assertNotIn("idle all", trigger)
+            self.assertEqual(trigger.splitlines()[1:], ["    start dsa_zram_writeback"])
+            self.assertNotIn("zram0/writeback", rc)
             contexts = archive.read("VENDOR/etc/selinux/vendor_property_contexts").decode().splitlines()
             for context in make_image.WRITEBACK_PROPERTY_CONTEXTS.values():
                 self.assertIn(context, contexts)
+            self.assertIn("vendor.dsa.memory.writeback_run_age", make_image.WRITEBACK_PROPERTY_CONTEXTS)
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-            # The daemon reads what was written; only init writes zram's files.
+            # The daemon reads what was written; only the helper writes zram's files.
             self.assertIn("(allow dsa_channeld sysfs_zram (file (read open getattr)))", policy)
             self.assertNotRegex(policy, r"\(allow dsa_channeld sysfs_zram \(file \([^)]*write")
 

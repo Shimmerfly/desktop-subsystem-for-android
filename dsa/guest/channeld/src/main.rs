@@ -602,9 +602,9 @@ mod daemon {
             // What Android reads back while it boots and settles is not an app's working set.
             let booted = read_property("vendor.dsa.boot_completed") == "1";
             reclaimer.booted(booted);
-            // Once Android has booted, every loop device it uses is set up (the APEX images,
-            // zram's backing file): say which read their backing file with direct I/O, since a
-            // backing file read without it is cached a second time.
+            // Once Android has booted, every loop device it uses is set up (the APEX images):
+            // say which read their backing file with direct I/O, since a backing file read
+            // without it is cached a second time.
             if booted && !loops_logged {
                 loops_logged = true;
                 let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
@@ -1003,17 +1003,18 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn page_out_after_wakes(_router: Arc<Router>) {}
 
-    /// Writes what stays cold in zram on to its backing file while no app is in use (see
-    /// `writeback`): every so often decides whether a run is due, gives init the run's budget,
-    /// has init run it, and logs and counts what it wrote. Only init may write zram's files;
-    /// the daemon only asks and reads. Stops for good when zram has no backing file.
+    /// Writes what stays cold in zram on to its backing device while no app is in use (see
+    /// `writeback`): every so often decides whether a run is due, gives the run its budget and
+    /// age, has init start the helper that runs it (`zram_backing`), and logs and counts what it
+    /// wrote. Only the helper writes zram's files; the daemon only asks and reads. Stops for good
+    /// when zram has no backing device.
     #[cfg(target_os = "android")]
     fn write_back_cold_zram(router: Arc<Router>) {
         use dsa_guest_channeld::writeback::{
-            day_of, has_backing_device, BackingStat, Day, Run, Writeback, WritebackPolicy,
-            ZramStat, CHECK_INTERVAL, PAGE_KB, RUN_WAIT_LIMIT, WRITEBACK_AFTER_PROPERTY,
-            WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY, WRITEBACK_PAGES_PROPERTY,
-            WRITEBACK_PROPERTY, ZRAM,
+            day_of, describe_backing, has_backing_device, BackingStat, Day, Run, Writeback,
+            WritebackPolicy, ZramStat, CHECK_INTERVAL, PAGE_KB, RUN_WAIT_LIMIT,
+            WRITEBACK_AFTER_PROPERTY, WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY,
+            WRITEBACK_PAGES_PROPERTY, WRITEBACK_PROPERTY, WRITEBACK_RUN_AGE_PROPERTY, ZRAM,
         };
         fn today() -> u64 {
             day_of(
@@ -1032,12 +1033,12 @@ mod daemon {
             thread::sleep(CHECK_INTERVAL);
         }
         match std::fs::read_to_string(format!("{ZRAM}/backing_dev")) {
-            Ok(name) if has_backing_device(&name) => {}
-            Ok(_) => {
+            Ok(name) if has_backing_device(&name) => say!("{}", describe_backing(&name)),
+            Ok(name) => {
                 say!(
-                    "zram has no backing file, so what stays cold in it stays in memory: fs_mgr \
-                     could not make /data/per_boot/zram_swap (look for \"zram backing device\" \
-                     in the log of init)"
+                    "{}: the host attached no disk for it, or the helper could not set it up \
+                     (look for \"zram has no backing device this boot\" in the kernel's log)",
+                    describe_backing(&name)
                 );
                 return;
             }
@@ -1065,29 +1066,48 @@ mod daemon {
         )
         .with_boot_written(boot_written);
         say!(
-            "zram writes what no one has used for {} s to its backing file once no app has been \
-             in use for {} s, at most {} MiB a run, {} MiB a boot and {} MiB a day ({} MiB left \
-             this boot, {} MiB left today)",
+            "zram writes what no one has used for {} s (up to {} s while what it wrote comes \
+             back) to its backing device once no app has been in use for {} s, every {} s until \
+             its store is down to {} MiB and every {} s after that, at most {} MiB a run, {} MiB \
+             a boot and {} MiB a day ({} MiB left this boot, {} MiB left today)",
             policy.age.as_secs(),
+            policy.max_age.as_secs(),
             policy.idle_after.as_secs(),
+            policy.drain_gap.as_secs(),
+            policy.target_store_kb / 1024,
+            policy.gap.as_secs(),
             policy.run_pages * PAGE_KB / 1024,
             policy.boot_pages * PAGE_KB / 1024,
             policy.daily_pages * PAGE_KB / 1024,
             writeback.boot_left_pages() * PAGE_KB / 1024,
             writeback.day_left_pages() * PAGE_KB / 1024
         );
+        // What the backing device had read back when the last run ended.
+        let mut last_reads = backing_stat().map_or(0, |stat| stat.read_kb);
         loop {
             thread::sleep(CHECK_INTERVAL);
             let Some(before) = zram_stat() else {
                 continue;
             };
-            let Some(pages) =
-                writeback.decide(start.elapsed(), today(), router.tasks_in_use(), &before)
-            else {
+            let backing_before = backing_stat().unwrap_or_default();
+            let plan = writeback.decide(
+                start.elapsed(),
+                today(),
+                router.tasks_in_use(),
+                &before,
+                &backing_before,
+            );
+            if let Some(change) = writeback.take_age_change() {
+                say!("{}", change.line());
+            }
+            let Some(plan) = plan else {
                 continue;
             };
-            let backing_before = backing_stat().unwrap_or_default();
-            if let Err(why) = set_property(WRITEBACK_PAGES_PROPERTY, &pages.to_string()) {
+            if let Err(why) = set_property(WRITEBACK_PAGES_PROPERTY, &plan.pages.to_string())
+                .and_then(|()| {
+                    set_property(WRITEBACK_RUN_AGE_PROPERTY, &plan.age.as_secs().to_string())
+                })
+            {
                 say!("could not give the zram writeback its budget: {why}");
                 continue;
             }
@@ -1099,18 +1119,31 @@ mod daemon {
             while read_property(WRITEBACK_PROPERTY) == "1" && began.elapsed() < RUN_WAIT_LIMIT {
                 thread::sleep(std::time::Duration::from_millis(100));
             }
+            // A helper that never said it was done leaves the property set, and setting it to
+            // 1 again would start nothing: it goes back to 0 here.
+            if read_property(WRITEBACK_PROPERTY) == "1" {
+                say!(
+                    "the zram writeback did not finish within {} s",
+                    RUN_WAIT_LIMIT.as_secs()
+                );
+                let _ = set_property(WRITEBACK_PROPERTY, "0");
+            }
+            let backing_after = backing_stat().unwrap_or(backing_before);
             let run = Run {
                 before,
                 after: zram_stat().unwrap_or(before),
                 backing_before,
-                backing_after: backing_stat().unwrap_or(backing_before),
+                backing_after,
                 took: began.elapsed(),
+                read_back_kb: backing_before.read_kb.saturating_sub(last_reads),
+                age: plan.age,
                 boot_left_pages: 0,
                 boot_pages: policy.boot_pages,
                 left_pages: 0,
                 daily_pages: policy.daily_pages,
             };
-            let day = writeback.wrote(run.written_pages());
+            last_reads = backing_after.read_kb;
+            let day = writeback.wrote(run.written_pages(), &backing_after);
             if let Err(why) = set_property(WRITEBACK_DAY_PROPERTY, &day.to_property()) {
                 say!("could not keep what the zram writeback wrote today: {why}");
             }
@@ -1349,6 +1382,26 @@ mod daemon {
                 .parse()
                 .unwrap_or(0);
             return zram_grow::run(target, &say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some("--zram-backing") {
+            return dsa_guest_channeld::zram_backing::setup(&say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some("--zram-writeback") {
+            use dsa_guest_channeld::writeback::{
+                WritebackPolicy, WRITEBACK_PAGES_PROPERTY, WRITEBACK_PROPERTY,
+                WRITEBACK_RUN_AGE_PROPERTY,
+            };
+            // No budget writes nothing; no age takes only the oldest pages.
+            let pages = read_property(WRITEBACK_PAGES_PROPERTY).parse().unwrap_or(0);
+            let age = read_property(WRITEBACK_RUN_AGE_PROPERTY)
+                .parse()
+                .unwrap_or_else(|_| WritebackPolicy::default().max_age.as_secs());
+            let status = dsa_guest_channeld::zram_backing::run(pages, age, &say_line);
+            // The daemon waits for this to say the run is over.
+            if let Err(why) = set_property(WRITEBACK_PROPERTY, "0") {
+                say!("could not say the zram writeback is over: {why}");
+            }
+            return status;
         }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);

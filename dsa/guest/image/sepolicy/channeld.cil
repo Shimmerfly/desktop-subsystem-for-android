@@ -95,8 +95,9 @@
 (allow dsa_channeld dsa_memory_prop (file (read open getattr map)))
 ;
 ; The zram writeback reads zram's backing device and statistics (backing_dev, mm_stat,
-; bd_stat), to skip a guest whose zram has no backing file and to log and count what each run
-; wrote against the day's budget. It writes nothing there: init does.
+; bd_stat), to skip a guest whose zram has no backing device and to log and count what each run
+; wrote against the day's budget. It writes nothing there: the writeback helper does
+; (dsa_zram_backing, memory.cil).
 (allow dsa_channeld sysfs_zram (dir (search)))
 (allow dsa_channeld sysfs_zram (file (read open getattr)))
 
@@ -386,5 +387,7 @@
 (allow dsa_google_id dsa_google_id_prop (file (read open getattr map)))
 
 ; The second zram device's helper (dsa_zram_extra, memory.cil) runs the daemon's binary, so its
-; entrypoint rule is here, with the type: an image without the daemon has neither.
+; entrypoint rule is here, with the type: an image without the daemon has neither. So does the
+; helper of zram's backing device and its writeback runs (dsa_zram_backing, memory.cil).
 (allow dsa_zram_extra dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_zram_backing dsa_channeld_exec (file (entrypoint read getattr map execute open)))

@@ -28,11 +28,22 @@
 # must be named before swapon_all sizes the device; a kernel without multi-compression refuses
 # the write, and zram then keeps LZ4 alone.
 #
-# What stays cold in zram for long goes on to its backing file on the data disk (fstab.dsa),
-# which costs the host disk space instead of memory. Writing wears the user's disk, so zram
-# writes nothing until dsa-channeld hands it a budget: with the limit on and no budget, a
-# writeback writes nothing. The daemon writes back only while no app is open, only pages no one
-# has used for vendor.dsa.memory.writeback_age seconds, and within a budget for the boot and the day
+# What stays cold in zram goes on to its backing device, which costs the host disk space instead
+# of memory. The host attaches a disk for it, made new at each start, and says so in the boot's
+# bootconfig (androidboot.dsa.zram_backing=on). Before the swap starts, init runs
+# dsa-channeld --zram-backing, which finds the disk's partition (dsa_zram_backing), lays a
+# dm-crypt mapping over it with a key made for this boot alone, and names the mapping zram's
+# backing device: zram must have it before swapon_all sizes the device. zram writes and reads it
+# with block requests of its own, which bypass the page cache, so what it writes leaves the
+# guest's memory; and what a boot wrote cannot be read once the boot is over. A boot without the
+# disk, or whose helper fails, swaps to zram alone. The helper runs as root, which the
+# device-mapper needs, in a domain of its own (memory.cil), and init waits for it (exec_start), at
+# most a few seconds.
+#
+# Writing wears the user's disk, so zram writes nothing until dsa-channeld hands a run its
+# budget: with the limit on and no budget, a writeback writes nothing. The daemon writes back
+# only while no app is open, only pages no one has used for at least
+# vendor.dsa.memory.writeback_age seconds, and within a budget for the boot and the day
 # (dsa-channeld.rc). The boot can set both times (androidboot.dsa.zram_writeback_after and
 # androidboot.dsa.zram_writeback_age), for a check that cannot wait for the defaults.
 #
@@ -50,12 +61,16 @@
 # so the lists of a 2.5 GiB guest may hold 100 to 300 MiB of free memory that stays with the
 # VM. A fraction this large keeps each list at its least, four batches (about 1 MiB a CPU and
 # zone); a desktop guest's few CPUs rarely contend for the zone's lock.
+# Before the action below: both run on boot, in the order they are written.
+on boot && property:ro.boot.dsa.zram_backing=on
+    exec_start dsa_zram_backing
+
 on boot
     write /sys/devices/virtual/block/zram0/recomp_algorithm "algo=zstd priority=1"
     swapon_all /vendor/etc/fstab.dsa
     write /sys/devices/virtual/block/zram0/writeback_limit_enable 1
-    setprop vendor.dsa.memory.writeback_after ${ro.boot.dsa.zram_writeback_after:-600}
-    setprop vendor.dsa.memory.writeback_age ${ro.boot.dsa.zram_writeback_age:-1800}
+    setprop vendor.dsa.memory.writeback_after ${ro.boot.dsa.zram_writeback_after:-240}
+    setprop vendor.dsa.memory.writeback_age ${ro.boot.dsa.zram_writeback_age:-240}
     write /proc/sys/vm/swappiness 60
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/compaction_proactiveness 0
@@ -133,3 +148,21 @@ service dsa_zram_extra /vendor/bin/dsa-channeld --zram-extra
 
 on property:vendor.dsa.memory.zram_extra=*
     start dsa_zram_extra
+
+# zram's backing device (above), and each writeback run (dsa-channeld.rc): the same helper in
+# the same domain, as root.
+service dsa_zram_backing /vendor/bin/dsa-channeld --zram-backing
+    user root
+    group root
+    seclabel u:r:dsa_zram_backing:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+service dsa_zram_writeback /vendor/bin/dsa-channeld --zram-writeback
+    user root
+    group root
+    seclabel u:r:dsa_zram_backing:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
