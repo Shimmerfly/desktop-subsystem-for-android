@@ -146,6 +146,14 @@ class ImageLayoutTests(unittest.TestCase):
         # own size and reset.
         "/proc/swaps": [("proc_swaps", "file")],
         "/sys/class/zram-control/hot_add": [("sysfs", "dir"), ("sysfs", "file")],
+        # The loop devices' backing files and direct I/O flags, which the daemon logs once
+        # Android has booted.
+        "/sys/devices/virtual/block": [
+            ("sysfs_devices_block", "dir"),
+            ("sysfs_devices_block", "dir", "read"),
+            ("sysfs_loop", "dir"),
+            ("sysfs_loop", "file"),
+        ],
         "/sys/devices/virtual/block/zram1": [
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),

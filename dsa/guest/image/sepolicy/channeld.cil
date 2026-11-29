@@ -107,6 +107,14 @@
 (allow dsa_channeld sysfs (dir (search)))
 (allow dsa_channeld dsa_sysfs_page_reporting_stats (file (read open getattr)))
 
+; Once Android has booted, the daemon logs which file backs each loop device and whether the
+; kernel reads it with direct I/O (/sys/devices/virtual/block/loop*/loop/backing_file and dio),
+; since a backing file read without it is cached twice. It lists the folder and reads; it writes
+; nothing there.
+(allow dsa_channeld sysfs_devices_block (dir (search read open getattr)))
+(allow dsa_channeld sysfs_loop (dir (search getattr)))
+(allow dsa_channeld sysfs_loop (file (read open getattr)))
+
 ; Which memory apps see as the device's: the daemon names the Play Store's and Play services'
 ; uids, from the package manager's list, in vendor.dsa.host_memory.uids, and DSA's agent's in
 ; vendor.dsa.host_memory.real_uids (their type, dsa_host_memory_prop, is in memory.cil), and

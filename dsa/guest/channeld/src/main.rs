@@ -538,6 +538,8 @@ mod daemon {
         // What /proc/vmstat counted at the last trim, so each trim's line says what was read
         // back and swapped since.
         let mut last_trim_counters: Option<VmCounters> = None;
+        // Whether the loop devices have been logged since Android booted.
+        let mut loops_logged = false;
         loop {
             let now_closed = router.wait_for_closed_app(closed, CHECK_INTERVAL);
             let app_closed = now_closed != closed;
@@ -593,7 +595,22 @@ mod daemon {
                 say!("{line}");
             }
             // What Android reads back while it boots and settles is not an app's working set.
-            reclaimer.booted(read_property("vendor.dsa.boot_completed") == "1");
+            let booted = read_property("vendor.dsa.boot_completed") == "1";
+            reclaimer.booted(booted);
+            // Once Android has booted, every loop device it uses is set up (the APEX images,
+            // zram's backing file): say which read their backing file with direct I/O, since a
+            // backing file read without it is cached a second time.
+            if booted && !loops_logged {
+                loops_logged = true;
+                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                say!(
+                    "{}",
+                    dsa_guest_channeld::loop_devices::summary_line(
+                        &dsa_guest_channeld::loop_devices::read(),
+                        &mountinfo
+                    )
+                );
+            }
             let learnt_before = reclaimer.learns_working_set();
             // Nor is what an app reads while it starts; a minimized task keeps less cache.
             let launching_before = reclaimer.launching();
