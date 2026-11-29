@@ -579,6 +579,13 @@ impl WindowSurfaces {
                 Ok(())
             }
             SURFACE_OP_TICK => {
+                // A still window's copy of its last frame goes as soon as the input trace is
+                // off, not at its next frame.
+                if !input_trace_on() {
+                    self.last_frame = None;
+                    self.readback = None;
+                    self.watch = None;
+                }
                 self.band = call.band;
                 if let Some(sample) = self.settle_band() {
                     band_to_answer(sample, answer);
