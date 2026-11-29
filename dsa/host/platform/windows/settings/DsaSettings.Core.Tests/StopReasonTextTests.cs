@@ -149,7 +149,9 @@ public class StopReasonTextTests
         foreach (var key in StopReasonText.AllKeys)
         {
             Assert.True(strings.ContainsKey(key), $"{file} has no {key}");
-            Assert.InRange(strings[key].Length, 1, 120);
+            // Virtualization being off is the one sentence that also says what to change on
+            // the computer, step by step, so it runs longer than two lines; the bar wraps it.
+            Assert.InRange(strings[key].Length, 1, key == StopReasonText.Virtualization ? 1000 : 120);
             Assert.DoesNotContain("0x", strings[key]);
         }
         Assert.True(strings.ContainsKey("LastReasonDetails.Header"), $"{file} has no details header");
