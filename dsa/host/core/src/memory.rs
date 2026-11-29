@@ -2183,7 +2183,23 @@ pub struct IdleTrim {
     let_go_at: Option<Instant>,
     /// When the windows shown last had their periodic give-back, while some are shown.
     shown_trim_at: Option<Instant>,
+    /// When a window last opened or the windows were last shown again, and whether that start
+    /// has had its give-back ([`settled_due`](Self::settled_due)).
+    shown_since: Option<Instant>,
+    settled_trimmed: bool,
 }
+
+/// How long after a window opened (or the windows were shown again) the window manager and the
+/// renderer give back what its start touched and no longer uses.
+///
+/// A window's start touches far more than its frames need afterwards: the splash and its
+/// swapchain, the first frames' buffers made and remade, the renderer's new Vulkan device for
+/// the app and the pipelines its driver compiles, the window manager's Direct3D device made
+/// again. Before, those pages stayed in both processes' working sets for as long as the window
+/// was shown (FLO: 55 MiB in the window manager and 88 MiB in the renderer, against 13 and 21
+/// with no window). Twenty seconds is past an app's start on the owner's PC (FLO's first frame
+/// came at 2 s, its slow frames ended by 5 s) and well before anyone measures a window.
+pub const SETTLED_TRIM_DELAY: Duration = Duration::from_secs(20);
 
 /// How long shown windows must go without a new frame before the window manager gives back the
 /// GPU driver's spare memory. An app that shows a still screen draws nothing; one that is
@@ -2210,7 +2226,33 @@ impl IdleTrim {
             quiet_trimmed: false,
             let_go_at: None,
             shown_trim_at: None,
+            shown_since: None,
+            settled_trimmed: false,
         }
+    }
+
+    /// A window opened, or the windows were shown again: its start runs from `now`.
+    fn window_came(&mut self, now: Instant) {
+        self.shown_since = Some(now);
+        self.settled_trimmed = false;
+    }
+
+    /// Whether to give back what the start of the windows shown left behind, now: once,
+    /// [`SETTLED_TRIM_DELAY`] after a window opened or the windows were shown again, while they
+    /// are shown. The working set goes too: what the windows touch on every frame comes back
+    /// on the next one, from the standby list, and what only their start touched stays out.
+    pub fn settled_due(&mut self, now: Instant) -> bool {
+        let shown = !self.open.is_empty() && !self.all_hidden;
+        if !shown || self.settled_trimmed {
+            return false;
+        }
+        let due = self
+            .shown_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= SETTLED_TRIM_DELAY);
+        if due {
+            self.settled_trimmed = true;
+        }
+        due
     }
 
     /// Takes in that the process let go of something large, such as its video decoders once
@@ -2265,7 +2307,9 @@ impl IdleTrim {
     pub fn task_event(&mut self, event: Option<&TaskEvent>, now: Instant) {
         match event {
             Some(TaskEvent::Updated(task)) => {
-                self.open.insert(task.task_id);
+                if self.open.insert(task.task_id) {
+                    self.window_came(now);
+                }
             }
             Some(TaskEvent::Removed { task_id }) => {
                 self.open.remove(task_id);
@@ -2278,11 +2322,14 @@ impl IdleTrim {
 
     /// Replaces what it knows with the tasks there are now.
     pub fn sync(&mut self, events: &[TaskEvent], now: Instant) {
-        self.open.clear();
+        let before = std::mem::take(&mut self.open);
         for event in events {
             if let TaskEvent::Updated(task) = event {
                 self.open.insert(task.task_id);
             }
+        }
+        if self.open.iter().any(|task| !before.contains(task)) {
+            self.window_came(now);
         }
         self.settle(now);
     }
@@ -2290,6 +2337,9 @@ impl IdleTrim {
     /// Takes in whether any window is shown. With every window minimized there is no frame to
     /// show, so the memory behind them is as idle as if they had closed.
     pub fn windows_shown(&mut self, shown: bool, now: Instant) {
+        if shown && self.all_hidden {
+            self.window_came(now);
+        }
         self.all_hidden = !shown;
         self.settle(now);
     }
@@ -2305,8 +2355,9 @@ impl IdleTrim {
     }
 
     /// Whether windows are shown but have shown no new frame for `quiet_for`, at least
-    /// [`QUIET_TRIM_DELAY`]: the GPU driver's spare memory can go back then without touching
-    /// what the next frame needs. True once per quiet stretch; a frame starts a new one.
+    /// [`QUIET_TRIM_DELAY`]: the GPU driver's spare memory and the working set can go back
+    /// then, since a still window touches nothing until its next frame, which brings back what
+    /// it needs from the standby list. True once per quiet stretch; a frame starts a new one.
     pub fn quiet_due(&mut self, quiet_for: Duration) -> bool {
         let shown = !self.open.is_empty() && !self.all_hidden;
         if !shown || quiet_for < QUIET_TRIM_DELAY {

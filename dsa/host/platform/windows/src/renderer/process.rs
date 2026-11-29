@@ -274,9 +274,11 @@ fn memory_by_owner(
     )
 }
 
-/// No task window is shown: gives back the memory the renderer is not using. The guest's
-/// surfaces stay, so a window that opens again shows at once; pages touched again come back
-/// from the standby list.
+/// Gives back the memory the renderer is not using: when no task window is shown, once the
+/// start of the windows shown has settled, and when they are still. The guest's surfaces stay,
+/// so a window shows at once; pages its next frame touches come back from the standby list,
+/// and what only an app's start touched (its new Vulkan device, the pipelines its driver
+/// compiled) stays out.
 fn give_back() {
     crate::compositor::committed::compact_heaps();
     // SAFETY: our own process's pseudo handle.

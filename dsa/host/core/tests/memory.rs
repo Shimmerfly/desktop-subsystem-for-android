@@ -1142,6 +1142,56 @@ fn nfr1_a_shown_window_with_a_still_screen_gets_the_gpu_driver_trim_once_per_qui
 }
 
 #[test]
+fn nfr1_a_window_that_opened_gets_one_give_back_once_its_start_has_settled() {
+    use dsa_host_core::memory::SETTLED_TRIM_DELAY;
+    let start = Instant::now();
+    let mut trim = IdleTrim::new(Duration::from_secs(30), start);
+    // No window: the idle give-back's case.
+    assert!(!trim.settled_due(start + SETTLED_TRIM_DELAY));
+    // FLO opens: nothing while its start runs (the splash, the first frames, the renderer
+    // compiling its pipelines), then once.
+    trim.task_event(Some(&opened(33)), start);
+    let settled = start + SETTLED_TRIM_DELAY;
+    assert!(!trim.settled_due(settled - Duration::from_secs(1)));
+    assert!(trim.settled_due(settled));
+    assert!(!trim.settled_due(settled + Duration::from_secs(60)));
+    // Updates of the same window (its bounds, its title) start nothing new.
+    trim.task_event(Some(&opened(33)), settled + Duration::from_secs(61));
+    assert!(!trim.settled_due(settled + SETTLED_TRIM_DELAY * 4));
+}
+
+#[test]
+fn nfr1_another_window_or_a_restore_settles_and_gives_back_again() {
+    use dsa_host_core::memory::SETTLED_TRIM_DELAY;
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut trim = IdleTrim::new(Duration::from_secs(30), start);
+    trim.sync(&[opened(1)], at(0));
+    assert!(trim.settled_due(at(0) + SETTLED_TRIM_DELAY));
+    // A second app opens: its start settles, and the give-back comes again.
+    trim.task_event(Some(&opened(2)), at(100));
+    assert!(!trim.settled_due(at(101)));
+    assert!(trim.settled_due(at(100) + SETTLED_TRIM_DELAY));
+    // Minimized: not this give-back's; restored: the windows' memory comes back with their
+    // frames, and settles again.
+    trim.windows_shown(false, at(200));
+    assert!(!trim.settled_due(at(200) + SETTLED_TRIM_DELAY));
+    trim.windows_shown(true, at(300));
+    assert!(!trim.settled_due(at(301)));
+    assert!(trim.settled_due(at(300) + SETTLED_TRIM_DELAY));
+    // A sync that brings a window not known before counts as one that opened.
+    trim.sync(&[opened(1), opened(2), opened(3)], at(400));
+    assert!(trim.settled_due(at(400) + SETTLED_TRIM_DELAY));
+    // One that only confirms the windows there are does not.
+    trim.sync(&[opened(1), opened(2), opened(3)], at(500));
+    assert!(!trim.settled_due(at(500) + SETTLED_TRIM_DELAY));
+    // The settle waits long enough for an app's start, short enough to be done well before
+    // the three minutes a measurement takes.
+    assert!(SETTLED_TRIM_DELAY >= Duration::from_secs(10));
+    assert!(SETTLED_TRIM_DELAY <= Duration::from_secs(60));
+}
+
+#[test]
 fn nfr2_the_window_manager_gives_memory_back_once_no_window_has_been_open_a_while() {
     let start = Instant::now();
     let delay = Duration::from_secs(30);
