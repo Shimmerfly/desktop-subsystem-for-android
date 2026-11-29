@@ -805,7 +805,7 @@ impl GuestLauncher for AndroidVmLauncher {
             config.graphics_region.is_some(),
             config.picture_region.is_some(),
         );
-        let started = start_dropping_shared_memory(
+        let mut started = start_dropping_shared_memory(
             &id,
             graphics,
             pictures,
@@ -827,6 +827,19 @@ impl GuestLauncher for AndroidVmLauncher {
             },
             &mut |line| eprintln!("{line}"),
         );
+        // A host that refuses zram's backing disk must not keep Android from starting: one more
+        // attempt goes without it, and the guest, which finds no partition for zram, swaps to
+        // zram alone.
+        if let (Err(why), Some(zram)) = (&started, &config.zram_disk) {
+            eprintln!(
+                "{id}: the Android VM did not start with zram's backing disk {} ({why}); \
+                 starting it without",
+                zram.display()
+            );
+            config.zram_disk = None;
+            self.renew_network(&mut config);
+            started = self.create_and_start(&config, &boot);
+        }
         // A VM that did not come up leaves no network behind, whether or not the session
         // stops it afterwards.
         if started.is_err() {
