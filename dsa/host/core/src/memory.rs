@@ -1946,6 +1946,38 @@ pub struct CommittedMemory {
     pub own_live_kb: Option<u64>,
     pub gpu_local_kb: Option<u64>,
     pub gpu_non_local_kb: Option<u64>,
+    /// The default heap walked block by block, where the platform can: what is handed out and
+    /// what is free but still committed.
+    pub process_heap_use: Option<HeapUse>,
+}
+
+/// One heap walked block by block, in KiB: the blocks handed out (to the process's own
+/// allocator and to every library that allocates from the same heap) and the free blocks the
+/// heap keeps committed for the next allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeapUse {
+    pub busy_kb: u64,
+    pub busy_blocks: u64,
+    pub free_kb: u64,
+}
+
+/// The part of a log line that says whose a default heap's memory is: the process's own
+/// allocations (`own_kb`, when its allocator counts them), the rest of what is handed out
+/// (the system libraries and drivers loaded in the process, which allocate from the same
+/// heap), and the free blocks kept committed. `None` when the heap was not walked.
+pub fn heap_use_part(own_kb: Option<u64>, heap: Option<&HeapUse>) -> Option<String> {
+    let heap = heap?;
+    let others = own_kb.map_or("?".to_string(), |own| {
+        mib(heap.busy_kb.saturating_sub(own)).to_string()
+    });
+    Some(format!(
+        "handed out {} in {} blocks, of which {} to the libraries and drivers in the process; \
+         free but kept committed {}",
+        mib(heap.busy_kb),
+        heap.busy_blocks,
+        others,
+        mib(heap.free_kb)
+    ))
 }
 
 /// A host process's committed memory split finer than [`CommittedMemory`], for a process whose
@@ -1976,10 +2008,20 @@ pub struct FloorMemory {
     /// name, largest first.
     pub module_data_kb: u64,
     pub largest_modules: Vec<(String, u64)>,
+    /// The default heap walked block by block, where the platform can.
+    pub process_heap_use: Option<HeapUse>,
 }
 
 /// The part of a log line that breaks `f` down by owner, in MiB.
 pub fn floor_line(f: &FloorMemory) -> String {
+    let walked = f.process_heap_use.as_ref().map_or(String::new(), |heap| {
+        format!(
+            " (handed out {} in {} blocks, free but kept committed {})",
+            mib(heap.busy_kb),
+            heap.busy_blocks,
+            mib(heap.free_kb)
+        )
+    });
     let tenths = |kb: u64| format!("{:.1}", kb as f64 / 1024.0);
     let largest: Vec<String> = f.largest_private_kb.iter().map(|kb| tenths(*kb)).collect();
     let modules: Vec<String> = f
@@ -1988,9 +2030,9 @@ pub fn floor_line(f: &FloorMemory) -> String {
         .map(|(name, kb)| format!("{name} {}", tenths(*kb)))
         .collect();
     format!(
-        "private {} MiB ({} found in private pages); default heap {}; {} other heaps among what \
-         was allocated directly; GPU-mapped {}; thread stacks {} in {}; allocated directly {} \
-         (largest allocations {} MiB); module data {} ({} MiB)",
+        "private {} MiB ({} found in private pages); default heap {}{walked}; {} other heaps \
+         among what was allocated directly; GPU-mapped {}; thread stacks {} in {}; allocated \
+         directly {} (largest allocations {} MiB); module data {} ({} MiB)",
         f.private_kb
             .map_or("?".to_string(), |kb| mib(kb).to_string()),
         mib(f.walked_private_kb),
@@ -2022,10 +2064,12 @@ pub fn committed_line(c: &CommittedMemory) -> String {
         .iter()
         .map(|kb| format!("{:.1}", *kb as f64 / 1024.0))
         .collect();
+    let walked = heap_use_part(c.own_live_kb, c.process_heap_use.as_ref())
+        .map_or(String::new(), |part| format!("; {part}"));
     let mut line = format!(
         "committed memory by owner: private {} MiB ({} found); default heap {} (the window \
-         manager's own allocations {}); {} other heaps {}; GPU-mapped {}; allocated directly {} \
-         (largest allocations {} MiB)",
+         manager's own allocations {}{walked}); {} other heaps {}; GPU-mapped {}; allocated \
+         directly {} (largest allocations {} MiB)",
         show(c.private_kb),
         mib(c.walked_private_kb),
         mib(c.process_heap_kb),

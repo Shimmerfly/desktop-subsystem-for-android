@@ -1370,6 +1370,7 @@ fn nfr2_the_window_managers_committed_memory_is_broken_down_by_owner() {
         own_live_kb: Some(12 * MIB),
         gpu_local_kb: Some(220 * MIB),
         gpu_non_local_kb: None,
+        process_heap_use: None,
     };
     assert_eq!(
         committed_line(&committed),
@@ -1379,6 +1380,43 @@ fn nfr2_the_window_managers_committed_memory_is_broken_down_by_owner() {
     );
     let unknown = CommittedMemory::default();
     assert!(committed_line(&unknown).contains("(largest allocations none MiB)"));
+}
+
+#[test]
+fn nfr1_the_default_heap_says_how_much_is_the_libraries_and_how_much_is_free() {
+    use dsa_host_core::memory::{committed_line, heap_use_part, CommittedMemory, HeapUse};
+    // The window manager on the owner's PC with FLO open: a default heap of 39 MiB of which
+    // its own allocations were 8.
+    let heap = HeapUse {
+        busy_kb: 31 * MIB,
+        busy_blocks: 52_000,
+        free_kb: 8 * MIB,
+    };
+    let committed = CommittedMemory {
+        private_kb: Some(49 * MIB),
+        walked_private_kb: 35 * MIB,
+        process_heap_kb: 39 * MIB,
+        own_live_kb: Some(8 * MIB),
+        process_heap_use: Some(heap),
+        ..CommittedMemory::default()
+    };
+    assert!(
+        committed_line(&committed).contains(
+            "default heap 39 (the window manager's own allocations 8; handed out 31 in 52000 \
+             blocks, of which 23 to the libraries and drivers in the process; free but kept \
+             committed 8); "
+        ),
+        "{}",
+        committed_line(&committed)
+    );
+    // Without its own count the rest is not guessed; without a walk nothing is added.
+    assert!(heap_use_part(None, Some(&heap))
+        .is_some_and(|part| part.contains("of which ? to the libraries")));
+    assert_eq!(heap_use_part(Some(8 * MIB), None), None);
+    // Its own allocations larger than what the walk found (they are counted at another moment)
+    // never make a negative rest.
+    assert!(heap_use_part(Some(40 * MIB), Some(&heap))
+        .is_some_and(|part| part.contains("of which 0 to the libraries")));
 }
 
 #[test]
@@ -1473,6 +1511,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
             ("igvk64.dll".into(), 11 * MIB),
             ("gfxstream_backend.dll".into(), 3 * MIB / 2),
         ],
+        process_heap_use: None,
     };
     let line = renderer_memory_line(None, &floor, 0, 0);
     assert_eq!(
@@ -1493,6 +1532,24 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
     let unknown = renderer_memory_line(None, &FloorMemory::default(), 0, 0);
     assert!(unknown.contains("private ? MiB"), "{unknown}");
     assert!(unknown.contains("(largest allocations none MiB); module data 0 (none MiB)"));
+    // The renderer's default heap walked: what gfxstream and the driver hold in it, and what it
+    // keeps committed free.
+    let walked = FloorMemory {
+        process_heap_use: Some(dsa_host_core::memory::HeapUse {
+            busy_kb: 20 * MIB,
+            busy_blocks: 90_000,
+            free_kb: 9 * MIB,
+        }),
+        ..floor
+    };
+    assert!(
+        renderer_memory_line(None, &walked, 0, 0).contains(
+            "default heap 30 (handed out 20 in 90000 blocks, free but kept committed 9); 3 other \
+             heaps"
+        ),
+        "{}",
+        renderer_memory_line(None, &walked, 0, 0)
+    );
 }
 
 #[test]

@@ -15,14 +15,14 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dsa_host_core::memory::{CommittedMemory, FloorMemory};
+use dsa_host_core::memory::{CommittedMemory, FloorMemory, HeapUse};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Memory::{
-    GetProcessHeap, GetProcessHeaps, HeapCompact, HeapSummary, VirtualQuery, HEAP_SUMMARY,
-    MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE, PAGE_READWRITE, PAGE_WRITECOMBINE,
-    PAGE_WRITECOPY,
+    GetProcessHeap, GetProcessHeaps, HeapCompact, HeapLock, HeapSummary, HeapUnlock, HeapWalk,
+    VirtualQuery, HEAP_SUMMARY, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE, PAGE_READWRITE,
+    PAGE_WRITECOMBINE, PAGE_WRITECOPY, PROCESS_HEAP_ENTRY,
 };
 
 /// How many of the largest private allocations a breakdown names.
@@ -117,6 +117,48 @@ fn heap_committed(heap: HANDLE) -> u64 {
     }
 }
 
+/// What a heap entry is (`PROCESS_HEAP_ENTRY::wFlags`): a region's header, a range not
+/// committed, or a block handed out. A block with none of these is free.
+const ENTRY_REGION: u16 = 0x0001;
+const ENTRY_UNCOMMITTED_RANGE: u16 = 0x0002;
+const ENTRY_BUSY: u16 = 0x0004;
+
+/// The default heap walked block by block: what is handed out and what is free but committed.
+/// The heap is locked for the walk, so every thread that allocates waits for it (a few
+/// milliseconds for a heap of tens of MiB); it runs only with a give-back, every few minutes at
+/// most. Nothing here allocates while the lock is held.
+fn default_heap_use() -> Option<HeapUse> {
+    // SAFETY: the default heap serializes its callers, so it can be locked; the entry starts
+    // zeroed, as a first HeapWalk call needs, and is only read between calls.
+    unsafe {
+        let heap = GetProcessHeap();
+        if HeapLock(heap) == 0 {
+            return None;
+        }
+        let mut entry: PROCESS_HEAP_ENTRY = std::mem::zeroed();
+        let (mut busy, mut blocks, mut free) = (0u64, 0u64, 0u64);
+        while HeapWalk(heap, &mut entry) != 0 {
+            let flags = entry.wFlags;
+            if flags & (ENTRY_REGION | ENTRY_UNCOMMITTED_RANGE) != 0 {
+                continue;
+            }
+            let bytes = u64::from(entry.cbData) + u64::from(entry.cbOverhead);
+            if flags & ENTRY_BUSY != 0 {
+                busy += bytes;
+                blocks += 1;
+            } else {
+                free += bytes;
+            }
+        }
+        HeapUnlock(heap);
+        Some(HeapUse {
+            busy_kb: busy / 1024,
+            busy_blocks: blocks,
+            free_kb: free / 1024,
+        })
+    }
+}
+
 /// The committed private pages of this process: in all, mapped for the GPU, and grouped by
 /// the allocation they belong to, in bytes.
 fn walk() -> (u64, u64, Vec<u64>) {
@@ -174,6 +216,7 @@ pub fn breakdown(private_kb: Option<u64>, gpu: (Option<u64>, Option<u64>)) -> Co
         own_live_kb: own_live_kb(),
         gpu_local_kb: gpu.0,
         gpu_non_local_kb: gpu.1,
+        process_heap_use: default_heap_use(),
     }
 }
 
@@ -283,6 +326,7 @@ pub fn floor(private_kb: Option<u64>) -> FloorMemory {
                 )
             })
             .collect(),
+        process_heap_use: default_heap_use(),
     }
 }
 
@@ -299,6 +343,20 @@ mod tests {
         assert!(floor.module_data_kb > 0, "{floor:?}");
         assert!(!floor.largest_modules.is_empty(), "{floor:?}");
         assert!(floor.walked_private_kb >= floor.direct_kb, "{floor:?}");
+    }
+
+    #[test]
+    fn nfr1_the_default_heap_walk_counts_what_is_handed_out() {
+        // 4 MiB from the system allocator, which allocates from the default heap, in small
+        // blocks so they stay in the heap's own segments.
+        let blocks: Vec<Vec<u8>> = (0..1024).map(|_| vec![1u8; 4096]).collect();
+        let walked = default_heap_use().expect("the default heap can be walked");
+        assert!(walked.busy_kb >= 4 * 1024, "{walked:?}");
+        assert!(walked.busy_blocks >= 1024, "{walked:?}");
+        assert!(blocks.iter().all(|block| block[4095] == 1));
+        // The breakdown carries it, and the floor too.
+        assert!(breakdown(None, (None, None)).process_heap_use.is_some());
+        assert!(floor(None).process_heap_use.is_some());
     }
 
     #[test]
