@@ -2,16 +2,19 @@
 //! because none runs: the processor's virtualization in the firmware, the Windows feature that
 //! brings the hypervisor, and the boot configuration's `hypervisorlaunchtype`.
 //!
-//! Everything here only reads. Nothing changes the boot configuration or turns a feature on:
-//! the user is told what to change, and does it.
+//! The service only reads. The one write here, setting the running boot entry's
+//! `hypervisorlaunchtype` to Auto ([`set_hypervisor_launch_auto`]), is for
+//! `dsa virtualization fix`, which runs as an administrator once the user approved the change
+//! ([`crate::virtualization_fix`]); the service never calls it.
 //!
 //! The BCD WMI provider asks whoever reads the boot configuration to hold the backup privilege
-//! enabled, as Microsoft's own samples do (`(Backup)` in their WMI monikers). SYSTEM holds it
-//! but has it off until turned on, so each BCD reading turns it on ([`READ_PRIVILEGES`]) on its
-//! own thread's token only: the thread impersonates the process, the privilege is enabled on
-//! that copy, the WMI calls carry it (dynamic cloaking), and the thread goes back to the
-//! process's token after. The process's own token never changes. A privilege that cannot be
-//! turned on is logged, and the reading is tried anyway.
+//! enabled, and whoever writes it the restore privilege as well, as Microsoft's own samples do
+//! (`(Backup,Restore)` in their WMI monikers). Both are held by SYSTEM and by an elevated
+//! administrator but are off until turned on, so each BCD call turns them on ([`READ_PRIVILEGES`],
+//! [`WRITE_PRIVILEGES`]) on its own thread's token only: the thread impersonates the process,
+//! the privileges are enabled on that copy, the WMI calls carry it (dynamic cloaking), and the
+//! thread goes back to the process's token after. The process's own token never changes. A
+//! privilege that cannot be turned on is logged, and the call is tried anyway.
 //!
 //! Each value is read the way that holds on every Windows DSA runs on:
 //!
@@ -58,8 +61,15 @@ pub const CURRENT_BOOT_ENTRY: &str = "{fa926493-6f1c-4193-a414-58f0b2456d1e}";
 /// How long a WMI reading may take before it is given up.
 pub const WMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// The value of [`HYPERVISOR_LAUNCH_TYPE_ELEMENT`] that lets the hypervisor start with Windows
+/// (`Auto`).
+pub const HYPERVISOR_LAUNCH_AUTO: u64 = 1;
+
 /// The privileges a BCD reading turns on, on its own thread's token.
 pub const READ_PRIVILEGES: [&str; 1] = ["SeBackupPrivilege"];
+
+/// The privileges a BCD write turns on, on its own thread's token.
+pub const WRITE_PRIVILEGES: [&str; 2] = ["SeBackupPrivilege", "SeRestorePrivilege"];
 
 /// What Windows answered for each value, before it is read as a [`HostVirtualization`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +238,16 @@ pub fn read_raw() -> RawReadings {
     }
 }
 
+/// Sets the running boot entry's `hypervisorlaunchtype` to Auto through the BCD WMI provider
+/// (`BcdObject.SetIntegerElement` on `{current}`), as an administrator. Returns the notes for
+/// the log (a privilege that could not be turned on), or why it failed. It takes at most about
+/// [`WMI_TIMEOUT`].
+#[cfg(windows)]
+pub fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
+    let answer = on_own_thread("dsa-boot-config-write", wmi::set_hypervisor_launch_auto);
+    answer(std::time::Instant::now() + WMI_TIMEOUT)
+}
+
 /// Runs `read` on a thread named `name`, in a COM apartment of its own. Returns what waits for
 /// its answer until a deadline; a thread that has not answered by then is left to finish on its
 /// own, and its value is not known.
@@ -262,7 +282,8 @@ fn on_own_thread<T: Send + 'static>(
 mod wmi {
     use super::privileges::OnThisThread;
     use super::{
-        CURRENT_BOOT_ENTRY, HYPERVISOR_FEATURES, HYPERVISOR_LAUNCH_TYPE_ELEMENT, READ_PRIVILEGES,
+        CURRENT_BOOT_ENTRY, HYPERVISOR_FEATURES, HYPERVISOR_LAUNCH_AUTO,
+        HYPERVISOR_LAUNCH_TYPE_ELEMENT, READ_PRIVILEGES, WRITE_PRIVILEGES,
     };
     use std::mem::ManuallyDrop;
     use windows::core::{Interface, BSTR, PCWSTR};
@@ -504,6 +525,44 @@ mod wmi {
             .as_number()
             .map(Some)
             .ok_or_else(|| "hypervisorlaunchtype is not a number".to_string())
+    }
+
+    /// Sets the running boot entry's `hypervisorlaunchtype` to Auto. Returns the notes for the
+    /// log, or why it failed.
+    pub(super) fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
+        // Dropped last, after every COM object of the change.
+        let privileges = OnThisThread::enable(&WRITE_PRIVILEGES);
+        let notes: Vec<String> = privileges
+            .problems()
+            .iter()
+            .map(|problem| format!("changing the boot configuration without {problem}"))
+            .collect();
+        let services = connect(r"root\WMI", true)?;
+        let entry_path = current_entry(&services)?;
+        // WMI takes a 64-bit integer as its decimal text.
+        let set = call(
+            &services,
+            "BcdObject",
+            &entry_path,
+            "SetIntegerElement",
+            &[
+                ("Type", Value::int(HYPERVISOR_LAUNCH_TYPE_ELEMENT as i32)),
+                ("Integer", Value::text(&HYPERVISOR_LAUNCH_AUTO.to_string())),
+            ],
+        )
+        .map_err(|why| with_notes(why, &notes))?;
+        succeeded(&set, "setting hypervisorlaunchtype to Auto")
+            .map_err(|why| with_notes(why, &notes))?;
+        Ok(notes)
+    }
+
+    /// `why`, with the notes that may explain it.
+    fn with_notes(why: String, notes: &[String]) -> String {
+        if notes.is_empty() {
+            why
+        } else {
+            format!("{why} ({})", notes.join("; "))
+        }
     }
 
     /// The WMI path of the boot entry the running system started from, in the system store.

@@ -507,6 +507,137 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
 }
 
 #[test]
+fn fr1_dsa_status_offers_the_fix_only_for_a_cause_read_as_off() {
+    use dsa_host_core::host_api::Status;
+    use dsa_host_core::host_virtualization::{
+        with_reading, HostVirtualization, HypervisorLaunch, Reading,
+    };
+    use dsa_host_core::start_failure::host_problem;
+    let status = |reading: Option<HostVirtualization>| Status {
+        state: SessionState::Stopped,
+        last_reason: Some(match reading {
+            Some(reading) => host_problem(&with_reading(
+                "HcsCreateComputeSystem failed (HRESULT 0x80370102)",
+                &reading,
+            )),
+            None => host_problem("HcsCreateComputeSystem failed (HRESULT 0x80370102)"),
+        }),
+        update_notice: None,
+        problem: None,
+        program_update: None,
+    };
+    // #1065: the boot configuration only.
+    let issue = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let json = dsa_cli::status_json(&status(Some(issue)));
+    assert_eq!(
+        json["virtualization_fixes"],
+        serde_json::json!(["hypervisor_launch_off"])
+    );
+    // Nothing read: all three causes are named, and none is offered.
+    let unread = dsa_cli::status_json(&status(None));
+    assert_eq!(unread["virtualization_causes"].as_array().unwrap().len(), 3);
+    assert_eq!(unread["virtualization_fixes"], serde_json::json!([]));
+    let unknown = dsa_cli::status_json(&status(Some(HostVirtualization::unknown())));
+    assert_eq!(unknown["virtualization_fixes"], serde_json::json!([]));
+    // The firmware alone: named, never offered.
+    let firmware = HostVirtualization {
+        firmware_virtualization: Reading::Known(false),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Auto),
+        ..issue
+    };
+    let json = dsa_cli::status_json(&status(Some(firmware)));
+    assert_eq!(
+        json["virtualization_causes"],
+        serde_json::json!(["firmware_virtualization_off"])
+    );
+    assert_eq!(json["virtualization_fixes"], serde_json::json!([]));
+    // Any other reason: null.
+    let other = dsa_cli::status_json(&Status {
+        last_reason: Some("stopped on request".into()),
+        ..status(None)
+    });
+    assert!(other["virtualization_fixes"].is_null());
+}
+
+#[test]
+fn fr1_dsa_virtualization_plan_shows_what_changes_and_changes_nothing() {
+    let plan = dsa_cli::parse(&args(
+        "virtualization plan hypervisor_launch_off --lang ko --json",
+    ))
+    .unwrap();
+    assert_eq!(plan.command, Cmd::VirtualizationPlan);
+    assert_eq!(plan.virtualization, ["hypervisor_launch_off"]);
+    assert_eq!(plan.lang.as_deref(), Some("ko"));
+    // The plan needs no service: the connector would fail if it were asked.
+    let mut nothing = dsa_cli::connector(Some("dsa-no-such-endpoint")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&plan, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert_eq!(json["causes"], serde_json::json!(["hypervisor_launch_off"]));
+    assert_eq!(
+        json["arguments"],
+        serde_json::json!(["virtualization", "fix", "hypervisor_launch_off"])
+    );
+    assert_eq!(json["button"], "고치고 다시 시작");
+    let text = json["confirm"]["text"].as_str().unwrap();
+    assert!(text.contains("hypervisorlaunchtype"), "{text}");
+    assert!(!text.contains("가상 머신 플랫폼"), "{text}");
+    let outcomes = json["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 6);
+    let changed = outcomes.iter().find(|o| o["name"] == "changed").unwrap();
+    assert_eq!(changed["exit_code"], 0);
+    assert_eq!(changed["ask_restart"], true);
+    let failed = outcomes.iter().find(|o| o["name"] == "failed").unwrap();
+    assert_eq!(failed["ask_restart"], false);
+    assert!(json["restart"]["question"]
+        .as_str()
+        .unwrap()
+        .ends_with("있습니다."));
+
+    // Only the firmware, or a name this build does not know: nothing to run.
+    let firmware = dsa_cli::parse(&args(
+        "virtualization plan firmware_virtualization_off secure_boot_off --json",
+    ))
+    .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&firmware, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert!(json["arguments"].is_null());
+    assert_eq!(json["causes"], serde_json::json!([]));
+    assert_eq!(json["button"], "Fix and restart");
+}
+
+#[test]
+fn fr1_dsa_virtualization_fix_takes_only_causes_software_can_change() {
+    // What DSA Settings runs, and what setup runs.
+    let fix = dsa_cli::parse(&args(
+        "virtualization fix vm_platform_feature_off hypervisor_launch_off",
+    ))
+    .unwrap();
+    assert_eq!(fix.command, Cmd::VirtualizationFix);
+    assert!(!fix.from_setup);
+    let setup = dsa_cli::parse(&args("virtualization fix --from-setup 1")).unwrap();
+    assert!(setup.from_setup);
+    assert_eq!(setup.virtualization, ["1"]);
+    // Refused before anything runs: nothing named, the firmware, an unknown name.
+    for line in [
+        "virtualization fix",
+        "virtualization fix firmware_virtualization_off",
+        "virtualization fix secure_boot_off",
+        "virtualization",
+        "virtualization undo",
+    ] {
+        assert!(dsa_cli::parse(&args(line)).is_err(), "{line}");
+    }
+    assert!(dsa_cli::USAGE.contains("virtualization [plan"));
+}
+
+#[test]
 fn fr2_dsa_says_what_keeps_a_stalled_android_from_being_ready() {
     use dsa_host_core::host_api::Status;
     let status = Status {
