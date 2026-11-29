@@ -4154,3 +4154,84 @@ Virtualization 문서의 "Memory" 묶음에는 풍선 장치만 있고, "Custom 
 - 실기. 프레임워크 빌드 뒤 PC에서 FLO를 시스템 강제로 두고, 주와 보조 모니터에서 새로 연 것과 옮긴 것의 플레이어 바와 탭 바 사이를 dp로 견줘야 한다. 옮긴 뒤의 뷰 덤프는 아직 없다.
 - 앱이 코드에서 화면 밀도로 계산한 크기(`density * 68` 같은 기본값)와 뷰 밖의 객체에 둔 크기는 여전히 바뀌지 않는다.
 - 우연히 레이아웃의 치수와 같은 값을 가진, 크기가 아닌 필드도 바뀐다. 0과 ±1을 빼고, 그 뷰가 만들어진 요소의 치수와 같은 것만 보므로 드물다고 보지만, 실제 앱에서 세어 보지는 않았다. 기본 style(`defStyleAttr`)에서만 오는 치수는 보지 않는다.
+
+## R61. 쉬는 게스트 커널의 영구 메모리 페이지 구조와 회수할 수 없는 slab (NFR-1)
+
+2026-11-28. 1.0.1-dev.39(#1058부터 #1062까지 포함)를 앱 없이 켜 두면 VM이 여전히 약 540 MiB였다. 부팅 10분 뒤 `dsa memory snapshot`에서 "page structures of the mapped disks and of added memory"가 68 MiB, 회수할 수 없는 slab이 81 MiB였다. 이 둘 가운데 커널 몫을 나눴다. 기기와 바탕 화면은 건드리지 않았고, 빌드도 실행도 하지 않았다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| 스냅숏 `android/kernel-memory-report.txt`, `android/proc-meminfo.txt`, `host/memory.txt`, `host/cur.log`(그 부팅의 콘솔) | 1.0.1-dev.39, 이미지 `17.0.0-16373615-15.1-dev.39`, 커널 `6.18.54.1-dsa` |
+| 커널 원본 `mm/slub.c`, `mm/memremap.c`, `mm/mm_init.c`, `fs/dax.c`, `drivers/nvdimm/pmem.c`, `fs/debugfs/inode.c`, `kernel/trace/trace.c`, `drivers/android/binder.c`, `drivers/block/loop.c`, `block/blk-mq.c`, `block/blk-sysfs.c`, `lib/Kconfig.debug`, `Microsoft/config-wsl{,-arm64}` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`, sparse) |
+| AOSP `system/sepolicy/private/genfs_contexts`, `system/apex/apexd/apexd_loop.cpp` | `main`, 2026-11-28 |
+
+### 영구 메모리의 페이지 구조
+
+- 콘솔(`cur.log` 251-256): `namespace0.0: maps 2420 MiB of its 2420 MiB region`(시스템 디스크), `namespace1.0: maps 370 MiB of its 2420 MiB region`(추가 기능 디스크). 페이지 구조는 4 KiB마다 64바이트이므로 시스템 디스크 37.8 MiB, 추가 기능 디스크 5.8 MiB다(계산). #1061의 GPT 크기 패치는 시스템 디스크에서는 줄일 것이 없지만, 추가 기능 디스크에서는 2050 MiB 몫인 32 MiB를 줄이고 있다. 죽은 코드가 아니므로 둔다.
+- 장치에 두기(`map=dev`, altmap). pfn 정보 블록과 그 뒤의 페이지 구조 자리를 이름 공간 안에 두고, 커널이 부팅 때 모든 페이지 구조를 그 자리에 쓴다(`memmap_init_zone_device`). 영역은 호스트가 읽기 전용으로 매핑한 이미지이고(`ReadOnly`, `ND_REGION_READONLY`) 모든 사용자의 VM이 같은 사본을 연다. `nd_pfn_init`도 읽기 전용 영역에는 정보 블록을 쓰지 않는다. HCS의 `ReadOnly`는 장치 단위라, 쓸 수 있는 조각을 같은 장치에 겹칠(`Mappings`) 수도 없다. 쓸 수 없다.
+- 페이지 구조 없는 DAX. 6.18의 fsdax는 매핑할 때마다 페이지 구조에 폴리오를 만든다(`fs/dax.c`의 `dax_folio_init`이 `prep_compound_page`를 부른다). pmem은 페이지를 매핑할 때만 블록 장치에 DAX를 준다(`pmem.c` 509). 그래서 구조 없이 매핑하려면 mm과 fs의 깊은 곳을 바꿔야 한다.
+- 꼬리 페이지 구조 공유(`vmemmap_shift`, `ARCH_WANT_OPTIMIZE_DAX_VMEMMAP`). device-dax만 쓰고, fsdax는 위처럼 꼬리 구조에 쓰므로 읽기 전용으로 공유할 수 없다.
+- 쓰는 부분만 매핑하기. DAX로 마운트하는 것은 super 안의 논리 파티션뿐이고, 그 앞의 GPT, vbmeta, boot, init_boot, vendor_boot는 141 MiB(2.2 MiB의 페이지 구조)다. super는 2 MiB에 맞지 않는 자리(141 MiB)에서 시작하고, 페이지 구조가 없는 앞쪽을 DAX로 마운트하면 커널이 없는 구조를 읽는다. 블록 I/O에는 이어진 커널 매핑이 하나 있어야 하는데, 앞은 `memremap`, 뒤는 `devm_memremap_pages`로 나누면 이어지지 않는다. 2 MiB를 위해 이 위험을 지지 않는다.
+- 결론: 시스템 디스크의 37.8 MiB는 이 커널에서 DAX를 쓰는 값이다. 줄이려면 DAX를 쓸지(게스트 페이지 캐시를 덜 쓰는 것과 맞바꾼다)를 소유자가 다시 정해야 한다.
+
+### 회수할 수 없는 slab
+
+- `meminfo`: Slab 106 MiB, SReclaimable 23 MiB, SUnreclaim 81 MiB. `slab-total 199 98396 28305`: 캐시 199개, 96 MiB, 그 가운데 28 MiB는 쓰는 객체가 없는 자리다. 보고는 가장 큰 40개(89 MiB)만 적었고, 회수 가능 여부는 적지 않았다. 아래 분류는 캐시 이름으로 한 것이다(회수 가능으로 센 7개의 합 21.3 MiB가 SReclaimable 23 MiB와 맞는다).
+- 프로세스 수를 따르는 것(약 27 MiB): `vm_area_struct` 11.5, `task_struct` 5.3, `maple_node` 3.1, `anon_vma` 1.9, `anon_vma_chain` 1.8, `filp` 1.8, `sighand_cache`, `pid`. 스레드 846개, system_server 238개. 커널 설정으로는 줄지 않고 프로세스를 줄여야 한다.
+- 범용 kmalloc(약 25 MiB): 4k 5.2, 1k 3.6, 2k 3.1, 8k 3.0, 512 2.1, 192 1.8, cg-4k 1.2, cg-2k 1.0 등. 누가 잡았는지는 `/proc/allocinfo`(`build.sh --memory-profile`)로만 나뉜다.
+- sysfs와 cgroup의 `kernfs_node_cache` 4.3 MiB(32330개). slab마다의 sysfs 항목(캐시마다 약 30개), cgroup 134개의 파일, 루프 장치 64개의 블록 장치 파일이 큰 몫으로 보이지만 세지 않았다.
+- 설정과 정책으로 정해진 것: `ftrace_event_field` 1.2 MiB(커널에 들어 있는 추적점의 필드, Android 추적이 쓴다), `avtab_node`와 `ebitmap_node` 1.8 MiB(SELinux 정책). 해시 표는 slab이 아니고 이미 명령줄로 줄였다.
+- 부분적으로 쓰이는 slab. `task_struct`(4032바이트)와 `kmalloc-4k`는 32 KiB slab에 8개씩 들고, slab은 8개가 다 풀려야 돌아간다. 각각 2.0, 2.5 MiB가 빈 자리다. SLUB는 slab 크기를 최소 객체 수(4코어에서 16)로 정한다. `slab_min_objects=1`이면 낭비가 16분의 1을 넘지 않는 가장 작은 크기를 고르므로(`calculate_order`), 이 둘은 한 페이지에 하나가 되어 빈 자리가 없다(합 4.6 MiB, `kmalloc-cg-4k`, `biovec-max` 포함, 계산). 잘 맞지 않는 크기(`sighand_cache` 2112바이트 등)는 지금처럼 큰 slab에 남는다. 2k, 1k, 512 캐시도 slab당 객체가 줄어 빈 자리가 줄 것이지만 얼마인지는 객체가 풀리는 순서에 달려 계산하지 않았다.
+- debugfs. `debugfs_inode_cache` 1.9 MiB(2961개)와 그 dentry(약 0.5 MiB, 계산)는 VM이 사는 동안 고정된다. blk-mq가 루프 장치마다, binder가 프로세스마다 파일을 만든다. 사용자 빌드는 부팅 동안만 마운트하고(`init-debug.rc`) 읽지 않는다. `CONFIG_DEBUG_FS_ALLOW_NONE`이면 `debugfs_create_*`가 아무것도 만들지 않는다(`DISALLOW_MOUNT`는 파일을 그대로 만든다). binder, hv_balloon, zram, drm, blk-mq는 오류 값을 그대로 넘기고, 추적은 tracefs(`/sys/kernel/tracing`)만 쓴다.
+- 루프 장치(slab 밖, "unaccounted"). 루프 장치는 만들 때 요청 128개의 풀을 한 번에 잡는다(`blk_mq_alloc_rqs`, 64 KiB 블록 하나). apexd가 64개를 둔다. `loop.hw_queue_depth=32`면 16 KiB씩, 합 약 3 MiB가 준다(계산). apexd는 받침 장치의 깊이로 `nr_requests`를 올리려다 실패하면 경고만 하고(`apexd_loop.cpp`의 `ConfigureQueueDepth`, 줄일 때만 실패를 알린다), 직접 매핑 모드에서는 pmem에 `mq`가 없어 처음부터 읽지 못한다.
+
+### 결정
+
+- 커널 설정: `CONFIG_DEBUG_FS_ALLOW_NONE`(디버그 커널은 `page_owner` 때문에 되돌린다).
+- 게스트 명령줄(모든 호스트 공통, `guest_boot_memory_cmdline`): `slab_min_objects=1`, `loop.hw_queue_depth=32`.
+- 메모리 보고: 모든 slab 캐시를 slab당 객체 수, slab당 페이지 수, `/sys/kernel/slab/<cache>/reclaim_account`의 회수 가능 여부와 함께 적고, `slab-unreclaimable` 합계 줄을 둔다. 그 경로는 `sysfs` 레이블이고 합쳐진 캐시는 링크라서, 보고 도메인에 `sysfs` `lnk_file` 읽기를 더했다.
+- `CONFIG_SLAB_MERGE_DEFAULT`와 per-CPU partial 끄기는 이미 들어가 있다.
+
+### 확인하지 못한 것
+
+- 모두 PC에서 확인해야 한다: 콘솔의 `SLUB: ... MinObjects=1`, 보고의 `slab task_struct ... 1 1`과 `slab-unreclaimable`, `debugfs_inode_cache` 줄이 없어진 것, `/sys/module/loop/parameters/hw_queue_depth`가 32인 것, 그리고 SUnreclaim과 "unaccounted"가 dev.39보다 준 양.
+- `slab_min_objects=1`의 CPU 비용. 큰 객체는 할당과 해제마다 페이지 할당기를 거친다(8 KiB를 넘는 kmalloc은 원래 그렇다). 재지 않았다.
+- `kernfs_node_cache`와 범용 kmalloc의 주인. `--memory-profile` 커널의 `allocinfo` 줄이 있어야 나뉜다.
+
+## R62. 설정 앱 하나를 연 DSA의 967 MiB: 1분 측정이 잡는 것 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.40(이미지 `17.0.0-16373615-15.1-dev.40`)에서 설정 앱 하나를 열고 1분 뒤 `dsa memory`가 private 작업 집합 합 967 MiB를 보였다(dev.37은 950 MiB). 같은 시점의 `dsa memory snapshot`과 앱 없이 10분의 스냅숏, dev.39의 스냅숏을 읽어 몫을 나눴다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| `dsa memory` 출력, 스냅숏의 `android/{proc-meminfo,proc-vmstat-*,kernel-memory-report,meminfo-detail,dumpsys,logcat,getprop}.txt`, `host/{memory.json,renderer-color-buffers.txt,dsa-wm.log,dsa-hostd.log}` | 1.0.1-dev.40, Windows 11, Intel Arc 내장 GPU. 입력 추적과 크기 조절 추적이 켜진 상태 |
+| 비교: 앱 없이 10분 스냅숏, dev.39 스냅숏 | 1.0.1-dev.40, 1.0.1-dev.39 |
+| 코드 | develop 6eb17383c, `.scratch/gfxstream`(`VkEmulatedPhysicalDeviceMemory.cpp`) |
+
+### 결과
+
+- 프로세스별(확인): VM 838, 창 관리자 58, 렌더러 47, 앱 창 8, 서비스 16. 앱 없이 10분은 VM 459, 창 관리자 11, 렌더러 23, 서비스 15다. 그래픽과 영상 섹션 80 MiB와 VM이 매핑한 디스크 파일 27 MiB는 VM의 공유 작업 집합이라 967에 없다(945 resident = 838 + 80 + 27).
+- VM 838(확인): 쓰는 메모리 773(페이지 캐시 229, 앱 익명 216, 커널 307, 버퍼와 회수 가능한 slab 21) + 부팅 예약 62 + 돌려주지 않은 빈 메모리 3. 커널 307은 zram 저장소 66(압축 전 243), 페이지 구조 62, 회수할 수 없는 slab 77, vmalloc 44(커널 스택 17, BPF 맵 8.6, zram 슬롯 표 6.2, netvsc 5.0), 페이지 표 32, 스왑 캐시 31, per-CPU 6이고, 스왑 캐시 가운데 약 11 MiB는 앱 익명 메모리와 겹친다(합 318).
+- 페이지 캐시(확인): 측정 15초 전의 트림이 491에서 144 MiB로 줄였고, 측정 때 229였다. 그 1분 동안 블록 장치에서 750 MiB를 읽었다. `Mapped`(343 MiB)가 파일 LRU(233 MiB)보다 커서, 적어도 109 MiB의 매핑은 DAX 시스템 디스크 페이지(호스트 파일 캐시)다. 그래서 프로세스별 PSS는 VM 몫보다 크고 서로 더할 수 없다. 남은 페이지 캐시가 어느 파일인지는 커널 보고에 없어 나누지 못했다(추정: `/data`의 Play 서비스와 Play 스토어 코드, APEX, 압축 erofs).
+- Play 스토어(확인): 창이 보이자 에이전트가 강제 Doze를 풀고 화면을 켰고(15:47:31.6), 미뤄진 MX Player의 작업(15:47:34.6)이 Play 서비스를 거쳐 Play 스토어의 `DeveloperGroupIdInfoService`를 묶어 `com.android.vending`(15:47:35.2)과 `:background`(15:47:45.6)가 떴다. 둘은 `oom_score_adj 100`으로 약 55초 머물렀고, 스냅숏 때 캐시가 된 지 2.8초였다. 에이전트는 캐시로 30초 쉰 뒤 끝낸다(부팅 때 같은 둘이 그렇게 끝났다). 1분 측정에 둘의 약 146 MiB(PSS에서 SwapPss를 뺀 값, 익명은 약 27)가 들어간다.
+- 창 관리자(확인): 창 하나가 창 크기 버퍼 33.4 MiB(텍스처 1536x1536 9.0, 스왑체인 2 x 1536x1536 18.0, 입력 추적의 마지막 프레임 사본 6.4)를 쥐고, 커밋이 30에서 89 MiB로 는다(기본 힙 22 → 42 중 DSA 자신 8 → 11, GPU-mapped 0 → 22, 직접 3 → 11). 1208x1383 창의 버퍼가 hwcomposer의 512 px 올림을 따라 1536x1536이다.
+- 렌더러(확인): 커밋 186 → 217 MiB, GPU-mapped 12 → 34. 설정 앱 장치의 GPU-only 할당이 20.2 MiB다(10.2 MiB 이미지, 8 MiB, 1 MiB 둘). 모듈 데이터 36 MiB(Intel DXVA 드라이버 DLL 포함)는 앱 없이도 같다.
+- 섹션(확인): SurfaceFlinger의 장치가 공유 그래픽 메모리에서 64 MiB 허가(캐시 가능한 호스트 가시 형식)를 부팅부터 쥔다. dev.39에는 이 허가가 없고 1 MiB 허가 둘뿐이다. 섹션이 17에서 80 MiB가 된 것은 영상 그림 영역이 아니라 이 허가다. 무엇이 부르는지는 증명하지 못했다(추정: SurfaceFlinger의 Skia GL이 쓰는 ANGLE의 읽기 버퍼 블록). gfxstream은 게스트에 보이는 힙을 2 GiB로 자르므로 VMA의 작은 힙 규칙(힙의 8분의 1)은 아니다.
+- 로그(확인): 로거는 줄마다 덧붙이고 비울 뿐 메모리를 쥐지 않는다. 64 MiB는 진단 묶음이 파일마다 끝 64 MiB만 넣은 값이다. 창 관리자, 앱 창, 서비스 로그는 돌려 쓰지 않아 디스크가 계속 는다. 마지막 2만 줄 가운데 63%가 입력 추적, 21%가 30초마다 다시 보내는 시스템 설정 줄이다.
+- 부팅(확인): Play가 있는 부팅마다 1536에서 2048, 2560, 때로 3072 MiB까지 PSI 10-16%로 커졌다가 2048로 줄었다. 더한 메모리의 페이지 구조는 VM이 끝날 때까지 남는다.
+
+### 결정
+
+- 코드는 바꾸지 않았다. 증명된 원인은 모두 SPEC이 정한 동작(NFR-2의 30초, NFR-1의 1분 측정, NFR-2의 1.5 GiB 시작), 창 동작 규칙에 걸리는 버퍼 크기, 또는 원인이 증명되지 않은 것(SurfaceFlinger의 64 MiB, 페이지 캐시의 파일)이다. 각각의 제안과 비용은 소유자에게 따로 올린다.
+- 1분 측정은 트림 시각에 따라 페이지 캐시만 144-491 MiB로 흔들리고, 화면이 켜질 때 몰리는 다른 앱의 일을 함께 잰다. 비교는 같은 방법으로, 가능하면 1분과 3분을 함께 적는다.
+
+### 확인하지 못한 것
+
+- Play 스토어 두 프로세스가 실제로 30-45초 뒤 끝났는지(스냅숏 뒤의 로그가 없다).
+- 창 관리자의 GPU-mapped 22 MiB가 스왑체인인지, 두 번째 창의 증가가 첫 창과 같은지.
+- SurfaceFlinger의 64 MiB 허가를 부르는 호출과, 그것이 dev.40의 이미지 변경인지 호스트 변경인지.
+- 페이지 캐시 229 MiB의 파일별 몫.

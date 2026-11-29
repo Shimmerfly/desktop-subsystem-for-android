@@ -67,4 +67,17 @@ public interface ProcessMemoryOrBuilder extends
    * @return The googlePlay.
    */
   boolean getGooglePlay();
+
+  /**
+   * <pre>
+   * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+   * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+   * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+   * when the daemon could not read it.
+   * </pre>
+   *
+   * <code>uint64 dax_pss_kb = 6;</code>
+   * @return The daxPssKb.
+   */
+  long getDaxPssKb();
 }

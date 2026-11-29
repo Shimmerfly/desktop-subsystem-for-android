@@ -18051,6 +18051,7 @@ class ProcessMemory final :
     kPidFieldNumber = 1,
     kGooglePlayFieldNumber = 5,
     kSwapPssKbFieldNumber = 4,
+    kDaxPssKbFieldNumber = 6,
   };
   // string name = 2;
   void clear_name();
@@ -18102,6 +18103,15 @@ class ProcessMemory final :
   void _internal_set_swap_pss_kb(uint64_t value);
   public:
 
+  // uint64 dax_pss_kb = 6;
+  void clear_dax_pss_kb();
+  uint64_t dax_pss_kb() const;
+  void set_dax_pss_kb(uint64_t value);
+  private:
+  uint64_t _internal_dax_pss_kb() const;
+  void _internal_set_dax_pss_kb(uint64_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.ProcessMemory)
  private:
   class _Internal;
@@ -18115,6 +18125,7 @@ class ProcessMemory final :
     int32_t pid_;
     bool google_play_;
     uint64_t swap_pss_kb_;
+    uint64_t dax_pss_kb_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -58378,6 +58389,26 @@ inline void ProcessMemory::_internal_set_google_play(bool value) {
 inline void ProcessMemory::set_google_play(bool value) {
   _internal_set_google_play(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.ProcessMemory.google_play)
+}
+
+// uint64 dax_pss_kb = 6;
+inline void ProcessMemory::clear_dax_pss_kb() {
+  _impl_.dax_pss_kb_ = uint64_t{0u};
+}
+inline uint64_t ProcessMemory::_internal_dax_pss_kb() const {
+  return _impl_.dax_pss_kb_;
+}
+inline uint64_t ProcessMemory::dax_pss_kb() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.ProcessMemory.dax_pss_kb)
+  return _internal_dax_pss_kb();
+}
+inline void ProcessMemory::_internal_set_dax_pss_kb(uint64_t value) {
+  
+  _impl_.dax_pss_kb_ = value;
+}
+inline void ProcessMemory::set_dax_pss_kb(uint64_t value) {
+  _internal_set_dax_pss_kb(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.ProcessMemory.dax_pss_kb)
 }
 
 // -------------------------------------------------------------------
