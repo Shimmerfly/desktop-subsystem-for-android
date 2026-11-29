@@ -93,6 +93,44 @@ impl MachineRoot {
         MachineRoot(join(&program_data, &[DSA]))
     }
 
+    /// The data folder the installer recorded in the registry
+    /// (`HKLM\SOFTWARE\thisisthepy\DSA`, `DataFolder`), or [`MachineRoot::default_location`]
+    /// when it recorded none.
+    #[cfg(windows)]
+    pub fn installed() -> MachineRoot {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = wide(r"SOFTWARE\thisisthepy\DSA");
+        let value = wide("DataFolder");
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: NUL-terminated names and a buffer of the size given.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            return MachineRoot::default_location();
+        }
+        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+        let text = String::from_utf16_lossy(&buffer[..end]);
+        let text = text.trim().trim_end_matches(['\\', '/']);
+        if text.is_empty() {
+            MachineRoot::default_location()
+        } else {
+            MachineRoot(PathBuf::from(text))
+        }
+    }
+
     /// The machine root of a configuration file: the folder it is in.
     pub fn of_config_file(config: &Path) -> MachineRoot {
         let text = config.to_string_lossy();

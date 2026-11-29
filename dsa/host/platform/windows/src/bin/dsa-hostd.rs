@@ -209,42 +209,7 @@ mod windows_host {
     /// The installed configuration: `dsa-hostd.json` in the data folder the installer
     /// recorded, or in `%ProgramData%\DSA` when it recorded none.
     fn installed_config() -> std::path::PathBuf {
-        use dsa_host_windows::paths::MachineRoot;
-        match installed_data_folder() {
-            Some(folder) => MachineRoot::at(folder).config_file(),
-            None => MachineRoot::default_location().config_file(),
-        }
-    }
-
-    /// The data folder the installer recorded in the registry.
-    fn installed_data_folder() -> Option<std::path::PathBuf> {
-        use windows_sys::Win32::System::Registry::{
-            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-        };
-        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let key = wide(r"SOFTWARE\thisisthepy\DSA");
-        let value = wide("DataFolder");
-        let mut buffer = vec![0u16; 1024];
-        let mut size = (buffer.len() * 2) as u32;
-        // SAFETY: NUL-terminated names and a buffer of the size given.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        if status != 0 {
-            return None;
-        }
-        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-        let text = String::from_utf16_lossy(&buffer[..end]);
-        let text = text.trim().trim_end_matches(['\\', '/']);
-        (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+        dsa_host_windows::paths::MachineRoot::installed().config_file()
     }
 
     /// The keys the installed configuration (or the one named) trusts for the release lists.
