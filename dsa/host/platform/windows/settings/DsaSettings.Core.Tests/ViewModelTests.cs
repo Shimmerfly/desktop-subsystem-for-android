@@ -64,6 +64,8 @@ internal sealed class KeyText : ITextSource
         "Backup_LastError" => "problem {0}",
         "Certificate_IssuedBy" => "issued by {0}",
         "Graphics_WithDetail" => "{0} ({1})",
+        "LastReason_VirtualizationOne" => "one: {0}",
+        "LastReason_VirtualizationTwo" => "two: {0} | {1}",
         _ => key,
     };
 }

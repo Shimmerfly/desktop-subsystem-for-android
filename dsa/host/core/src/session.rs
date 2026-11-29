@@ -425,6 +425,17 @@ pub trait GuestLauncher: Send + 'static {
         crate::start_failure::FailureSide::Guest
     }
 
+    /// What keeps the computer's hypervisor from running, as far as the launcher can read it.
+    /// The session asks after a start failed because virtualization is off
+    /// ([`crate::start_failure::virtualization_off`]), and puts the answer in the reason it
+    /// reports, so every surface names only the causes found. It may take a few seconds, but
+    /// must bound its own waiting. The default, for a launcher that cannot read any of it, is
+    /// [`crate::host_virtualization::HostVirtualization::unknown`], and the surfaces name all
+    /// three causes.
+    fn host_virtualization(&mut self) -> crate::host_virtualization::HostVirtualization {
+        crate::host_virtualization::HostVirtualization::unknown()
+    }
+
     /// The guest's console around a kernel crash in the boot that just ended, when the
     /// launcher saw one ([`crate::guest_crash::ConsoleWatch`]). The session asks after the
     /// guest has been stopped, when the guest ended or its control channel was lost while it
@@ -2160,6 +2171,19 @@ impl Session {
     /// What keeps the guest from being ready, while something does.
     pub fn problem(&self) -> Option<BootProblem> {
         self.shared.problem()
+    }
+
+    /// Reports that the host cannot run the guest, found before any start: `why` becomes the
+    /// last reason of a session that has not stopped for any other reason yet, as a host-side
+    /// failure ([`StopReason::HostFailed`]). A start replaces it with how that start ended.
+    pub fn report_host_unready(&self, why: &str) {
+        let mut status = self.shared.status.lock().unwrap_or_else(|e| e.into_inner());
+        if status.0 == SessionState::Stopped && status.1.is_none() {
+            status.1 = Some(StopReason::HostFailed {
+                why: why.to_string(),
+                diagnostics: None,
+            });
+        }
     }
 
     /// The runtime ID of the guest, if running.
@@ -6778,7 +6802,18 @@ impl Worker {
             .unwrap_or_else(|e| e.into_inner()) = Some(secret.clone());
         self.secret = Some(secret);
         if let Err(why) = started {
-            let side = self.launcher.failure_side();
+            // A computer whose virtualization is off ran nothing of the image, whatever the
+            // launcher could tell about the boot. What keeps its hypervisor from running is
+            // read now and goes with the reason, so the user is told only what to fix.
+            let (side, why) = if crate::start_failure::virtualization_off(&why) {
+                let reading = self.launcher.host_virtualization();
+                (
+                    crate::start_failure::FailureSide::Host,
+                    crate::host_virtualization::with_reading(&why, &reading),
+                )
+            } else {
+                (self.launcher.failure_side(), why)
+            };
             // The launcher may have got part of the way; make sure nothing is left behind.
             let _ = self.launcher.stop(self.config.stop_timeout);
             let reason = match side {

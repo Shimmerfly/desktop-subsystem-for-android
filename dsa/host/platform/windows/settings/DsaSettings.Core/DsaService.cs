@@ -82,7 +82,18 @@ public sealed partial class DsaService
         json.TryGetProperty("program_update", out var update) && update.ValueKind == JsonValueKind.Object
             ? ReadProgramUpdate(update)
             : null,
-        ParseStartButton(OptionalString(json, "start_button")));
+        ParseStartButton(OptionalString(json, "start_button")),
+        OptionalStrings(json, "virtualization_causes"));
+
+    /// <summary>The array of strings <paramref name="name"/>, or null when it is missing or
+    /// null.</summary>
+    private static IReadOnlyList<string>? OptionalStrings(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString()!)
+                .ToList()
+            : null;
 
     /// <summary>The button a <c>start_button</c> name stands for. A missing or unknown name is
     /// none, and the button stays locked.</summary>
