@@ -83,7 +83,8 @@ public sealed partial class DsaService
             ? ReadProgramUpdate(update)
             : null,
         ParseStartButton(OptionalString(json, "start_button")),
-        OptionalStrings(json, "virtualization_causes"));
+        OptionalStrings(json, "virtualization_causes"),
+        OptionalStrings(json, "virtualization_fixes"));
 
     /// <summary>The array of strings <paramref name="name"/>, or null when it is missing or
     /// null.</summary>
