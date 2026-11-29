@@ -3963,14 +3963,10 @@ TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
-# Makes the folder for zram's backing file (fstab.dsa) and removes the last boot's file. A
-# system script, because only init itself may make a folder at the top of /data.
-ZRAM_BACKING_RC = "SYSTEM/etc/init/dsa-zram-backing.rc"
 SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
-    "system/etc/init/dsa-zram-backing.rc 0 0 644 capabilities=0x0",
 ]
 # ARM app translation. The host puts androidboot.dsa.arm_translation=on in the boot's
 # bootconfig while the user has a translation package installed (`dsa arm-translation
@@ -5239,16 +5235,18 @@ TRIM_SWAPPINESS_PROPERTY_CONTEXT = f"{TRIM_SWAPPINESS_PROPERTY} u:object_r:dsa_m
 # developer mode or not. Only the daemon and init's own scripts may set dsa_memory_prop.
 MEMORY_REPORT_PROPERTY = "vendor.dsa.memory.report"
 MEMORY_REPORT_PROPERTY_CONTEXT = f"{MEMORY_REPORT_PROPERTY} u:object_r:dsa_memory_prop:s0 exact int"
-# The zram writeback (dsa-channeld.rc): the daemon sets the budget of the run, in 4 KiB pages,
-# and then the property init acts on. init sets how long no app must be open before a
-# writeback and how long a page must go unused before it is written (dsa-memory.rc), from the
-# boot's androidboot values or the defaults, and the daemon reads them. The daemon keeps what it
-# wrote today in the persistent property, so a restart of Android does not start a new day's
-# budget.
+# The zram writeback (dsa-channeld.rc): the daemon sets the run's budget, in 4 KiB pages, and
+# its age, in seconds, and then the property that has init start the helper, which sets it back
+# to 0 when the run is over. init sets how long no app must be open before a writeback and the
+# shortest age a page must reach before it is written (dsa-memory.rc), from the boot's
+# androidboot values or the defaults, and the daemon reads them. The daemon keeps what it wrote
+# today in the persistent property, so a restart of Android does not start a new day's budget.
 WRITEBACK_PROPERTY_CONTEXTS = {
     "vendor.dsa.memory.writeback": "vendor.dsa.memory.writeback u:object_r:dsa_memory_prop:s0 exact bool",
     "vendor.dsa.memory.writeback_pages":
         "vendor.dsa.memory.writeback_pages u:object_r:dsa_memory_prop:s0 exact int",
+    "vendor.dsa.memory.writeback_run_age":
+        "vendor.dsa.memory.writeback_run_age u:object_r:dsa_memory_prop:s0 exact int",
     "vendor.dsa.memory.writeback_after":
         "vendor.dsa.memory.writeback_after u:object_r:dsa_memory_prop:s0 exact int",
     # The MiB of the second zram device for memory added after boot (dsa-memory.rc); the
@@ -5361,9 +5359,12 @@ PLAT_FILE_CONTEXTS = "SYSTEM/etc/selinux/plat_file_contexts"
 SU_CLIENT_BINARY = "SYSTEM/bin/su"
 SU_CLIENT_PATH = "/system/bin/su"
 SU_CLIENT_CONTEXT = f"{SU_CLIENT_PATH} u:object_r:dsa_su_exec:s0"
-# zram's backing file, /data/per_boot/zram_swap (fstab.dsa), and its folder, which
-# dsa-zram-backing.rc makes. A type of its own (memory.cil), so the loop driver may read and
-# write it and nothing else may open it. memory.cil is in every image, so the label is too.
+# The folder zram's backing file was in, /data/per_boot, until zram got a disk of its own.
+# Android's init.rc still removes and makes the folder when each boot completes, and a folder an
+# earlier image left behind carries this label: without the type and the label (memory.cil),
+# toolbox's rm could not remove that folder, and init.rc's mkdir, finding it with an earlier
+# boot's key, would ask for a wipe of the user's data. memory.cil is in every image, so the label
+# is too.
 ZRAM_BACKING_PATH = "/data/per_boot(/.*)?"
 ZRAM_BACKING_CONTEXT = f"{ZRAM_BACKING_PATH} u:object_r:dsa_zram_backing_file:s0"
 # The userdebug target_files build ships AOSP's own setuid su at /system/xbin/su (mode 04750,
@@ -7660,7 +7661,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
-        zout.writestr(ZRAM_BACKING_RC, (HERE / "dsa-zram-backing.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():
             zout.writestr(target, source_file.read_bytes())

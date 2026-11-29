@@ -132,6 +132,10 @@ pub struct AndroidVmConfig {
     /// The user's add-on disk (a fixed VHD holding the images of the add-ons they installed),
     /// attached read only after the pstore disk. With none the guest has no add-ons.
     pub addon_disk: Option<PathBuf>,
+    /// The disk the guest's zram writes its coldest pages to (a dynamic VHD the host makes new
+    /// at each start, `dsa_host_core::disk::zram_backing`), attached writable after every other
+    /// disk. With none zram keeps all it holds in memory.
+    pub zram_disk: Option<PathBuf>,
     /// SIDs, besides SYSTEM, allowed to bind and connect Hyper-V sockets to this VM: the user
     /// the VM runs for.
     pub socket_sids: Vec<String>,
@@ -447,6 +451,9 @@ impl AndroidVmConfig {
         if let Some(pstore) = &self.pstore_disk {
             paths.push(("pstore disk", pstore));
         }
+        if let Some(zram) = &self.zram_disk {
+            paths.push(("zram backing disk", zram));
+        }
         if let Some(initrd) = &self.initrd {
             paths.push(("initrd", initrd));
         }
@@ -741,6 +748,16 @@ impl AndroidVmConfig {
                 "Type": "VirtualDisk",
                 "Path": path_string(addons),
                 "ReadOnly": true,
+            });
+        }
+        // Last, so the disks before it keep the places they had. The guest finds it by its
+        // partition's name, on the same controller as the others (one boot device).
+        if let Some(zram) = &self.zram_disk {
+            let lun = attachments.as_object().map_or(0, |a| a.len()).to_string();
+            attachments[lun] = json!({
+                "Type": "VirtualDisk",
+                "Path": path_string(zram),
+                "ReadOnly": false,
             });
         }
         devices["Scsi"]["0"]["Attachments"] = attachments;

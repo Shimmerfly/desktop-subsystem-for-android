@@ -4,12 +4,11 @@
 //! A file system mounted from a loop device keeps its files' pages in the page cache. When the
 //! loop device reads its backing file without direct I/O, the backing file's pages are cached
 //! too, so every page is held twice. apexd opens each APEX image with `O_DIRECT`, which turns
-//! the loop device's direct I/O on, and fs_mgr asks for it on zram's backing file. The flag is
-//! not the whole story: a file system that cannot do direct I/O to a file serves the loop
-//! device's direct reads and writes through the page cache all the same. ext4 does that for an
-//! encrypted file unless it is mounted with `inlinecrypt`, and the guest's `/data` is encrypted
-//! and is not, so zram's backing file there (`/data/per_boot/zram_swap`) is cached whatever its
-//! flag says.
+//! the loop device's direct I/O on. The flag is not the whole story: a file system that cannot
+//! do direct I/O to a file serves the loop device's direct reads and writes through the page
+//! cache all the same. ext4 does that for an encrypted file unless it is mounted with
+//! `inlinecrypt`, and the guest's `/data` is encrypted and is not, so a backing file there is
+//! cached whatever its flag says. (zram's backing file was there until it got a disk of its own.)
 //!
 //! The daemon logs what it finds once Android has booted ([`summary_line`]); the memory report's
 //! page cache walk lists each device with what its backing file holds in the page cache.

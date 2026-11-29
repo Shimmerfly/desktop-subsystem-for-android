@@ -17,7 +17,9 @@
 //! [`gamepad`] makes the host's game controllers gamepad devices of the guest.
 //! [`reclaim`] decides when the guest drops its caches so the host gets the memory back,
 //! [`pageout`] pages an idle app out to zram again soon after something woke it, and
-//! [`writeback`] writes what stays cold in zram on to its backing file on the data disk.
+//! [`writeback`] decides when what stays cold in zram goes on to zram's backing device, and
+//! [`zram_backing`] sets that device up (the host's disk for it, encrypted for the boot) and runs
+//! each writeback.
 //! [`pressure`] tells the host how much memory the guest has, so the VM grows and shrinks.
 //! [`host_memory`] names the apps that see the computer's memory as the device's (Google Play).
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
@@ -71,6 +73,7 @@ pub mod su_relay;
 pub mod su_wire;
 pub mod webdav;
 pub mod writeback;
+pub mod zram_backing;
 pub mod zram_grow;
 
 use std::sync::atomic::{AtomicBool, Ordering};

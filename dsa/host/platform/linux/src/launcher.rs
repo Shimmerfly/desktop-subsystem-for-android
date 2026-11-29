@@ -166,6 +166,8 @@ pub struct LinuxVmLauncher {
     pstore_disk: Option<PathBuf>,
     /// The user's add-on disk, which each start readies and attaches while it holds add-ons.
     addon_disk: Option<PathBuf>,
+    /// zram's backing disk, which each start makes new and attaches.
+    zram_disk: Option<PathBuf>,
     /// The user's folder for this VM's sockets and each boot's initrd.
     run_dir: PathBuf,
     console_log: PathBuf,
@@ -207,6 +209,9 @@ pub struct LauncherSetup {
     pub pstore_disk: Option<PathBuf>,
     /// The user's add-on disk (raw), attached read only while it holds add-ons.
     pub addon_disk: Option<PathBuf>,
+    /// The disk the guest's zram writes its coldest pages to (raw, sparse), made new at each
+    /// start.
+    pub zram_disk: Option<PathBuf>,
     pub run_dir: PathBuf,
     pub console_log: PathBuf,
     pub grow_memory: bool,
@@ -226,6 +231,7 @@ impl LinuxVmLauncher {
             data_disk: setup.data_disk,
             pstore_disk: setup.pstore_disk,
             addon_disk: setup.addon_disk,
+            zram_disk: setup.zram_disk,
             run_dir: setup.run_dir,
             console_log: setup.console_log,
             plan,
@@ -357,6 +363,7 @@ impl LinuxVmLauncher {
         files: &ImageFiles,
         secret: &BootSecret,
         mapped: Option<&crate::crosvm::DirectMapped>,
+        zram_disk: bool,
     ) -> Result<TransientFile, String> {
         let source = files.initrd.as_ref().ok_or(
             "the Android image has no initrd, which is what carries the boot's secret to the guest",
@@ -379,6 +386,9 @@ impl LinuxVmLauncher {
             }
             Some(_) => more.push_str(dsa_host_core::addon_disk::DIRECT_MAPPED_BOOTCONFIG),
             None => {}
+        }
+        if zram_disk {
+            more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
         let text = format!("{}{more}", bootconfig_entry(secret));
         let unique = SystemTime::now()
@@ -467,7 +477,36 @@ impl LinuxVmLauncher {
                 self.account.own(path)?;
             }
         }
-        let initrd = self.boot_initrd(&plan.files, secret, direct_mapped.as_ref())?;
+        // zram's backing disk, made new for this boot and sized from the memory it starts with.
+        // Android starts without it when it cannot be made: zram then keeps all it holds.
+        let zram_disk = match &self.zram_disk {
+            Some(path) => {
+                use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+                match make_for_boot(path, Format::Raw, plan.memory_mb)
+                    .and_then(|line| self.account.own(path).map(|()| line))
+                {
+                    Ok(line) => {
+                        eprintln!("{}: {line}", self.name);
+                        Some(path.clone())
+                    }
+                    Err(why) => {
+                        eprintln!(
+                            "{}: {why}; Android starts without it, so what stays cold in zram \
+                             stays in memory",
+                            self.name
+                        );
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let initrd = self.boot_initrd(
+            &plan.files,
+            secret,
+            direct_mapped.as_ref(),
+            zram_disk.is_some(),
+        )?;
         let (backend, mac, tap) = match &mut self.networking {
             Some(networking) => {
                 let advanced = (networking.advanced)();
@@ -508,6 +547,7 @@ impl LinuxVmLauncher {
             data_disk: self.data_disk.clone(),
             pstore_disk: self.pstore_disk.clone(),
             addon_disk,
+            zram_disk,
             guest_cid: self.guest_cid,
             page_reporting_order: self.page_reporting_order,
             control_socket: control_socket.clone(),

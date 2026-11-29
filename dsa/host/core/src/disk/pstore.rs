@@ -74,7 +74,7 @@ fn gpt_header(current: u64, backup: u64, entries_lba: u64, entries_crc: u32) -> 
 }
 
 /// The VHD disk geometry for `sectors`, by the algorithm of the VHD format.
-fn geometry(sectors: u64) -> (u16, u8, u8) {
+pub(crate) fn geometry(sectors: u64) -> (u16, u8, u8) {
     let total = sectors.min(65535 * 16 * 255);
     let (mut spt, mut heads, mut cth);
     if total >= 65535 * 16 * 63 {

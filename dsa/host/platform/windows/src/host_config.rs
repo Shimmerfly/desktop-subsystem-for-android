@@ -574,6 +574,7 @@ impl HostConfig {
             let machine = self.machine_root();
             config.addon_disk = Some(machine.user_addon_disk(sid));
             config.pstore_disk = Some(machine.user_pstore_disk(sid));
+            config.zram_disk = Some(machine.user_zram_disk(sid));
         }
         Ok(UserVm {
             vm_name,
@@ -646,6 +647,7 @@ impl HostConfig {
         let files = self.image_files(None).map_err(HostConfigError)?;
         let pstore_disk = Some(crate::paths::pstore_disk_beside(&data_disk));
         let addon_disk = Some(crate::paths::addon_disk_beside(&data_disk));
+        let zram_disk = Some(crate::paths::zram_disk_beside(&data_disk));
         // The section is named after the user the VM belongs to, who may map it.
         let picture_region = crate::picture_region::picture_region(
             socket_sids.first().map(String::as_str),
@@ -666,6 +668,7 @@ impl HostConfig {
             data_disk,
             pstore_disk,
             addon_disk,
+            zram_disk,
             socket_sids,
             page_reporting_order: self.page_reporting_order,
             console_pipe: Some(console_pipe_path(vm_name)),

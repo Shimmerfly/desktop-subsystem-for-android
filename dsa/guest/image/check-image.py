@@ -296,15 +296,18 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.boot_image_problems(z)
     if "VENDOR/etc/fstab.dsa" not in names:
         problems.append("the Hyper-V mount table is missing")
-    elif b"zram_backingdev_size=" not in z.read("VENDOR/etc/fstab.dsa"):
-        problems.append("the mount table gives zram no backing file, so its cold pages stay in memory")
-    # fs_mgr makes zram's backing file only in a folder that exists, which this script makes.
-    if make_image.ZRAM_BACKING_RC not in names:
-        problems.append(f"{make_image.ZRAM_BACKING_RC} is missing, so zram starts without its backing file")
+    elif b"zram_backingdev_size=" in z.read("VENDOR/etc/fstab.dsa"):
+        problems.append("the mount table gives zram a backing file on /data, whose pages the guest "
+                        "caches a second time")
+    # zram's backing device is the host's disk for it, which the helper names before the swap
+    # starts.
+    if make_image.MEMORY_RC in names and b"exec_start dsa_zram_backing" not in z.read(make_image.MEMORY_RC):
+        problems.append("dsa-memory.rc does not set up zram's backing device, so its cold pages stay "
+                        "in memory")
     plat_contexts = "SYSTEM/etc/selinux/plat_file_contexts"
     if plat_contexts in names and make_image.ZRAM_BACKING_CONTEXT not in z.read(plat_contexts).decode().splitlines():
-        problems.append("plat_file_contexts does not label zram's backing folder, so the loop driver "
-                        "may not read or write the file")
+        problems.append("plat_file_contexts does not label the folder an earlier image left zram's "
+                        "backing file in, so init.rc could not remove it")
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")

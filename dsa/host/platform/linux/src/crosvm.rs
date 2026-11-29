@@ -6,8 +6,9 @@
 //! VM has:
 //! - the kernel booted directly (the kernel, `--initrd`, `--params`), straight into Android's
 //!   init, as the Windows host does with `LinuxKernelDirect`;
-//! - the image's disks, the user's disk, the pstore disk and the user's add-on disk (read
-//!   only, while they have add-ons) on virtio-blk, at fixed PCI addresses. Android's first stage init makes
+//! - the image's disks, the user's disk, the pstore disk, the user's add-on disk (read only,
+//!   while they have add-ons) and zram's backing disk on virtio-blk, at fixed PCI addresses.
+//!   Android's first stage init makes
 //!   `/dev/block/by-name` links only for disks below the devices `androidboot.boot_devices`
 //!   names, so the command line names those addresses in place of the image's `vmbus`. The
 //!   partitions themselves are found by the disk's GPT GUID, whatever the bus. In the host's
@@ -56,6 +57,7 @@ pub mod slot {
     pub const DATA_DISK: u8 = 0x11;
     pub const PSTORE_DISK: u8 = 0x12;
     pub const ADDON_DISK: u8 = 0x13;
+    pub const ZRAM_DISK: u8 = 0x14;
 }
 
 /// The platform device of crosvm's arm64 PCI host bridge, as Linux names it from the device
@@ -128,6 +130,10 @@ pub struct VmConfig {
     pub pstore_disk: Option<PathBuf>,
     /// The user's add-on disk, attached read only: the images of the add-ons they installed.
     pub addon_disk: Option<PathBuf>,
+    /// The disk the guest's zram writes its coldest pages to (a sparse raw file the host makes
+    /// new at each start, `dsa_host_core::disk::zram_backing`), attached writable after every
+    /// other disk. With none zram keeps all it holds in memory.
+    pub zram_disk: Option<PathBuf>,
     /// The guest's vsock address. Unique on the machine while the VM runs.
     pub guest_cid: u32,
     /// Free page reporting granularity, as a page order (9 is 2 MiB).
@@ -243,6 +249,9 @@ impl VmConfig {
         if self.addons_on_block().is_some() {
             slots.push(slot::ADDON_DISK);
         }
+        if self.zram_disk.is_some() {
+            slots.push(slot::ZRAM_DISK);
+        }
         slots
     }
 
@@ -325,6 +334,7 @@ impl VmConfig {
             ("data disk", Some(&self.data_disk)),
             ("pstore disk", self.pstore_disk.as_ref()),
             ("add-on disk", self.addon_disk.as_ref()),
+            ("zram backing disk", self.zram_disk.as_ref()),
             ("control socket", Some(&self.control_socket)),
             ("sandbox folder", self.sandbox_root.as_ref()),
         ] {
@@ -449,6 +459,18 @@ impl VmConfig {
                 ),
             );
         }
+        // Sparse, so what the guest frees stays out of the file; the guest names it zram's
+        // backing device through a dm-crypt mapping with a key of the boot's own.
+        if let Some(zram) = &self.zram_disk {
+            push(
+                "--block",
+                format!(
+                    "path={},sparse=true,pci-address={}",
+                    path_value(zram),
+                    pci_address(slot::ZRAM_DISK)
+                ),
+            );
+        }
         match &self.network {
             NetworkBackend::None => {}
             NetworkBackend::Passt { socket } => push(
@@ -521,6 +543,7 @@ mod tests {
             data_disk: "/home/u/.local/share/dsa/data.img".into(),
             pstore_disk: Some("/home/u/.local/share/dsa/pstore.img".into()),
             addon_disk: None,
+            zram_disk: None,
             guest_cid: guest_cid(1000),
             page_reporting_order: 9,
             control_socket: "/home/u/.local/share/dsa/tmp/crosvm.sock".into(),
@@ -679,6 +702,26 @@ mod tests {
         assert!(config
             .full_kernel_cmdline()
             .contains("pci0000:00/0000:00:12.0,pci0000:00/0000:00:13.0"));
+    }
+
+    #[test]
+    fn nfr1_the_zram_backing_disk_is_attached_writable_where_the_guest_finds_it() {
+        let mut config = config();
+        config.addon_disk = Some("/home/u/.local/share/dsa/addons.img".into());
+        config.zram_disk = Some("/home/u/.local/share/dsa/zram-backing.img".into());
+        let args = config.crosvm_args().unwrap();
+        let blocks = value_of(&args, "--block");
+        assert_eq!(
+            blocks[4],
+            "path=/home/u/.local/share/dsa/zram-backing.img,sparse=true,pci-address=00:14.0"
+        );
+        // Below a boot device, so ueventd makes its partition's by-name link.
+        assert!(config
+            .full_kernel_cmdline()
+            .contains("pci0000:00/0000:00:13.0,pci0000:00/0000:00:14.0"));
+        assert_eq!(config.disk_slots().last(), Some(&slot::ZRAM_DISK));
+        config.zram_disk = Some("zram-backing.img".into());
+        assert!(config.crosvm_args().is_err());
     }
 
     #[test]
