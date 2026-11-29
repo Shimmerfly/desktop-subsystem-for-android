@@ -4235,3 +4235,50 @@ Virtualization 문서의 "Memory" 묶음에는 풍선 장치만 있고, "Custom 
 - 창 관리자의 GPU-mapped 22 MiB가 스왑체인인지, 두 번째 창의 증가가 첫 창과 같은지.
 - SurfaceFlinger의 64 MiB 허가를 부르는 호출과, 그것이 dev.40의 이미지 변경인지 호스트 변경인지.
 - 페이지 캐시 229 MiB의 파일별 몫.
+
+## R63. FLO 하나를 연 게스트의 페이지 캐시: 아무도 매핑하지 않은 254 MiB와 트림의 되읽기 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.42에서 FLO만 열었을 때 DSA가 883 MiB였고, 게스트 페이지 캐시(272 MiB)가 가장 큰 몫이었다. 그 캐시가 무엇인지, 루프 장치가 같은 바이트를 두 번 캐시하는지, 트림이 왜 읽힐 캐시를 버리는지를 나눴다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| 스냅숏 `.scratch/check-flo/flo-now/`의 `android/{proc-meminfo,proc-vmstat-*,kernel-memory-report,logcat}.txt`, `host/{android-console.log,memory.txt}` | 1.0.1-dev.42, 커널 `6.18.54.1-dsa`, 직접 매핑 모드 |
+| 커널 원본 `drivers/block/loop.c`, `fs/erofs/data.c`, `fs/erofs/fileio.c`, `mm/filemap.c` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`) |
+| AOSP `system/apex/apexd/apexd_loop.cpp`, `system/core/fs_mgr/fs_mgr.cpp` | `main`(R61에서 받은 것), `.scratch/branch-cleanup-2026-10-31/.../zram/fs_mgr.cpp` |
+| 이미지 `fstab.dsa`, `dsa-zram-backing.rc`, `dsa-gapps.rc`, `dsa-addons.rc`, 커널 설정 `dsa/kernel/android.config` | develop d88809a1f |
+
+### 본 것
+
+1. 스냅숏의 때(확인). 보고는 콘솔 2450 s에 만들어졌고, FLO는 2440.7 s에 닫혔다("skplanet.musicmate closed"). 창은 2377.6 s부터 열려 있었다. 그 전 2368.8 s의 첫 실행은 4.8 s 뒤 호스트가 작업을 끝냈고(logcat 04:01:54.904 `remove-by-pid#952`, "ended task 33"), 그 AppClosed 회수의 `drop_caches`가 691에서 394 MiB로 버린 것을 3초 뒤 다시 연 FLO가 다시 읽었다. 그러므로 이 스냅숏의 페이지 캐시는 "FLO를 3분 연 상태"가 아니라 닫은 직후, AppClosed가 버린 뒤 5초 만에 다시 찬 446 MiB(2446.6 s)가 트림된 뒤의 값이다. 비교는 `measure-flo.ps1`처럼 같은 순서로 다시 재야 한다.
+2. 트림의 되읽기(확인). 2410.0 s의 트림은 두 번째 실행 32초 뒤, 앱이 시작하는 중(`launch_settle` 60초 안)에 276 MiB를 가져갔고(417에서 168 MiB), 10초 안에 그 4분의 1 넘게 되읽혀 다음 트림이 60초 기다렸다. 그 전 177초 동안 블록 장치에서 1124 MiB를 읽었고 그중 239 MiB는 zram 스왑 인이다. 실행 중의 트림은 `trim_mark`를 두지 않으므로(되읽기가 실행의 한 번 읽기로 여겨진다) 목표는 160 MiB에 머물렀다. 스냅숏의 10초 vmstat 사이에도 `pgpgin` 205 MiB, `workingset_refault_file` 113 MiB(28900쪽)가 늘었다.
+3. 매핑된 것(확인). `mapped-files 76 93939`: 프로세스 76개가 매핑한 페이지 캐시 92 MiB. `/data/app`의 Play 스토어, FLO, Play 서비스 apk와 odex가 약 56 MiB, `/apex`의 라이브러리와 jar가 약 25 MiB, `system_ext`의 DsaAgent와 설정이 약 11 MiB다. 같은 때 트림의 바닥은 앱이 있으면 160 MiB였으므로, 매핑된 것보다 많은 캐시를 늘 남겼다.
+4. 매핑되지 않은 254 MiB(확인할 수 없었다). 커널은 매핑되지 않은 페이지 캐시에 파일 이름을 주지 않는다. `/proc/kpageflags`와 `/proc/kpagecgroup`은 페이지의 플래그와 cgroup만 준다. 파일마다 물을 수 있는 것은 `cachestat`(6.5부터, 캐시된 쪽, 더러운 쪽, 최근에 쫓겨난 쪽)와 `mincore`뿐이고, 둘 다 파일을 열어야 하며 소유자이거나 `CAP_FOWNER`가 있어야 답한다(`mm/filemap.c` 4625 `can_do_cachestat`). 이 커널 설정은 `CACHESTAT_SYSCALL`을 끄지 않는다.
+5. APEX 루프 장치(확인, 두 번 캐시하지 않는다). apexd는 이미지를 `O_DIRECT`로 열고(`apexd_loop.cpp` 397), `loop.c` 516이 그 파일에 `LO_FLAGS_DIRECT_IO`를 켠다. `LOOP_CONFIGURE` 경로는 `config.info = li` 뒤에 `li.lo_flags |= LO_FLAGS_DIRECT_IO`를 해서(428-432) 플래그 자체는 넘기지 않지만, `O_DIRECT` 열기만으로 켜진다. 직접 매핑 모드의 `/system/apex`는 `dax=always` erofs이고, erofs의 `aops`에 `direct_IO`가 있어(`data.c` 413) 열기가 성공하며, 읽기는 `IS_DAX` 경로(`data.c` 399)로 호스트 페이지를 복사한다. 콘솔의 APEX 내용은 ext4다("EXT4-fs (loop2): mounted ... ro without journal"). 그러므로 APEX 파일은 루프에 마운트된 ext4 쪽에서 한 번만 캐시된다.
+6. 추가 기능 이미지(확인, 해당 없음). 직접 매핑 모드에서 Google 앱은 `dax=always` 파티션으로 마운트되고(`dsa-gapps.rc`), 아니면 erofs가 파일을 `directio`로 직접 읽는다. 루프 장치를 쓰지 않는다.
+7. zram의 백킹 파일(확인, 두 번 캐시한다). fs_mgr는 루프 장치에 직접 I/O를 켠다(`fs_mgr.cpp` 2019 `EnableDirectIo`). 그러나 `/data`는 `fileencryption=aes-256-xts:aes-256-hctr2`이고 `inlinecrypt` 없이 마운트된다(`fstab.dsa` 33). 커널 설정에도 `BLK_INLINE_ENCRYPTION`과 `FS_ENCRYPTION_INLINE_CRYPT`가 없다. ext4는 그런 암호화 파일의 직접 I/O를 버퍼 I/O로 돌린다(`dsa-addons.rc`가 같은 까닭으로 이미지를 `/data`에서 옮겼다). `loop.c`의 `loop_query_min_dio_size`는 직접 I/O를 못 하는 파일에서 0을 받아 `lo_can_use_dio`를 통과시키므로 sysfs의 `dio`는 1로 보인다. 숫자(추정 포함): 2103.8 s의 writeback 한 번이 32768 KiB를 썼고 zram 저장소는 71852에서 56724 KiB로 15 MiB 줄었다. 쓴 32 MiB는 그 파일의 페이지 캐시로 남아(추정) 다음 트림까지 순증 약 17 MiB다. 앱이 없는 동안(10분 뒤)에만 돌므로 FLO를 연 상태와는 상관없다. 파일은 부팅이 끝날 때 지워지고 루프 장치만 쥐므로(`dsa-zram-backing.rc` 주석) 경로로 열어 `POSIX_FADV_DONTNEED`를 할 수도 없다.
+8. APEX를 직접 매핑하기(검토). 루프 장치에는 DAX가 없다. 평탄화된 APEX는 최근 Android에서 빌드 옵션이 없어졌고 블록 APEX는 microdroid용이다(둘 다 추정, 소스를 읽지 않았다). 하려면 apexd를 소스에서 고쳐 각 APEX의 내용을 직접 매핑되는 파티션에서 마운트해야 한다. 걸린 것은 매핑된 25 MiB와 매핑되지 않은 몫(4의 보고로 알게 된다)이다.
+9. `/data/app`의 코드를 직접 매핑하기(검토). 쓰기 가능한 암호화 `/data`에 있고, 설치와 갱신이 실행 중에 일어난다. 호스트가 만든 읽기 전용 이미지로 옮기려면 패키지 관리자의 설치 경로를 바꿔야 한다. 걸린 것은 매핑된 56 MiB다.
+
+### 바꾼 것
+
+1. 메모리 보고(`dsa-channeld --page-cache-files`). 보고가 같은 바이너리를 이 모드로 띄우고, 그것이 ext4, f2fs, erofs, FAT 파일 시스템(직접 매핑, tmpfs, FUSE 제외)의 모든 정규 파일을 장치와 inode마다 한 번 열어 `cachestat`(없으면 `mincore`)으로 묻는다. 앱의 비공개 파일을 여는 것은 플랫폼 neverallow가 금하므로 이 모드만 permissive 도메인 `dsa_page_cache_files`에서 돌고(Google 기기 ID 도우미와 같은 방식), 보고만 그것을 띄운다. 보고에 `page-cache-walk`, `page-cache-not-walked`(열 수 있는 어떤 파일에도 없는 것: erofs 압축 캐시, 지워진 채 열린 파일, FUSE의 사본, 블록 장치), 마운트와 주인(패키지, APEX, 로그, system_server, zram 백킹 파일 등)별 `page-cache-group`, 파일별 `page-cache-unmapped-file`, 최근에 쫓겨난 것이 많은 `page-cache-evicted-file`, 루프 장치마다 `loop`와 `loop-backing-cached` 줄이 붙는다. DAX 파일은 `cachestat`이 DAX 항목을 그림자로 읽으므로(`mm/filemap.c` 4565, DAX를 거르지 않는다) 묻지 않는다.
+2. 부팅 뒤 한 번 루프 장치 줄: "loop devices: N in use; <폴더>: X with direct I/O, Y without (...)". 백킹 파일이 `inlinecrypt` 없는 ext4/f2fs 위에 있으면 "an encrypted backing file there is read and written through the page cache whatever the flag says"를 붙인다.
+3. 트림(`reclaim.rs`).
+   - 앱이 있을 때의 바닥을 160에서 64 MiB로 내렸다(앱이 없을 때와 같다). 한 앱의 몫(96 MiB)까지는 매 확인의 되읽기가, 그 위는 트림의 되읽기가 목표를 올린다.
+   - 트림 뒤 1분(`readback_window`) 동안 16 MiB 넘게 되읽힌 확인을 모두 센다. 트림의 절반이 돌아오면 목표는 트림이 남긴 것과 돌아온 것의 합이 된다. 4분의 1 규칙은 그대로 두었다(대기 60초에서 10분, 4분의 1이 돌아온 순간의 학습).
+   - 지난 1분(또는 마지막 트림이나 실행 끝 뒤) 되읽힌 것이 트림할 양의 절반 이상이고 목표가 아직 상한 밑이면 트림하지 않고 기다린다. 로그: "the trim waits (...): N MiB of evicted page cache was read back in the last minute, at least half of the M MiB it would take ...".
+   - 앱이 시작하는 1분 동안은 캐시가 1 GiB 상한을 넘지 않는 한 트림하지 않는다. 실행 뒤 첫 트림이 한 번 읽힌 것을 가져간다.
+   - 창이 보이는 동안 swappiness 0, 되읽히는 트림의 대기, 앱이 닫힐 때의 회수는 그대로다.
+
+### 기대하는 것(추정, 재지 않았다)
+
+FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였으므로, 바닥 64 MiB에서 1분 안에 되읽히는 것만 더해 FLO를 3분 연 뒤 페이지 캐시는 90에서 130 MiB로 본다. 스냅숏의 272 MiB보다 140에서 180 MiB 적고, 빈 페이지 보고가 돌려주므로 VM의 private 작업 집합도 그만큼 준다(883에서 약 700-740 MiB). 실행 중의 트림이 없어지고 되읽히는 트림이 다시 돌지 않으므로 트림 사이의 블록 읽기는 실행 뒤 첫 트림 다음부터 100 MiB 밑으로 본다. 매핑되지 않은 254 MiB가 FLO의 스트리밍 캐시처럼 한 번 쓰고 읽는 것이면 트림이 가져가고 돌아오지 않는다. 다시 읽히는 것이면 목표가 그것을 지킨다. 어느 쪽인지는 1의 보고가 보인다.
+
+### 확인하지 못한 것
+
+- 모두 PC에서: `measure-flo.ps1`의 3분 스냅숏에서 `dsa memory`의 페이지 캐시, 트림 줄의 "read from block devices", 커널 보고의 `page-cache-group`과 `page-cache-not-walked`, 부팅 뒤 "loop devices:" 줄.
+- 걷기가 앱 데이터까지 여는지(permissive 도메인의 거부 기록이 `permissive=1`로 한 번씩 남는지), 몇 초 걸리는지(`page-cache-walk`의 ms).
+- 바닥을 64 MiB로 내린 뒤 앱을 쓰는 동안의 끊김(되읽힘이 목표를 올리기 전 첫 트림의 비용).
+- zram 백킹 파일의 이중 캐시를 없애는 `inlinecrypt`(커널 설정 셋과 fstab 마운트 옵션). fscrypt 문서는 디스크의 형식이 같다고 하지만 사용자 데이터의 암호화 경로를 바꾸는 일이라 소유자의 결정으로 남긴다.
