@@ -135,6 +135,7 @@ fn nfr1_the_report_has_every_part_between_begin_and_end_and_says_what_it_could_n
         slab_reclaim: Vec::new(),
         file_mappings: Vec::new(),
         mounts: None,
+        page_cache_walk: None,
     });
     assert_eq!(lines.first().map(String::as_str), Some("begin"));
     assert_eq!(lines.last().map(String::as_str), Some("end"));

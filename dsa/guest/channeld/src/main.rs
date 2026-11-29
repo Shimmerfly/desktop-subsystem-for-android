@@ -5,6 +5,7 @@
 //!     dsa-channeld --cacerts-setup
 //!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
+//!     dsa-channeld --page-cache-files
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -17,7 +18,9 @@
 //! `--dns-redirect` (as root) it only makes the packet filter rules that send the guest's DNS
 //! queries to its DNS stub match `vendor.dsa.dns`, and exits.
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
-//! when the shell asks) and exits.
+//! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
+//! only writes to standard output what the page cache holds of each file and loop device, and
+//! exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1310,6 +1313,9 @@ mod daemon {
         }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::page_cache_files::MODE) {
+            return dsa_guest_channeld::page_cache_files::run();
         }
         let options = match options() {
             Ok(options) => options,
