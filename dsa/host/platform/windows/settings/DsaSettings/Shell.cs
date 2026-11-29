@@ -119,6 +119,63 @@ internal static class Shell
         }
     }
 
+    /// <summary>Runs the dsa command with <paramref name="args"/> as an administrator, as
+    /// <see cref="RunDsaElevated"/> does, and says how it ended with its exit code, which a run
+    /// through the administrator prompt has in place of output.</summary>
+    public static async Task<Dsa.Settings.Core.ElevatedRun> RunDsaElevatedForExitCode(IReadOnlyList<string> args)
+    {
+        var start = new ProcessStartInfo(ProcessDsaCliPath)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden,
+        };
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+        try
+        {
+            using var process = Process.Start(start);
+            if (process is null)
+            {
+                return new Dsa.Settings.Core.ElevatedRun(null, false, App.Text.Get("Problem_CliMissing"));
+            }
+            await process.WaitForExitAsync();
+            return new Dsa.Settings.Core.ElevatedRun(process.ExitCode, false, null);
+        }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            // The user declined the prompt.
+            return new Dsa.Settings.Core.ElevatedRun(null, true, null);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return new Dsa.Settings.Core.ElevatedRun(null, false, e.Message);
+        }
+    }
+
+    /// <summary>Restarts the computer now, as Start's Restart does: programs with unsaved work
+    /// may still ask, and Windows waits for them. Returns why it could not, or null.</summary>
+    public static string? RestartComputer()
+    {
+        try
+        {
+            var shutdown = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+            using var process = Process.Start(new ProcessStartInfo(shutdown)
+            {
+                ArgumentList = { "/r", "/t", "0" },
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            return process is null ? shutdown : null;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return e.Message;
+        }
+    }
+
     private static string ProcessDsaCliPath => Dsa.Settings.Core.ProcessDsaCli.Locate(AppContext.BaseDirectory);
 
     /// <summary>Ends this user's window manager in this session and starts it again, so it

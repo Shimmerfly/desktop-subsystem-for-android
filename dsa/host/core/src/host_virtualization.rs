@@ -219,6 +219,14 @@ impl VirtualizationCause {
             VirtualizationCause::HypervisorLaunchOff => "hypervisor_launch_off",
         }
     }
+
+    /// The cause [`VirtualizationCause::as_str`] names; `None` for a name this build does not
+    /// know.
+    pub fn from_name(name: &str) -> Option<VirtualizationCause> {
+        VirtualizationCause::ALL
+            .into_iter()
+            .find(|cause| cause.as_str() == name)
+    }
 }
 
 /// The causes a surface names for a status's last reason: `None` when the reason is not that

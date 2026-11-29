@@ -41,6 +41,13 @@
                             IsOpen="{Binding HasProblem, Mode=OneWay}" Message="{Binding Problem, Mode=OneWay}" />
                 <ui:InfoBar Title="{l:Text LastReasonBar.Title}" Severity="Warning" IsClosable="False"
                             IsOpen="{Binding HasLastReason, Mode=OneWay}" Message="{Binding LastReason, Mode=OneWay}" />
+                <!-- [Fix and restart]: only for a cause the service read as off that software can
+                     change. It first shows what changes, then Windows asks an administrator. -->
+                <ui:Button Content="{Binding VirtualizationFixButtonText, Mode=OneWay}"
+                           AutomationProperties.Name="{Binding VirtualizationFixButtonText, Mode=OneWay}"
+                           Appearance="Primary" Icon="{ui:SymbolIcon Wrench24}" HorizontalAlignment="Left" Margin="0,0,0,4"
+                           Visibility="{Binding HasVirtualizationFix, Converter={StaticResource Visible}}"
+                           Click="OnFixVirtualization" />
                 <Expander Header="{l:Text LastReasonDetails.Header}" IsExpanded="False" Margin="0,0,0,4"
                           Visibility="{Binding HasLastReasonDetail, Converter={StaticResource Visible}}">
                     <Grid>

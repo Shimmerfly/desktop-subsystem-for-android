@@ -91,8 +91,20 @@ copies only `setup.exe` itself, because the package is embedded in it.)
 - When the image the service last used has missing or broken files, the service moves to
   a usable installed image, or downloads one when there is none, rather than waiting on
   files that cannot boot.
-- Stops with a message saying how to turn on Virtual Machine Platform when it is off. It
-  never turns the feature on by itself.
+- Does not stop when virtualization is off. `setup.exe` reads what it can (Virtual Machine
+  Platform; `hypervisorlaunchtype` of the boot entry Windows started from, which needs
+  administrator rights to read, so it is usually inferred) and, on its full screens, shows
+  what is off and asks whether to turn it on now. On yes the package's `EnableVirtualization`
+  action runs `dsa virtualization fix` as the system, which reads again and turns on only the
+  causes approved that read as off: the feature through the DISM API, the launch type set to
+  Auto through the BCD WMI provider. Setup then recommends a restart (it ends with 3010 and
+  the last screen offers Restart) and never restarts by itself. Its lines go to
+  `virtualization-fix.log` in the data folder's `logs`. On No, DSA installs anyway and DSA
+  Settings offers [Fix and restart] after the first refused start.
+- An unattended installation (`/quiet`, `/passive`, or `msiexec /quiet`) asks nothing,
+  changes none of it and does not fail, unless the command line says
+  `DSA_ENABLE_VIRTUALIZATION=1` (or names the causes, such as
+  `DSA_ENABLE_VIRTUALIZATION=hypervisor_launch_off`).
 - Uninstalling removes the program, the service, the downloaded images and setup files,
   and keeps each user's Android disk in their profile.
 
@@ -116,7 +128,8 @@ the product name, the publisher and three chips (the version, the newest Android
 release supports, and x64), and the same footer, with the buttons on the right.
 
 - **Install**: what setup does, the install location with Change, and the licence. Change
-  edits both folders, with Browse buttons that open the Windows folder picker.
+  edits both folders, with Browse buttons that open the Windows folder picker. When
+  virtualization is off, Install first asks whether to turn it on (see above).
 - **Progress**: the percentage, a progress bar and what Windows Installer is doing.
 - **Installed**: how to follow Android with `dsa status`.
 - **Installed already**: Repair or Uninstall, then Repaired or Uninstalled.
@@ -127,8 +140,9 @@ release supports, and x64), and the same footer, with the buttons on the right.
 
 The command line works without the screens: `/quiet` shows nothing and `/passive` shows
 only progress; `/install`, `/repair`, `/uninstall` and `/layout [folder]` choose what to
-do; `/norestart` never restarts; `/log file` writes a log; and `InstallFolder=<folder>
-DataFolder=<folder>` choose the folders.
+do; `/norestart` never restarts; `/log file` writes a log; `InstallFolder=<folder>
+DataFolder=<folder>` choose the folders; and `DSA_ENABLE_VIRTUALIZATION=1` turns on Virtual
+Machine Platform and the hypervisor where they read as off, without asking.
 
 The logo (`setup-ui/assets/logo.ico` and `logo.png`) is rendered from the DSA symbol by
 `dsa/brand/generate.py`. The window's text, colours and

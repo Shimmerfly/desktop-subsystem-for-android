@@ -186,6 +186,11 @@ namespace Dsa.Setup
 
         internal void Start(LaunchAction action)
         {
+            if (action == LaunchAction.Install || action == LaunchAction.Repair)
+            {
+                this.DecideVirtualization();
+            }
+
             this.PlannedAction = action;
             this.canceled = false;
             this.lastError = null;
@@ -199,6 +204,34 @@ namespace Dsa.Setup
                 this.Log("could not plan: " + e.Message);
                 this.Finish(e.HResult < 0 ? e.HResult : unchecked((int)0x8007064C));
             }
+        }
+
+        /// <summary>Virtualization being off does not stop setup. On the full screens, setup
+        /// reads what it can, shows what is off, and asks whether to turn it on now; the package
+        /// then turns on, as the system, only the causes the user agreed to that read as off.
+        /// A quiet or passive installation asks nothing and changes nothing unless the command
+        /// line says DSA_ENABLE_VIRTUALIZATION=1.</summary>
+        private void DecideVirtualization()
+        {
+            var commandLine = this.ReadVariable(VirtualizationOffer.Variable);
+            bool interactive = this.command.Display == Display.Full && this.window != null;
+            var offered = (System.Collections.Generic.IReadOnlyList<string>)Array.Empty<string>();
+            bool agreed = false;
+            if (interactive && !VirtualizationOffer.IsYes(commandLine))
+            {
+                var reading = VirtualizationCheck.Read(this.Log);
+                offered = VirtualizationOffer.Causes(reading);
+                if (offered.Count > 0)
+                {
+                    agreed = MessageBox.Show(this.window, VirtualizationOffer.Question(reading, offered), Text.Caption,
+                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+                    this.Log("asked whether to turn on " + string.Join(", ", offered) + ": " + (agreed ? "yes" : "no"));
+                }
+            }
+
+            var value = VirtualizationOffer.PropertyValue(interactive, commandLine, offered, agreed);
+            this.engine.SetVariableString(VirtualizationOffer.Variable, value, false);
+            this.Log(VirtualizationOffer.Variable + " is " + value);
         }
 
         /// <summary>Cancel during apply. Returns false when the user chose to keep going.</summary>
