@@ -26,6 +26,8 @@
 //!   hints ask (the applying part on Windows only).
 //! - [`host_memory`]: the host's memory for each user's Android: its VM and its window
 //!   processes (the measuring part on Windows only).
+//! - [`host_virtualization`]: what keeps the computer's hypervisor from running, read when
+//!   Android cannot start without one (the reading part on Windows only).
 //! - [`vm_working_set`]: emptying the working set of an idle VM's `vmmem` process, and the
 //!   page file writes that cost (Windows only).
 //! - [`service`]: the local API and one VM per user behind it, as `dsa-hostd` serves them
@@ -111,6 +113,7 @@ pub mod hcs;
 pub mod host_certificates;
 pub mod host_config;
 pub mod host_memory;
+pub mod host_virtualization;
 #[cfg(windows)]
 pub mod https;
 #[cfg(windows)]
