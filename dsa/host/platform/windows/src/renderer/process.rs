@@ -278,13 +278,24 @@ fn memory_by_owner(
 /// start of the windows shown has settled, and when they are still. The guest's surfaces stay,
 /// so a window shows at once; pages its next frame touches come back from the standby list,
 /// and what only an app's start touched (its new Vulkan device, the pipelines its driver
-/// compiled) stays out.
-fn give_back() {
+/// compiled) stays out. First the backend trims what its command pool's buffers grew to and
+/// compacts every heap (the driver's own heaps too); returns the line that says what that gave
+/// back, when the backend can.
+fn give_back(adapter: &GfxstreamAdapter) -> Option<String> {
+    let spare = adapter.give_back_spare();
     crate::compositor::committed::compact_heaps();
     // SAFETY: our own process's pseudo handle.
     unsafe {
         K32EmptyWorkingSet(GetCurrentProcess());
     }
+    spare.map(|(before, after)| dsa_host_core::renderer::spare_given_back_line(before, after))
+}
+
+/// The line that names what the guest processes' Vulkan devices cost beside their allocations,
+/// when the backend can say and a guest process has a device.
+fn device_costs(adapter: &GfxstreamAdapter) -> Option<String> {
+    let text = adapter.device_costs()?;
+    dsa_host_core::renderer::device_costs_line(&dsa_host_core::renderer::parse_device_costs(&text))
 }
 
 /// Accepts the guest's streams of `kind` on `port` of the VM `vm` names, and serves each
@@ -688,7 +699,9 @@ fn serve_window_manager(
             }
             Body::MemoryRequest(asked) => {
                 if asked.give_back {
-                    give_back();
+                    if let Some(line) = give_back(adapter) {
+                        link.note(&line);
+                    }
                 } else {
                     // Windows are shown, so the working set stays, but what the heap keeps
                     // committed after a freed allocation goes: the window manager asks at its
@@ -699,8 +712,12 @@ fn serve_window_manager(
                 let held = memory(adapter);
                 link.send(Body::MemoryReport(held.to_report(asked.request)));
                 // Whose the GPU memory is and whose the committed memory is, for the window
-                // manager's log beside the report.
+                // manager's log beside the report, and what the guests' devices cost beside
+                // their allocations.
                 link.note(&memory_by_owner(adapter, sink, &held));
+                if let Some(line) = device_costs(adapter) {
+                    link.note(&line);
+                }
                 // Every color buffer, for the memory snapshot and the diagnostics archive.
                 if let Err(why) = save_color_buffers(adapter) {
                     link.note(&format!("could not save the color buffer list: {why}"));

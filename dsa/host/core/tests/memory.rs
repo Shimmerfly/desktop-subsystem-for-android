@@ -1543,6 +1543,87 @@ fn nfr1_the_renderers_gpu_memory_is_logged_by_whose_device_it_is_on() {
 }
 
 #[test]
+fn nfr1_the_renderers_memory_beside_its_buffers_is_named_by_guest_process() {
+    use dsa_host_core::renderer::{device_costs_line, parse_device_costs, DeviceCost};
+    const MB: u64 = 1024 * 1024;
+    // As the renderer lists it: FLO's device took 18 MiB of the driver's and its 40
+    // pipelines 12 MiB more; SurfaceFlinger's start was not seen; a name with spaces is kept.
+    let text = format!(
+        "7\t3202\t1\t1\t{}\t40\t{}\t{}\tskplanet.musicmate\n\
+         2\t507\t1\t0\t0\t12\t{}\t{}\t/system/bin/surfaceflinger\n\
+         9\t0\t1\t1\t{}\t0\t-1048576\t0\t\n\
+         not a line\n",
+        18 * MB,
+        12 * MB,
+        9 * MB + MB / 10,
+        3 * MB,
+        7 * MB,
+        2 * MB,
+    );
+    let costs = parse_device_costs(&text);
+    assert_eq!(costs.len(), 3);
+    assert_eq!(
+        costs[0],
+        DeviceCost {
+            pid: 3202,
+            name: "skplanet.musicmate".into(),
+            devices: 1,
+            start_growth: Some(18 * MB),
+            pipelines: 40,
+            pipeline_growth: 12 * MB as i64,
+            allocated: 9 * MB + MB / 10,
+        }
+    );
+    assert_eq!(costs[1].start_growth, None);
+    assert_eq!(costs[2].pipeline_growth, -(MB as i64));
+    let line = device_costs_line(&costs).expect("guest devices are named");
+    assert!(
+        line.starts_with(
+            "what the guest processes' Vulkan devices cost beside their \
+             allocations"
+        ),
+        "{line}"
+    );
+    // FLO costs the most and comes first; the total adds what each one grew, a give-back in
+    // between counting as nothing.
+    assert!(
+        line.contains(
+            ": 35.0 MiB in all; skplanet.musicmate (pid 3202): 1 device, +18.0 MiB to make it, \
+             40 pipelines with +12.0 MiB, Vulkan allocations 9.1 MiB; "
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("/system/bin/surfaceflinger (pid 507): 1 device, +? MiB to make it"),
+        "{line}"
+    );
+    assert!(
+        line.contains(
+            "an unnamed process: 1 device, +2.0 MiB to make it, 0 pipelines with -1.0 MiB"
+        ),
+        "{line}"
+    );
+    assert_eq!(device_costs_line(&[]), None);
+}
+
+#[test]
+fn nfr1_the_renderers_give_back_says_what_it_gave() {
+    use dsa_host_core::renderer::spare_given_back_line;
+    const MB: u64 = 1024 * 1024;
+    assert_eq!(
+        spare_given_back_line(215 * MB, 190 * MB),
+        "trimmed its command pool and compacted every heap; private memory \
+         215.0 -> 190.0 MiB (25.0 MiB given back)"
+    );
+    // Grown meanwhile: nothing given back, never a negative.
+    assert!(spare_given_back_line(100 * MB, 101 * MB).ends_with("(0.0 MiB given back)"));
+    assert_eq!(
+        spare_given_back_line(0, 0),
+        "trimmed its command pool and compacted every heap"
+    );
+}
+
+#[test]
 fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
     use dsa_host_core::memory::FloorMemory;
     use dsa_host_core::renderer::{renderer_memory_line, RendererOwners};
