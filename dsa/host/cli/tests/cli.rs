@@ -442,6 +442,71 @@ fn fr14_dsa_status_says_virtualization_is_off_and_how_to_turn_it_on() {
 }
 
 #[test]
+fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_found() {
+    use dsa_host_core::host_api::Status;
+    use dsa_host_core::host_virtualization::{
+        with_reading, HostVirtualization, HypervisorLaunch, Reading,
+    };
+    use dsa_host_core::start_failure::host_problem;
+    // #1065: the firmware's virtualization and Virtual Machine Platform were on; the boot
+    // configuration kept the hypervisor from starting.
+    let reading = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let why = with_reading(
+        "HcsCreateComputeSystem failed (HRESULT 0x80370102): Cannot create system \
+         'dsa-android' since Hyper-V is not installed on the host.",
+        &reading,
+    );
+    let status = Status {
+        state: SessionState::Stopped,
+        last_reason: Some(format!("{}\nconsole tail", host_problem(&why))),
+        update_notice: None,
+        problem: None,
+        program_update: None,
+    };
+    let line = dsa_cli::describe(&status);
+    let first = line.lines().next().unwrap();
+    assert!(
+        first.contains("bcdedit /set hypervisorlaunchtype auto"),
+        "{line}"
+    );
+    for absent in ["UEFI/BIOS", "VT-x", "Virtual Machine Platform"] {
+        assert!(!first.contains(absent), "{absent:?} in {line}");
+    }
+    // The reading is in the details, for whoever reads the raw account.
+    assert!(line.contains("hypervisor_launch=off"), "{line}");
+    let json = dsa_cli::status_json(&status);
+    assert_eq!(
+        json["virtualization_causes"],
+        serde_json::json!(["hypervisor_launch_off"])
+    );
+    // Without a reading, all three; for any other reason, none.
+    let unread = dsa_cli::status_json(&Status {
+        last_reason: Some(host_problem(
+            "HcsCreateComputeSystem failed (HRESULT 0x80370102)",
+        )),
+        ..status.clone()
+    });
+    assert_eq!(
+        unread["virtualization_causes"],
+        serde_json::json!([
+            "firmware_virtualization_off",
+            "vm_platform_feature_off",
+            "hypervisor_launch_off"
+        ])
+    );
+    let other = dsa_cli::status_json(&Status {
+        last_reason: Some("stopped on request".into()),
+        ..status
+    });
+    assert!(other["virtualization_causes"].is_null());
+}
+
+#[test]
 fn fr2_dsa_says_what_keeps_a_stalled_android_from_being_ready() {
     use dsa_host_core::host_api::Status;
     let status = Status {

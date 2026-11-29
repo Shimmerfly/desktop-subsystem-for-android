@@ -2954,6 +2954,14 @@ pub fn status_json(status: &Status) -> Value {
         // The settings apps' first status card button, decided once in core.
         "start_button": dsa_host_core::start_button::start_button(status.state, None).as_str(),
         "last_reason": status.last_reason,
+        // When the last reason is that virtualization is off: the causes to name, decided
+        // once in core (only those the host found, or all three when it could not tell), so
+        // every settings app names the same ones. Null for any other reason.
+        "virtualization_causes": status
+            .last_reason
+            .as_deref()
+            .and_then(dsa_host_core::host_virtualization::causes_in_reason)
+            .map(|causes| causes.iter().map(|cause| cause.as_str()).collect::<Vec<_>>()),
         "update_notice": status.update_notice,
         "problem": status.problem,
         "program_update": status.program_update.as_ref().map(|progress| json!({
@@ -4150,12 +4158,14 @@ pub fn describe_tasks(list: &TaskList) -> String {
 /// What a start failure's first line means for the user, when it holds an error code or says
 /// that the host cannot run VMs. Other reasons are already plain and stay as they are. The codes
 /// arrive as text, so this names no host API. Virtualization being off is read by core
-/// ([`dsa_host_core::start_failure::virtualization_off`]), as every other surface reads it.
+/// ([`dsa_host_core::start_failure::virtualization_off`]), as every other surface reads it, and
+/// names only the causes the host found when the line carries its reading.
 fn plain_start_failure(first_line: &str) -> Option<String> {
-    use dsa_host_core::start_failure::{virtualization_off, virtualization_off_text};
+    use dsa_host_core::start_failure::{virtualization_off, virtualization_text};
     if virtualization_off(first_line) {
-        return Some(virtualization_off_text(
+        return Some(virtualization_text(
             dsa_host_core::ui_language::UiLanguage::English,
+            first_line,
         ));
     }
     plain_error_code(first_line).map(str::to_string)
