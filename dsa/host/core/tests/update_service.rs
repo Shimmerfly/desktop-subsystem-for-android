@@ -1436,6 +1436,47 @@ fn fr14_images_that_failed_only_because_of_the_host_are_tried_again_once_it_can_
     assert!(store.state().unwrap().failed.is_empty());
 }
 
+#[test]
+fn fr1_after_the_fix_and_a_restart_the_image_is_tried_again_without_a_reinstall() {
+    use dsa_host_core::host_virtualization::{
+        with_reading, HostVirtualization, HypervisorLaunch, Reading,
+    };
+    use dsa_host_core::start_failure::host_problem;
+    use dsa_host_core::update::service::retry_host_failures;
+    // #1065: only the boot configuration kept the hypervisor off. A build that blamed the image
+    // for it left the image failed, with the reason as this build tags it.
+    let reading = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let store = store_without_an_image();
+    check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
+    store
+        .roll_back_because(&host_problem(&with_reading(
+            REFUSED_WITHOUT_HYPERVISOR,
+            &reading,
+        )))
+        .unwrap();
+    assert_eq!(store.state().unwrap().failed, ["17.0.0-1"]);
+
+    // [Fix and restart] changed the boot configuration, and the user chose to restart later:
+    // the service's start still finds no hypervisor, and nothing changes.
+    assert_eq!(retry_host_failures(&store, false), None);
+    assert_eq!(store.state().unwrap().failed, ["17.0.0-1"]);
+
+    // After the restart the service's start finds the hypervisor running and tries the image
+    // again by itself: it is downloaded, with nothing reinstalled.
+    let line = retry_host_failures(&store, true).unwrap();
+    assert!(line.contains("17.0.0-1"), "{line}");
+    assert!(store.state().unwrap().failed.is_empty());
+    let news = check(&store, &both_majors(), "mem://list.json", &trusted())
+        .unwrap()
+        .unwrap();
+    assert!(news.contains("17.0.0-1 is downloaded"), "{news}");
+}
+
 /// What an installation without a bundled image finds: Android 17 and Android 16 offered.
 fn both_majors() -> MemoryFetch {
     server(
