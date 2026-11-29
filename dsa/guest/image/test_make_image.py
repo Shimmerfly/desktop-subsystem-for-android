@@ -2813,6 +2813,7 @@ class GuestMemoryTests(unittest.TestCase):
             "(allow dsa_zram_backing sysfs_block (dir (search read open getattr)))",
             "(allow dsa_zram_backing sysfs_block (lnk_file (read getattr)))",
             "(allow dsa_zram_backing sysfs_zram (file (read write open getattr)))",
+            "(allow dsa_zram_backing swap_block_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing domain (file (read open getattr)))",
             "(allow dsa_zram_backing dsa_memory_prop (property_service (set)))",
@@ -2821,6 +2822,7 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing dm_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")
+        self.assertNotRegex(policy, r"\(allow dsa_zram_backing swap_block_device \(blk_file \([^)]*write")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing domain \(file \([^)]*write")
         channeld = (Path(make_image.__file__).with_name("sepolicy") / "channeld.cil").read_text()
         self.assertIn(

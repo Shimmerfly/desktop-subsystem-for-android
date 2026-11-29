@@ -5442,7 +5442,7 @@ ZRAM_BACKING_ACCESS = [
     ("dsa_zram_backing", "self", "capability", "dac_read_search",
      "pagemap is mode 0400 and belongs to the app's own user"),
     ("dsa_zram_backing", "proc_swaps", "file", "read open", "/proc/swaps"),
-    ("dsa_zram_backing", "ram_device", "blk_file", "read open", "/dev/block/zram0"),
+    ("dsa_zram_backing", "swap_block_device", "blk_file", "read open", "/dev/block/zram0"),
     # The end of a run: the backing device's reads, and the free page report.
     ("dsa_zram_backing", "proc_diskstats", "file", "read open", "/proc/diskstats"),
     ("dsa_zram_backing", "dsa_sysfs_page_reporting", "file", "write open",
