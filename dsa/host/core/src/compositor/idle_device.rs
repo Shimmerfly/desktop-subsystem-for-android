@@ -292,6 +292,6 @@ mod tests {
             "made the task windows' graphics device again ahead of the window's first frame, \
              after it was let go of while no window existed: it took 42 ms"
         );
-        assert!(!line.contains('\u{2014}'));
+        assert!(!line.contains(char::from_u32(0x2014).unwrap()));
     }
 }

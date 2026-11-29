@@ -22,6 +22,8 @@
 //!   host, which Android trusts beside its own.
 //! - [`host_config`]: the configuration file's defaults and rules that every host shares.
 //! - [`host_paths`]: where the host keeps its files, a port each platform fills in.
+//! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
+//!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
@@ -144,6 +146,7 @@ pub mod host_facts;
 pub mod host_keys;
 pub mod host_memory;
 pub mod host_paths;
+pub mod host_virtualization;
 pub mod idle_vm_trim;
 pub mod image_files;
 pub mod ime;

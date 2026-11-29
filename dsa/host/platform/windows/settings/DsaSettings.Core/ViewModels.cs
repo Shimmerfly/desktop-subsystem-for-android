@@ -70,7 +70,11 @@ public sealed partial class GeneralViewModel : ObservableObject
     public SessionState State => _status?.State ?? SessionState.Unknown;
     public string StateText => _text.Get($"State_{State}");
     /// <summary>Why Android last stopped, as a short sentence in the user's language.</summary>
-    public string LastReason => HasLastReason ? _text.Get(StopReasonText.KeyFor(_status!.LastReason!)) : "";
+    public string LastReason => !HasLastReason
+        ? ""
+        : StopReasonText.KeyFor(_status!.LastReason!) is var key && key == StopReasonText.Virtualization
+            ? StopReasonText.VirtualizationText(_text, _status.VirtualizationCauses)
+            : _text.Get(key);
     public bool HasLastReason => !string.IsNullOrEmpty(_status?.LastReason);
     /// <summary>The service's own words for it, shown only when the user asks for the details.
     /// A stop on request has none worth showing.</summary>
