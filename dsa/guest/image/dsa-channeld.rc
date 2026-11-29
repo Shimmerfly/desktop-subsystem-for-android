@@ -73,28 +73,23 @@ on property:vendor.dsa.memory.reclaim=1 && property:sys.boot_completed=1
     write /sys/module/page_reporting/parameters/rereport 1
     setprop vendor.dsa.memory.reclaim 0
 
-# zram writeback: what stays cold in zram goes to its backing file on the data disk
-# (fstab.dsa), so the host keeps disk space for it instead of memory. dsa-channeld sets this
-# only after no app has been open for vendor.dsa.memory.writeback_after seconds, at most every
-# ten minutes, and gives it vendor.dsa.memory.writeback_pages, the 4 KiB pages this run may
-# write: what is left of the boot's budget (512 MiB, the backing file's size, which is made new
-# each boot) and of the day's across boots (2 GiB), and at most 32 MiB, so init is busy for a
-# fraction of a second. zram counts the budget down as it writes and stops at zero, and it is set back
-# to zero afterwards, so nothing else writes. Only pages untouched for
-# vendor.dsa.memory.writeback_age seconds are marked idle (zram keeps when each page was last
-# read or written, and compressing one again with zstd is not a use). Incompressible pages go
-# first: each one written frees a whole 4 KiB page, a compressed one only its share of one.
-# A page read back leaves the file. Then zram's pages are compacted, and the memory they
-# freed is reported to the host again as after the idle reclaim.
+# zram writeback: what stays cold in zram goes to its backing device (dsa-memory.rc), so the
+# host keeps disk space for it instead of memory. dsa-channeld sets this only after no app has
+# been open for vendor.dsa.memory.writeback_after seconds, every half minute until zram's store
+# is down to 16 MiB and at most every ten minutes after that. It gives the run
+# vendor.dsa.memory.writeback_pages, the 4 KiB pages it may write (what is left of the boot's
+# budget, 2 GiB, and of the day's across boots, 4 GiB, and at most 64 MiB), and
+# vendor.dsa.memory.writeback_run_age, how long a page must have gone unused. init starts the
+# helper (dsa-memory.rc), which runs it outside init, so init is never busy with the disk:
+# it gives zram the budget, marks the pages untouched for the age idle (zram keeps when each
+# page was last read or written, and compressing one again with zstd is not a use), marks the
+# swapped pages of Google Play services used again, so a push notification never waits for the
+# disk, writes the incompressible idle pages first (each frees a whole 4 KiB
+# page, a compressed one only its share of one) and then the rest, takes the budget away,
+# compacts zram, reports the memory freed to the host again as after the idle reclaim, and sets
+# this back to 0. A page read back leaves the disk.
 on property:vendor.dsa.memory.writeback=1 && property:sys.boot_completed=1
-    write /sys/devices/virtual/block/zram0/writeback_limit ${vendor.dsa.memory.writeback_pages}
-    write /sys/devices/virtual/block/zram0/idle ${vendor.dsa.memory.writeback_age}
-    write /sys/devices/virtual/block/zram0/writeback huge_idle
-    write /sys/devices/virtual/block/zram0/writeback idle
-    write /sys/devices/virtual/block/zram0/writeback_limit 0
-    write /sys/devices/virtual/block/zram0/compact 1
-    write /sys/module/page_reporting/parameters/rereport 1
-    setprop vendor.dsa.memory.writeback 0
+    start dsa_zram_writeback
 
 # The working set trim: dsa-channeld sets this on the first look that finds page cache grown
 # past the guest's working set (an app closed, or files were read), while the guest is not

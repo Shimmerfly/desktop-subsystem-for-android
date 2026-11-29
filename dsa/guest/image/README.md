@@ -20,8 +20,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
-| `dsa-memory.rc` | Turns on the zram swap and tunes the kernel for it |
-| `dsa-zram-backing.rc` | Makes the folder for zram's backing file on the data disk and removes the last boot's file |
+| `dsa-memory.rc` | Sets up zram's backing device, turns on the zram swap and tunes the kernel for it |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
 | `dsa-channel-manifest.xml` | The vendor manifest entry declaring the daemon's binder service |
 | `dsa-trace.rc` | Turns on main thread timing in every app when the input trace is on |
@@ -72,10 +71,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   While idle it does so again when memory has grown back, no sooner than three minutes after
   the last time and twice as long each time memory came straight back, and then has the kernel report
   every free page to the host again (`page_reporting.rereport`). What stays cold in zram goes
-  on to a backing file on the data disk (`/data/per_boot/zram_swap`, 512 MiB, made again each
-  boot): once no app has been open for ten minutes, at most every ten minutes, the daemon has
-  init write zram's pages unused for half an hour, incompressible ones first, at most 32 MiB a
-  run, 512 MiB a boot and 2 GiB a day. ART keeps less free heap
+  on to its backing device: a disk the host attaches for it and makes new at each start, behind
+  a dm-crypt mapping with a key made for each boot, which zram writes without the page cache.
+  Once no app has been open for four minutes, every half minute until zram's store is down to
+  16 MiB and every ten minutes after that, the daemon has a helper write zram's pages unused for
+  four minutes (longer while what it wrote is read back), incompressible ones first, at most
+  64 MiB a run, 2 GiB a boot and 4 GiB a day. The pages of Google Play services stay in zram,
+  so a push notification never waits for the disk. ART keeps less free heap
   (`MEMORY_PROPS` in `make-image.py`), and the zygote does not preload the classes of the
   features a desktop guest has no device for (`PRELOAD_DROPPED_PREFIXES`). Only the daemon
   may set the property, and only init's vendor scripts may write those kernel settings.

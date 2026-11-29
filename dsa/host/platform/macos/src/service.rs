@@ -217,6 +217,30 @@ impl Planner {
                 read_only: true,
             });
         }
+        // zram's backing disk, last, made new for this boot and sized from the memory it starts
+        // with. Android starts without it when it cannot be made: zram then keeps all it holds.
+        let zram_disk = {
+            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            let path = self.user.zram_disk();
+            match make_for_boot(&path, Format::Raw, boot.memory.start_mb) {
+                Ok(line) => {
+                    eprintln!("{}: {line}", self.name);
+                    disks.push(Disk {
+                        path,
+                        read_only: false,
+                    });
+                    true
+                }
+                Err(why) => {
+                    eprintln!(
+                        "{}: {why}; Android starts without it, so what stays cold in zram stays \
+                         in memory",
+                        self.name
+                    );
+                    false
+                }
+            }
+        };
         let cmdline = crate::cmdline::for_virtualization_framework(
             &files.kernel_cmdline,
             &self.config.kernel_cmdline,
@@ -266,7 +290,11 @@ impl Planner {
                 &attached,
                 &MacFacts,
                 Some(max),
-            ),
+            ) + if zram_disk {
+                dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
+            } else {
+                ""
+            },
         })
     }
 }

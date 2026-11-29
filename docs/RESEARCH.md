@@ -4282,3 +4282,44 @@ FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였
 - 걷기가 앱 데이터까지 여는지(permissive 도메인의 거부 기록이 `permissive=1`로 한 번씩 남는지), 몇 초 걸리는지(`page-cache-walk`의 ms).
 - 바닥을 64 MiB로 내린 뒤 앱을 쓰는 동안의 끊김(되읽힘이 목표를 올리기 전 첫 트림의 비용).
 - zram 백킹 파일의 이중 캐시를 없애는 `inlinecrypt`(커널 설정 셋과 fstab 마운트 옵션). fscrypt 문서는 디스크의 형식이 같다고 하지만 사용자 데이터의 암호화 경로를 바꾸는 일이라 소유자의 결정으로 남긴다.
+
+## R64. 쉬는 게스트의 zram 저장소를 줄이는 writeback 장치: 호스트의 디스크와 부팅마다의 키 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.42에서 FLO를 닫고 3분 뒤 앱 없이 잰 `dsa memory`에서 게스트의 "kernel and everything else" 285 MiB 가운데 가장 큰, 움직일 수 있는 몫이 zram 저장소였다(`swap 319 of 993 MiB used; zram holds 307 MiB in 69 MiB`). writeback은 이미 있었지만 그 백킹 파일은 R63이 본 대로 `/data`에 있어 쓴 것이 게스트 페이지 캐시에 한 번 더 남았다. 백킹 장치를 바꾸고 writeback을 넓히는 방법을 골랐다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| `.scratch/flo-memory/dev42-base/`의 `closed-3min.txt`, `closed-3min/android/{logcat,meminfo-detail,proc-meminfo}.txt` | 1.0.1-dev.42, 커널 `6.18.54.1-dsa` |
+| 커널 원본 `drivers/block/zram/zram_drv.c` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`) |
+| 커널 설정 `dsa/kernel/android.config` | develop 86fb6b9af |
+| 호스트 디스크 코드 `dsa/host/core/src/disk/`, `dsa/host/platform/{windows,linux,macos}/` | develop 86fb6b9af |
+
+### 본 것
+
+1. 저장소의 주인(확인). 같은 측정의 프로세스 줄: 목록에 든 프로세스가 압축 전 179 MiB를 스왑했고, 그중 Google Play 서비스(pid 1211, `com.google.android.gms`, 프로세스 하나)가 압축 전 55 MiB, zram 안 12 MiB, DSA 에이전트가 zram 안 5 MiB다. logcat의 `GCM: Message from`(13073줄)은 pid 1211이 찍었다. 이 빌드에서 푸시는 `.persistent`가 아니라 Play 서비스의 주 프로세스가 받는다.
+2. zram이 백킹 장치에 쓰는 방식(확인). `backing_dev_store`는 블록 장치만 받는다(`zram_drv.c` 661 `S_ISBLK`). writeback은 페이지마다 bio를 만들어 `submit_bio_wait`로 하나씩 기다리고(786-795), 되읽기도 bio다(`read_from_bdev_async` 735, `zram_sync_read` 1069). 페이지 캐시를 지나지 않는다. 그러므로 백킹 장치가 파일 위 루프 장치가 아니라 블록 장치 자체이면, 쓴 것이 게스트 메모리에 남지 않는다.
+3. 쓰기 예산(확인). `writeback_limit`는 4 KiB마다 1씩 줄고 0이면 `-EIO`로 멈춘다(759-762, 828-829). 디스크가 쓰기를 거부해도 `-EIO`가 올 수 있으므로(797-807), 남은 예산이 0인지로 둘을 가른다.
+4. 프로세스별로 빼는 방법(확인). writeback의 `type=`은 장치 전체를 훑고 나머지 인자를 읽지 않으며(1009-1018), `page_indexes=`는 그때까지 정한 형식으로 그 범위를 훑는다(1031-1039). 형식을 먼저 정하면 범위가 읽히지 않으므로, 이 커널에서는 "idle이면서 이 범위" 같은 조합이 없다. 대신 zram 장치에서 슬롯을 읽으면 `zram_accessed`가 `ZRAM_IDLE`을 지우고 시각을 새로 한다(226-233, 2354-2356). `/proc/<pid>/pagemap`은 스왑된 페이지의 스왑 종류와 오프셋을 `CAP_SYS_ADMIN`에게만 보이고, zram0은 부팅의 첫 스왑이라 종류가 0이며 오프셋이 곧 zram 슬롯 번호다. 그래서 idle 표시 뒤에 지킬 프로세스의 슬롯을 `O_DIRECT`로 읽어 표시를 지우고 writeback한다.
+5. 암호화(확인). 커널에 `CONFIG_DM_CRYPT=y`가 있다(`android.config` 182). 스왑된 페이지는 앱 메모리를 복호화한 것이다. 예전 백킹 파일은 부팅마다의 fscrypt 키(`per_boot_ref`)로 암호화된 폴더에 있었으므로, 암호화 없는 디스크로 옮기면 그 보호를 잃는다.
+6. 호스트의 디스크 형식(확인). Windows 10(19041-19045)의 HCS는 `AlwaysAllowSparseFiles`를 모른다(`vm.rs` 304-308). 그래서 sparse 파일을 붙일 수 없고, 고정 VHD는 디스크 크기만큼 자리를 바로 잡는다. pstore 디스크는 4 MiB라 고정 VHD로 충분했다.
+
+### 고른 것과 까닭
+
+- 백킹 장치는 호스트가 붙이는 디스크 하나다. 파티션 하나(`dsa_zram_backing`)를 두고, 게스트는 sysfs의 `PARTNAME`으로 찾는다. 사용자 디스크에 파티션을 더하는 길은 기존 사용자의 파티션 표를 고쳐야 하고, 부팅마다 지울 수 없다.
+- 크기는 zram0의 크기다. zram0은 부팅 때 메모리의 50%이고(`fstab.dsa`의 `zramsize=50%`), 쓴 페이지는 압축과 상관없이 4 KiB를 차지하므로 zram0 전체를 받을 수 있게 한다. 2 MiB 블록으로 올리고, 앞뒤 1 MiB는 파티션 표다. 정책은 `dsa_host_core::disk::zram_backing`에 있고, 호스트는 형식만 고른다: Windows는 동적 VHD(쓴 블록만 파일에 생긴다), Linux와 macOS는 sparse raw 파일. 호스트가 시작마다 새로 만든다. 새 파일은 파티션 표의 두 블록만 차지한다(동적 VHD 약 4.2 MiB).
+- 게스트는 dm-crypt(`aes-xts-plain64`, 4 KiB 섹터, `no_read_workqueue no_write_workqueue`)를 부팅마다 `getrandom`으로 만든 64바이트 키로 깔고, 그것을 zram의 백킹 장치로 준다. 키는 커널 메모리에만 있고 부팅과 함께 사라지므로, 호스트 파일에 무엇이 남든 지난 부팅의 페이지는 읽을 수 없다. 이전의 부팅마다 키와 같은 보호다. 비용은 4 KiB마다 AES 수 마이크로초와 dm-crypt의 풀(페이지 풀 256쪽, 약 1 MiB)이다(추정).
+- writeback 실행은 init이 아니라 root 도우미(`dsa-channeld --zram-writeback`, 도메인 `dsa_zram_backing`)가 한다. 디스크로 64 MiB를 쓰는 데 초 단위가 걸리므로(추정, 페이지마다 약 100 µs) init을 그동안 막지 않는다.
+- 정책(`writeback.rs`): 앱이 4분 동안 없으면, 4분 동안 아무도 쓰지 않은 페이지를, 저장소가 16 MiB 위인 동안 30초마다, 그 뒤 10분마다, 한 번에 64 MiB까지 쓴다. 한 번에 1 MiB도 못 쓴 실행 뒤에는 기다림을 두 배로 늘린다(10분까지). 직전 실행이 쓴 것의 절반(최소 4 MiB)이 되읽히면 나이를 두 배로(30분까지), 10분 동안 되읽힘이 4 MiB 밑이면 반으로 줄인다. 예산은 부팅 2 GiB, 하루 4 GiB다. 앱 작업이 하나라도 있으면(시작 중이거나 보이는 창) 쓰지 않는다.
+- 지키는 프로세스는 Google Play 서비스다(`com.google.android.gms`와 그 `.`·`:` 하위 이름). 푸시 하나가 한 시간 쉰 Play 서비스를 깨울 때 그 페이지가 디스크에 있으면 페이지마다 약 100-150 µs(가상 디스크 왕복과 복호화, 추정), zram이면 약 3-5 µs(LZ4 풀기, 추정)다. 푸시 처리가 2,000쪽을 건드리면 0.2-0.3초 늦는다(추정). zram의 표시는 나이 하나뿐이라 "Play 서비스가 한 시간에 한 번 쓰는 페이지"를 따로 고를 수 없으므로 Play 서비스 전체를 남긴다. DSA 에이전트는 30초마다 일하므로 쓰는 페이지가 4분 나이에 이르지 않아 남기지 않았다(zram 5 MiB를 아낀다).
+
+### 기대하는 것(추정, 재지 않았다)
+
+- 저장소: 69 MiB 가운데 Play 서비스 12 MiB가 남고, 나머지 57 MiB(압축 전 252 MiB) 가운데 4분 안에 쓰인 것만 남는다. 앱 없이 10분이면 14-20 MiB로 본다. 저장소의 줄어듦 약 50-55 MiB에서 dm-crypt 풀 약 1 MiB와 zram 비트맵 32 KiB(1 GiB에 1비트/4 KiB)를 빼면 DSA 전체가 약 49-54 MiB 준다. 빈 페이지 보고가 그만큼 돌려준다.
+- 페이지 캐시: writeback이 쓴 것이 남지 않는다(R63의 32 MiB 쓰기에 15 MiB만 준 일이 없다).
+- 쓰기 양: 앱을 닫은 뒤 첫 몇 분에 약 230 MiB(57 MiB에서 4 MiB 남기기, 압축 전 252 MiB의 약 93%), 그 뒤 쉬는 한 시간마다 새로 식은 것만(수에서 수십 MiB). 정책상 상한은 쉬는 한 시간 384 MiB(10분마다 64 MiB), 하루 4 GiB(1년 최대 1.4 TiB, 1 TB 소비자 SSD 정격 600 TBW의 약 0.2%/년).
+
+### 확인하지 못한 것
+
+- 모두 PC와 CI에서: dm-crypt를 쓰는 SELinux 규칙이 플랫폼의 neverallow에 걸리지 않는지(secilc가 이미지 빌드에서 본다), Hyper-V가 이 동적 VHD를 붙이는지, ueventd가 `dm-N`을 `dm_device`로 만드는지, 실제 되읽기 시간(도우미 줄의 "µs each on average"), 저장소와 DSA 전체의 숫자.

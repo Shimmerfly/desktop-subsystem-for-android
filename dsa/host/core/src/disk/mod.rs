@@ -14,8 +14,9 @@
 //! computer on Windows, a raw file on the others. A host supplies that as a [`DiskBackend`];
 //! the rules above are here, once.
 //!
-//! [`gpt`] reads and edits the partition tables, and [`pstore`] makes the small disk the
-//! guest kernel keeps its last log on.
+//! [`gpt`] reads and edits the partition tables, [`pstore`] makes the small disk the guest
+//! kernel keeps its last log on, and [`zram_backing`] the disk the guest's zram writes its
+//! coldest pages to.
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 pub mod gpt;
 pub mod pstore;
 pub mod raw_copy;
+pub mod zram_backing;
 
 /// The partitions of a single-disk image that hold Android itself. They come from the image;
 /// every other partition holds the user's data.

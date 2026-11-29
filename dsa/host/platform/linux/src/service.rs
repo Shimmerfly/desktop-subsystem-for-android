@@ -105,6 +105,8 @@ pub struct UserFiles {
     pub pstore_disk: PathBuf,
     /// The disk of the add-ons the user installed, which their VM attaches read only.
     pub addon_disk: PathBuf,
+    /// The disk the guest's zram writes its coldest pages to, made new at each start.
+    pub zram_disk: PathBuf,
     pub console_log: PathBuf,
     pub run_dir: PathBuf,
 }
@@ -116,6 +118,7 @@ impl UserFiles {
             data_disk: user_disk(&root),
             pstore_disk: root.join("pstore.img"),
             addon_disk: root.join("addons.img"),
+            zram_disk: root.join("zram-backing.img"),
             console_log: paths.user_logs(user)?.join("android-console.log"),
             run_dir: paths.user_tmp(user)?,
         })
@@ -345,6 +348,7 @@ pub fn create_user_android(
             data_disk: files.data_disk.clone(),
             pstore_disk: Some(files.pstore_disk.clone()),
             addon_disk: Some(files.addon_disk.clone()),
+            zram_disk: Some(files.zram_disk.clone()),
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
             grow_memory: config.grow_memory,

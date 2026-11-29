@@ -44,9 +44,8 @@ odm_dlkm /odm_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,s
 # seeing swap low, killed cached apps. lmkd no longer weighs how full the swap is
 # (ro.lmk.swap_free_low_percentage=0, make-image.py), and memory added after boot gets a second
 # device of half its size (dsa-memory.rc).
-# zram_backingdev_size: before it sizes the device, fs_mgr makes /data/per_boot/zram_swap of
-# this size (fallocate, so nothing is written yet), attaches it to a loop device with direct
-# I/O and names that zram's backing device. The idle reclaim writes zram's coldest pages there
-# within a budget for the boot and the day (dsa-channeld.rc). Without the folder or the space, fs_mgr logs it and
-# the swap starts without a backing device.
-/dev/block/zram0 none swap defaults zramsize=50%,max_comp_streams=-1,zram_backingdev_size=512M
+# zram's backing device is not set here: it is the host's disk for it, behind a dm-crypt
+# mapping, which dsa-memory.rc names before swapon_all. fs_mgr's zram_backingdev_size made a file
+# on /data instead, whose pages ext4 keeps in the page cache a second time (/data is encrypted
+# without inline encryption, so it gives the loop device no direct I/O).
+/dev/block/zram0 none swap defaults zramsize=50%,max_comp_streams=-1
