@@ -30,6 +30,7 @@ uv run dsa/graphics/test_color_buffer_refs_patch.py
 uv run dsa/graphics/test_fixed_width_types_patch.py
 uv run dsa/graphics/test_null_command_buffer_patch.py
 uv run dsa/graphics/test_yuv_pictures_patch.py
+uv run dsa/graphics/test_device_costs.py
 uv run dsa/graphics/test_build.py
 uv run dsa/graphics/test_check_guest_driver.py
 uv run dsa/graphics/host/test_host_build.py

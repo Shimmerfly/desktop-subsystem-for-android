@@ -1142,6 +1142,56 @@ fn nfr1_a_shown_window_with_a_still_screen_gets_the_gpu_driver_trim_once_per_qui
 }
 
 #[test]
+fn nfr1_a_window_that_opened_gets_one_give_back_once_its_start_has_settled() {
+    use dsa_host_core::memory::SETTLED_TRIM_DELAY;
+    let start = Instant::now();
+    let mut trim = IdleTrim::new(Duration::from_secs(30), start);
+    // No window: the idle give-back's case.
+    assert!(!trim.settled_due(start + SETTLED_TRIM_DELAY));
+    // FLO opens: nothing while its start runs (the splash, the first frames, the renderer
+    // compiling its pipelines), then once.
+    trim.task_event(Some(&opened(33)), start);
+    let settled = start + SETTLED_TRIM_DELAY;
+    assert!(!trim.settled_due(settled - Duration::from_secs(1)));
+    assert!(trim.settled_due(settled));
+    assert!(!trim.settled_due(settled + Duration::from_secs(60)));
+    // Updates of the same window (its bounds, its title) start nothing new.
+    trim.task_event(Some(&opened(33)), settled + Duration::from_secs(61));
+    assert!(!trim.settled_due(settled + SETTLED_TRIM_DELAY * 4));
+}
+
+#[test]
+fn nfr1_another_window_or_a_restore_settles_and_gives_back_again() {
+    use dsa_host_core::memory::SETTLED_TRIM_DELAY;
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut trim = IdleTrim::new(Duration::from_secs(30), start);
+    trim.sync(&[opened(1)], at(0));
+    assert!(trim.settled_due(at(0) + SETTLED_TRIM_DELAY));
+    // A second app opens: its start settles, and the give-back comes again.
+    trim.task_event(Some(&opened(2)), at(100));
+    assert!(!trim.settled_due(at(101)));
+    assert!(trim.settled_due(at(100) + SETTLED_TRIM_DELAY));
+    // Minimized: not this give-back's; restored: the windows' memory comes back with their
+    // frames, and settles again.
+    trim.windows_shown(false, at(200));
+    assert!(!trim.settled_due(at(200) + SETTLED_TRIM_DELAY));
+    trim.windows_shown(true, at(300));
+    assert!(!trim.settled_due(at(301)));
+    assert!(trim.settled_due(at(300) + SETTLED_TRIM_DELAY));
+    // A sync that brings a window not known before counts as one that opened.
+    trim.sync(&[opened(1), opened(2), opened(3)], at(400));
+    assert!(trim.settled_due(at(400) + SETTLED_TRIM_DELAY));
+    // One that only confirms the windows there are does not.
+    trim.sync(&[opened(1), opened(2), opened(3)], at(500));
+    assert!(!trim.settled_due(at(500) + SETTLED_TRIM_DELAY));
+    // The settle waits long enough for an app's start, short enough to be done well before
+    // the three minutes a measurement takes.
+    assert!(SETTLED_TRIM_DELAY >= Duration::from_secs(10));
+    assert!(SETTLED_TRIM_DELAY <= Duration::from_secs(60));
+}
+
+#[test]
 fn nfr2_the_window_manager_gives_memory_back_once_no_window_has_been_open_a_while() {
     let start = Instant::now();
     let delay = Duration::from_secs(30);
@@ -1370,6 +1420,7 @@ fn nfr2_the_window_managers_committed_memory_is_broken_down_by_owner() {
         own_live_kb: Some(12 * MIB),
         gpu_local_kb: Some(220 * MIB),
         gpu_non_local_kb: None,
+        process_heap_use: None,
     };
     assert_eq!(
         committed_line(&committed),
@@ -1379,6 +1430,41 @@ fn nfr2_the_window_managers_committed_memory_is_broken_down_by_owner() {
     );
     let unknown = CommittedMemory::default();
     assert!(committed_line(&unknown).contains("(largest allocations none MiB)"));
+}
+
+#[test]
+fn nfr1_the_default_heap_says_how_much_is_the_libraries_and_how_much_is_free() {
+    use dsa_host_core::memory::{committed_line, heap_use_part, CommittedMemory, HeapUse};
+    // The window manager on the owner's PC with FLO open: a default heap of 39 MiB of which
+    // its own allocations were 8.
+    let heap = HeapUse {
+        busy_kb: 31 * MIB,
+        free_kb: 8 * MIB,
+    };
+    let committed = CommittedMemory {
+        private_kb: Some(49 * MIB),
+        walked_private_kb: 35 * MIB,
+        process_heap_kb: 39 * MIB,
+        own_live_kb: Some(8 * MIB),
+        process_heap_use: Some(heap),
+        ..CommittedMemory::default()
+    };
+    assert!(
+        committed_line(&committed).contains(
+            "default heap 39 (the window manager's own allocations 8; handed out 31, of which 23 \
+             to the libraries and drivers in the process; free but kept committed 8); "
+        ),
+        "{}",
+        committed_line(&committed)
+    );
+    // Without its own count the rest is not guessed; without a walk nothing is added.
+    assert!(heap_use_part(None, Some(&heap))
+        .is_some_and(|part| part.contains("of which ? to the libraries")));
+    assert_eq!(heap_use_part(Some(8 * MIB), None), None);
+    // Its own allocations larger than what the walk found (they are counted at another moment)
+    // never make a negative rest.
+    assert!(heap_use_part(Some(40 * MIB), Some(&heap))
+        .is_some_and(|part| part.contains("of which 0 to the libraries")));
 }
 
 #[test]
@@ -1455,6 +1541,87 @@ fn nfr1_the_renderers_gpu_memory_is_logged_by_whose_device_it_is_on() {
 }
 
 #[test]
+fn nfr1_the_renderers_memory_beside_its_buffers_is_named_by_guest_process() {
+    use dsa_host_core::renderer::{device_costs_line, parse_device_costs, DeviceCost};
+    const MB: u64 = 1024 * 1024;
+    // As the renderer lists it: FLO's device took 18 MiB of the driver's and its 40
+    // pipelines 12 MiB more; SurfaceFlinger's start was not seen; a name with spaces is kept.
+    let text = format!(
+        "7\t3202\t1\t1\t{}\t40\t{}\t{}\tskplanet.musicmate\n\
+         2\t507\t1\t0\t0\t12\t{}\t{}\t/system/bin/surfaceflinger\n\
+         9\t0\t1\t1\t{}\t0\t-1048576\t0\t\n\
+         not a line\n",
+        18 * MB,
+        12 * MB,
+        9 * MB + MB / 10,
+        3 * MB,
+        7 * MB,
+        2 * MB,
+    );
+    let costs = parse_device_costs(&text);
+    assert_eq!(costs.len(), 3);
+    assert_eq!(
+        costs[0],
+        DeviceCost {
+            pid: 3202,
+            name: "skplanet.musicmate".into(),
+            devices: 1,
+            start_growth: Some(18 * MB),
+            pipelines: 40,
+            pipeline_growth: 12 * MB as i64,
+            allocated: 9 * MB + MB / 10,
+        }
+    );
+    assert_eq!(costs[1].start_growth, None);
+    assert_eq!(costs[2].pipeline_growth, -(MB as i64));
+    let line = device_costs_line(&costs).expect("guest devices are named");
+    assert!(
+        line.starts_with(
+            "what the guest processes' Vulkan devices cost beside their \
+             allocations"
+        ),
+        "{line}"
+    );
+    // FLO costs the most and comes first; the total adds what each one grew, a give-back in
+    // between counting as nothing.
+    assert!(
+        line.contains(
+            ": 35.0 MiB in all; skplanet.musicmate (pid 3202): 1 device, +18.0 MiB to make it, \
+             40 pipelines with +12.0 MiB, Vulkan allocations 9.1 MiB; "
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("/system/bin/surfaceflinger (pid 507): 1 device, +? MiB to make it"),
+        "{line}"
+    );
+    assert!(
+        line.contains(
+            "an unnamed process: 1 device, +2.0 MiB to make it, 0 pipelines with -1.0 MiB"
+        ),
+        "{line}"
+    );
+    assert_eq!(device_costs_line(&[]), None);
+}
+
+#[test]
+fn nfr1_the_renderers_give_back_says_what_it_gave() {
+    use dsa_host_core::renderer::spare_given_back_line;
+    const MB: u64 = 1024 * 1024;
+    assert_eq!(
+        spare_given_back_line(215 * MB, 190 * MB),
+        "trimmed its command pool and compacted every heap; private memory \
+         215.0 -> 190.0 MiB (25.0 MiB given back)"
+    );
+    // Grown meanwhile: nothing given back, never a negative.
+    assert!(spare_given_back_line(100 * MB, 101 * MB).ends_with("(0.0 MiB given back)"));
+    assert_eq!(
+        spare_given_back_line(0, 0),
+        "trimmed its command pool and compacted every heap"
+    );
+}
+
+#[test]
 fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
     use dsa_host_core::memory::FloorMemory;
     use dsa_host_core::renderer::{renderer_memory_line, RendererOwners};
@@ -1473,6 +1640,7 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
             ("igvk64.dll".into(), 11 * MIB),
             ("gfxstream_backend.dll".into(), 3 * MIB / 2),
         ],
+        process_heap_use: None,
     };
     let line = renderer_memory_line(None, &floor, 0, 0);
     assert_eq!(
@@ -1493,6 +1661,21 @@ fn nfr1_the_renderers_idle_memory_is_logged_by_owner() {
     let unknown = renderer_memory_line(None, &FloorMemory::default(), 0, 0);
     assert!(unknown.contains("private ? MiB"), "{unknown}");
     assert!(unknown.contains("(largest allocations none MiB); module data 0 (none MiB)"));
+    // The renderer's default heap walked: what gfxstream and the driver hold in it, and what it
+    // keeps committed free.
+    let walked = FloorMemory {
+        process_heap_use: Some(dsa_host_core::memory::HeapUse {
+            busy_kb: 20 * MIB,
+            free_kb: 9 * MIB,
+        }),
+        ..floor
+    };
+    assert!(
+        renderer_memory_line(None, &walked, 0, 0)
+            .contains("default heap 30 (handed out 20, free but kept committed 9); 3 other heaps"),
+        "{}",
+        renderer_memory_line(None, &walked, 0, 0)
+    );
 }
 
 #[test]

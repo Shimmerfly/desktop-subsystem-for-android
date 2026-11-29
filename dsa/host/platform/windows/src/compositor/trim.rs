@@ -12,14 +12,22 @@
 //! working set alone frees nothing: the pages stay committed, only paged out. The renderer
 //! itself stays: the guest's surfaces live in it, and a window that opens again shows at once.
 //!
-//! While windows are shown, the GPU driver's spare memory and the default heap's free memory go
-//! back too, and the working set stays: when the shown windows are still, every five minutes
-//! whether or not they draw, and a few seconds after the last video decoder closed (the
-//! decoders, their Direct3D device and Media Foundation free their memory into the heap and the
-//! driver, which keep it committed until asked to give it back). With each give-back the pages of
-//! the video pictures shared with the guest that no picture holds now go back as well: they are
-//! mapped memory, in the working set but not in the private commit, and a player kept open
-//! otherwise held every page its slots ever reached.
+//! While windows are shown, everything above goes back as well, the working set and the
+//! renderer's included, twice: once a window's start has settled
+//! ([`SETTLED_TRIM_DELAY`] after it opened or the windows were shown again), and whenever the
+//! shown windows are still. A start touches far more than the frames after it (the splash, the
+//! first buffers, the renderer's new Vulkan device for the app and its pipelines), and a still
+//! window touches nothing; what the next frame needs comes back from the standby list.
+//!
+//! Otherwise, the GPU driver's spare memory and the default heap's free memory go back and the
+//! working set stays: every five minutes whether or not windows draw, and a few seconds after
+//! the last video decoder closed (the decoders, their Direct3D device and Media Foundation free
+//! their memory into the heap and the driver, which keep it committed until asked to give it
+//! back). With each give-back the pages of the video pictures shared with the guest that no
+//! picture holds now go back as well: they are mapped memory, in the working set but not in the
+//! private commit, and a player kept open otherwise held every page its slots ever reached.
+//!
+//! [`SETTLED_TRIM_DELAY`]: dsa_host_core::memory::SETTLED_TRIM_DELAY
 //!
 //! Each give-back logs what the process still holds (working set, private commit and GPU
 //! memory) and its committed memory by owner (`committed`), so a log shows where the window
@@ -338,9 +346,9 @@ pub struct Holdings {
 }
 
 /// Checks `idle` every second until `stop` is set, and gives memory back when it says so.
-/// `quiet_for` says how long ago the last frame arrived: while windows are shown but still,
-/// only the GPU driver's spare memory goes back, and the working set stays, so the next frame
-/// finds its pages resident. `let_go` is set when the window manager let go of something
+/// `quiet_for` says how long ago the last frame arrived: once windows shown are still, or their
+/// start has settled, the working set goes back with the rest, here and in the renderer, and
+/// the next frame brings back what it touches. `let_go` is set when the window manager let go of something
 /// large (its video decoders, once the last video closed); what that freed goes back a few
 /// seconds later, whether or not windows are shown.
 pub fn run(
@@ -370,19 +378,35 @@ pub fn run(
         if let (Some(gpu), Some(device)) = (&gpu, &device) {
             release_idle_device(device, gpu, logger.as_deref());
         }
-        let (due, quiet_due, spare_due) = {
+        let (due, settled_due, quiet_due, spare_due) = {
             let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             if let_go.swap(false, Ordering::SeqCst) {
                 idle.let_go(now);
             }
             let spare_due = idle.spare_due(now);
-            (idle.due(now), idle.quiet_due(quiet_for()), spare_due)
+            (
+                idle.due(now),
+                idle.settled_due(now),
+                idle.quiet_due(quiet_for()),
+                spare_due,
+            )
         };
         if due {
             give_back(gpu.as_deref(), renderer.as_deref(), logger.as_deref());
+        } else if settled_due {
+            // What the start of the windows shown touched goes, in this process and the
+            // renderer's; what their frames touch comes back with the next one.
+            give_back_because(
+                gpu.as_deref(),
+                renderer.as_deref(),
+                logger.as_deref(),
+                "the shown windows' start has settled",
+            );
         } else if quiet_due {
-            give_back_spare(
+            // A still window touches nothing until its next frame, which brings back what it
+            // needs from the standby list.
+            give_back_because(
                 gpu.as_deref(),
                 renderer.as_deref(),
                 logger.as_deref(),

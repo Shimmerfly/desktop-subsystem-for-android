@@ -354,6 +354,24 @@ DSA_GFX_EXPORT size_t dsa_gfx_describe_color_buffers(char* out, size_t capacity)
  * whole text needs with its 0; 0 when the renderer is not running. */
 DSA_GFX_EXPORT size_t dsa_gfx_describe_guest_allocations(char* out, size_t capacity);
 
+/* What each guest process's Vulkan device costs the renderer beside its allocations, as text,
+ * one moment's: one tab-separated line per guest process that made a device or a pipeline (the
+ * renderer's number for the process, its pid or 0, how many devices it made, 1 when the next
+ * field is known and 0 when not, how many bytes the renderer's private memory grew from the
+ * process saying who it is to its first device being ready, how many pipelines it made, how
+ * many bytes the private memory grew while they were made, the bytes of its Vulkan
+ * allocations, and its name). The growths are the GPU driver's own memory for the process (its
+ * instance and device, and what its shader compiler keeps) together with whatever the renderer
+ * did in the same spans. Writes at most `capacity` bytes, ended with a 0, and returns the bytes
+ * the whole text needs with its 0; 0 when the renderer is not running. */
+DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(char* out, size_t capacity);
+
+/* Gives back what the renderer keeps and does not use while windows may be shown: what its
+ * command pool's buffers grew to, and the free memory every heap keeps committed. Says the
+ * renderer's private bytes before and after in `before` and `after` (0 where the system does
+ * not say). Returns 0. */
+DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after);
+
 /* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's mapping of the
  * two sections the service attaches to the VM, the data region (`data`, `data_length` bytes)
  * and its grants table (`grants`, `grants_length` bytes). The renderer then puts a guest's
