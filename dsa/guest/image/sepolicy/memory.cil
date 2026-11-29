@@ -322,18 +322,21 @@
 ; command line, its maps and its pagemap (each labelled with the process's own domain, at the
 ; app's own MLS level for an app, hence mlstrustedsubject), which the kernel checks as a ptrace
 ; read of the process (sys_ptrace, as the user differs), and shows swap offsets in only to
-; sys_admin. No DAC capability: zygote makes app processes not dumpable, so their /proc files,
-; pagemap's mode 0400 among them, are root's, as the helper is; and Android's policy forbids
-; dac_override and dac_read_search to all but its own list of domains. sys_ptrace is on such a
-; list too ("neverallow { domain -vold ... -storaged -system_server }
-; self:global_capability_class_set sys_ptrace"), and the kernel shows another user's pagemap
-; only with it; dsa_channeld has had it for the pageout of a woken app since it shipped. It then
+; sys_admin. pagemap is mode 0400 and belongs to the app's own user (the guest refused it to the
+; root helper with only sys_ptrace: "denied { dac_read_search }" on com.google.android.gms's
+; pagemap), so the helper reads it with dac_read_search, which bypasses read permission checks
+; and grants no write. Android's policy forbids dac_read_search and sys_ptrace to all but its
+; own lists of domains ("neverallow ~dac_override_allowed self:global_capability_class_set
+; dac_read_search", "neverallow { domain -vold ... -storaged -system_server }
+; self:global_capability_class_set sys_ptrace"); the image compiles with -N, and the memory
+; report's domain has carried both since it shipped. dac_override stays out: the helper writes
+; nothing that is not root's. It then
 ; reads those pages' slots of zram's own device (ram_device) with O_DIRECT, which marks them
 ; used, and nothing else. Last it reads the backing device's read count and time
 ; (/proc/diskstats) for its log, compacts zram and asks for every free page to be reported again
 ; (dsa_sysfs_page_reporting).
 (typeattributeset mlstrustedsubject (dsa_zram_backing))
-(allow dsa_zram_backing self (capability (sys_ptrace)))
+(allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))
 (allow dsa_zram_backing property_socket (sock_file (write)))
 (allow dsa_zram_backing init (unix_stream_socket (connectto)))
 (allow dsa_zram_backing dsa_memory_prop (property_service (set)))

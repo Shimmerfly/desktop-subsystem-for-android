@@ -5439,6 +5439,8 @@ ZRAM_BACKING_ACCESS = [
     ("dsa_zram_backing", "domain", "dir", "search", "/proc/<pid>"),
     ("dsa_zram_backing", "domain", "file", "read open", "/proc/<pid>/cmdline, maps and pagemap"),
     ("dsa_zram_backing", "self", "capability", "sys_ptrace", "another user's maps and pagemap"),
+    ("dsa_zram_backing", "self", "capability", "dac_read_search",
+     "pagemap is mode 0400 and belongs to the app's own user"),
     ("dsa_zram_backing", "proc_swaps", "file", "read open", "/proc/swaps"),
     ("dsa_zram_backing", "ram_device", "blk_file", "read open", "/dev/block/zram0"),
     # The end of a run: the backing device's reads, and the free page report.
@@ -5460,10 +5462,9 @@ ZRAM_BACKING_FORBIDDEN = [
     ("dsa_zram_backing", "block_device", "blk_file", "open read write",
      "neverallow { domain -kernel -init -recovery } block_device:blk_file { open read write }; "
      "dm-crypt opens the host's disk inside the kernel, by its numbers"),
-    ("dsa_zram_backing", "self", "capability", "dac_override dac_read_search",
-     "neverallow ~dac_override_allowed self:global_capability_class_set dac_override (and "
-     "dac_read_search); the helper runs as root, and the device nodes and the /proc files of "
-     "Google Play services, which are not dumpable, are root's"),
+    ("dsa_zram_backing", "self", "capability", "dac_override",
+     "neverallow ~dac_override_allowed self:global_capability_class_set dac_override; the helper "
+     "writes only what is root's, and reads other users' pagemaps with dac_read_search"),
     ("dsa_zram_backing", "self", "capability", "mknod",
      "neverallow { domain -kernel -init -ueventd -vold -apexd } self:global_capability_class_set "
      "mknod; ueventd makes the mapping's node"),
