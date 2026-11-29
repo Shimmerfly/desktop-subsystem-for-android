@@ -378,6 +378,17 @@ impl GuestLauncher for MacVmLauncher {
         self.console_tail()
     }
 
+    /// A Mac runs the VM through Apple's Virtualization framework, which has no firmware
+    /// switch, feature or boot setting to read (its support is checked before each start), so
+    /// nothing is read here and the surfaces name all three causes.
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        eprintln!(
+            "virtualization: not read on macOS (the Virtualization framework's support is \
+             checked before each start); the user is told every cause"
+        );
+        dsa_host_core::host_virtualization::HostVirtualization::unknown()
+    }
+
     fn vm_id(&self) -> Option<String> {
         self.slot
             .get()

@@ -688,6 +688,18 @@ impl GuestLauncher for LinuxVmLauncher {
         FailureSide::from_guest_output(!self.tail.text().is_empty())
     }
 
+    /// Linux runs the VM on KVM, whose absence the prerequisite check names before a start
+    /// (`/dev/kvm`); the firmware's switch, a hypervisor feature and a boot setting are
+    /// Windows' words, so nothing of them is read here and the surfaces name all three causes.
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        eprintln!(
+            "uid:{}: virtualization: not read on Linux (KVM is checked before each start as \
+             /dev/kvm); the user is told every cause",
+            self.account.uid
+        );
+        dsa_host_core::host_virtualization::HostVirtualization::unknown()
+    }
+
     fn diagnostics(&mut self) -> Option<String> {
         self.report
             .clone()
