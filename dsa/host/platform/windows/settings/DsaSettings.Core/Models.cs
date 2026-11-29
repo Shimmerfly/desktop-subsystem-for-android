@@ -20,7 +20,8 @@ public sealed record StatusInfo(
     string? Problem = null,
     ProgramUpdateProgress? ProgramUpdate = null,
     StartButtonKind StartButton = StartButtonKind.None,
-    IReadOnlyList<string>? VirtualizationCauses = null);
+    IReadOnlyList<string>? VirtualizationCauses = null,
+    IReadOnlyList<string>? VirtualizationFixes = null);
 
 /// <summary>The status card's first button, as the service decides it from the state
 /// (<c>start_button</c> in <c>dsa status --json</c>). The app does not work it out itself, so

@@ -160,6 +160,7 @@ pub mod user_disk;
 #[cfg(windows)]
 pub mod user_registry;
 pub mod video_decoder;
+pub mod virtualization_fix;
 pub mod vm;
 pub mod vm_listener;
 #[cfg(windows)]

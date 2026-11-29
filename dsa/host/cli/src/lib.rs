@@ -34,7 +34,19 @@
 //! dsa reset-data --yes
 //! dsa backup [status | on | off [--delete-backups] | now | restore | key show |
 //!             key import <recovery key>]
+//! dsa virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]
 //! ```
+//!
+//! `dsa virtualization plan` says what [Fix and restart] in the settings apps changes for the
+//! causes named, as `virtualization_fixes` in `dsa status --json` names them
+//! (`vm_platform_feature_off`, `hypervisor_launch_off`), and with `--json` prints every text it
+//! shows in the language `--lang` names. `dsa virtualization fix`, run as an administrator,
+//! turns on the causes named that it reads as off now, and only those: Windows' feature
+//! Virtual Machine Platform, and the running boot entry's `hypervisorlaunchtype` set to Auto.
+//! Neither takes effect before the computer restarts, and neither command restarts it. The
+//! exit code says how it went: 0 changed, 20 nothing needed changing, 21 partly changed, 22
+//! failed, 23 not run as an administrator, 24 nothing to change on this system. The causes the
+//! service could not read, and the firmware's virtualization, are never changed.
 //!
 //! Backup is off until the user turns it on with `dsa backup on` (or in the settings app): it
 //! keeps a second copy of the apps' user data on this computer, which is the user's to choose.
@@ -532,7 +544,8 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
      drm widevine [status | install [--yes] | remove] | reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
      key import <recovery key>] | \
-     android [version | use <major>|latest [--erase-data] | restart | install-image <folder>]> \
+     android [version | use <major>|latest [--erase-data] | restart | install-image <folder>] | \
+     virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
 
 pub mod desktop;
@@ -646,6 +659,12 @@ pub enum Command {
     AndroidRestart,
     /// Install the Android image in the folder [`Invocation::file`] names.
     AndroidInstallImage,
+    /// Say what [Fix and restart] changes for the causes in [`Invocation::virtualization`],
+    /// and every text it shows, in [`Invocation::lang`]. Nothing is changed.
+    VirtualizationPlan,
+    /// Turn on the causes in [`Invocation::virtualization`] that read as off now, as an
+    /// administrator. The exit code says how it went.
+    VirtualizationFix,
 }
 
 /// What `dsa app-window` does.
@@ -1051,6 +1070,14 @@ pub struct Invocation {
     pub backup_key: Option<String>,
     /// `dsa backup off --delete-backups`: remove the backups made so far and their key.
     pub delete_backups: bool,
+    /// `dsa virtualization plan|fix <cause>...`: the causes of virtualization being off, by
+    /// their names in `dsa status --json`.
+    pub virtualization: Vec<String>,
+    /// `dsa virtualization plan --lang <tag>`: the language of the texts.
+    pub lang: Option<String>,
+    /// `dsa virtualization fix --from-setup`: setup runs it, as the system, after the user
+    /// agreed (or an unattended installation set `DSA_ENABLE_VIRTUALIZATION`).
+    pub from_setup: bool,
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1098,6 +1125,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut output = None;
     let mut wait_first_frame = false;
     let mut coordinates: Vec<u32> = Vec::new();
+    let mut virtualization = Vec::new();
+    let mut lang = None;
+    let mut from_setup = false;
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1739,6 +1769,31 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             {
                 file = Some(std::path::PathBuf::from(name));
             }
+            "virtualization" if command.is_none() => {
+                command = Some(match args.next().map(String::as_str) {
+                    Some("plan") => Command::VirtualizationPlan,
+                    Some("fix") => Command::VirtualizationFix,
+                    other => {
+                        return Err(format!(
+                            "dsa virtualization takes plan or fix, not {other:?}\n{USAGE}"
+                        ))
+                    }
+                });
+            }
+            "--lang" if command == Some(Command::VirtualizationPlan) => {
+                let tag = args
+                    .next()
+                    .ok_or("--lang needs a language tag, such as ko or pt-BR")?;
+                lang = Some(tag.clone());
+            }
+            "--from-setup" if command == Some(Command::VirtualizationFix) => from_setup = true,
+            word if matches!(
+                command,
+                Some(Command::VirtualizationPlan | Command::VirtualizationFix)
+            ) && !word.starts_with("--") =>
+            {
+                virtualization.push(word.to_string());
+            }
             "--wait" => wait = true,
             "--timeout" => {
                 let value = args.next().ok_or("--timeout needs a number of seconds")?;
@@ -1830,6 +1885,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         [x, y] if command == Command::Tap => Some((x, y)),
         _ => None,
     };
+    if command == Command::VirtualizationFix {
+        let words: Vec<&str> = virtualization.iter().map(String::as_str).collect();
+        dsa_host_core::virtualization_fix::parse_requested(&words)
+            .map_err(|why| format!("dsa virtualization fix: {why}\n{USAGE}"))?;
+    }
     Ok(Invocation {
         command,
         wait,
@@ -1865,6 +1925,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         no_start,
         backup_key,
         delete_backups,
+        virtualization,
+        lang,
+        from_setup,
     })
 }
 
@@ -2962,6 +3025,19 @@ pub fn status_json(status: &Status) -> Value {
             .as_deref()
             .and_then(dsa_host_core::host_virtualization::causes_in_reason)
             .map(|causes| causes.iter().map(|cause| cause.as_str()).collect::<Vec<_>>()),
+        // Of those, the ones [Fix and restart] may change, decided once in core: only causes
+        // the host read as off that software can change, never a guess. Empty when there is
+        // none (the settings apps then show no button); null for any other reason.
+        "virtualization_fixes": status
+            .last_reason
+            .as_deref()
+            .filter(|reason| dsa_host_core::start_failure::virtualization_off(reason))
+            .map(|reason| {
+                dsa_host_core::virtualization_fix::fixes_in_reason(reason)
+                    .iter()
+                    .map(|cause| cause.as_str())
+                    .collect::<Vec<_>>()
+            }),
         "update_notice": status.update_notice,
         "problem": status.problem,
         "program_update": status.program_update.as_ref().map(|progress| json!({
@@ -3596,6 +3672,112 @@ fn android_install_image(invocation: &Invocation) -> Result<String, String> {
              of a Windows development build, and this host's service has no such command",
             folder.display()
         ))
+    }
+}
+
+/// `dsa virtualization plan <cause>... [--lang <tag>]`: what [Fix and restart] changes for
+/// the causes named (as `virtualization_fixes` in `dsa status --json` names them), and every text
+/// it shows, in the language `--lang` names (English without it). Causes software cannot change
+/// and names this build does not know are left out. It changes nothing and asks no service.
+fn virtualization_plan(invocation: &Invocation) -> String {
+    use dsa_host_core::host_virtualization::VirtualizationCause;
+    use dsa_host_core::ui_language::UiLanguage;
+    let lang = invocation
+        .lang
+        .as_deref()
+        .map(UiLanguage::from_tag_or_english)
+        .unwrap_or_default();
+    let causes: Vec<VirtualizationCause> = invocation
+        .virtualization
+        .iter()
+        .flat_map(|word| word.split(','))
+        .filter_map(|name| VirtualizationCause::from_name(name.trim()))
+        .collect();
+    let plan = dsa_host_core::virtualization_fix::plan(lang, &causes);
+    if invocation.json {
+        return virtualization_plan_json(&plan).to_string();
+    }
+    match &plan.arguments {
+        None => {
+            "Nothing here can be changed by software: follow the steps dsa status gives".to_string()
+        }
+        Some(arguments) => format!(
+            "{}\nTo change it, run as an administrator: dsa {}",
+            plan.confirm_text,
+            arguments.join(" ")
+        ),
+    }
+}
+
+/// [`virtualization_plan`] as JSON: `causes`, `arguments` (the helper's, null when nothing can
+/// be changed), `button`, `confirm` (`title`, `text`, `action`), `restart` (`title`,
+/// `question`, `now`, `later`), `outcomes` (each with `name`, `exit_code`, `text` and
+/// `ask_restart`) and `declined`.
+pub fn virtualization_plan_json(plan: &dsa_host_core::virtualization_fix::FixPlan) -> Value {
+    json!({
+        "causes": plan.causes.iter().map(|cause| cause.as_str()).collect::<Vec<_>>(),
+        "arguments": plan.arguments,
+        "button": plan.button,
+        "confirm": {
+            "title": plan.confirm_title,
+            "text": plan.confirm_text,
+            "action": plan.confirm_action,
+        },
+        "restart": {
+            "title": plan.restart_title,
+            "question": plan.restart_question,
+            "now": plan.restart_now,
+            "later": plan.restart_later,
+        },
+        "outcomes": plan.outcomes.iter().map(|(outcome, text)| json!({
+            "name": outcome.as_str(),
+            "exit_code": outcome.exit_code(),
+            "text": text,
+            "ask_restart": outcome.asks_restart(),
+        })).collect::<Vec<_>>(),
+        "declined": plan.declined,
+    })
+}
+
+/// `dsa virtualization fix <cause>...|all [--from-setup]`: turns on the causes named that read
+/// as off now, and only those, as an administrator (a settings app runs it through the
+/// operating system's administrator prompt after the user approved what changes; setup runs it
+/// as the system). Returns what it says and its exit code
+/// ([`dsa_host_core::virtualization_fix::FixOutcome::exit_code`]).
+pub fn virtualization_fix(invocation: &Invocation) -> (String, u8) {
+    use dsa_host_core::virtualization_fix::{log_line, parse_requested, FixOutcome};
+    let words: Vec<&str> = invocation
+        .virtualization
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let asked = match parse_requested(&words) {
+        Ok(asked) => asked,
+        Err(why) => {
+            let outcome = FixOutcome::Failed;
+            return (
+                format!("{why}; {}", log_line(&[], outcome)),
+                outcome.exit_code(),
+            );
+        }
+    };
+    #[cfg(windows)]
+    {
+        let (outcome, lines) =
+            dsa_host_windows::virtualization_fix::run(&asked, invocation.from_setup);
+        (lines.join("\n"), outcome.exit_code())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = asked;
+        let outcome = FixOutcome::Unsupported;
+        (
+            format!(
+                "this host's system has nothing software can change for this; {}",
+                log_line(&[], outcome)
+            ),
+            outcome.exit_code(),
+        )
     }
 }
 
@@ -5939,6 +6121,15 @@ pub fn run_with_starter(
     if invocation.command == Command::AndroidInstallImage {
         return android_install_image(invocation);
     }
+    // Neither asks the service: the plan is core's words, and the change is made here, as an
+    // administrator, never by the service.
+    if invocation.command == Command::VirtualizationPlan {
+        return Ok(virtualization_plan(invocation));
+    }
+    if invocation.command == Command::VirtualizationFix {
+        let (said, code) = virtualization_fix(invocation);
+        return if code == 0 { Ok(said) } else { Err(said) };
+    }
     if invocation.command == Command::Gpus {
         let mut gpus = gpus_json();
         gpus["vulkan"] = vulkan_json();
@@ -6089,7 +6280,11 @@ pub fn run_with_starter(
             let path = invocation.output.clone().unwrap_or_default();
             return logs::collect(client, &path);
         }
-        Command::Gpus | Command::ApkInfo | Command::AndroidInstallImage => {
+        Command::Gpus
+        | Command::ApkInfo
+        | Command::AndroidInstallImage
+        | Command::VirtualizationPlan
+        | Command::VirtualizationFix => {
             unreachable!("answered before connecting")
         }
     }

@@ -35,6 +35,11 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
+  <!-- WMI, for reading before installing whether virtualization is off. -->
+  <ItemGroup>
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
   <ItemGroup>
     <Resource Include="assets\logo.png" />
     <Resource Include="assets\logo.ico" />

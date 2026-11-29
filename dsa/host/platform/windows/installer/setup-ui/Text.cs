@@ -607,6 +607,86 @@ namespace Dsa.Setup
             "Mulai ulang komputer untuk menyelesaikan.",
             "Tamamlamak için bilgisayarı yeniden başlatın.");
 
+        // The question before installing when virtualization is off: what was found, one line
+        // each, then whether to turn it on (VirtualizationOffer.Question puts them together).
+        public static string VirtualizationIntro => Pick(
+            "Windows cannot run Android's virtual machine yet. Setup found:",
+            "Windows가 아직 Android의 가상 머신을 실행할 수 없습니다. 설치 프로그램이 찾은 것은 다음과 같습니다.",
+            "Windows はまだ Android の仮想マシンを実行できません。セットアップで次のことが見つかりました。",
+            "Windows 暂时还无法运行 Android 的虚拟机。安装程序发现：",
+            "Windows 目前還無法執行 Android 的虛擬機器。安裝程式發現：",
+            "Windows aún no puede ejecutar la máquina virtual de Android. La instalación encontró lo siguiente:",
+            "Windows ne peut pas encore exécuter la machine virtuelle d'Android. L'installation a trouvé :",
+            "Windows kann den virtuellen Computer von Android noch nicht ausführen. Das Setup hat Folgendes gefunden:",
+            "O Windows ainda não consegue executar a máquina virtual do Android. A instalação encontrou:",
+            "Windows пока не может запустить виртуальную машину Android. Программа установки обнаружила:",
+            "Windows non può ancora eseguire la macchina virtuale di Android. L'installazione ha trovato:",
+            "Windows chưa thể chạy máy ảo của Android. Trình cài đặt đã tìm thấy:",
+            "Windows belum dapat menjalankan mesin virtual Android. Penyiapan menemukan:",
+            "Windows henüz Android'in sanal makinesini çalıştıramıyor. Kurulumun bulduğu:");
+        public static string VirtualizationFeatureOff => Pick(
+            "The Windows feature \"Virtual Machine Platform\" is off.",
+            "Windows 기능 \"가상 머신 플랫폼\"이 꺼져 있습니다.",
+            "Windows の機能「仮想マシン プラットフォーム」がオフになっています。",
+            "Windows 功能“虚拟机平台”已关闭。",
+            "Windows 功能「虛擬機器平台」已關閉。",
+            "La característica de Windows \"Plataforma de máquina virtual\" está desactivada.",
+            "La fonctionnalité Windows « Plateforme de machine virtuelle » est désactivée.",
+            "Das Windows-Feature „VM-Plattform“ ist ausgeschaltet.",
+            "O recurso do Windows \"Plataforma de Máquina Virtual\" está desativado.",
+            "Компонент Windows «Платформа виртуальной машины» выключен.",
+            "La funzionalità di Windows \"Piattaforma macchina virtuale\" è disattivata.",
+            "Tính năng Windows \"Nền tảng Máy ảo\" đang tắt.",
+            "Fitur Windows \"Platform Mesin Virtual\" mati.",
+            "\"Sanal Makine Platformu\" Windows özelliği kapalı.");
+        public static string VirtualizationLaunchOff => Pick(
+            "The boot configuration keeps the hypervisor from starting (hypervisorlaunchtype Off).",
+            "부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다(hypervisorlaunchtype Off).",
+            "ブート構成でハイパーバイザーが起動しないようになっています (hypervisorlaunchtype Off)。",
+            "启动配置阻止了虚拟机监控程序启动（hypervisorlaunchtype Off）。",
+            "開機設定阻止了 Hypervisor 啟動（hypervisorlaunchtype Off）。",
+            "La configuración de arranque impide que se inicie el hipervisor (hypervisorlaunchtype Off).",
+            "La configuration de démarrage empêche l'hyperviseur de démarrer (hypervisorlaunchtype Off).",
+            "Die Startkonfiguration verhindert, dass der Hypervisor startet (hypervisorlaunchtype Off).",
+            "A configuração de inicialização impede que o hipervisor inicie (hypervisorlaunchtype Off).",
+            "Конфигурация загрузки не даёт запуститься гипервизору (hypervisorlaunchtype Off).",
+            "La configurazione di avvio impedisce l'avvio dell'hypervisor (hypervisorlaunchtype Off).",
+            "Cấu hình khởi động đang ngăn hypervisor khởi chạy (hypervisorlaunchtype Off).",
+            "Konfigurasi boot mencegah hypervisor berjalan (hypervisorlaunchtype Off).",
+            "Önyükleme yapılandırması hipervizörün başlamasını engelliyor (hypervisorlaunchtype Off).");
+        // Setup runs without administrator rights until it installs, and the boot configuration
+        // cannot be read without them, so this one says what setup will check.
+        public static string VirtualizationLaunchUnread => Pick(
+            "The hypervisor is not running, and nothing else setup can read explains it. If the boot configuration keeps it from starting (hypervisorlaunchtype Off), setup sets it to Auto; it checks first and changes nothing else.",
+            "하이퍼바이저가 돌지 않으며, 설치 프로그램이 읽을 수 있는 다른 원인은 없습니다. 부팅 구성이 하이퍼바이저를 막고 있으면(hypervisorlaunchtype Off) Auto로 바꿉니다. 먼저 확인하며 다른 것은 바꾸지 않습니다.",
+            "ハイパーバイザーが動作しておらず、セットアップが読み取れる他の原因はありません。ブート構成で起動しないようになっている場合 (hypervisorlaunchtype Off)、セットアップは Auto にします。先に確認し、他には何も変更しません。",
+            "虚拟机监控程序没有运行，安装程序能读取的其他项目也无法解释原因。如果启动配置阻止了它启动（hypervisorlaunchtype Off），安装程序会将其设为 Auto；会先检查，且不更改其他任何内容。",
+            "Hypervisor 沒有執行，安裝程式能讀取的其他項目也無法說明原因。如果開機設定阻止了它啟動（hypervisorlaunchtype Off），安裝程式會將其設為 Auto；會先檢查，且不變更其他任何項目。",
+            "El hipervisor no se está ejecutando y nada más que la instalación puede leer lo explica. Si la configuración de arranque impide que se inicie (hypervisorlaunchtype Off), la instalación la establece en Auto; primero lo comprueba y no cambia nada más.",
+            "L'hyperviseur ne s'exécute pas, et rien d'autre de ce que l'installation peut lire ne l'explique. Si la configuration de démarrage l'empêche de démarrer (hypervisorlaunchtype Off), l'installation la met à Auto ; elle vérifie d'abord et ne modifie rien d'autre.",
+            "Der Hypervisor läuft nicht, und nichts, was das Setup lesen kann, erklärt das. Verhindert die Startkonfiguration seinen Start (hypervisorlaunchtype Off), setzt das Setup sie auf Auto; es prüft das zuerst und ändert sonst nichts.",
+            "O hipervisor não está em execução, e nada mais que a instalação consegue ler explica isso. Se a configuração de inicialização impedir que ele inicie (hypervisorlaunchtype Off), a instalação a define como Auto; ela verifica antes e não altera mais nada.",
+            "Гипервизор не работает, и ничто другое, что может прочитать программа установки, этого не объясняет. Если конфигурация загрузки не даёт ему запуститься (hypervisorlaunchtype Off), программа установки установит Auto; сначала она это проверит и больше ничего не изменит.",
+            "L'hypervisor non è in esecuzione e nient'altro che l'installazione può leggere lo spiega. Se la configurazione di avvio ne impedisce l'avvio (hypervisorlaunchtype Off), l'installazione la imposta su Auto; prima lo verifica e non modifica nient'altro.",
+            "Hypervisor không chạy, và không có gì khác mà trình cài đặt đọc được giải thích điều này. Nếu cấu hình khởi động đang ngăn nó khởi chạy (hypervisorlaunchtype Off), trình cài đặt sẽ đặt thành Auto; trình cài đặt kiểm tra trước và không thay đổi gì khác.",
+            "Hypervisor tidak berjalan, dan tidak ada hal lain yang dapat dibaca penyiapan yang menjelaskannya. Jika konfigurasi boot mencegahnya berjalan (hypervisorlaunchtype Off), penyiapan menyetelnya ke Auto; penyiapan memeriksanya dulu dan tidak mengubah hal lain.",
+            "Hipervizör çalışmıyor ve kurulumun okuyabildiği başka hiçbir şey bunu açıklamıyor. Önyükleme yapılandırması başlamasını engelliyorsa (hypervisorlaunchtype Off), kurulum onu Auto yapar; önce bunu denetler ve başka hiçbir şeyi değiştirmez.");
+        public static string VirtualizationAsk => Pick(
+            "Turn these on now? Setup changes only what is listed, then recommends restarting the computer. If you choose No, DSA is installed anyway, and DSA Settings offers to turn them on later.",
+            "지금 켜시겠습니까? 설치 프로그램은 적힌 것만 바꾸고, 그런 다음 컴퓨터를 다시 시작하도록 권합니다. 아니요를 고르면 DSA는 그대로 설치되며, 나중에 DSA 설정에서 켤 수 있습니다.",
+            "今すぐオンにしますか? セットアップは挙げたものだけを変更し、その後コンピューターの再起動をお勧めします。[いいえ] を選んでも DSA はインストールされ、後で DSA の設定からオンにできます。",
+            "现在开启这些吗？安装程序只更改列出的项目，然后建议重新启动电脑。如果选择“否”，仍会安装 DSA，之后可以在 DSA 设置中开启。",
+            "現在要開啟這些嗎？安裝程式只會變更列出的項目，然後建議重新啟動電腦。如果選擇「否」，仍會安裝 DSA，之後可以在 DSA 設定中開啟。",
+            "¿Activarlos ahora? La instalación cambia solo lo indicado y después recomienda reiniciar el equipo. Si eliges No, DSA se instala igualmente, y la configuración de DSA ofrece activarlos más tarde.",
+            "Les activer maintenant ? L'installation ne modifie que ce qui est indiqué, puis recommande de redémarrer l'ordinateur. Si vous choisissez Non, DSA est installé quand même, et les paramètres de DSA proposent de les activer plus tard.",
+            "Jetzt einschalten? Das Setup ändert nur das Aufgeführte und empfiehlt danach einen Neustart des Computers. Wenn Sie Nein wählen, wird DSA trotzdem installiert, und die DSA-Einstellungen bieten später an, sie einzuschalten.",
+            "Ativar agora? A instalação altera somente o que está listado e depois recomenda reiniciar o computador. Se você escolher Não, o DSA é instalado mesmo assim, e as configurações do DSA oferecem ativá-los depois.",
+            "Включить сейчас? Программа установки изменит только перечисленное, а затем порекомендует перезагрузить компьютер. Если выбрать «Нет», DSA всё равно будет установлен, а настройки DSA предложат включить это позже.",
+            "Attivarli adesso? L'installazione modifica solo ciò che è elencato, poi consiglia di riavviare il computer. Se scegli No, DSA viene installato comunque, e le impostazioni di DSA propongono di attivarli più tardi.",
+            "Bật ngay bây giờ? Trình cài đặt chỉ thay đổi những gì được liệt kê, sau đó khuyên bạn khởi động lại máy tính. Nếu chọn Không, DSA vẫn được cài đặt, và Cài đặt DSA sẽ đề nghị bật chúng sau.",
+            "Aktifkan sekarang? Penyiapan hanya mengubah yang tercantum, lalu menyarankan untuk memulai ulang komputer. Jika Anda memilih Tidak, DSA tetap dipasang, dan Pengaturan DSA menawarkan untuk mengaktifkannya nanti.",
+            "Şimdi açılsın mı? Kurulum yalnızca listelenenleri değiştirir, ardından bilgisayarı yeniden başlatmanızı önerir. Hayır'ı seçerseniz DSA yine de yüklenir ve DSA Ayarları bunları daha sonra açmayı önerir.");
+
         public static string FailureInstall => Pick(
             "Setup did not finish",
             "설치를 마치지 못했습니다",

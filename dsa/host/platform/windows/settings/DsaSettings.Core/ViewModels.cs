@@ -124,6 +124,7 @@ public sealed partial class GeneralViewModel : ObservableObject
         try
         {
             _status = await action().ConfigureAwait(true);
+            await UpdateFixPlanAsync().ConfigureAwait(true);
         }
         catch (Exception e)
         {
@@ -162,6 +163,7 @@ public sealed partial class GeneralViewModel : ObservableObject
             }
             _status = status;
             _error = null;
+            await UpdateFixPlanAsync().ConfigureAwait(true);
         }
         catch (Exception e)
         {

@@ -2,8 +2,19 @@
 //! because none runs: the processor's virtualization in the firmware, the Windows feature that
 //! brings the hypervisor, and the boot configuration's `hypervisorlaunchtype`.
 //!
-//! Everything here only reads. Nothing changes the boot configuration or turns a feature on:
-//! the user is told what to change, and does it.
+//! The service only reads. The one write here, setting the running boot entry's
+//! `hypervisorlaunchtype` to Auto ([`set_hypervisor_launch_auto`]), is for
+//! `dsa virtualization fix`, which runs as an administrator once the user approved the change
+//! ([`crate::virtualization_fix`]); the service never calls it.
+//!
+//! The BCD WMI provider asks whoever reads the boot configuration to hold the backup privilege
+//! enabled, and whoever writes it the restore privilege as well, as Microsoft's own samples do
+//! (`(Backup,Restore)` in their WMI monikers). Both are held by SYSTEM and by an elevated
+//! administrator but are off until turned on, so each BCD call turns them on ([`READ_PRIVILEGES`],
+//! [`WRITE_PRIVILEGES`]) on its own thread's token only: the thread impersonates the process,
+//! the privileges are enabled on that copy, the WMI calls carry it (dynamic cloaking), and the
+//! thread goes back to the process's token after. The process's own token never changes. A
+//! privilege that cannot be turned on is logged, and the call is tried anyway.
 //!
 //! Each value is read the way that holds on every Windows DSA runs on:
 //!
@@ -49,6 +60,16 @@ pub const CURRENT_BOOT_ENTRY: &str = "{fa926493-6f1c-4193-a414-58f0b2456d1e}";
 
 /// How long a WMI reading may take before it is given up.
 pub const WMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The value of [`HYPERVISOR_LAUNCH_TYPE_ELEMENT`] that lets the hypervisor start with Windows
+/// (`Auto`).
+pub const HYPERVISOR_LAUNCH_AUTO: u64 = 1;
+
+/// The privileges a BCD reading turns on, on its own thread's token.
+pub const READ_PRIVILEGES: [&str; 1] = ["SeBackupPrivilege"];
+
+/// The privileges a BCD write turns on, on its own thread's token.
+pub const WRITE_PRIVILEGES: [&str; 2] = ["SeBackupPrivilege", "SeRestorePrivilege"];
 
 /// What Windows answered for each value, before it is read as a [`HostVirtualization`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +238,16 @@ pub fn read_raw() -> RawReadings {
     }
 }
 
+/// Sets the running boot entry's `hypervisorlaunchtype` to Auto through the BCD WMI provider
+/// (`BcdObject.SetIntegerElement` on `{current}`), as an administrator. Returns the notes for
+/// the log (a privilege that could not be turned on), or why it failed. It takes at most about
+/// [`WMI_TIMEOUT`].
+#[cfg(windows)]
+pub fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
+    let answer = on_own_thread("dsa-boot-config-write", wmi::set_hypervisor_launch_auto);
+    answer(std::time::Instant::now() + WMI_TIMEOUT)
+}
+
 /// Runs `read` on a thread named `name`, in a COM apartment of its own. Returns what waits for
 /// its answer until a deadline; a thread that has not answered by then is left to finish on its
 /// own, and its value is not known.
@@ -249,12 +280,17 @@ fn on_own_thread<T: Send + 'static>(
 /// The WMI calls. Every COM object lives and dies on the thread that made its apartment.
 #[cfg(windows)]
 mod wmi {
-    use super::{CURRENT_BOOT_ENTRY, HYPERVISOR_FEATURES, HYPERVISOR_LAUNCH_TYPE_ELEMENT};
+    use super::privileges::OnThisThread;
+    use super::{
+        CURRENT_BOOT_ENTRY, HYPERVISOR_FEATURES, HYPERVISOR_LAUNCH_AUTO,
+        HYPERVISOR_LAUNCH_TYPE_ELEMENT, READ_PRIVILEGES, WRITE_PRIVILEGES,
+    };
     use std::mem::ManuallyDrop;
     use windows::core::{Interface, BSTR, PCWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+        COINIT_MULTITHREADED, EOAC_DYNAMIC_CLOAKING, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+        RPC_C_IMP_LEVEL_IMPERSONATE,
     };
     use windows::Win32::System::Variant::{
         VariantClear, VARIANT, VT_BOOL, VT_BSTR, VT_I4, VT_I8, VT_UI4, VT_UI8, VT_UNKNOWN,
@@ -383,9 +419,10 @@ mod wmi {
         Ok(value)
     }
 
-    /// The WMI namespace `namespace` of this computer, called as this process with
-    /// impersonation, which WMI asks for.
-    fn connect(namespace: &str) -> Result<IWbemServices, String> {
+    /// The WMI namespace `namespace` of this computer, called with impersonation, which WMI asks
+    /// for: as this process, or with `cloaking` as the calling thread's token at each call,
+    /// which carries the privileges [`OnThisThread`] turned on.
+    fn connect(namespace: &str, cloaking: bool) -> Result<IWbemServices, String> {
         // SAFETY: plain COM calls on this thread's apartment.
         unsafe {
             let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
@@ -409,7 +446,11 @@ mod wmi {
                 RPC_C_AUTHN_LEVEL_CALL,
                 RPC_C_IMP_LEVEL_IMPERSONATE,
                 None,
-                EOAC_NONE,
+                if cloaking {
+                    EOAC_DYNAMIC_CLOAKING
+                } else {
+                    EOAC_NONE
+                },
             )
             .map_err(|e| format!("setting WMI's {namespace} security: {e}"))?;
             Ok(services)
@@ -419,7 +460,7 @@ mod wmi {
     /// Each of the features that bring the hypervisor that Windows knows, with its install
     /// state.
     pub(super) fn hypervisor_features() -> Result<Vec<(String, u32)>, String> {
-        let services = connect(r"root\cimv2")?;
+        let services = connect(r"root\cimv2", false)?;
         let names = HYPERVISOR_FEATURES
             .iter()
             .map(|name| format!("Name = '{name}'"))
@@ -461,28 +502,13 @@ mod wmi {
 
     /// The running boot entry's `hypervisorlaunchtype`: `None` when the entry does not set it.
     pub(super) fn hypervisor_launch_type() -> Result<Option<u64>, String> {
-        let services = connect(r"root\WMI")?;
-        // The system store, which the running Windows started from.
-        let opened = call(
-            &services,
-            "BcdStore",
-            "BcdStore",
-            "OpenStore",
-            &[("File", Value::text(""))],
-        )?;
-        succeeded(&opened, "opening the boot configuration")?;
-        let store = object(&opened, "Store")?;
-        let store_path = text(&store, "__RELPATH")?;
-        let opened = call(
-            &services,
-            "BcdStore",
-            &store_path,
-            "OpenObject",
-            &[("Id", Value::text(CURRENT_BOOT_ENTRY))],
-        )?;
-        succeeded(&opened, "opening the boot entry this system started from")?;
-        let entry = object(&opened, "Object")?;
-        let entry_path = text(&entry, "__RELPATH")?;
+        // Dropped last, after every COM object of the reading.
+        let privileges = OnThisThread::enable(&READ_PRIVILEGES);
+        for problem in privileges.problems() {
+            eprintln!("virtualization: reading the boot configuration without {problem}");
+        }
+        let services = connect(r"root\WMI", true)?;
+        let entry_path = current_entry(&services)?;
         let element = call(
             &services,
             "BcdObject",
@@ -499,6 +525,69 @@ mod wmi {
             .as_number()
             .map(Some)
             .ok_or_else(|| "hypervisorlaunchtype is not a number".to_string())
+    }
+
+    /// Sets the running boot entry's `hypervisorlaunchtype` to Auto. Returns the notes for the
+    /// log, or why it failed.
+    pub(super) fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
+        // Dropped last, after every COM object of the change.
+        let privileges = OnThisThread::enable(&WRITE_PRIVILEGES);
+        let notes: Vec<String> = privileges
+            .problems()
+            .iter()
+            .map(|problem| format!("changing the boot configuration without {problem}"))
+            .collect();
+        let services = connect(r"root\WMI", true)?;
+        let entry_path = current_entry(&services)?;
+        // WMI takes a 64-bit integer as its decimal text.
+        let set = call(
+            &services,
+            "BcdObject",
+            &entry_path,
+            "SetIntegerElement",
+            &[
+                ("Type", Value::int(HYPERVISOR_LAUNCH_TYPE_ELEMENT as i32)),
+                ("Integer", Value::text(&HYPERVISOR_LAUNCH_AUTO.to_string())),
+            ],
+        )
+        .map_err(|why| with_notes(why, &notes))?;
+        succeeded(&set, "setting hypervisorlaunchtype to Auto")
+            .map_err(|why| with_notes(why, &notes))?;
+        Ok(notes)
+    }
+
+    /// `why`, with the notes that may explain it.
+    fn with_notes(why: String, notes: &[String]) -> String {
+        if notes.is_empty() {
+            why
+        } else {
+            format!("{why} ({})", notes.join("; "))
+        }
+    }
+
+    /// The WMI path of the boot entry the running system started from, in the system store.
+    fn current_entry(services: &IWbemServices) -> Result<String, String> {
+        // The system store, which the running Windows started from.
+        let opened = call(
+            services,
+            "BcdStore",
+            "BcdStore",
+            "OpenStore",
+            &[("File", Value::text(""))],
+        )?;
+        succeeded(&opened, "opening the boot configuration")?;
+        let store = object(&opened, "Store")?;
+        let store_path = text(&store, "__RELPATH")?;
+        let opened = call(
+            services,
+            "BcdStore",
+            &store_path,
+            "OpenObject",
+            &[("Id", Value::text(CURRENT_BOOT_ENTRY))],
+        )?;
+        succeeded(&opened, "opening the boot entry this system started from")?;
+        let entry = object(&opened, "Object")?;
+        text(&entry, "__RELPATH")
     }
 
     /// Calls `method` of the WMI class `class` on the object at `path`, with `arguments`.
@@ -583,5 +672,132 @@ mod wmi {
         property(object, name)?
             .as_text()
             .ok_or_else(|| format!("{name} is not text"))
+    }
+}
+
+/// Privileges turned on for one thread's calls only.
+#[cfg(windows)]
+mod privileges {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID,
+    };
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
+        SecurityImpersonation, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+    /// The calling thread impersonating its own process, with privileges turned on in that
+    /// thread's token only. The thread goes back to the process's token when it is dropped, so
+    /// it must be dropped on the thread that made it.
+    pub(super) struct OnThisThread {
+        impersonating: bool,
+        problems: Vec<String>,
+    }
+
+    impl OnThisThread {
+        /// Turns on each of `names` (such as `SeBackupPrivilege`) for the calling thread. What
+        /// could not be turned on is in [`OnThisThread::problems`]; the caller goes on anyway.
+        pub(super) fn enable(names: &[&str]) -> OnThisThread {
+            let mut problems = Vec::new();
+            // SAFETY: gives this thread a copy of the process's token; drop takes it away.
+            if unsafe { ImpersonateSelf(SecurityImpersonation) } == 0 {
+                problems.push(format!(
+                    "{} (this thread could not take a token of its own: {})",
+                    names.join(" and "),
+                    std::io::Error::last_os_error()
+                ));
+                return OnThisThread {
+                    impersonating: false,
+                    problems,
+                };
+            }
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: the thread's own token, opened as the process; closed below.
+            if unsafe {
+                OpenThreadToken(
+                    GetCurrentThread(),
+                    TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                    1,
+                    &mut token,
+                )
+            } == 0
+            {
+                problems.push(format!(
+                    "{} (the thread's token did not open: {})",
+                    names.join(" and "),
+                    std::io::Error::last_os_error()
+                ));
+            } else {
+                for name in names {
+                    if let Err(why) = enable_one(token, name) {
+                        problems.push(why);
+                    }
+                }
+                // SAFETY: opened above, closed once.
+                unsafe { CloseHandle(token) };
+            }
+            OnThisThread {
+                impersonating: true,
+                problems,
+            }
+        }
+
+        /// The privileges that could not be turned on, each with why.
+        pub(super) fn problems(&self) -> &[String] {
+            &self.problems
+        }
+    }
+
+    impl Drop for OnThisThread {
+        fn drop(&mut self) {
+            if self.impersonating {
+                // SAFETY: ends the impersonation this thread started in `enable`.
+                unsafe { RevertToSelf() };
+            }
+        }
+    }
+
+    /// Turns on the privilege `name` in `token`.
+    fn enable_one(token: HANDLE, name: &str) -> Result<(), String> {
+        let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let mut luid = LUID {
+            LowPart: 0,
+            HighPart: 0,
+        };
+        // SAFETY: a NUL-terminated name and a LUID to write.
+        if unsafe { LookupPrivilegeValueW(std::ptr::null(), name_w.as_ptr(), &mut luid) } == 0 {
+            return Err(format!("{name} ({})", std::io::Error::last_os_error()));
+        }
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // SAFETY: an open token and one privilege; the error is read right after.
+        let adjusted = unsafe {
+            AdjustTokenPrivileges(
+                token,
+                0,
+                &privileges,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let error = unsafe { GetLastError() };
+        if adjusted == 0 {
+            return Err(format!(
+                "{name} ({})",
+                std::io::Error::from_raw_os_error(error as i32)
+            ));
+        }
+        if error == ERROR_NOT_ALL_ASSIGNED {
+            return Err(format!("{name} (this account does not hold it)"));
+        }
+        Ok(())
     }
 }

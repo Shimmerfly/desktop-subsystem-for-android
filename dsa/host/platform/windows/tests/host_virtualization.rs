@@ -5,6 +5,7 @@ use dsa_host_core::host_virtualization::{
 };
 use dsa_host_windows::host_virtualization::{
     interpret, log_line, RawReadings, FEATURE_ABSENT, FEATURE_DISABLED, FEATURE_ENABLED,
+    READ_PRIVILEGES,
 };
 
 /// #1065: no hypervisor ran; the firmware's virtualization and both features were on, and the
@@ -158,4 +159,11 @@ fn fr14_windows_names_nothing_it_could_not_read() {
         );
         assert!(interpret(&raw).causes().is_empty());
     }
+}
+
+#[test]
+fn fr1_the_boot_configuration_is_read_with_the_backup_privilege() {
+    // The BCD WMI provider asks the reader to hold the backup privilege enabled, as Microsoft's
+    // samples do; the service turns it on for the reading thread only.
+    assert_eq!(READ_PRIVILEGES, ["SeBackupPrivilege"]);
 }
