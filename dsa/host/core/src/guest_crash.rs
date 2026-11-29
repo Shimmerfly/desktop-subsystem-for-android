@@ -455,7 +455,10 @@ pub fn watch_in_background(
                             "virtualization is off on this computer; the user is told how to \
                              turn it on",
                         );
-                        tell(crate::start_failure::virtualization_notification(language()));
+                        tell(crate::start_failure::virtualization_notification(
+                            language(),
+                            status.last_reason.as_deref().unwrap_or_default(),
+                        ));
                     }
                     thread::sleep(WATCH_EVERY);
                 }

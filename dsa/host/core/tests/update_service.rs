@@ -1173,6 +1173,8 @@ struct VirtualizationOff {
     side: FailureSide,
     /// The starts asked of it.
     starts: Arc<AtomicU32>,
+    /// What it reads of the computer's virtualization after a refused start.
+    reading: dsa_host_core::host_virtualization::HostVirtualization,
 }
 
 impl GuestLauncher for VirtualizationOff {
@@ -1186,12 +1188,30 @@ impl GuestLauncher for VirtualizationOff {
     fn failure_side(&mut self) -> FailureSide {
         self.side
     }
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        self.reading
+    }
 }
 
-/// A user's Android over `store` on a computer whose virtualization is off.
+/// A user's Android over `store` on a computer whose virtualization is off, and which cannot
+/// read why.
 fn android_without_virtualization(
     store: &Arc<ImageStore>,
     side: FailureSide,
+) -> (UpdatingAndroid, Arc<AtomicU32>) {
+    android_without_virtualization_reading(
+        store,
+        side,
+        dsa_host_core::host_virtualization::HostVirtualization::unknown(),
+    )
+}
+
+/// A user's Android over `store` on a computer whose virtualization is off, which reads
+/// `reading` of it after each refused start.
+fn android_without_virtualization_reading(
+    store: &Arc<ImageStore>,
+    side: FailureSide,
+    reading: dsa_host_core::host_virtualization::HostVirtualization,
 ) -> (UpdatingAndroid, Arc<AtomicU32>) {
     let starts = Arc::new(AtomicU32::new(0));
     let (listener, _connector) = memory::pair();
@@ -1199,6 +1219,7 @@ fn android_without_virtualization(
         VirtualizationOff {
             side,
             starts: Arc::clone(&starts),
+            reading,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -1287,6 +1308,56 @@ fn fr14_a_computer_with_virtualization_off_keeps_the_new_image_on_trial() {
         ] {
             assert!(shown.contains(words), "{side:?}: {words:?} in {shown}");
         }
+    }
+}
+
+#[test]
+fn fr14_a_refused_start_carries_what_the_host_read_and_names_only_its_causes() {
+    use dsa_host_core::host_virtualization::{
+        HostVirtualization, HypervisorLaunch, Reading, VirtualizationCause,
+    };
+    use dsa_host_core::start_failure::{
+        localized_host_problem, virtualization_cause_text, virtualization_off,
+    };
+    // #1065: the firmware's virtualization and Virtual Machine Platform were on; only the boot
+    // configuration kept the hypervisor from starting.
+    let reading = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let store = store_without_an_image();
+    check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
+    let (android, _) = android_without_virtualization_reading(&store, FailureSide::Guest, reading);
+    trial_over(&android);
+
+    let reason = android.last_reason().unwrap();
+    assert!(virtualization_off(&reason), "{reason}");
+    assert_eq!(HostVirtualization::from_reason(&reason), Some(reading));
+    // The image is still not blamed for it.
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "17.0.0-1");
+    assert!(state.failed.is_empty(), "{:?}", state.failed);
+    for lang in UiLanguage::ALL {
+        let shown = localized_host_problem(lang, &reason).unwrap();
+        assert!(
+            shown.contains(virtualization_cause_text(
+                lang,
+                VirtualizationCause::HypervisorLaunchOff
+            )),
+            "{lang:?}: {shown}"
+        );
+        for other in [
+            VirtualizationCause::FirmwareOff,
+            VirtualizationCause::PlatformFeatureOff,
+        ] {
+            assert!(
+                !shown.contains(virtualization_cause_text(lang, other)),
+                "{lang:?}: {other:?} in {shown}"
+            );
+        }
+        assert!(!shown.contains("UEFI/BIOS"), "{lang:?}: {shown}");
     }
 }
 

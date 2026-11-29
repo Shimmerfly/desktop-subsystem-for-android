@@ -13,8 +13,9 @@
 //!
 //! One host-side failure gets words of its own: a computer whose virtualization is off
 //! ([`virtualization_off`]) runs no VM at all until the user turns it on, so every surface
-//! names the three causes and how to fix each ([`virtualization_off_text`]) instead of the raw
-//! error.
+//! says so instead of the raw error, and names the causes the host found and how to fix each
+//! ([`virtualization_text`], from [`crate::host_virtualization`]). When the host could not
+//! tell, it names all three ([`virtualization_off_text`]).
 
 use crate::ui_language::UiLanguage;
 
@@ -118,7 +119,7 @@ pub fn host_problem_text(lang: UiLanguage, why: &str) -> String {
 /// any other reason.
 pub fn localized_host_problem(lang: UiLanguage, reason: &str) -> Option<String> {
     if virtualization_off(reason) {
-        return Some(virtualization_off_text(lang));
+        return Some(virtualization_text(lang, reason));
     }
     let first = reason.lines().next().unwrap_or_default();
     host_problem_reason(first).map(|why| host_problem_text(lang, why))
@@ -238,16 +239,220 @@ fn virtualization_words(lang: UiLanguage) -> (&'static str, &'static str) {
     }
 }
 
+/// The words that name only the causes the host found, in one language.
+struct FoundWords {
+    /// That the Android version in use is kept.
+    kept: &'static str,
+    /// The firmware's virtualization is off, and how to turn it on.
+    firmware: &'static str,
+    /// The Windows feature is off, and how to turn it on.
+    feature: &'static str,
+    /// The boot configuration keeps the hypervisor from starting, and the command that lets
+    /// it start.
+    launch_off: &'static str,
+    /// After one cause: restart the computer.
+    restart: &'static str,
+    /// Before several numbered causes: fix them, then restart the computer.
+    fix_these: &'static str,
+}
+
+/// The words that name only the causes found, in `lang`.
+fn found_words(lang: UiLanguage) -> FoundWords {
+    match lang {
+        UiLanguage::English => FoundWords {
+            kept: "The Android version in use is kept.",
+            firmware: "Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there; when it is on, Task Manager shows \"Virtualization: Enabled\" under Performance, CPU.",
+            feature: "The Windows feature \"Virtual Machine Platform\" is off: turn it on (Turn Windows features on or off).",
+            launch_off: "The boot configuration keeps the hypervisor from starting (`hypervisorlaunchtype Off`): run `bcdedit /set hypervisorlaunchtype auto` as an administrator.",
+            restart: "Then restart the computer.",
+            fix_these: "Fix these, then restart the computer:",
+        },
+        UiLanguage::Korean => FoundWords {
+            kept: "쓰던 Android 버전은 그대로 유지됩니다.",
+            firmware: "컴퓨터의 UEFI/BIOS 설정에서 가상화(Intel VT-x 또는 AMD-V)가 꺼져 있습니다. 그곳에서 켜십시오. 켜져 있으면 작업 관리자의 성능, CPU에 \"가상화: 사용\"이라고 표시됩니다.",
+            feature: "Windows 기능 \"가상 머신 플랫폼\"이 꺼져 있습니다. Windows 기능 켜기/끄기에서 켜십시오.",
+            launch_off: "부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다(`hypervisorlaunchtype Off`). 관리자 권한으로 `bcdedit /set hypervisorlaunchtype auto`를 실행하십시오.",
+            restart: "그런 다음 컴퓨터를 다시 시작하십시오.",
+            fix_these: "다음을 고친 뒤 컴퓨터를 다시 시작하십시오.",
+        },
+        UiLanguage::Japanese => FoundWords {
+            kept: "使用中の Android のバージョンはそのまま保たれます。",
+            firmware: "コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) がオフになっています。そこでオンにしてください。オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。",
+            feature: "Windows の機能「仮想マシン プラットフォーム」がオフになっています。[Windows の機能の有効化または無効化] でオンにしてください。",
+            launch_off: "ブート構成でハイパーバイザーが起動しないようになっています (`hypervisorlaunchtype Off`)。管理者として `bcdedit /set hypervisorlaunchtype auto` を実行してください。",
+            restart: "その後、コンピューターを再起動してください。",
+            fix_these: "次の点を直してから、コンピューターを再起動してください。",
+        },
+        UiLanguage::ChineseSimplified => FoundWords {
+            kept: "正在使用的 Android 版本会保留。",
+            firmware: "电脑的 UEFI/BIOS 设置中关闭了虚拟化（Intel VT-x 或 AMD-V）：请在那里开启。开启后，任务管理器的“性能”>“CPU”中会显示“虚拟化: 已启用”。",
+            feature: "Windows 功能“虚拟机平台”已关闭：请开启它（启用或关闭 Windows 功能）。",
+            launch_off: "启动配置阻止了虚拟机监控程序启动（`hypervisorlaunchtype Off`）：请以管理员身份运行 `bcdedit /set hypervisorlaunchtype auto`。",
+            restart: "然后重新启动电脑。",
+            fix_these: "请修复以下各项，然后重新启动电脑：",
+        },
+        UiLanguage::ChineseTraditional => FoundWords {
+            kept: "正在使用的 Android 版本會保留。",
+            firmware: "電腦的 UEFI/BIOS 設定中關閉了虛擬化（Intel VT-x 或 AMD-V）：請在那裡開啟。開啟後，工作管理員的「效能」>「CPU」中會顯示「虛擬化: 已啟用」。",
+            feature: "Windows 功能「虛擬機器平台」已關閉：請開啟它（開啟或關閉 Windows 功能）。",
+            launch_off: "開機設定阻止了 Hypervisor 啟動（`hypervisorlaunchtype Off`）：請以系統管理員身分執行 `bcdedit /set hypervisorlaunchtype auto`。",
+            restart: "然後重新啟動電腦。",
+            fix_these: "請修正以下各項，然後重新啟動電腦：",
+        },
+        UiLanguage::Spanish => FoundWords {
+            kept: "Se conserva la versión de Android en uso.",
+            firmware: "La virtualización (Intel VT-x o AMD-V) está desactivada en la configuración UEFI/BIOS del equipo: actívala allí; cuando está activada, el Administrador de tareas muestra \"Virtualización: Habilitado\" en Rendimiento, CPU.",
+            feature: "La característica de Windows \"Plataforma de máquina virtual\" está desactivada: actívala (Activar o desactivar las características de Windows).",
+            launch_off: "La configuración de arranque impide que se inicie el hipervisor (`hypervisorlaunchtype Off`): ejecuta `bcdedit /set hypervisorlaunchtype auto` como administrador.",
+            restart: "Después, reinicia el equipo.",
+            fix_these: "Corrige estos puntos y reinicia el equipo:",
+        },
+        UiLanguage::French => FoundWords {
+            kept: "La version d'Android utilisée est conservée.",
+            firmware: "La virtualisation (Intel VT-x ou AMD-V) est désactivée dans les paramètres UEFI/BIOS de l'ordinateur : activez-la à cet endroit ; lorsqu'elle est activée, le Gestionnaire des tâches affiche « Virtualisation : Activé » dans Performance, Processeur.",
+            feature: "La fonctionnalité Windows « Plateforme de machine virtuelle » est désactivée : activez-la (Activer ou désactiver des fonctionnalités Windows).",
+            launch_off: "La configuration de démarrage empêche l'hyperviseur de démarrer (`hypervisorlaunchtype Off`) : exécutez `bcdedit /set hypervisorlaunchtype auto` en tant qu'administrateur.",
+            restart: "Redémarrez ensuite l'ordinateur.",
+            fix_these: "Corrigez ces points, puis redémarrez l'ordinateur :",
+        },
+        UiLanguage::German => FoundWords {
+            kept: "Die verwendete Android-Version bleibt erhalten.",
+            firmware: "Die Virtualisierung (Intel VT-x oder AMD-V) ist in den UEFI/BIOS-Einstellungen des Computers ausgeschaltet: Schalten Sie sie dort ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.",
+            feature: "Das Windows-Feature „VM-Plattform“ ist ausgeschaltet: Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).",
+            launch_off: "Die Startkonfiguration verhindert, dass der Hypervisor startet (`hypervisorlaunchtype Off`): Führen Sie `bcdedit /set hypervisorlaunchtype auto` als Administrator aus.",
+            restart: "Starten Sie den Computer danach neu.",
+            fix_these: "Beheben Sie diese Punkte und starten Sie den Computer dann neu:",
+        },
+        UiLanguage::PortugueseBrazil => FoundWords {
+            kept: "A versão do Android em uso é mantida.",
+            firmware: "A virtualização (Intel VT-x ou AMD-V) está desativada nas configurações UEFI/BIOS do computador: ative-a ali; quando ativada, o Gerenciador de Tarefas mostra \"Virtualização: Habilitado\" em Desempenho, CPU.",
+            feature: "O recurso do Windows \"Plataforma de Máquina Virtual\" está desativado: ative-o (Ativar ou desativar recursos do Windows).",
+            launch_off: "A configuração de inicialização impede que o hipervisor inicie (`hypervisorlaunchtype Off`): execute `bcdedit /set hypervisorlaunchtype auto` como administrador.",
+            restart: "Depois, reinicie o computador.",
+            fix_these: "Corrija estes itens e reinicie o computador:",
+        },
+        UiLanguage::Russian => FoundWords {
+            kept: "Используемая версия Android сохраняется.",
+            firmware: "Виртуализация (Intel VT-x или AMD-V) выключена в настройках UEFI/BIOS компьютера: включите её там; когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП».",
+            feature: "Компонент Windows «Платформа виртуальной машины» выключен: включите его (Включение или отключение компонентов Windows).",
+            launch_off: "Конфигурация загрузки не даёт запуститься гипервизору (`hypervisorlaunchtype Off`): выполните `bcdedit /set hypervisorlaunchtype auto` от имени администратора.",
+            restart: "Затем перезагрузите компьютер.",
+            fix_these: "Исправьте эти пункты и перезагрузите компьютер:",
+        },
+        UiLanguage::Italian => FoundWords {
+            kept: "La versione di Android in uso viene mantenuta.",
+            firmware: "La virtualizzazione (Intel VT-x o AMD-V) è disattivata nelle impostazioni UEFI/BIOS del computer: attivala lì; quando è attiva, Gestione attività mostra \"Virtualizzazione: Abilitato\" in Prestazioni, CPU.",
+            feature: "La funzionalità di Windows \"Piattaforma macchina virtuale\" è disattivata: attivala (Attiva o disattiva funzionalità Windows).",
+            launch_off: "La configurazione di avvio impedisce l'avvio dell'hypervisor (`hypervisorlaunchtype Off`): esegui `bcdedit /set hypervisorlaunchtype auto` come amministratore.",
+            restart: "Poi riavvia il computer.",
+            fix_these: "Correggi questi punti, poi riavvia il computer:",
+        },
+        UiLanguage::Vietnamese => FoundWords {
+            kept: "Phiên bản Android đang dùng được giữ nguyên.",
+            firmware: "Ảo hóa (Intel VT-x hoặc AMD-V) đang tắt trong cài đặt UEFI/BIOS của máy tính: hãy bật nó ở đó; khi đã bật, Trình quản lý Tác vụ hiển thị \"Ảo hóa: Đã bật\" trong Hiệu suất, CPU.",
+            feature: "Tính năng Windows \"Nền tảng Máy ảo\" đang tắt: hãy bật nó (Bật hoặc tắt tính năng Windows).",
+            launch_off: "Cấu hình khởi động đang ngăn hypervisor khởi chạy (`hypervisorlaunchtype Off`): hãy chạy `bcdedit /set hypervisorlaunchtype auto` với quyền quản trị.",
+            restart: "Sau đó khởi động lại máy tính.",
+            fix_these: "Hãy sửa các điểm sau rồi khởi động lại máy tính:",
+        },
+        UiLanguage::Indonesian => FoundWords {
+            kept: "Versi Android yang digunakan tetap dipertahankan.",
+            firmware: "Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana; jika sudah aktif, Pengelola Tugas menampilkan \"Virtualisasi: Diaktifkan\" di Kinerja, CPU.",
+            feature: "Fitur Windows \"Platform Mesin Virtual\" mati: aktifkan (Aktifkan atau nonaktifkan fitur Windows).",
+            launch_off: "Konfigurasi boot mencegah hypervisor berjalan (`hypervisorlaunchtype Off`): jalankan `bcdedit /set hypervisorlaunchtype auto` sebagai administrator.",
+            restart: "Lalu mulai ulang komputer.",
+            fix_these: "Perbaiki hal-hal ini, lalu mulai ulang komputer:",
+        },
+        UiLanguage::Turkish => FoundWords {
+            kept: "Kullanılan Android sürümü korunur.",
+            firmware: "Sanallaştırma (Intel VT-x veya AMD-V) bilgisayarın UEFI/BIOS ayarlarında kapalı: orada açın; açıkken Görev Yöneticisi Performans, CPU altında \"Sanallaştırma: Etkin\" gösterir.",
+            feature: "\"Sanal Makine Platformu\" Windows özelliği kapalı: açın (Windows özelliklerini aç veya kapat).",
+            launch_off: "Önyükleme yapılandırması hipervizörün başlamasını engelliyor (`hypervisorlaunchtype Off`): `bcdedit /set hypervisorlaunchtype auto` komutunu yönetici olarak çalıştırın.",
+            restart: "Ardından bilgisayarı yeniden başlatın.",
+            fix_these: "Şu noktaları düzeltin, ardından bilgisayarı yeniden başlatın:",
+        },
+    }
+}
+
+/// What goes between two sentences in `lang`: nothing after a full-width stop, a space
+/// otherwise.
+fn sentence_gap(lang: UiLanguage) -> &'static str {
+    match lang {
+        UiLanguage::Japanese | UiLanguage::ChineseSimplified | UiLanguage::ChineseTraditional => "",
+        _ => " ",
+    }
+}
+
+/// The sentence, in `lang`, that names `cause` and how to fix it.
+pub fn virtualization_cause_text(
+    lang: UiLanguage,
+    cause: crate::host_virtualization::VirtualizationCause,
+) -> &'static str {
+    use crate::host_virtualization::VirtualizationCause;
+    let words = found_words(lang);
+    match cause {
+        VirtualizationCause::FirmwareOff => words.firmware,
+        VirtualizationCause::PlatformFeatureOff => words.feature,
+        VirtualizationCause::HypervisorLaunchOff => words.launch_off,
+    }
+}
+
 /// The title of the notice that virtualization is off, in `lang`.
 pub fn virtualization_off_title(lang: UiLanguage) -> &'static str {
     virtualization_words(lang).0
 }
 
 /// What a surface says, in `lang`, when the computer cannot run Android because
-/// virtualization is off: that sentence, then the three causes and how to fix each.
+/// virtualization is off and nothing tells which cause it is: that sentence, then the three
+/// causes and how to fix each.
 pub fn virtualization_off_text(lang: UiLanguage) -> String {
     let (title, steps) = virtualization_words(lang);
     format!("{title}. {steps}")
+}
+
+/// What follows the title, in `lang`, for a reason that says virtualization is off: only the
+/// causes the host's reading found ([`crate::host_virtualization`]), numbered when there are
+/// several; the three causes when it found none or carries no reading.
+fn virtualization_steps(lang: UiLanguage, reason: &str) -> String {
+    use crate::host_virtualization::{HostVirtualization, VirtualizationCause};
+    let causes = HostVirtualization::from_reason(reason)
+        .map(|reading| reading.causes_to_name())
+        .unwrap_or_else(|| VirtualizationCause::ALL.to_vec());
+    if causes == VirtualizationCause::ALL {
+        return virtualization_words(lang).1.to_string();
+    }
+    let words = found_words(lang);
+    let gap = sentence_gap(lang);
+    match causes.as_slice() {
+        [only] => format!(
+            "{}{gap}{}{gap}{}",
+            words.kept,
+            virtualization_cause_text(lang, *only),
+            words.restart
+        ),
+        several => {
+            let mut steps = format!("{}{gap}{}", words.kept, words.fix_these);
+            for (number, cause) in several.iter().enumerate() {
+                steps.push_str(&format!(
+                    "{gap}{}. {}",
+                    number + 1,
+                    virtualization_cause_text(lang, *cause)
+                ));
+            }
+            steps
+        }
+    }
+}
+
+/// What a surface says, in `lang`, for a status's last reason that says virtualization is off:
+/// that sentence, then only the causes the host found and how to fix each, or the three causes
+/// when it could not tell.
+pub fn virtualization_text(lang: UiLanguage, reason: &str) -> String {
+    format!(
+        "{}. {}",
+        virtualization_off_title(lang),
+        virtualization_steps(lang, reason)
+    )
 }
 
 /// The key of the host's notice that virtualization is off. It is under the prefix of the
@@ -255,15 +460,18 @@ pub fn virtualization_off_text(lang: UiLanguage) -> String {
 pub const VIRTUALIZATION_NOTICE_KEY: &str = "dsa:recovery:virtualization-off";
 
 /// The host's notice, in `lang`, that the computer cannot run Android because virtualization
-/// is off, with what to turn on.
-pub fn virtualization_notification(lang: UiLanguage) -> crate::notifications::Notification {
-    let (title, steps) = virtualization_words(lang);
+/// is off, with what to turn on: only the causes the host found for `reason` (a status's last
+/// reason), or the three when it could not tell.
+pub fn virtualization_notification(
+    lang: UiLanguage,
+    reason: &str,
+) -> crate::notifications::Notification {
     crate::notifications::Notification {
         key: VIRTUALIZATION_NOTICE_KEY.into(),
         package_name: String::new(),
         app_label: crate::update::alerts::SHOWN_AS.into(),
-        title: title.into(),
-        text: steps.into(),
+        title: virtualization_off_title(lang).into(),
+        text: virtualization_steps(lang, reason),
         icon_png: Vec::new(),
         importance: 4,
         high_priority: false,

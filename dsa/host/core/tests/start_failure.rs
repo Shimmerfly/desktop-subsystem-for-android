@@ -140,18 +140,330 @@ fn fr14_every_language_says_virtualization_is_off_with_its_three_fixes() {
             !text.contains('\n'),
             "{lang:?}: one line, for the status line"
         );
-        assert!(!text.contains('\u{2014}'), "{lang:?}: no em dash");
+        assert!(
+            !text.contains(char::from_u32(0x2014).unwrap()),
+            "{lang:?}: no em dash"
+        );
         if lang != UiLanguage::English {
             assert_ne!(text, english, "{lang:?} is translated");
         }
         // Every surface that shows a status's reason says it this way, not the raw error.
         assert_eq!(localized_host_problem(lang, &reason), Some(text.clone()));
-        let notice = virtualization_notification(lang);
+        let notice = virtualization_notification(lang, &reason);
         assert_eq!(notice.title, virtualization_off_title(lang));
         assert!(text.ends_with(&notice.text), "{lang:?}");
         assert!(
             notice.key.starts_with("dsa:recovery:"),
             "shown as DSA's own"
+        );
+    }
+}
+
+mod found {
+    //! Naming only the causes of virtualization being off that the host found.
+
+    use super::HYPER_V_NOT_INSTALLED;
+    use dsa_host_core::host_virtualization::{
+        causes_in_reason, with_reading, HostVirtualization, HypervisorLaunch, Reading,
+        VirtualizationCause,
+    };
+    use dsa_host_core::start_failure::{
+        host_problem, localized_host_problem, virtualization_cause_text,
+        virtualization_notification, virtualization_off_text, virtualization_off_title,
+        virtualization_text,
+    };
+    use dsa_host_core::ui_language::UiLanguage;
+
+    /// A computer where everything the host reads is as it should be, but for what `change`
+    /// sets.
+    fn reading(change: impl FnOnce(&mut HostVirtualization)) -> HostVirtualization {
+        let mut reading = HostVirtualization {
+            firmware_virtualization: Reading::Known(true),
+            vm_platform_feature: Reading::Known(true),
+            hypervisor_launch: Reading::Known(HypervisorLaunch::Auto),
+            hypervisor_running: false,
+        };
+        change(&mut reading);
+        reading
+    }
+
+    /// The status's last reason for a start the host refused, with `reading`, and the guest's
+    /// console below it.
+    fn refused(reading: &HostVirtualization) -> String {
+        format!(
+            "{}\nconsole tail 0x80370102",
+            host_problem(&with_reading(HYPER_V_NOT_INSTALLED, reading))
+        )
+    }
+
+    /// Checks that every language names `cause` and only it for `reading`.
+    fn names_only(reading: HostVirtualization, cause: VirtualizationCause) {
+        let reason = refused(&reading);
+        assert_eq!(causes_in_reason(&reason), Some(vec![cause]));
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &reason);
+            assert_eq!(localized_host_problem(lang, &reason), Some(text.clone()));
+            assert!(
+                text.starts_with(virtualization_off_title(lang)),
+                "{lang:?}: {text}"
+            );
+            assert!(
+                text.contains(virtualization_cause_text(lang, cause)),
+                "{lang:?}: {text}"
+            );
+            for other in VirtualizationCause::ALL {
+                if other != cause {
+                    assert!(
+                        !text.contains(virtualization_cause_text(lang, other)),
+                        "{lang:?}: {other:?} in {text}"
+                    );
+                }
+            }
+            // One cause is not numbered as a list of them.
+            assert!(!text.contains("1. "), "{lang:?}: {text}");
+            assert!(!text.contains("2. "), "{lang:?}: {text}");
+            assert_ne!(text, virtualization_off_text(lang), "{lang:?}");
+            let notice = virtualization_notification(lang, &reason);
+            assert_eq!(notice.title, virtualization_off_title(lang));
+            assert!(text.ends_with(&notice.text), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn fr14_only_the_launch_type_off_names_only_the_bcdedit_step() {
+        // #1065: the firmware and the feature were on; the boot configuration was not.
+        let off = reading(|r| r.hypervisor_launch = Reading::Known(HypervisorLaunch::Off));
+        names_only(off, VirtualizationCause::HypervisorLaunchOff);
+        let english = virtualization_text(UiLanguage::English, &refused(&off));
+        assert_eq!(
+            english,
+            "This computer cannot run Android because virtualization is off. The Android \
+             version in use is kept. The boot configuration keeps the hypervisor from starting \
+             (`hypervisorlaunchtype Off`): run `bcdedit /set hypervisorlaunchtype auto` as an \
+             administrator. Then restart the computer."
+        );
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &refused(&off));
+            assert!(
+                text.contains("bcdedit /set hypervisorlaunchtype auto"),
+                "{lang:?}: {text}"
+            );
+            assert!(!text.contains("UEFI/BIOS"), "{lang:?}: {text}");
+            assert!(!text.contains("VT-x"), "{lang:?}: {text}");
+        }
+        assert!(!english.contains("Virtual Machine Platform"), "{english}");
+    }
+
+    #[test]
+    fn fr14_firmware_off_names_only_the_uefi_step() {
+        let off = reading(|r| r.firmware_virtualization = Reading::Known(false));
+        names_only(off, VirtualizationCause::FirmwareOff);
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &refused(&off));
+            assert!(text.contains("UEFI/BIOS"), "{lang:?}: {text}");
+            assert!(text.contains("VT-x"), "{lang:?}: {text}");
+            assert!(!text.contains("bcdedit"), "{lang:?}: {text}");
+            assert!(!text.contains("hypervisorlaunchtype"), "{lang:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn fr14_feature_off_names_only_the_feature_step() {
+        let off = reading(|r| r.vm_platform_feature = Reading::Known(false));
+        names_only(off, VirtualizationCause::PlatformFeatureOff);
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &refused(&off));
+            assert!(!text.contains("UEFI/BIOS"), "{lang:?}: {text}");
+            assert!(!text.contains("bcdedit"), "{lang:?}: {text}");
+        }
+        let english = virtualization_text(UiLanguage::English, &refused(&off));
+        assert!(
+            english.contains("\"Virtual Machine Platform\""),
+            "{english}"
+        );
+    }
+
+    #[test]
+    fn fr14_several_causes_found_are_each_named_and_numbered() {
+        let off = reading(|r| {
+            r.firmware_virtualization = Reading::Known(false);
+            r.hypervisor_launch = Reading::Known(HypervisorLaunch::Off);
+        });
+        let reason = refused(&off);
+        assert_eq!(
+            causes_in_reason(&reason),
+            Some(vec![
+                VirtualizationCause::FirmwareOff,
+                VirtualizationCause::HypervisorLaunchOff
+            ])
+        );
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &reason);
+            let firmware = text
+                .find(&format!(
+                    "1. {}",
+                    virtualization_cause_text(lang, VirtualizationCause::FirmwareOff)
+                ))
+                .unwrap_or_else(|| panic!("{lang:?}: {text}"));
+            let launch = text
+                .find(&format!(
+                    "2. {}",
+                    virtualization_cause_text(lang, VirtualizationCause::HypervisorLaunchOff)
+                ))
+                .unwrap_or_else(|| panic!("{lang:?}: {text}"));
+            assert!(firmware < launch, "{lang:?}: {text}");
+            assert!(
+                !text.contains(virtualization_cause_text(
+                    lang,
+                    VirtualizationCause::PlatformFeatureOff
+                )),
+                "{lang:?}: {text}"
+            );
+            assert!(!text.contains("3. "), "{lang:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn fr14_all_unknown_gives_the_three_cause_text() {
+        let nothing = HostVirtualization::unknown();
+        // Nothing read, a reason from before the host read anything, and a reading where
+        // nothing read explains it: the three causes, as before.
+        let everything_fine = reading(|_| {});
+        for reason in [
+            refused(&nothing),
+            host_problem(HYPER_V_NOT_INSTALLED),
+            refused(&everything_fine),
+        ] {
+            assert_eq!(
+                causes_in_reason(&reason),
+                Some(VirtualizationCause::ALL.to_vec()),
+                "{reason}"
+            );
+            for lang in UiLanguage::ALL {
+                assert_eq!(
+                    virtualization_text(lang, &reason),
+                    virtualization_off_text(lang),
+                    "{lang:?}: {reason}"
+                );
+                assert_eq!(
+                    localized_host_problem(lang, &reason),
+                    Some(virtualization_off_text(lang))
+                );
+            }
+        }
+        // A reason that is not about virtualization names no cause.
+        assert_eq!(causes_in_reason("stopped on request"), None);
+        assert_eq!(
+            causes_in_reason(&host_problem("HcsStartComputeSystem failed (0x8007042b)")),
+            None
+        );
+    }
+
+    #[test]
+    fn fr14_every_language_has_each_virtualization_text() {
+        for lang in UiLanguage::ALL {
+            for cause in VirtualizationCause::ALL {
+                let text = virtualization_cause_text(lang, cause);
+                assert!(!text.is_empty(), "{lang:?}: {cause:?}");
+                assert!(!text.contains('\n'), "{lang:?}: {cause:?}: one line");
+                assert!(
+                    !text.contains(char::from_u32(0x2014).unwrap()),
+                    "{lang:?}: {cause:?}: no em dash"
+                );
+                if lang != UiLanguage::English {
+                    assert_ne!(
+                        text,
+                        virtualization_cause_text(UiLanguage::English, cause),
+                        "{lang:?}: {cause:?} is translated"
+                    );
+                }
+                let words: &[&str] = match cause {
+                    VirtualizationCause::FirmwareOff => &["VT-x", "AMD-V", "UEFI/BIOS"],
+                    VirtualizationCause::PlatformFeatureOff => &["Windows"],
+                    VirtualizationCause::HypervisorLaunchOff => &[
+                        "`hypervisorlaunchtype Off`",
+                        "`bcdedit /set hypervisorlaunchtype auto`",
+                    ],
+                };
+                for words in words {
+                    assert!(text.contains(words), "{lang:?}: {words:?} in {text}");
+                }
+            }
+            // Each found cause's text, and two of them together, read as one line too.
+            for reading in [
+                reading(|r| r.firmware_virtualization = Reading::Known(false)),
+                reading(|r| r.vm_platform_feature = Reading::Known(false)),
+                reading(|r| r.hypervisor_launch = Reading::Known(HypervisorLaunch::Off)),
+                reading(|r| {
+                    r.vm_platform_feature = Reading::Known(false);
+                    r.hypervisor_launch = Reading::Known(HypervisorLaunch::Off);
+                }),
+            ] {
+                let text = virtualization_text(lang, &refused(&reading));
+                assert!(!text.contains('\n'), "{lang:?}: {text}");
+                assert!(
+                    !text.contains(char::from_u32(0x2014).unwrap()),
+                    "{lang:?}: {text}"
+                );
+                assert!(!text.contains("[virtualization"), "{lang:?}: {text}");
+                if lang != UiLanguage::English {
+                    assert_ne!(
+                        text,
+                        virtualization_text(UiLanguage::English, &refused(&reading)),
+                        "{lang:?} is translated"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fr14_the_hosts_reading_travels_on_the_reasons_first_line() {
+        let off = reading(|r| {
+            r.vm_platform_feature = Reading::Unknown;
+            r.hypervisor_launch = Reading::Known(HypervisorLaunch::Off);
+        });
+        let tagged = with_reading("HcsCreateComputeSystem failed\nsecond line", &off);
+        assert_eq!(
+            tagged,
+            "HcsCreateComputeSystem failed [virtualization: firmware=on, \
+             platform_feature=unknown, hypervisor_launch=off, hypervisor_running=no]\n\
+             second line"
+        );
+        assert_eq!(HostVirtualization::from_reason(&tagged), Some(off));
+        assert_eq!(
+            HostVirtualization::from_reason(&host_problem(&tagged)),
+            Some(off)
+        );
+        // Only the first line counts: the console below it is the guest's.
+        assert_eq!(
+            HostVirtualization::from_reason(&format!("x\n{}", off.tag())),
+            None
+        );
+        assert_eq!(HostVirtualization::from_reason(HYPER_V_NOT_INSTALLED), None);
+        // Every value round-trips, a value this build does not know reads as unknown.
+        for launch in [
+            Reading::Known(HypervisorLaunch::Off),
+            Reading::Known(HypervisorLaunch::Auto),
+            Reading::Known(HypervisorLaunch::Other),
+            Reading::Unknown,
+        ] {
+            let all = HostVirtualization {
+                firmware_virtualization: Reading::Known(false),
+                vm_platform_feature: Reading::Known(true),
+                hypervisor_launch: launch,
+                hypervisor_running: true,
+            };
+            assert_eq!(
+                HostVirtualization::from_reason(&with_reading("x", &all)),
+                Some(all)
+            );
+        }
+        assert_eq!(
+            HostVirtualization::from_reason(
+                "x [virtualization: firmware=maybe, hypervisor_launch=later, other=1]"
+            ),
+            Some(HostVirtualization::unknown())
         );
     }
 }
