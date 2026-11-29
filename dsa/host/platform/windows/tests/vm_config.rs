@@ -64,6 +64,7 @@ fn config() -> AndroidVmConfig {
         data_disk: PathBuf::from(r"C:\Users\me\AppData\Local\DSA\data.vhdx"),
         pstore_disk: Some(PathBuf::from(r"C:\Users\me\AppData\Local\DSA\pstore.vhd")),
         addon_disk: None,
+        zram_disk: None,
         socket_sids: vec![USER_SID.into()],
         page_reporting_order: 5,
         console_pipe: Some(r"\\.\pipe\dsa-console-dsa-android-S-1-5-21-1".into()),
@@ -519,6 +520,42 @@ fn fr21_the_pstore_disk_is_attached_writable_after_the_other_disks() {
     assert_eq!(
         disks["1"]["Path"],
         r"C:\Users\me\AppData\Local\DSA\pstore.vhd"
+    );
+}
+
+#[test]
+fn nfr1_the_zram_backing_disk_is_attached_writable_after_every_other_disk() {
+    let zram = r"C:\ProgramData\DSA\users\S-1-5-21-1\zram-backing.vhd";
+    let mut vm = config();
+    vm.addon_disk = Some(PathBuf::from(r"C:\Users\me\AppData\Local\DSA\addons.vhd"));
+    vm.zram_disk = Some(PathBuf::from(zram));
+    let doc = document(&vm);
+    let disks = &doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"];
+    // The disks before it keep their places: system, data, pstore, add-ons.
+    assert_eq!(
+        disks["3"]["Path"],
+        r"C:\Users\me\AppData\Local\DSA\addons.vhd"
+    );
+    assert_eq!(disks["4"]["Path"], zram);
+    assert_eq!(disks["4"]["ReadOnly"], false);
+    assert_eq!(disks["4"]["Type"], "VirtualDisk");
+    // Without one there is no such disk.
+    let doc = document(&config());
+    let disks = doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"]
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(disks
+        .values()
+        .all(|d| !d["Path"].as_str().unwrap().ends_with("zram-backing.vhd")));
+    // A relative path is refused like any other disk's.
+    vm.zram_disk = Some(PathBuf::from("zram-backing.vhd"));
+    assert!(vm.to_hcs_document_for(GuestArch::X86_64).is_err());
+    assert_eq!(
+        dsa_host_windows::paths::zram_disk_beside(std::path::Path::new(
+            r"D:\DSA\users\S-1\android.vhdx"
+        )),
+        PathBuf::from(r"D:\DSA\users\S-1\zram-backing.vhd")
     );
 }
 

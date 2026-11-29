@@ -19,6 +19,9 @@
 //!                                    the one the next start puts in its place, and
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
+//!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
+//!                                    new at each start, encrypted by the guest with a key
+//!                                    that lasts one boot
 //!
 //! %LOCALAPPDATA%\DSA                 each user's (the user, SYSTEM and Administrators)
 //!   android.vhdx                     the user's Android disk, which uninstalling keeps
@@ -191,6 +194,10 @@ impl MachineRoot {
     pub fn user_pstore_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "pstore.vhd"])
     }
+    /// The disk the guest's zram of the user's Android writes its coldest pages to.
+    pub fn user_zram_disk(&self, sid: &str) -> PathBuf {
+        join(&self.0, &["users", sid, "zram-backing.vhd"])
+    }
     /// The empty files that turned traces on before they were settings.
     pub fn old_trace_markers(&self) -> [PathBuf; 2] {
         [
@@ -336,6 +343,17 @@ pub fn pstore_disk_beside(android_disk: &Path) -> PathBuf {
     match text.rfind(['\\', '/']) {
         Some(end) => join(Path::new(&text[..end]), &["pstore.vhd"]),
         None => PathBuf::from("pstore.vhd"),
+    }
+}
+
+/// The zram backing disk of the VM whose Android disk is `android_disk`: `zram-backing.vhd`
+/// in the same folder, as [`pstore_disk_beside`] places the pstore disk. The service deletes
+/// and writes it at every start, so it is kept only where the service alone writes.
+pub fn zram_disk_beside(android_disk: &Path) -> PathBuf {
+    let text = android_disk.to_string_lossy();
+    match text.rfind(['\\', '/']) {
+        Some(end) => join(Path::new(&text[..end]), &["zram-backing.vhd"]),
+        None => PathBuf::from("zram-backing.vhd"),
     }
 }
 

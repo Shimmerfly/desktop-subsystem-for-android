@@ -628,6 +628,7 @@ impl AndroidVmLauncher {
         access.extend(boot.vm_access());
         access.extend(config.pstore_disk.iter().cloned());
         access.extend(config.addon_disk.iter().cloned());
+        access.extend(config.zram_disk.iter().cloned());
         // Changing a file's access list as SYSTEM, in a folder its user can change, only on
         // the very file checked: the folders are held until the VM has it open.
         let _guard =
@@ -716,6 +717,22 @@ impl GuestLauncher for AndroidVmLauncher {
                 ),
             }
         }
+        // zram's backing disk, made new for this boot and sized from the memory it starts with.
+        // Android starts without it when it cannot be made: zram then keeps all it holds.
+        if let Some(path) = config.zram_disk.clone() {
+            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            match make_for_boot(&path, Format::DynamicVhd, config.memory_mb) {
+                Ok(line) => eprintln!("{}: {line}", self.id),
+                Err(why) => {
+                    eprintln!(
+                        "{}: {why}; Android starts without it, so what stays cold in zram stays \
+                         in memory",
+                        self.id
+                    );
+                    config.zram_disk = None;
+                }
+            }
+        }
         // Removed on every way out of this function: by then the VM has read them or will
         // never run.
         let mut more = self
@@ -731,6 +748,9 @@ impl GuestLauncher for AndroidVmLauncher {
             } else {
                 more.push_str(dsa_host_core::addon_disk::DIRECT_MAPPED_BOOTCONFIG);
             }
+        }
+        if config.zram_disk.is_some() {
+            more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
         let properties = self
             .boot_properties
