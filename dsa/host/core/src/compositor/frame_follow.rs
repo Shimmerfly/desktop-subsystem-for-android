@@ -38,6 +38,7 @@
 //! drag, which the guest is asked for when the drag ends, arrives as a frame like any other.
 //! It names no window system.
 
+use super::grown_window::{in_place_frame, InPlaceFrame, ScreenRect};
 use super::window_sizing::FramePlacement;
 
 /// What to do with a frame that arrived.
@@ -88,6 +89,9 @@ pub struct FrameFollow {
     /// The largest client area the guest can draw for the task, in window pixels, when known
     /// ([`FrameFollow::set_limit`]).
     limit: Option<(u32, u32)>,
+    /// While a window that grew waits for its frame at the new size: where it shows the frame
+    /// it had, and what it fills around it ([`FrameFollow::grew`]).
+    grown: Option<InPlaceFrame>,
 }
 
 impl FrameFollow {
@@ -206,8 +210,36 @@ impl FrameFollow {
     fn held_frame_shown(&mut self, size: (u32, u32)) {
         if self.waiting_from.is_some_and(|from| from != Some(size)) {
             self.waiting_from = None;
+            self.grown = None;
         }
         self.shown = Some(size);
+    }
+
+    /// The window's client area went from `old` to `new` on the screen, after
+    /// [`view_taken`](Self::view_taken) of `new`'s size, and the frame on the screen was at
+    /// `shown` in the old window. A window that holds its size and has grown (a maximise, a snap
+    /// that makes it larger) shows that frame where it was on the screen, with the rest of the
+    /// window filled, until the guest answers its new size ([`in_place`](Self::in_place)).
+    /// Returns how, or `None` when the window has not grown and places the frame as before.
+    pub fn grew(
+        &mut self,
+        old: ScreenRect,
+        new: ScreenRect,
+        shown: FramePlacement,
+    ) -> Option<InPlaceFrame> {
+        if !self.pending() || new.size != self.view {
+            return None;
+        }
+        self.grown = in_place_frame(old, new, shown);
+        self.grown
+    }
+
+    /// How the window shows its last frame while it has grown and waits for its frame at the
+    /// new size ([`grew`](Self::grew)). `None` once that frame comes, or when the window has not
+    /// grown: the frame is then placed as
+    /// [`shown_frame_placement`](super::window_sizing::shown_frame_placement) says.
+    pub fn in_place(&self) -> Option<InPlaceFrame> {
+        self.grown.filter(|_| self.pending())
     }
 
     /// The window holds the size the desktop gives it (`true`: it is maximised, snapped or
@@ -227,6 +259,7 @@ impl FrameFollow {
         self.scale_hold = false;
         self.proposals.clear();
         self.waiting_from = held.then_some(self.shown);
+        self.grown = None;
         if !held {
             self.shown = Some(self.view);
         }
@@ -331,6 +364,9 @@ impl FrameFollow {
         // The frame on the screen keeps the window's size to the eye until one drawn for the
         // window comes.
         self.scale_hold = !self.held && self.shown.is_some();
+        // A window that grew is now on a monitor of another scale: its frame goes where it
+        // goes there.
+        self.grown = None;
         proposed
     }
 
@@ -373,6 +409,8 @@ impl FrameFollow {
     pub fn view_taken(&mut self, view: (u32, u32)) -> bool {
         if self.held && view != self.view {
             self.waiting_from = Some(self.shown);
+            // Whether it grew is told after this, by `grew`.
+            self.grown = None;
         }
         self.view = view;
         self.claimed = false;

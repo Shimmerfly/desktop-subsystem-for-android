@@ -1080,6 +1080,11 @@ impl CaptionWindow {
             active: self.active.get(),
         };
         let palette = palette(self.shown());
+        // The colour the band shows for the app: its own top colour, or the theme's opaque
+        // band (high contrast). A grown window fills around its last frame with it while the
+        // app's own colour is not known yet.
+        let opaque_rest = (palette.rest >> 24 != 0).then_some(palette.rest);
+        presenter.set_title_bar_colour(self.fill().or(opaque_rest));
         // The icon is chosen again each time the band may have changed under it.
         let icon = self.icon_pixels(layout.icon, &palette);
         let now = Some((
