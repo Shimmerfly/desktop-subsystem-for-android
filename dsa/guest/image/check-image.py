@@ -28,9 +28,11 @@ beside a KeyMint APEX the kernel command line still selects, when the kernel or 
 binary is built for another
 architecture than the image's, when the ramdisk lacks the directories and links Android's
 first stage init needs, when the network adapter is not shown to Android as Wi-Fi with its
-address and DNS servers from DHCP, or when the kernel command line, a mount table or an init script
+address and DNS servers from DHCP, when the kernel command line, a mount table or an init script
 names a disk by its kernel name (/dev/block/sda), which follows the order the disks were
-probed in.
+probed in, or when the SELinux policy lacks an access zram's backing device and its writeback
+runs make, grants one Android's neverallow rules forbid, or labels one of their files otherwise
+than their rules expect.
 
 The signatures are read from the apps themselves. sign_target_files_apks copies
 META/apkcerts.txt over unchanged, so that file still names AOSP's keys after signing.
@@ -308,6 +310,23 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if plat_contexts in names and make_image.ZRAM_BACKING_CONTEXT not in z.read(plat_contexts).decode().splitlines():
         problems.append("plat_file_contexts does not label the folder an earlier image left zram's "
                         "backing file in, so init.rc could not remove it")
+    # The mapping over the host's disk for zram has a type of its own, which ueventd gives its
+    # node through its /dev/block/mapper link; without it the node is dm_device, which the
+    # helper may not open, and zram has no backing device.
+    if plat_contexts in names and make_image.ZRAM_BACKING_DEVICE_CONTEXT not in z.read(
+            plat_contexts).decode().splitlines():
+        problems.append("plat_file_contexts does not label zram's backing mapping "
+                        f"({make_image.ZRAM_BACKING_DEVICE_PATH}), so the helper cannot name it zram's "
+                        "backing device")
+    # Every access the helper and the daemon make on the way, against the policy the image
+    # loads, and the labels those rules assume (1.0.1-dev.45 had the helper read /sys/class/block
+    # as plain sysfs, where Android 17 labels it sysfs_block, and zram never got its disk).
+    if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
+        loaded = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+        if "VENDOR/etc/selinux/vendor_sepolicy.cil" in names:
+            loaded += "\n" + z.read("VENDOR/etc/selinux/vendor_sepolicy.cil").decode()
+        problems += make_image.zram_backing_policy_problems(loaded)
+        problems += make_image.zram_backing_label_problems(loaded)
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")

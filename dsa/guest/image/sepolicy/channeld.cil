@@ -111,7 +111,11 @@
 ; Once Android has booted, the daemon logs which file backs each loop device and whether the
 ; kernel reads it with direct I/O (/sys/devices/virtual/block/loop*/loop/backing_file and dio),
 ; since a backing file read without it is cached twice. It lists the folder and reads; it writes
-; nothing there.
+; nothing there. The folder itself is plain sysfs: Android labels "/devices/virtual/block/" with
+; its slash, which only the folder's entries begin with. With the rule for sysfs_devices_block
+; alone the listing was refused ("avc: denied { read } ... name="block" ...
+; tcontext=u:object_r:sysfs:s0", 1.0.1-dev.45) and the log said no loop device was in use.
+(allow dsa_channeld sysfs (dir (read open getattr)))
 (allow dsa_channeld sysfs_devices_block (dir (search read open getattr)))
 (allow dsa_channeld sysfs_loop (dir (search getattr)))
 (allow dsa_channeld sysfs_loop (file (read open getattr)))

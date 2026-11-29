@@ -5367,6 +5367,162 @@ SU_CLIENT_CONTEXT = f"{SU_CLIENT_PATH} u:object_r:dsa_su_exec:s0"
 # is too.
 ZRAM_BACKING_PATH = "/data/per_boot(/.*)?"
 ZRAM_BACKING_CONTEXT = f"{ZRAM_BACKING_PATH} u:object_r:dsa_zram_backing_file:s0"
+# zram's backing device: the dm-crypt mapping dsa-channeld --zram-backing lays over the host's
+# disk for it (sepolicy/memory.cil). ueventd labels a device-mapper node with the best match
+# among its own path (/dev/block/dm-N, dm_device) and its link /dev/block/mapper/<name>, which
+# is how apexd's mappings get apex_dm_device, so this exact line gives this one mapping a type
+# of its own. The helper may then open it and no other mapping: dm_device is every mapping,
+# /data's and the system partitions' among them.
+ZRAM_BACKING_DEVICE_PATH = "/dev/block/mapper/dsa-zram-backing"
+ZRAM_BACKING_DEVICE_CONTEXT = f"{ZRAM_BACKING_DEVICE_PATH} u:object_r:dsa_zram_backing_device:s0"
+
+# Where the zram backing path's files are, and the type each has on the guest, so the table
+# below names the types the image's policy really gives them. A sysfs or proc file's type is
+# its genfscon with the longest path that begins its own (zram_backing_label_problems checks
+# each against the image's policy):
+# - /sys/class/block is sysfs_block, and so is each of its entries, a link into /sys/devices
+#   (Android 17's genfs_contexts: "genfscon sysfs /class/block u:object_r:sysfs_block:s0").
+#   An image whose policy had the helper read it as plain sysfs refused the listing: "avc:
+#   denied { read } ... name="block" ... tcontext=u:object_r:sysfs_block:s0" (1.0.1-dev.45).
+# - What a link leads to, the disk's folder under /sys/devices/platform/vmbus and its uevent and
+#   size, has no genfscon of its own: plain sysfs.
+# - /sys/devices/virtual/block itself is plain sysfs too: Android labels "/devices/virtual/block/"
+#   with its slash, which only the folder's entries begin with.
+ZRAM_BACKING_LABELS = {
+    ("sysfs", "/class/block"): "sysfs_block",
+    ("sysfs", "/class/block/sdb1"): "sysfs_block",
+    ("sysfs", "/devices/platform/vmbus/fd1d2cbd-ce7c-535c-966b-eb5f811c95f0/host0/target0:0:0/"
+              "0:0:0:1/block/sdb/sdb1/uevent"): "sysfs",
+    ("sysfs", "/devices/virtual/block"): "sysfs",
+    ("sysfs", "/devices/virtual/block/zram0/backing_dev"): "sysfs_zram",
+    ("sysfs", "/module/page_reporting/parameters/rereport"): "dsa_sysfs_page_reporting",
+    ("proc", "/swaps"): "proc_swaps",
+    ("proc", "/diskstats"): "proc_diskstats",
+}
+
+# Every access zram's backing device and its writeback runs make, in order, as (domain, type,
+# class, permissions, what): the image check refuses a policy that lacks one, so a rule that is
+# missing fails the build instead of a boot on the owner's PC. Rules Android's own policy gives
+# every domain (searching /dev and /sys, using init's descriptors) are not listed.
+ZRAM_BACKING_ACCESS = [
+    # init runs the helper (dsa-memory.rc) in its domain, from the daemon's binary.
+    ("init", "dsa_zram_backing", "process", "transition", "init starts dsa-channeld --zram-backing"),
+    ("dsa_zram_backing", "dsa_channeld_exec", "file", "entrypoint read open execute map getattr",
+     "/vendor/bin/dsa-channeld"),
+    ("dsa_zram_backing", "kmsg_device", "chr_file", "write", "its log, stdio_to_kmsg"),
+    # The setup finds the host's disk for zram by its partition's name.
+    ("dsa_zram_backing", "sysfs_block", "dir", "search read open", "listing /sys/class/block"),
+    ("dsa_zram_backing", "sysfs_block", "lnk_file", "read", "/sys/class/block/<name>, a link into /sys/devices"),
+    ("dsa_zram_backing", "sysfs", "dir", "search", "/sys/devices/platform/vmbus/... on the way to each disk"),
+    ("dsa_zram_backing", "sysfs", "file", "read open getattr", "each block device's uevent and size"),
+    # It reads zram's state and makes the dm-crypt mapping: DM_DEV_CREATE, DM_TABLE_LOAD and
+    # DM_DEV_SUSPEND (and DM_DEV_REMOVE on a failure) on the control device, which the kernel
+    # allows only with CAP_SYS_ADMIN. The key comes from getrandom(), which opens nothing.
+    ("dsa_zram_backing", "sysfs_zram", "dir", "search", "/sys/devices/virtual/block/zram0"),
+    ("dsa_zram_backing", "sysfs_zram", "file", "read write open getattr",
+     "zram0's backing_dev, disksize, idle, writeback_limit, writeback, bd_stat, mm_stat, compact"),
+    ("dsa_zram_backing", "dm_device", "chr_file", "read write open ioctl", "/dev/device-mapper"),
+    ("dsa_zram_backing", "self", "capability", "sys_admin", "the device-mapper's calls, pagemap's swap offsets"),
+    # It waits for ueventd to make the mapping's node, and names it zram's backing device: the
+    # kernel opens the node as the process that wrote backing_dev, for reading and writing.
+    ("dsa_zram_backing", "block_device", "dir", "search", "/dev/block"),
+    ("dsa_zram_backing", "dsa_zram_backing_device", "blk_file", "getattr read write open",
+     "/dev/block/dm-N, the mapping, once ueventd made it"),
+    # A writeback run: its budget and age, and the end of the run.
+    ("dsa_zram_backing", "dsa_memory_prop", "file", "read open getattr map", "the run's properties"),
+    ("dsa_zram_backing", "dsa_memory_prop", "property_service", "set", "vendor.dsa.memory.writeback=0"),
+    ("dsa_zram_backing", "property_socket", "sock_file", "write", "setting a property"),
+    ("dsa_zram_backing", "init", "unix_stream_socket", "connectto", "setting a property"),
+    # Google Play services' swapped pages stay in zram: the processes, their command lines,
+    # maps and pagemaps, and their slots of zram0, read with O_DIRECT.
+    ("dsa_zram_backing", "proc", "dir", "search read open", "listing /proc"),
+    ("dsa_zram_backing", "domain", "dir", "search", "/proc/<pid>"),
+    ("dsa_zram_backing", "domain", "file", "read open", "/proc/<pid>/cmdline, maps and pagemap"),
+    ("dsa_zram_backing", "self", "capability", "sys_ptrace", "another user's maps and pagemap"),
+    ("dsa_zram_backing", "proc_swaps", "file", "read open", "/proc/swaps"),
+    ("dsa_zram_backing", "ram_device", "blk_file", "read open", "/dev/block/zram0"),
+    # The end of a run: the backing device's reads, and the free page report.
+    ("dsa_zram_backing", "proc_diskstats", "file", "read open", "/proc/diskstats"),
+    ("dsa_zram_backing", "dsa_sysfs_page_reporting", "file", "write open",
+     "/sys/module/page_reporting/parameters/rereport"),
+    # init turns the budget limit on once the swap is on (dsa-memory.rc).
+    ("vendor_init", "sysfs_zram", "file", "write open", "zram0's writeback_limit_enable"),
+    # The daemon decides when a run is due: it reads zram's state and starts the run.
+    ("dsa_channeld", "sysfs_zram", "dir", "search", "/sys/devices/virtual/block/zram0"),
+    ("dsa_channeld", "sysfs_zram", "file", "read open getattr", "zram0's backing_dev, mm_stat and bd_stat"),
+    ("dsa_channeld", "dsa_memory_prop", "property_service", "set", "the run's budget and age, and its start"),
+]
+
+# What Android's policy forbids the helper (domain.te's neverallow rules), and the one grant
+# that would open every mapping, as (domain, type, class, permissions, why). The image's
+# secilc compile and init's at boot both skip neverallow checks (-N), so this is the guard.
+ZRAM_BACKING_FORBIDDEN = [
+    ("dsa_zram_backing", "block_device", "blk_file", "open read write",
+     "neverallow { domain -kernel -init -recovery } block_device:blk_file { open read write }; "
+     "dm-crypt opens the host's disk inside the kernel, by its numbers"),
+    ("dsa_zram_backing", "self", "capability", "dac_override dac_read_search",
+     "neverallow ~dac_override_allowed self:global_capability_class_set dac_override (and "
+     "dac_read_search); the helper runs as root, and the device nodes and the /proc files of "
+     "Google Play services, which are not dumpable, are root's"),
+    ("dsa_zram_backing", "self", "capability", "mknod",
+     "neverallow { domain -kernel -init -ueventd -vold -apexd } self:global_capability_class_set "
+     "mknod; ueventd makes the mapping's node"),
+    ("dsa_zram_backing", "dm_device", "blk_file", "open read write",
+     "dm_device is every mapping, /data's among them; the helper's own has dsa_zram_backing_device"),
+]
+
+
+def _allowed(policy, domain, target, cls):
+    """The permissions `policy` (CIL) allows `domain` on `target` of `cls`, rule by rule."""
+    granted = set()
+    rule = re.compile(r"\(allow\s+(\S+)\s+(\S+)\s+\(\s*(\w+)\s+\(([^()]*)\)\s*\)\s*\)")
+    for source, kind, klass, perms in rule.findall(policy):
+        if (source, kind, klass) == (domain, target, cls):
+            granted.update(perms.split())
+    return granted
+
+
+def genfs_label(policy, fs, path):
+    """The type `policy` (CIL) gives `path` on the file system `fs` (sysfs, proc), as the kernel
+    picks it: the genfscon with the longest path that begins `path`."""
+    best = None
+    for prefix, kind in re.findall(
+            r'\(genfscon\s+' + re.escape(fs) + r'\s+"?([^"\s]+)"?\s+\(\s*u\s+object_r\s+(\S+)', policy):
+        if path.startswith(prefix) and (best is None or len(prefix) > len(best[0])):
+            best = (prefix, kind)
+    return best[1] if best else None
+
+
+def zram_backing_policy_problems(policy):
+    """What `policy` (the image's plat_sepolicy.cil, DSA's rules among it) lacks or must not have
+    for zram's backing device and its writeback runs to work on an enforcing guest."""
+    problems = []
+    for domain, target, cls, perms, what in ZRAM_BACKING_ACCESS:
+        missing = sorted(set(perms.split()) - _allowed(policy, domain, target, cls))
+        if missing:
+            problems.append(f"the SELinux policy does not let {domain} {' '.join(missing)} {target} "
+                            f"({cls}) for {what}, so zram's backing device does not work")
+    for domain, target, cls, perms, why in ZRAM_BACKING_FORBIDDEN:
+        found = sorted(set(perms.split()) & _allowed(policy, domain, target, cls))
+        if found:
+            problems.append(f"the SELinux policy lets {domain} {' '.join(found)} {target} ({cls}), "
+                            f"which it must not: {why}")
+    if not re.search(r"\(typeattributeset\s+dev_type\s+\([^)]*\bdsa_zram_backing_device\b", policy):
+        problems.append("dsa_zram_backing_device is not a dev_type, so ueventd may not make the "
+                        "zram backing mapping's node with it")
+    return problems
+
+
+def zram_backing_label_problems(policy):
+    """Where the image's policy labels a file of zram's backing path otherwise than
+    ZRAM_BACKING_LABELS says, so the rules in ZRAM_BACKING_ACCESS would name the wrong type."""
+    problems = []
+    for (fs, path), expected in ZRAM_BACKING_LABELS.items():
+        found = genfs_label(policy, fs, path) or fs
+        if found != expected:
+            problems.append(f"the SELinux policy labels {fs} {path} {found}, where the zram backing "
+                            f"rules expect {expected}: give the helper's rules the type it has")
+    return problems
 # The userdebug target_files build ships AOSP's own setuid su at /system/xbin/su (mode 04750,
 # root:shell). Even when the kernel's su guard hides its inode in LSM hooks, generic VFS
 # permission checks run DAC (generic_permission) before security_inode_permission, so an
@@ -6546,10 +6702,12 @@ def update_vendor_property_contexts(text):
 
 
 def with_zram_backing_context(fc_text):
-    """Labels zram's backing folder (ZRAM_BACKING_CONTEXT) in plat_file_contexts. A line the
-    build already has for the same path goes: a second specification for it would conflict."""
-    lines = [line for line in fc_text.splitlines() if line.split()[:1] != [ZRAM_BACKING_PATH]]
-    lines.append(ZRAM_BACKING_CONTEXT)
+    """Labels zram's old backing folder (ZRAM_BACKING_CONTEXT) and its backing device's mapping
+    (ZRAM_BACKING_DEVICE_CONTEXT) in plat_file_contexts. A line the build already has for either
+    path goes: a second specification for it would conflict."""
+    paths = [ZRAM_BACKING_PATH, ZRAM_BACKING_DEVICE_PATH]
+    lines = [line for line in fc_text.splitlines() if line.split()[:1] not in [[p] for p in paths]]
+    lines += [ZRAM_BACKING_CONTEXT, ZRAM_BACKING_DEVICE_CONTEXT]
     return "\n".join(lines) + "\n"
 
 
