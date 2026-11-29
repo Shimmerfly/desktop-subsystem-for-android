@@ -94,6 +94,7 @@ fn nfr2_memory_growth_sets_the_virtio_mem_request() {
             data_disk: dir.join("data.img"),
             pstore_disk: None,
             addon_disk: None,
+            zram_disk: None,
             run_dir: dir.join("run"),
             console_log: dir.join("console.log"),
             grow_memory: true,

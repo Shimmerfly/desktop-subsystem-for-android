@@ -253,6 +253,11 @@ impl UserFolders {
     pub fn addon_disk(&self) -> PathBuf {
         self.root.join("addons.img")
     }
+    /// The disk the guest's zram writes its coldest pages to (raw, sparse), made new at each
+    /// start.
+    pub fn zram_disk(&self) -> PathBuf {
+        self.root.join("zram-backing.img")
+    }
     /// The folder that holds the raw copies of the image disks, one folder per image version.
     pub fn image_cache(&self) -> PathBuf {
         self.root.join("cache").join("images")
