@@ -59,9 +59,22 @@
 //! wait. While a window is shown the trim takes page cache only
 //! ([`Reclaimer::trim_swappiness`]).
 //!
+//! What a trim takes and the apps read again within a minute is their working set, however
+//! slowly it comes back: every look in the minute after a trim that reads back
+//! [`ReclaimPolicy::refault_limit_kb`] or more counts, and once half of the trim has come back
+//! the target rises to what it left plus what came back
+//! ([`ReclaimPolicy::readback_window`]). A trim whose cache would mostly be read back does not
+//! run: while the evicted page cache read back in the last minute (since the last trim, if that
+//! was later) is half or more of what a due trim would take, and the target may still rise for
+//! the tasks in use, the trim waits
+//! ([`Reclaimer::trim_skipped`]). Nor does a trim run while an app launches: what it reads then
+//! is in use, and on the owner's PC (1.0.1-dev.42) a trim of 276 MiB 41 s after FLO opened was
+//! being read back within 10 s.
+//!
 //! This module is the decision alone, so it runs and is tested on any platform; the daemon
 //! applies it on Android by setting [`RECLAIM_PROPERTY`], which the image's init script acts on.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 /// The property init watches: set to `1`, init drops the caches, compacts memory and sets it
@@ -412,13 +425,16 @@ pub struct ReclaimPolicy {
     pub trim_gap: Duration,
     /// The least page cache the working set trim leaves alone while a task is in use, in KiB:
     /// warm files of the open apps. It is where the working set target starts and the lowest it
-    /// goes while tasks are in use.
+    /// goes while tasks are in use; what the apps read back of a trim raises the target from
+    /// there.
     ///
-    /// 160 MiB: in a memory audit of 1.0.1-dev.7, idle after one app had been open, the guest
-    /// held 236 MiB of page cache, of which some 110 MiB was on the inactive list, the files
-    /// the kernel itself judged cold. What stays is the active part that the framework,
-    /// system_server and SurfaceFlinger read back. The 256 MiB this was before kept the cold
-    /// part too.
+    /// 64 MiB, as with no task in use. The 160 MiB this was came from a memory audit of
+    /// 1.0.1-dev.7, when the framework's files, system_server's and SurfaceFlinger's were page
+    /// cache too. The system partitions are now mapped straight from the host, and on the
+    /// owner's PC (1.0.1-dev.42) with FLO, the Play Store and Play services running, every file
+    /// page their processes mapped came to 92 MiB, APEX libraries included. A floor above what
+    /// the apps map kept cache nobody read: the trim left 160 MiB and the page cache stood at
+    /// 272 MiB with one app open.
     pub keep_cache_kb: u64,
     /// The same while no task is in use, in KiB: the target then starts at it and falls back to
     /// it, and only trims read back raise it ([`ReclaimPolicy::idle_keep_cache_max_kb`]).
@@ -431,8 +447,9 @@ pub struct ReclaimPolicy {
     /// what background work read once.
     pub idle_keep_cache_kb: u64,
     /// The most the working set target rises to while no task is in use, in KiB, when trims
-    /// are read back. 160 MiB, the floor with a task in use: a guest with no app keeps no more
-    /// page cache than one with an app.
+    /// are read back. 160 MiB, what one shown app may keep without trims read back (the floor
+    /// and one shown task's allowance): a guest with no app keeps no more page cache than one
+    /// with an app.
     ///
     /// On the owner's PC (1.0.1-dev.39), with no app open, the target held at the 64 MiB floor
     /// and trims every 5 to 20 s took files the system read straight back (56 to 594 MiB before
@@ -441,9 +458,9 @@ pub struct ReclaimPolicy {
     /// an app, up to this.
     pub idle_keep_cache_max_kb: u64,
     /// The most the working set target rises to, in KiB, however often evicted files are read
-    /// back and however many tasks are in use. 768 MiB is the floor and the allowance of six
-    /// shown tasks ([`ReclaimPolicy::task_cache_kb`]): beyond that, an app's files are
-    /// cheaper to read again than to keep from the host.
+    /// back and however many tasks are in use. 768 MiB, about what eight shown tasks may keep
+    /// ([`ReclaimPolicy::task_cache_kb`]): beyond that, an app's files are cheaper to read
+    /// again than to keep from the host.
     pub keep_cache_max_kb: u64,
     /// The least cache above the working set target worth a trim, in KiB.
     pub min_trim_kb: u64,
@@ -486,8 +503,11 @@ pub struct ReclaimPolicy {
     /// How long after a task appears the refaults are not counted toward the working set. A
     /// starting app reads its APK, its compiled code (odex, vdex) and Google Play services'
     /// files, nearly all of it once: on the owner's PC (0.2.4-dev.11) those reads raised the
-    /// target to 800 MiB with only the Play Store shown, and the cache was kept. Refaults still
-    /// hold the trim back meanwhile, so the starting app is not made to read its files twice.
+    /// target to 800 MiB with only the Play Store shown, and the cache was kept. The trim waits
+    /// for the launch to end, unless the cache passes [`ReclaimPolicy::backoff_ceiling_kb`], so
+    /// the starting app is not made to read its files twice: on the owner's PC (1.0.1-dev.42) a
+    /// trim of 276 MiB 41 s after FLO opened was being read back within 10 s. What the launch
+    /// read once goes with the first trim after it.
     pub launch_settle: Duration,
     /// How many looks in a row the refaults may hold a due trim back while tasks are in use.
     /// After that the trim runs anyway, down to the target, which the refaults have raised by
@@ -509,6 +529,11 @@ pub struct ReclaimPolicy {
     /// so cache never piles up while the trim backs off. 1 GiB is above the most a working set
     /// keeps (`keep_cache_max_kb`) by more than a trim's worth.
     pub backoff_ceiling_kb: u64,
+    /// How long after a trim what of it the apps read back counts as their working set, and how
+    /// far back a due trim looks for page cache read back before it runs. A minute: on the
+    /// owner's PC (1.0.1-dev.42) a quarter of a 276 MiB trim taken while FLO started was read
+    /// back within 10 s, and the trim then waited a minute and took the same files again.
+    pub readback_window: Duration,
 }
 
 impl Default for ReclaimPolicy {
@@ -522,7 +547,7 @@ impl Default for ReclaimPolicy {
             idle_repeat_max: Duration::from_secs(24 * 60),
             idle_growth_kb: 64 * 1024,
             trim_gap: Duration::ZERO,
-            keep_cache_kb: 160 * 1024,
+            keep_cache_kb: 64 * 1024,
             idle_keep_cache_kb: 64 * 1024,
             idle_keep_cache_max_kb: 160 * 1024,
             keep_cache_max_kb: 768 * 1024,
@@ -538,6 +563,7 @@ impl Default for ReclaimPolicy {
             refault_backoff_min: Duration::from_secs(60),
             refault_backoff_max: Duration::from_secs(10 * 60),
             backoff_ceiling_kb: 1024 * 1024,
+            readback_window: Duration::from_secs(60),
         }
     }
 }
@@ -626,6 +652,53 @@ pub struct Reclaimer {
     /// 10 s, and with no app open, in the 90 s after the boot, a trim ran on every look and
     /// 2.2 GB of what they took was read back.
     backoff_mark: Option<(u64, u64)>,
+    /// The latest time any call has given, for what [`Reclaimer::refaults`] counts within a
+    /// minute.
+    now: Duration,
+    /// The last trim while its minute lasts ([`ReclaimPolicy::readback_window`]): what of it is
+    /// read back then is the apps' working set.
+    window_mark: Option<WindowMark>,
+    /// The refault count at past looks, oldest first, back to the last one a minute or more
+    /// ago: what was read back in the last minute.
+    refault_history: VecDeque<(Duration, u64)>,
+    /// Why the last [`Reclaimer::decide_under`] did not trim when a trim was otherwise due.
+    skipped: Option<TrimSkip>,
+    /// The last time a trim's read-back within its minute raised the target, for the log.
+    read_back_learnt: Option<ReadBackLearnt>,
+}
+
+/// A trim during its minute ([`ReclaimPolicy::readback_window`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowMark {
+    at: Duration,
+    refaults_kb: u64,
+    took_kb: u64,
+    left_kb: u64,
+    /// What of it the looks that read back [`ReclaimPolicy::refault_limit_kb`] or more brought
+    /// back, at most `took_kb`.
+    back_kb: u64,
+}
+
+/// A due trim that did not run because the cache it would take was mostly being read back
+/// ([`Reclaimer::trim_skipped`]), in KiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrimSkip {
+    /// The evicted page cache read back in the last [`ReclaimPolicy::readback_window`].
+    pub read_back_kb: u64,
+    /// What the trim would have taken.
+    pub would_take_kb: u64,
+    /// The working set target it would have trimmed to.
+    pub target_kb: u64,
+}
+
+/// Most of a trim was read back within its minute, and the target rose for it, in KiB: what
+/// the trim took, what of it came back, and what the apps were found to need (what it left plus
+/// what came back, at most [`ReclaimPolicy::keep_cache_max_kb`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBackLearnt {
+    pub took_kb: u64,
+    pub back_kb: u64,
+    pub need_kb: u64,
 }
 
 /// Where Android is in its boot, as the working set sees it.
@@ -707,6 +780,11 @@ impl Reclaimer {
             proven_kb: 0,
             backoff: Duration::ZERO,
             backoff_mark: None,
+            now: Duration::ZERO,
+            window_mark: None,
+            refault_history: VecDeque::new(),
+            skipped: None,
+            read_back_learnt: None,
         }
     }
 
@@ -724,9 +802,11 @@ impl Reclaimer {
     /// floor come down to that at once, and what trims read back had proven for the shown
     /// windows is forgotten.
     pub fn tasks_seen(&mut self, now: Duration, in_use: usize, shown: usize) {
+        self.now = self.now.max(now);
         if self.seen_tasks.is_some_and(|last| in_use > last) {
             self.launch_until = Some(now.saturating_add(self.policy.launch_settle));
             self.trim_mark = None;
+            self.window_mark = None;
             self.quiet_looks = 0;
         }
         let shown = shown.min(in_use);
@@ -734,6 +814,7 @@ impl Reclaimer {
             self.proven_kb = 0;
             self.backoff = Duration::ZERO;
             self.backoff_mark = None;
+            self.window_mark = None;
         }
         self.seen_tasks = Some(in_use);
         self.shown_tasks = Some(shown);
@@ -775,6 +856,57 @@ impl Reclaimer {
         self.proven_kb = 0;
         self.backoff = Duration::ZERO;
         self.backoff_mark = None;
+        self.window_mark = None;
+        self.refault_history.clear();
+    }
+
+    /// The evicted page cache read back in the [`ReclaimPolicy::readback_window`] up to `now`,
+    /// or since the last trim or the end of the last launch if either was later, in KiB: the
+    /// refault count now less the one at the last look at or before that time, or at the oldest
+    /// look kept when none is that old. Since the last trim, because what came back before it
+    /// has already raised the target, and what comes back of the last trim says best what the
+    /// next would bring back; since the launch, because what an app reads as it starts it reads
+    /// once ([`ReclaimPolicy::launch_settle`]).
+    fn read_back_recently_kb(&self, now: Duration) -> u64 {
+        let Some(total) = self.last_refaults_kb else {
+            return 0;
+        };
+        let launch_end = self
+            .launch_until
+            .filter(|until| *until <= now)
+            .unwrap_or(Duration::ZERO);
+        let since = now
+            .saturating_sub(self.policy.readback_window)
+            .max(self.last_trim.unwrap_or(Duration::ZERO))
+            .max(launch_end);
+        let base = self
+            .refault_history
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= since)
+            .or_else(|| self.refault_history.front())
+            .map_or(total, |(_, kb)| *kb);
+        total.saturating_sub(base)
+    }
+
+    /// The most the target may rise to now with `tasks` tasks in use (see
+    /// [`Reclaimer::cap_to_tasks`]).
+    fn cap_kb(&self, tasks: usize) -> u64 {
+        let p = self.policy;
+        if tasks == 0 {
+            self.proven_kb
+                .min(p.idle_keep_cache_max_kb)
+                .max(self.keep_kb(tasks))
+        } else {
+            let shown = self.shown_tasks.map_or(tasks, |shown| shown.min(tasks));
+            let minimized = tasks - shown;
+            p.keep_cache_kb
+                .saturating_add(p.task_cache_kb.saturating_mul(shown as u64))
+                .saturating_add(p.minimized_task_cache_kb.saturating_mul(minimized as u64))
+                .max(self.proven_kb)
+                .min(p.keep_cache_max_kb)
+                .max(p.keep_cache_kb)
+        }
     }
 
     /// Whether the trim's wait after a trim that came back is over at `now`, or the cache has
@@ -816,20 +948,8 @@ impl Reclaimer {
     /// Neither goes below the floor for that many tasks, so the first task after an idle
     /// stretch has `keep_cache_kb` again.
     fn cap_to_tasks(&mut self, tasks: usize) {
-        let p = self.policy;
         let keep = self.keep_kb(tasks);
-        let cap = if tasks == 0 {
-            self.proven_kb.min(p.idle_keep_cache_max_kb).max(keep)
-        } else {
-            let shown = self.shown_tasks.map_or(tasks, |shown| shown.min(tasks));
-            let minimized = tasks - shown;
-            p.keep_cache_kb
-                .saturating_add(p.task_cache_kb.saturating_mul(shown as u64))
-                .saturating_add(p.minimized_task_cache_kb.saturating_mul(minimized as u64))
-                .max(self.proven_kb)
-                .min(p.keep_cache_max_kb)
-                .max(p.keep_cache_kb)
-        };
+        let cap = self.cap_kb(tasks);
         self.floor_kb = self.floor_kb.min(cap).max(keep);
         self.target_kb = self.target_kb.min(cap).max(keep);
     }
@@ -863,6 +983,7 @@ impl Reclaimer {
             self.backoff = Duration::ZERO;
         }
         self.backoff_mark = self.last_refaults_kb.map(|refaults| (refaults, took_kb));
+        self.window_mark = None;
         if self.trim_mark.take().is_some() {
             self.step_floor_down();
         }
@@ -875,6 +996,75 @@ impl Reclaimer {
                 took_kb,
                 left_kb: self.target_kb,
             });
+            self.window_mark = Some(WindowMark {
+                at: self.now,
+                refaults_kb,
+                took_kb,
+                left_kb: self.target_kb,
+                back_kb: 0,
+            });
+        }
+    }
+
+    /// Counts what the look that read back `grown` brought back of the trim in its minute
+    /// ([`ReclaimPolicy::readback_window`]): a look that reads back
+    /// [`ReclaimPolicy::refault_limit_kb`] or more counts whole, a quieter one not at all (a
+    /// few MiB a look is the apps' background reading, which the target does not follow). Once
+    /// half of the trim has come back, it took the working set: the floor, what the tasks in
+    /// use are proven to need, and the target rise to what it left plus what came back. The
+    /// quarter rule in [`Reclaimer::refaults`] judges the trim once, the moment a quarter is
+    /// back; what keeps coming back after that, within the minute, raises the target further,
+    /// so the next trim does not take it again. Returns whether it raised anything.
+    fn count_read_back(&mut self, grown: u64) -> bool {
+        let p = self.policy;
+        let Some(mut mark) = self.window_mark else {
+            return false;
+        };
+        if self.now.saturating_sub(mark.at) > p.readback_window {
+            self.window_mark = None;
+            return false;
+        }
+        if grown < p.refault_limit_kb || mark.took_kb == 0 {
+            return false;
+        }
+        mark.back_kb = mark.back_kb.saturating_add(grown).min(mark.took_kb);
+        self.window_mark = Some(mark);
+        if mark.back_kb.saturating_mul(2) < mark.took_kb {
+            return false;
+        }
+        let most = if self.last_tasks.unwrap_or(0) > 0 {
+            p.keep_cache_max_kb
+        } else {
+            p.idle_keep_cache_max_kb.max(p.idle_keep_cache_kb)
+        };
+        let need = mark.left_kb.saturating_add(mark.back_kb).min(most);
+        self.floor_kb = self.floor_kb.max(need);
+        self.proven_kb = self.proven_kb.max(need);
+        self.target_kb = self.target_kb.max(self.floor_kb);
+        self.read_back_learnt = Some(ReadBackLearnt {
+            took_kb: mark.took_kb,
+            back_kb: mark.back_kb,
+            need_kb: need,
+        });
+        true
+    }
+
+    /// Keeps the refault count of this look, and of the looks before it back to the last one a
+    /// [`ReclaimPolicy::readback_window`] or more ago, for [`Reclaimer::read_back_recently_kb`].
+    fn remember_refaults(&mut self, total_kb: u64) {
+        let now = self.now;
+        self.refault_history.push_back((now, total_kb));
+        let since = now.saturating_sub(self.policy.readback_window);
+        while self
+            .refault_history
+            .get(1)
+            .is_some_and(|(at, _)| *at <= since)
+        {
+            self.refault_history.pop_front();
+        }
+        // Looks without a clock in between (a daemon's first, or tests') keep one entry a time.
+        while self.refault_history.len() > 64 {
+            self.refault_history.pop_front();
         }
     }
 
@@ -901,6 +1091,7 @@ impl Reclaimer {
             .last_refaults_kb
             .map(|last| total_kb.saturating_sub(last));
         self.last_refaults_kb = Some(total_kb);
+        self.remember_refaults(total_kb);
         let p = self.policy;
         // Whether the last trim came back is judged on every look, launch and boot or not:
         // trimming it again soon only makes the apps read it again.
@@ -972,6 +1163,7 @@ impl Reclaimer {
                 learnt = true;
             }
         }
+        learnt |= self.count_read_back(grown);
         let quiet = !learnt && grown.saturating_mul(4) <= p.refault_limit_kb;
         if quiet {
             self.quiet_looks += 1;
@@ -1066,6 +1258,21 @@ impl Reclaimer {
         self.backoff
     }
 
+    /// Why the last [`Reclaimer::decide_under`] let a due trim wait: the evicted page cache read
+    /// back in the last [`ReclaimPolicy::readback_window`] was half or more of what the trim
+    /// would take, and the target could still rise for the tasks in use. `None` when it trimmed,
+    /// or when no trim was due, or when something else held it (pressure, the trim's wait, an
+    /// app launching, a look's refaults).
+    pub fn trim_skipped(&self) -> Option<TrimSkip> {
+        self.skipped
+    }
+
+    /// The last time most of a trim came back within its minute and raised the target, once:
+    /// the next call returns `None` until it happens again.
+    pub fn take_read_back_learnt(&mut self) -> Option<ReadBackLearnt> {
+        self.read_back_learnt.take()
+    }
+
     /// The size of each of a full reclaim's four zram steps for `reason`, with `tasks` tasks
     /// open, in MiB: 0 when the reclaim is to take page cache only.
     ///
@@ -1102,6 +1309,8 @@ impl Reclaimer {
     /// app's memory stays resident. Otherwise everything the closed app left goes back in a
     /// full reclaim ([`Reason::AppClosed`]). `None` only when there is nothing to take.
     pub fn app_closed(&mut self, now: Duration, tasks: usize, memory: &MemInfo) -> Option<Reason> {
+        self.now = self.now.max(now);
+        self.skipped = None;
         // The closed app's cache is not the working set any more, and the refaults it caused
         // say nothing about the apps left.
         self.forget_working_set();
@@ -1156,6 +1365,8 @@ impl Reclaimer {
         memory: &MemInfo,
         pressure: bool,
     ) -> Option<Reason> {
+        self.now = self.now.max(now);
+        self.skipped = None;
         if tasks > 0 {
             self.idle_since = None;
             self.idle_reclaimed = false;
@@ -1246,6 +1457,9 @@ impl Reclaimer {
             // With no task in use too: what the system reads back straight after a trim is
             // read from the disk again, and the trim gives the host nothing that lasts.
             && self.backoff_over(now, memory)
+            // An app launching reads its files now: trimming them makes it read them again.
+            // The first trim after the launch takes what it read once.
+            && (!self.launching || memory.droppable_kb() >= self.policy.backoff_ceiling_kb)
             && memory.droppable_kb() >= self.target_kb + self.policy.min_trim_kb;
         // Refaults hold the trim back for an app's sake, for a few looks at most; with none in
         // use there is no app's working set to protect, and only the trim's wait holds it.
@@ -1258,6 +1472,28 @@ impl Reclaimer {
         } else if !(trim_due && self.refaulting && tasks > 0) {
             self.held_looks = 0;
         }
+        // A trim whose cache is mostly what the apps read back in the last minute would only
+        // make them read it again: it waits while the target may still rise for the tasks in
+        // use. At the cap the apps' files are cheaper to read again than to keep, and past the
+        // ceiling the cache goes whatever comes back.
+        let skip = if trim_due
+            && !held
+            && tasks > 0
+            && self.boot == Boot::Settled
+            && memory.droppable_kb() < self.policy.backoff_ceiling_kb
+            && self.target_kb < self.cap_kb(tasks)
+        {
+            let would_take_kb = memory.droppable_kb().saturating_sub(self.target_kb);
+            let read_back_kb = self.read_back_recently_kb(now);
+            (read_back_kb.saturating_mul(2) >= would_take_kb).then_some(TrimSkip {
+                read_back_kb,
+                would_take_kb,
+                target_kb: self.target_kb,
+            })
+        } else {
+            None
+        };
+        self.skipped = skip;
         let reason = if (idle_due || idle_grew) && idle_worth_it {
             self.idle_reclaimed = true;
             self.idle_grew_from_kb = if idle_due { None } else { self.idle_floor_kb };
@@ -1283,7 +1519,7 @@ impl Reclaimer {
             Some(Reason::HostShort)
         } else if settled && gap_passed && worth_it && mostly_cache {
             Some(Reason::MostlyCache)
-        } else if trim_due && !held {
+        } else if trim_due && !held && skip.is_none() {
             self.held_looks = 0;
             // Whether or not tasks are open or the host is short: cache beyond the working
             // set is the host's. Idle stretches get their full reclaim above; between those,
@@ -1307,6 +1543,9 @@ impl Reclaimer {
             // before it, nor about the working set until the apps have read theirs back.
             self.trim_mark = None;
             self.backoff_mark = None;
+            self.window_mark = None;
+            self.refault_history.clear();
+            self.skipped = None;
             self.refault_settle = REFAULT_SETTLE_LOOKS;
         }
         reason

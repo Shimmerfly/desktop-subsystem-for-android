@@ -541,8 +541,10 @@ mod daemon {
         // What /proc/vmstat counted at the last trim, so each trim's line says what was read
         // back and swapped since.
         let mut last_trim_counters: Option<VmCounters> = None;
-        // Whether the loop devices have been logged since Android booted.
+        // Whether the loop devices have been logged since Android booted, and whether the last
+        // look let a due trim wait (logged once a stretch).
         let mut loops_logged = false;
+        let mut trim_waiting = false;
         loop {
             let now_closed = router.wait_for_closed_app(closed, CHECK_INTERVAL);
             let app_closed = now_closed != closed;
@@ -622,8 +624,8 @@ mod daemon {
                 say!(
                     "{}",
                     if reclaimer.launching() {
-                        "an app is starting: what it reads back for the next minute does not \
-                         raise the working set target"
+                        "an app is starting: the trim waits until it has started, and what it \
+                         reads back for the next minute does not raise the working set target"
                     } else {
                         "the app has started: evicted page cache read back raises the working \
                          set target again"
@@ -646,6 +648,16 @@ mod daemon {
                     reclaimer.working_set_target_kb() / 1024
                 );
             }
+            if let Some(learnt) = reclaimer.take_read_back_learnt() {
+                say!(
+                    "most of the last trim came back within a minute ({} of its {} MiB, {tasks} \
+                     tasks in use): the apps use {} MiB of page cache, working set target {} MiB",
+                    learnt.back_kb / 1024,
+                    learnt.took_kb / 1024,
+                    learnt.need_kb / 1024,
+                    reclaimer.working_set_target_kb() / 1024
+                );
+            }
             if reclaimer.learns_working_set() != learnt_before {
                 say!(
                     "Android has settled after its boot: evicted page cache read back now raises \
@@ -658,6 +670,33 @@ mod daemon {
             } else {
                 reclaimer.decide_under(start.elapsed(), tasks, &memory, pressure)
             };
+            // A due trim that waits because its cache is being read back: said once a stretch,
+            // with what was read from the disks since the last trim, so the log shows the trim
+            // that did not run as well as those that did.
+            match reclaimer.trim_skipped() {
+                Some(skip) if !trim_waiting => {
+                    trim_waiting = true;
+                    let since = vmstat
+                        .as_deref()
+                        .map(|text| {
+                            trim_counters_line(
+                                last_trim_counters.as_ref(),
+                                &VmCounters::parse(text, page_kb),
+                            )
+                        })
+                        .unwrap_or_else(|| "nothing read back is known".to_string());
+                    say!(
+                        "the trim waits ({tasks} tasks in use): {} MiB of evicted page cache was \
+                         read back in the last minute, at least half of the {} MiB it would take \
+                         down to the working set target of {} MiB; {since}",
+                        skip.read_back_kb / 1024,
+                        skip.would_take_kb / 1024,
+                        skip.target_kb / 1024
+                    );
+                }
+                Some(_) => {}
+                None => trim_waiting = false,
+            }
             if let Some(reason) = reason {
                 let property = if reason == Reason::Gradual {
                     let size = reclaimer.trim_mib().to_string();
