@@ -2883,13 +2883,24 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block"), "sysfs")
         self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block/loop0"), "sysfs_loop")
 
+    def test_nfr1_the_zram_backing_helper_can_read_google_play_services_pagemap(self):
+        # pagemap is mode 0400 and the app's own user's: with sys_ptrace alone the guest denied
+        # the root helper dac_read_search, and writeback wrote nothing because it could not keep
+        # Google Play services' pages in zram. The policy must carry it, and the check must say
+        # so when it is missing.
+        policy = self._zram_backing_policy()
+        self.assertIn("(allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))", policy)
+        self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
+        without = policy.replace("(capability (sys_ptrace dac_read_search))", "(capability (sys_ptrace))")
+        problems = make_image.zram_backing_policy_problems(without)
+        self.assertTrue(any("dac_read_search" in p for p in problems), problems)
+
     def test_nfr1_the_zram_backing_helper_keeps_to_androids_neverallow_rules(self):
         # The image's secilc compile and init's at boot skip neverallow checks, so the image check
         # holds the helper to the ones that concern it: no raw block device, no DAC override, no
         # device nodes of its own, and no mapping but its own.
         policy = self._zram_backing_policy()
         for extra, named in [
-            ("(allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))", "dac_read_search"),
             ("(allow dsa_zram_backing self (capability (dac_override)))", "dac_override"),
             ("(allow dsa_zram_backing self (capability (mknod)))", "mknod"),
             ("(allow dsa_zram_backing block_device (blk_file (read write open)))", "block_device"),
