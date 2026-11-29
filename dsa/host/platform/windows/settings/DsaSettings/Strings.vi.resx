@@ -78,6 +78,21 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. Hãy kiểm tra ba điều sau rồi khởi động lại máy tính: 1. Bật ảo hóa (Intel VT-x hoặc AMD-V) trong cài đặt UEFI/BIOS của máy tính; khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU. 2. Bật tính năng Windows "Nền tảng Máy ảo" (Bật hoặc tắt tính năng Windows). 3. Hypervisor không được tắt trong cấu hình khởi động: nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. {0} Sau đó khởi động lại máy tính.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. Hãy sửa các điểm sau rồi khởi động lại máy tính: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Ảo hóa (Intel VT-x hoặc AMD-V) đang tắt trong cài đặt UEFI/BIOS của máy tính: hãy bật nó ở đó; khi đã bật, Trình quản lý Tác vụ hiển thị "Ảo hóa: Đã bật" trong Hiệu suất, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Tính năng Windows "Nền tảng Máy ảo" đang tắt: hãy bật nó (Bật hoặc tắt tính năng Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Cấu hình khởi động đang ngăn hypervisor khởi chạy ("hypervisorlaunchtype Off"): hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows đã từ chối cài đặt cho máy ảo của Android. Hãy cập nhật hoặc cài đặt lại DSA.</value>
   </data>

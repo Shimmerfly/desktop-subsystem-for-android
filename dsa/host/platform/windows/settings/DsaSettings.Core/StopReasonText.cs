@@ -29,6 +29,49 @@ public static partial class StopReasonText
         Requested, Updating, Virtualization, InvalidConfiguration, OutOfMemory, Disk, TimedOut, Lost, General, Host,
     };
 
+    /// <summary>Virtualization is off, with the one cause the service found ({0}).</summary>
+    public const string VirtualizationOne = "LastReason_VirtualizationOne";
+    /// <summary>Virtualization is off, with the two causes the service found ({0}, {1}).</summary>
+    public const string VirtualizationTwo = "LastReason_VirtualizationTwo";
+    /// <summary>The firmware's virtualization is off, and how to turn it on.</summary>
+    public const string VirtualizationFirmware = "LastReason_VirtualizationFirmware";
+    /// <summary>The Windows feature Virtual Machine Platform is off, and how to turn it on.</summary>
+    public const string VirtualizationFeature = "LastReason_VirtualizationFeature";
+    /// <summary>The boot configuration keeps the hypervisor from starting, and the command that
+    /// lets it start.</summary>
+    public const string VirtualizationLaunchOff = "LastReason_VirtualizationLaunchOff";
+
+    /// <summary>The sentences that name only the causes of virtualization being off the
+    /// service found.</summary>
+    public static readonly IReadOnlyList<string> VirtualizationKeys = new[]
+    {
+        VirtualizationOne, VirtualizationTwo, VirtualizationFirmware, VirtualizationFeature, VirtualizationLaunchOff,
+    };
+
+    /// <summary>What the bar says when virtualization is off: only the causes the service found
+    /// (<c>virtualization_causes</c> in <c>dsa status --json</c>, decided by the service), or
+    /// the three causes when it names all three, none, or one this app does not know.</summary>
+    public static string VirtualizationText(ITextSource text, IReadOnlyList<string>? causes)
+    {
+        var keys = (causes ?? Array.Empty<string>()).Select(CauseKey).ToList();
+        if (keys.Count is 0 or >= 3 || keys.Any(key => key is null))
+        {
+            return text.Get(Virtualization);
+        }
+        return keys.Count == 1
+            ? string.Format(CultureInfo.InvariantCulture, text.Get(VirtualizationOne), text.Get(keys[0]!))
+            : string.Format(CultureInfo.InvariantCulture, text.Get(VirtualizationTwo), text.Get(keys[0]!), text.Get(keys[1]!));
+    }
+
+    /// <summary>The sentence of a cause the service names.</summary>
+    private static string? CauseKey(string cause) => cause switch
+    {
+        "firmware_virtualization_off" => VirtualizationFirmware,
+        "vm_platform_feature_off" => VirtualizationFeature,
+        "hypervisor_launch_off" => VirtualizationLaunchOff,
+        _ => null,
+    };
+
     // Single phrases only. The HCS document names "Memory" and "Disk" as settings, so those
     // words alone say nothing about what failed.
     private static readonly (string Phrase, string Key)[] Phrases =

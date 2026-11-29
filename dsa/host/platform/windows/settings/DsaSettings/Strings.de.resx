@@ -78,6 +78,21 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Prüfen Sie diese drei Punkte und starten Sie den Computer dann neu: 1. Schalten Sie die Virtualisierung (Intel VT-x oder AMD-V) in den UEFI/BIOS-Einstellungen des Computers ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“. 2. Schalten Sie das Windows-Feature „VM-Plattform“ ein (Windows-Features aktivieren oder deaktivieren). 3. Der Hypervisor darf in der Startkonfiguration nicht ausgeschaltet sein: Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. {0} Starten Sie den Computer danach neu.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Beheben Sie diese Punkte und starten Sie den Computer dann neu: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Die Virtualisierung (Intel VT-x oder AMD-V) ist in den UEFI/BIOS-Einstellungen des Computers ausgeschaltet: Schalten Sie sie dort ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Das Windows-Feature „VM-Plattform“ ist ausgeschaltet: Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Die Startkonfiguration verhindert, dass der Hypervisor startet („hypervisorlaunchtype Off“): Führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows hat die Einstellungen für die VM von Android abgelehnt. Aktualisieren Sie DSA oder installieren Sie es neu.</value>
   </data>

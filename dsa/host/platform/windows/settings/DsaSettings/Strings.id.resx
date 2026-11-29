@@ -78,6 +78,21 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Periksa tiga hal ini, lalu mulai ulang komputer: 1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU. 2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows). 3. Hypervisor tidak boleh dimatikan di konfigurasi boot: jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. {0} Lalu mulai ulang komputer.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Perbaiki hal-hal ini, lalu mulai ulang komputer: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Fitur Windows "Platform Mesin Virtual" mati: aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"): jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows menolak pengaturan untuk mesin virtual Android. Perbarui atau instal ulang DSA.</value>
   </data>

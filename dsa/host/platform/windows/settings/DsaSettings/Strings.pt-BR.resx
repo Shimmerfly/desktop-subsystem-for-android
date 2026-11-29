@@ -78,6 +78,21 @@ As janelas dos apps são fechadas. Abra os apps novamente quando ele tiver inici
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. Verifique estes três itens e reinicie o computador: 1. Ative a virtualização (Intel VT-x ou AMD-V) nas configurações UEFI/BIOS do computador; quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU. 2. Ative o recurso do Windows "Plataforma de Máquina Virtual" (Ativar ou desativar recursos do Windows). 3. O hipervisor não pode estar desativado na configuração de inicialização: se bcdedit mostrar "hypervisorlaunchtype Off", execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. {0} Depois, reinicie o computador.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Este computador não pode executar o Android porque a virtualização está desativada. A versão do Android em uso é mantida. Corrija estes itens e reinicie o computador: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>A virtualização (Intel VT-x ou AMD-V) está desativada nas configurações UEFI/BIOS do computador: ative-a ali; quando ativada, o Gerenciador de Tarefas mostra "Virtualização: Habilitado" em Desempenho, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>O recurso do Windows "Plataforma de Máquina Virtual" está desativado: ative-o (Ativar ou desativar recursos do Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>A configuração de inicialização impede que o hipervisor inicie ("hypervisorlaunchtype Off"): execute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>O Windows recusou as configurações da máquina virtual do Android. Atualize ou reinstale o DSA.</value>
   </data>

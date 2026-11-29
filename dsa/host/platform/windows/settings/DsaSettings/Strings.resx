@@ -78,6 +78,21 @@ Its app windows close. Open the apps again once it has started.</value>
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Check these three, then restart the computer: 1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU. 2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off). 3. The hypervisor must not be turned off in the boot configuration: if bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. {0} Then restart the computer.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Fix these, then restart the computer: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>The Windows feature "Virtual Machine Platform" is off: turn it on (Turn Windows features on or off).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"): run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows refused the settings for Android's virtual machine. Update or reinstall DSA.</value>
   </data>

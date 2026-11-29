@@ -78,6 +78,21 @@
   <data name="LastReason_Virtualization" xml:space="preserve">
     <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Проверьте три пункта и перезагрузите компьютер: 1. Включите виртуализацию (Intel VT-x или AMD-V) в настройках UEFI/BIOS компьютера; когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП». 2. Включите компонент Windows «Платформа виртуальной машины» (Включение или отключение компонентов Windows). 3. Гипервизор не должен быть отключён в конфигурации загрузки: если bcdedit показывает «hypervisorlaunchtype Off», выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. {0} Затем перезагрузите компьютер.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Исправьте эти пункты и перезагрузите компьютер: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Виртуализация (Intel VT-x или AMD-V) выключена в настройках UEFI/BIOS компьютера: включите её там; когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП».</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Компонент Windows «Платформа виртуальной машины» выключен: включите его (Включение или отключение компонентов Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Конфигурация загрузки не даёт запуститься гипервизору («hypervisorlaunchtype Off»): выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows отклонила параметры виртуальной машины Android. Обновите или переустановите DSA.</value>
   </data>
