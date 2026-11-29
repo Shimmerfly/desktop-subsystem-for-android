@@ -176,9 +176,17 @@ class ImageLayoutTests(unittest.TestCase):
     CHANNELD_SOURCE_PATHS = {
         # The block devices the host's disk for zram is found among, the processes whose
         # swapped pages stay in zram, what is swapped, the backing device's read time, and the
-        # free page report after a run.
+        # free page report after a run. /sys/class/block and its links are sysfs_block on
+        # Android 17; what the links lead to (each disk's uevent and size) is plain sysfs.
         "zram_backing.rs": {
-            "/sys/class/block": [("sysfs", "dir"), ("sysfs", "lnk_file"), ("sysfs", "file")],
+            "/sys/class/block": [
+                ("sysfs_block", "dir"),
+                ("sysfs_block", "dir", "read"),
+                ("sysfs_block", "dir", "open"),
+                ("sysfs_block", "lnk_file"),
+                ("sysfs", "dir"),
+                ("sysfs", "file"),
+            ],
             "/proc": [("proc", "dir"), ("domain", "dir"), ("domain", "file")],
             "/proc/swaps": [("proc_swaps", "file")],
             "/proc/diskstats": [("proc_diskstats", "file")],
@@ -2764,6 +2772,8 @@ class GuestMemoryTests(unittest.TestCase):
             # driver no longer touches it.
             contexts = archive.read("SYSTEM/etc/selinux/plat_file_contexts").decode().splitlines()
             self.assertEqual(contexts.count(make_image.ZRAM_BACKING_CONTEXT), 1)
+            # The mapping over the host's disk gets its own type through its mapper link.
+            self.assertEqual(contexts.count(make_image.ZRAM_BACKING_DEVICE_CONTEXT), 1)
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
             self.assertIn("(type dsa_zram_backing_file)", policy)
             self.assertNotIn("(allow kernel dsa_zram_backing_file", policy)
@@ -2773,20 +2783,30 @@ class GuestMemoryTests(unittest.TestCase):
                 "(allow toolbox dsa_zram_backing_file (dir (getattr open read search write remove_name rmdir)))",
                 policy,
             )
-        # A label the build already has for the folder goes, as two would conflict.
-        text = make_image.with_zram_backing_context("/data/per_boot(/.*)? u:object_r:system_data_file:s0\n")
-        self.assertEqual(text.splitlines(), [make_image.ZRAM_BACKING_CONTEXT])
+        # A label the build already has for the folder or the mapping goes, as two would conflict.
+        text = make_image.with_zram_backing_context(
+            "/data/per_boot(/.*)? u:object_r:system_data_file:s0\n"
+            "/dev/block/mapper/dsa-zram-backing u:object_r:dm_device:s0\n")
+        self.assertEqual(text.splitlines(),
+                         [make_image.ZRAM_BACKING_CONTEXT, make_image.ZRAM_BACKING_DEVICE_CONTEXT])
+        # The link ueventd makes is named after the mapping the helper creates.
+        source = (Path(__file__).parent.parent / "channeld" / "src" / "zram_backing.rs").read_text()
+        name = re.search(r'pub const MAPPING_NAME: &str = "([^"]+)";', source).group(1)
+        self.assertEqual(make_image.ZRAM_BACKING_DEVICE_PATH, f"/dev/block/mapper/{name}")
 
     def test_nfr1_the_zram_backing_helper_may_do_its_job_and_no_more(self):
-        # The device-mapper (sys_admin, dm_device), zram's files, the notification path's
-        # processes (read only) and zram's own device (read only); the host's disk itself is
-        # never opened: the mapping takes it by number.
+        # The device-mapper (sys_admin, its control device), zram's files, its own mapping, the
+        # notification path's processes (read only) and zram's own device (read only); the host's
+        # disk itself is never opened: the mapping takes it by number. No other mapping either:
+        # dm_device is every one, /data's among them.
         policy = (Path(make_image.__file__).with_name("sepolicy") / "memory.cil").read_text()
         for rule in [
             "(allow init dsa_zram_backing (process (transition siginh rlimitinh)))",
             "(allow dsa_zram_backing self (capability (sys_admin)))",
             "(allow dsa_zram_backing dm_device (chr_file (read write open ioctl getattr)))",
-            "(allow dsa_zram_backing dm_device (blk_file (read write open getattr)))",
+            "(allow dsa_zram_backing dsa_zram_backing_device (blk_file (read write open getattr)))",
+            "(allow dsa_zram_backing sysfs_block (dir (search read open getattr)))",
+            "(allow dsa_zram_backing sysfs_block (lnk_file (read getattr)))",
             "(allow dsa_zram_backing sysfs_zram (file (read write open getattr)))",
             "(allow dsa_zram_backing ram_device (blk_file (read open getattr)))",
             "(allow dsa_zram_backing domain (file (read open getattr)))",
@@ -2794,6 +2814,7 @@ class GuestMemoryTests(unittest.TestCase):
         ]:
             self.assertIn(rule, policy)
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing block_device \(blk_file")
+        self.assertNotRegex(policy, r"\(allow dsa_zram_backing dm_device \(blk_file")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing ram_device \(blk_file \([^)]*write")
         self.assertNotRegex(policy, r"\(allow dsa_zram_backing domain \(file \([^)]*write")
         channeld = (Path(make_image.__file__).with_name("sepolicy") / "channeld.cil").read_text()
@@ -2801,6 +2822,82 @@ class GuestMemoryTests(unittest.TestCase):
             "(allow dsa_zram_backing dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
             channeld,
         )
+
+    # The labels Android 17 gives the zram backing path's files (system/sepolicy at
+    # android-17.0.0_r1, private/genfs_contexts), in the form the image's plat_sepolicy.cil
+    # carries them.
+    ANDROID_17_GENFS = "\n".join([
+        '(genfscon sysfs "/" (u object_r sysfs ((s0) (s0))))',
+        '(genfscon sysfs "/class/block" (u object_r sysfs_block ((s0) (s0))))',
+        '(genfscon sysfs "/devices/virtual/block/" (u object_r sysfs_devices_block ((s0) (s0))))',
+        '(genfscon sysfs "/devices/virtual/block/dm-" (u object_r sysfs_dm ((s0) (s0))))',
+        '(genfscon sysfs "/devices/virtual/block/loop" (u object_r sysfs_loop ((s0) (s0))))',
+        '(genfscon sysfs "/devices/virtual/block/zram0" (u object_r sysfs_zram ((s0) (s0))))',
+        '(genfscon sysfs "/devices/virtual/block/zram0/uevent" (u object_r sysfs_zram_uevent ((s0) (s0))))',
+        '(genfscon proc "/" (u object_r proc ((s0) (s0))))',
+        '(genfscon proc "/swaps" (u object_r proc_swaps ((s0) (s0))))',
+        '(genfscon proc "/diskstats" (u object_r proc_diskstats ((s0) (s0))))',
+    ])
+
+    def _zram_backing_policy(self):
+        """Android 17's labels and DSA's rules for the helper and the daemon, as the image loads
+        them."""
+        here = Path(make_image.__file__).with_name("sepolicy")
+        return "\n".join([self.ANDROID_17_GENFS] + [(here / name).read_text() for name in
+                                                    ("memory.cil", "channeld.cil")])
+
+    def test_nfr1_the_policy_lets_zram_get_its_backing_device_on_an_enforcing_guest(self):
+        # Every access the helper makes, from finding the host's disk to the end of a writeback
+        # run, and the daemon's, against the types Android 17 gives those files.
+        policy = self._zram_backing_policy()
+        self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
+        self.assertEqual(make_image.zram_backing_label_problems(policy), [])
+        check = Path(__file__).with_name("check-image.py").read_text()
+        self.assertIn("make_image.zram_backing_policy_problems(", check)
+        self.assertIn("make_image.zram_backing_label_problems(", check)
+        self.assertIn("make_image.ZRAM_BACKING_DEVICE_CONTEXT", check)
+
+    def test_nfr1_the_image_check_names_the_access_the_zram_backing_policy_lacks(self):
+        # 1.0.1-dev.45: "avc: denied { read } for comm="dsa-channeld" name="block" dev="sysfs"
+        # scontext=u:r:dsa_zram_backing:s0 tcontext=u:object_r:sysfs_block:s0 tclass=dir", and
+        # zram had no backing device. A policy without the rule fails the image check, by name.
+        policy = self._zram_backing_policy()
+        without = re.sub(r"\(allow dsa_zram_backing sysfs_block \(dir [^\n]*\n", "", policy)
+        self.assertNotEqual(without, policy)
+        problems = make_image.zram_backing_policy_problems(without)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not let dsa_zram_backing open read search sysfs_block (dir) for listing "
+                      "/sys/class/block", problems[0])
+        # Rules written for the wrong type fail too: the dev.45 rules took /sys/class/block for
+        # plain sysfs.
+        relabelled = policy.replace('"/class/block" (u object_r sysfs_block', '"/class/block" (u object_r sysfs')
+        problems = make_image.zram_backing_label_problems(relabelled)
+        self.assertIn("labels sysfs /class/block sysfs, where the zram backing rules expect sysfs_block",
+                      problems[0])
+        # /sys/devices/virtual/block itself is plain sysfs: Android's label has a slash after it.
+        self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block"), "sysfs")
+        self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block/loop0"), "sysfs_loop")
+
+    def test_nfr1_the_zram_backing_helper_keeps_to_androids_neverallow_rules(self):
+        # The image's secilc compile and init's at boot skip neverallow checks, so the image check
+        # holds the helper to the ones that concern it: no raw block device, no DAC override, no
+        # device nodes of its own, and no mapping but its own.
+        policy = self._zram_backing_policy()
+        for extra, named in [
+            ("(allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))", "dac_read_search"),
+            ("(allow dsa_zram_backing self (capability (dac_override)))", "dac_override"),
+            ("(allow dsa_zram_backing self (capability (mknod)))", "mknod"),
+            ("(allow dsa_zram_backing block_device (blk_file (read write open)))", "block_device"),
+            ("(allow dsa_zram_backing dm_device (blk_file (read write open getattr)))", "dm_device"),
+        ]:
+            problems = make_image.zram_backing_policy_problems(policy + "\n" + extra)
+            self.assertEqual(len(problems), 1, (extra, problems))
+            self.assertIn("which it must not", problems[0])
+            self.assertIn(named, problems[0])
+        # ueventd may make the mapping's node with its own type only if it is a device type.
+        self.assertIn("(typeattributeset dev_type (dsa_zram_backing_device))", policy)
+        without = policy.replace("(typeattributeset dev_type (dsa_zram_backing_device))", "")
+        self.assertIn("is not a dev_type", make_image.zram_backing_policy_problems(without)[0])
 
     def test_nfr1_zram_writes_nothing_back_until_the_daemon_gives_it_a_budget(self):
         # The limit goes on as the swap starts, with no budget, so nothing writes to the disk

@@ -278,35 +278,62 @@
 (allow dsa_zram_backing init (fd (use)))
 (allow dsa_zram_backing kmsg_device (chr_file (write append getattr)))
 (allow dsa_zram_backing kmsg_debug_device (chr_file (write append getattr)))
-; The setup finds the host's disk for zram among the block devices in sysfs (/sys/class/block,
-; each partition's uevent and size, plain sysfs), makes a dm-crypt mapping over it through the
-; device-mapper's control device (sys_admin, which every device-mapper call needs; the control
-; device and the mappings' nodes are dm_device), and names the mapping's node zram's backing
-; device in zram's sysfs. The kernel opens that node as the writer of backing_dev, so the
-; domain opens it too. It never opens the host's disk itself: the mapping takes it by number.
+; The setup finds the host's disk for zram among the block devices in sysfs: it lists
+; /sys/class/block and follows each entry, a link into /sys/devices, to the device's uevent and
+; size. Android 17 labels /sys/class/block and its links sysfs_block ("genfscon sysfs
+; /class/block"), and what they lead to (/sys/devices/platform/vmbus/...) is plain sysfs. With
+; rules for plain sysfs alone the listing was refused (1.0.1-dev.45) and zram had no backing
+; device. The setup then makes a dm-crypt mapping over the disk through the device-mapper's
+; control device, /dev/device-mapper (dm_device; DM_DEV_CREATE, DM_TABLE_LOAD, DM_DEV_SUSPEND and,
+; on a failure, DM_DEV_REMOVE, each of which the kernel allows only with sys_admin), and names the
+; mapping's node zram's backing device in zram's sysfs. The kernel opens that node as the writer
+; of backing_dev, so the domain opens it too. The key comes from getrandom(), which opens no
+; file.
+;
+; The mapping's node has a type of its own, dsa_zram_backing_device: ueventd gives a
+; device-mapper node the label of its /dev/block/mapper/<name> link when one matches better
+; (make-image.py labels /dev/block/mapper/dsa-zram-backing), as apexd's mappings get
+; apex_dm_device. dm_device would open every mapping to the helper, /data's among them.
+; The host's disk itself is never opened here: dm-crypt opens it inside the kernel, by its
+; numbers, and Android's policy forbids raw block devices to any domain but the kernel, init
+; and recovery ("neverallow { domain -kernel -init -recovery } block_device:blk_file { open
+; read write }").
+(type dsa_zram_backing_device)
+(roletype object_r dsa_zram_backing_device)
+(typeattributeset dev_type (dsa_zram_backing_device))
 (allow dsa_zram_backing self (capability (sys_admin)))
-(allow dsa_zram_backing sysfs (dir (search read open getattr)))
-(allow dsa_zram_backing sysfs (lnk_file (read getattr)))
+(allow dsa_zram_backing sysfs_block (dir (search read open getattr)))
+(allow dsa_zram_backing sysfs_block (lnk_file (read getattr)))
+(allow dsa_zram_backing sysfs (dir (search)))
 (allow dsa_zram_backing sysfs (file (read open getattr)))
-(allow dsa_zram_backing sysfs_devices_block (dir (search read open getattr)))
-(allow dsa_zram_backing sysfs_devices_block (file (read open getattr)))
 (allow dsa_zram_backing sysfs_zram (dir (search getattr)))
 (allow dsa_zram_backing sysfs_zram (file (read write open getattr)))
 (allow dsa_zram_backing block_device (dir (search)))
 (allow dsa_zram_backing dm_device (chr_file (read write open ioctl getattr)))
-(allow dsa_zram_backing dm_device (blk_file (read write open getattr)))
+(allow dsa_zram_backing dsa_zram_backing_device (blk_file (read write open getattr)))
+; dm-crypt finds its cipher, xts(aes), with the crypto API, which asks the kernel to load a
+; module named after it when it is not yet registered. DSA's kernel has the cipher built in, so
+; the request finds nothing to load and the API builds the cipher from its built-in parts; the
+; refused request is only noise in the log.
+(dontaudit dsa_zram_backing kernel (system (module_request)))
 ; A run reads its budget and age (dsa_memory_prop) and says it is over by setting
 ; vendor.dsa.memory.writeback back to 0. Before it writes, it keeps the swapped pages of
 ; Google Play services in zram: it lists the processes and reads each one's
 ; command line, its maps and its pagemap (each labelled with the process's own domain, at the
 ; app's own MLS level for an app, hence mlstrustedsubject), which the kernel checks as a ptrace
-; read of the process (sys_ptrace, and dac_read_search for a file of another user's, mode 0400),
-; and shows swap offsets in only to sys_admin. It then reads those pages' slots of zram's own
-; device (ram_device) with O_DIRECT, which marks them used, and nothing else. Last it reads the
-; backing device's read count and time (/proc/diskstats) for its log, compacts zram and asks
-; for every free page to be reported again (dsa_sysfs_page_reporting).
+; read of the process (sys_ptrace, as the user differs), and shows swap offsets in only to
+; sys_admin. No DAC capability: zygote makes app processes not dumpable, so their /proc files,
+; pagemap's mode 0400 among them, are root's, as the helper is; and Android's policy forbids
+; dac_override and dac_read_search to all but its own list of domains. sys_ptrace is on such a
+; list too ("neverallow { domain -vold ... -storaged -system_server }
+; self:global_capability_class_set sys_ptrace"), and the kernel shows another user's pagemap
+; only with it; dsa_channeld has had it for the pageout of a woken app since it shipped. It then
+; reads those pages' slots of zram's own device (ram_device) with O_DIRECT, which marks them
+; used, and nothing else. Last it reads the backing device's read count and time
+; (/proc/diskstats) for its log, compacts zram and asks for every free page to be reported again
+; (dsa_sysfs_page_reporting).
 (typeattributeset mlstrustedsubject (dsa_zram_backing))
-(allow dsa_zram_backing self (capability (sys_ptrace dac_read_search)))
+(allow dsa_zram_backing self (capability (sys_ptrace)))
 (allow dsa_zram_backing property_socket (sock_file (write)))
 (allow dsa_zram_backing init (unix_stream_socket (connectto)))
 (allow dsa_zram_backing dsa_memory_prop (property_service (set)))
