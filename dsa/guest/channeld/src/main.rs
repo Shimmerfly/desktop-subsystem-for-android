@@ -1044,8 +1044,8 @@ mod daemon {
             }
             Err(error) => {
                 say!(
-                    "cannot read zram's backing device ({error}), so what stays cold in zram \
-                     stays in memory"
+                    "cannot read zram's backing device (reading {ZRAM}/backing_dev: {error}), so \
+                     what stays cold in zram stays in memory"
                 );
                 return;
             }

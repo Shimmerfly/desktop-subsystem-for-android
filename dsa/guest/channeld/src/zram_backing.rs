@@ -87,6 +87,37 @@ pub fn partition_of(block: &str, uevent: &str, size: &str) -> Option<Partition> 
     })
 }
 
+/// Why the setup found no partition named [`PARTITION_NAME`]: none is there, or the block
+/// devices whose files `unread` could not be read (each "reading <path>: <error>") may be it.
+pub fn no_partition(unread: &[String]) -> String {
+    if unread.is_empty() {
+        format!(
+            "no block device in /sys/class/block is a partition named {PARTITION_NAME}: the host \
+             attached no disk for it"
+        )
+    } else {
+        format!(
+            "no block device in /sys/class/block is a partition named {PARTITION_NAME}, and these \
+             could not be read: {}",
+            unread.join("; ")
+        )
+    }
+}
+
+/// Linux's "no such process" error number.
+pub const ESRCH: i32 = 3;
+
+/// Whether `error`, from a process's file in `/proc`, says the process has ended since it was
+/// listed, rather than that the file was refused.
+pub fn gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH)
+}
+
+/// The text of the kernel's error number `errno`, with the number.
+fn os_error(errno: i32) -> String {
+    std::io::Error::from_raw_os_error(errno).to_string()
+}
+
 /// The mapping's length for a partition of `sectors` (512 bytes each): whole crypt sectors.
 pub fn crypt_sectors(sectors: u64) -> u64 {
     sectors - sectors % (CRYPT_SECTOR_BYTES / 512)
@@ -287,6 +318,9 @@ pub enum Step {
     Busy,
     /// Something else, with its error number: a page the disk refused, among others.
     Failed(i32),
+    /// zram refused the run's budget (`writeback_limit`), with its error number, so nothing was
+    /// written.
+    BudgetRefused(i32),
     /// Not asked for: the run could not keep Google Play services' pages in zram.
     NotTried,
 }
@@ -310,7 +344,16 @@ impl Step {
             Step::BudgetSpent => "the budget ran out".into(),
             Step::DiskFull => "the backing device is full".into(),
             Step::Busy => "zram was busy with another pass".into(),
-            Step::Failed(e) => format!("failed with error {e}"),
+            Step::Failed(e) => format!(
+                "writing {}/writeback failed: {}",
+                crate::writeback::ZRAM,
+                os_error(e)
+            ),
+            Step::BudgetRefused(e) => format!(
+                "{}/writeback_limit refused the budget: {}",
+                crate::writeback::ZRAM,
+                os_error(e)
+            ),
             Step::NotTried => "not tried".into(),
         }
     }
@@ -339,6 +382,9 @@ pub struct RunReport {
     pub store_after_kb: u64,
     pub reads: Option<DiskReads>,
     pub took: Duration,
+    /// What the run could not do after its writes (taking the budget back, compacting zram,
+    /// reporting free pages again), each as "<operation> <path>: <error>".
+    pub undone: Vec<String>,
 }
 
 impl RunReport {
@@ -374,10 +420,15 @@ impl RunReport {
             ),
             None => "the backing device has served no read since boot".into(),
         };
+        let undone = if self.undone.is_empty() {
+            String::new()
+        } else {
+            format!("; not done: {}", self.undone.join("; "))
+        };
         format!(
             "zram writeback run: marked pages unused for {} s idle, {kept}, wrote {} KiB of a \
              budget of {} KiB in {} ms (incompressible pages: {}; the rest: {idle}); zram store \
-             {} -> {} KiB; {reads}",
+             {} -> {} KiB; {reads}{undone}",
             self.age_secs,
             self.written_pages * 4,
             self.budget_pages * 4,
@@ -405,9 +456,10 @@ mod system {
     const REREPORT: &str = "/sys/module/page_reporting/parameters/rereport";
 
     fn read(path: &str) -> Result<String, String> {
-        fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+        fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))
     }
 
+    /// One device-mapper call on the control device: Err holds the error's text.
     fn ioctl(file: &fs::File, request: u32, buf: &mut [u8]) -> Result<(), String> {
         // SAFETY: the buffer is as large as the size its header gives, which is all the kernel
         // reads or writes, and it outlives the call.
@@ -431,16 +483,26 @@ mod system {
                 if error.kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
-                return Err(format!("no random key: {error}"));
+                return Err(format!("getrandom() for the mapping's key: {error}"));
             }
             filled += n as usize;
         }
         Ok(key)
     }
 
+    /// The partition named [`PARTITION_NAME`] among the block devices: each entry of
+    /// `/sys/class/block` is a link to the device's folder, whose uevent and size are read.
     fn find_partition() -> Result<Partition, String> {
-        let entries = fs::read_dir(BLOCKS).map_err(|e| format!("{BLOCKS}: {e}"))?;
-        for entry in entries.flatten() {
+        let entries = fs::read_dir(BLOCKS).map_err(|e| format!("listing {BLOCKS}: {e}"))?;
+        let mut unread = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    unread.push(format!("listing {BLOCKS}: {e}"));
+                    continue;
+                }
+            };
             let block = entry.file_name().to_string_lossy().into_owned();
             // Loop, zram, device-mapper and RAM disks are the guest's own, never the host's.
             if ["loop", "zram", "dm-", "ram"]
@@ -449,31 +511,38 @@ mod system {
             {
                 continue;
             }
-            let (Ok(uevent), Ok(size)) = (
-                fs::read_to_string(format!("{BLOCKS}/{block}/uevent")),
-                fs::read_to_string(format!("{BLOCKS}/{block}/size")),
-            ) else {
-                continue;
+            let files = (
+                read(&format!("{BLOCKS}/{block}/uevent")),
+                read(&format!("{BLOCKS}/{block}/size")),
+            );
+            let (uevent, size) = match files {
+                (Ok(uevent), Ok(size)) => (uevent, size),
+                (Err(e), _) | (_, Err(e)) => {
+                    unread.push(e);
+                    continue;
+                }
             };
             if let Some(found) = partition_of(&block, &uevent, &size) {
                 return Ok(found);
             }
         }
-        Err(format!(
-            "the host's disk for it has no partition {PARTITION_NAME} the guest can see"
-        ))
+        Err(no_partition(&unread))
     }
 
+    /// Makes the dm-crypt mapping over `part` and returns its device numbers.
     fn map(part: &Partition) -> Result<(u32, u32), String> {
         let sectors = crypt_sectors(part.sectors);
         if sectors == 0 {
-            return Err(format!("{} is too small for a mapping", part.block));
+            return Err(format!(
+                "{} has {} sectors, too few for a mapping",
+                part.block, part.sectors
+            ));
         }
         let control = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(CONTROL)
-            .map_err(|e| format!("{CONTROL}: {e}"))?;
+            .map_err(|e| format!("opening {CONTROL} for reading and writing: {e}"))?;
         // The key lives in this process only until the table holds it, and in the kernel's
         // memory until the VM ends.
         let mut key = random_key()?;
@@ -487,30 +556,57 @@ mod system {
         let mut create = dm::header(MAPPING_NAME, dm::HEADER_BYTES, 0, 0);
         if let Err(e) = ioctl(&control, dm::DEV_CREATE, &mut create) {
             table.fill(0);
-            return Err(format!("making the mapping {MAPPING_NAME}: {e}"));
+            return Err(format!(
+                "making the mapping {MAPPING_NAME} with DM_DEV_CREATE on {CONTROL}: {e}"
+            ));
         }
-        let loaded = ioctl(&control, dm::TABLE_LOAD, &mut table)
-            .map_err(|e| format!("loading dm-crypt's table: {e}"));
+        let loaded = ioctl(&control, dm::TABLE_LOAD, &mut table).map_err(|e| {
+            format!(
+                "loading the mapping's table ({CIPHER} over {}:{}, {}) with DM_TABLE_LOAD on \
+                 {CONTROL}: {e}",
+                part.major, part.minor, part.block
+            )
+        });
         table.fill(0);
         let loaded = loaded.and_then(|()| {
             let mut resume = dm::header(MAPPING_NAME, dm::HEADER_BYTES, 0, 0);
-            ioctl(&control, dm::DEV_SUSPEND, &mut resume)
-                .map_err(|e| format!("activating the mapping: {e}"))
+            ioctl(&control, dm::DEV_SUSPEND, &mut resume).map_err(|e| {
+                format!("activating the mapping with DM_DEV_SUSPEND on {CONTROL}: {e}")
+            })
         });
         let dev = loaded.and_then(|()| {
-            dm::dev_of(&create).ok_or_else(|| "the kernel gave the mapping no device".to_string())
+            dm::dev_of(&create).ok_or_else(|| {
+                format!("DM_DEV_CREATE on {CONTROL} answered no device for the mapping")
+            })
         });
-        if dev.is_err() {
-            let mut remove = dm::header(MAPPING_NAME, dm::HEADER_BYTES, 0, 0);
-            let _ = ioctl(&control, dm::DEV_REMOVE, &mut remove);
+        match dev {
+            Err(why) => Err(with_removal(why, remove(&control))),
+            Ok(dev) => Ok(dev),
         }
-        dev
     }
 
-    fn remove_mapping() {
-        if let Ok(control) = fs::OpenOptions::new().read(true).write(true).open(CONTROL) {
-            let mut remove = dm::header(MAPPING_NAME, dm::HEADER_BYTES, 0, 0);
-            let _ = ioctl(&control, dm::DEV_REMOVE, &mut remove);
+    /// Removes the mapping after a failure: Err holds what refused it.
+    fn remove(control: &fs::File) -> Result<(), String> {
+        let mut remove = dm::header(MAPPING_NAME, dm::HEADER_BYTES, 0, 0);
+        ioctl(control, dm::DEV_REMOVE, &mut remove).map_err(|e| {
+            format!("removing the mapping {MAPPING_NAME} with DM_DEV_REMOVE on {CONTROL}: {e}")
+        })
+    }
+
+    fn remove_mapping() -> Result<(), String> {
+        let control = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(CONTROL)
+            .map_err(|e| format!("opening {CONTROL} to remove the mapping: {e}"))?;
+        remove(&control)
+    }
+
+    /// `why`, and what also failed when the mapping was removed after it.
+    fn with_removal(why: String, removed: Result<(), String>) -> String {
+        match removed {
+            Ok(()) => why,
+            Err(also) => format!("{why}; then {also}"),
         }
     }
 
@@ -527,27 +623,47 @@ mod system {
             .parse()
             .unwrap_or(0);
         if size > 0 {
-            return Err(
-                "zram0 is already sized, and zram takes a backing device only before".into(),
-            );
+            return Err(format!(
+                "{ZRAM}/disksize is already {size}, and zram takes a backing device only before \
+                 it is sized"
+            ));
         }
         let part = find_partition()?;
         let (major, minor) = map(&part)?;
+        // ueventd makes the node with the label of its link /dev/block/mapper/<name>.
         let node = format!("/dev/block/dm-{minor}");
         let waited = Instant::now();
-        while fs::metadata(&node).is_err() {
+        loop {
+            match fs::metadata(&node) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(with_removal(
+                        format!(
+                            "looking at {node}, the mapping's node, which ueventd labels as \
+                             /dev/block/mapper/{MAPPING_NAME}: {e}"
+                        ),
+                        remove_mapping(),
+                    ));
+                }
+            }
             if waited.elapsed() >= NODE_WAIT {
-                remove_mapping();
-                return Err(format!(
-                    "ueventd made no {node} within {} s",
-                    NODE_WAIT.as_secs()
+                return Err(with_removal(
+                    format!("ueventd made no {node} within {} s", NODE_WAIT.as_secs()),
+                    remove_mapping(),
                 ));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        // The kernel opens the node for reading and writing as this process.
         if let Err(e) = fs::write(format!("{ZRAM}/backing_dev"), &node) {
-            remove_mapping();
-            return Err(format!("zram refused {node} as its backing device: {e}"));
+            return Err(with_removal(
+                format!(
+                    "writing {node} to {ZRAM}/backing_dev, which opens it for reading and \
+                     writing: {e}"
+                ),
+                remove_mapping(),
+            ));
         }
         Ok(format!(
             "zram's backing device is {node} ({major}:{minor}), a dm-crypt mapping ({CIPHER}, \
@@ -617,13 +733,18 @@ mod system {
         let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096)) as u64;
         let mut kept = Vec::new();
         let mut all = Vec::new();
-        let entries = fs::read_dir(PROC).map_err(|e| format!("{PROC}: {e}"))?;
+        let entries = fs::read_dir(PROC).map_err(|e| format!("listing {PROC}: {e}"))?;
+        // A process that ended since the listing is skipped. Any other refusal ends the step:
+        // a refused command line may be Google Play services', whose pages must not go to the
+        // disk, so the run then writes nothing and says which file refused it.
         for entry in entries.flatten() {
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
-            let Ok(cmdline) = fs::read(format!("{PROC}/{pid}/cmdline")) else {
-                continue;
+            let cmdline = match fs::read(format!("{PROC}/{pid}/cmdline")) {
+                Ok(cmdline) => cmdline,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(format!("reading {PROC}/{pid}/cmdline: {e}")),
             };
             if is_kept(&cmdline).is_none() {
                 continue;
@@ -635,11 +756,15 @@ mod system {
                     .unwrap_or(cmdline.len())],
             )
             .into_owned();
-            let (Ok(maps), Ok(pagemap)) = (
-                fs::read_to_string(format!("{PROC}/{pid}/maps")),
-                fs::File::open(format!("{PROC}/{pid}/pagemap")),
-            ) else {
-                continue;
+            let maps = match fs::read_to_string(format!("{PROC}/{pid}/maps")) {
+                Ok(maps) => maps,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(format!("reading {PROC}/{pid}/maps of {name}: {e}")),
+            };
+            let pagemap = match fs::File::open(format!("{PROC}/{pid}/pagemap")) {
+                Ok(pagemap) => pagemap,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(format!("opening {PROC}/{pid}/pagemap of {name}: {e}")),
             };
             let slots = slots_of(&pagemap, &swappable_ranges(&maps), page, swap_type);
             kept.push(KeptProcess {
@@ -653,7 +778,7 @@ mod system {
             .read(true)
             .custom_flags(libc::O_DIRECT)
             .open(ZRAM_DEVICE)
-            .map_err(|e| format!("{ZRAM_DEVICE}: {e}"))?;
+            .map_err(|e| format!("opening {ZRAM_DEVICE} for reading with O_DIRECT: {e}"))?;
         // O_DIRECT reads into memory aligned to the page.
         let mut buf = vec![0u8; ((TOUCH_PAGES + 1) * page) as usize];
         let skip = buf.as_ptr().align_offset(page as usize);
@@ -668,33 +793,71 @@ mod system {
         fs::write(path, value).map_err(|e| e.raw_os_error().unwrap_or(EIO))
     }
 
-    fn zram_stat() -> ZramStat {
-        read(&format!("{ZRAM}/mm_stat"))
-            .ok()
-            .and_then(|t| ZramStat::parse(&t))
-            .unwrap_or_default()
+    /// Writes `value` to `path`, noting in `undone` what refused it.
+    fn write_noting(path: &str, value: &str, undone: &mut Vec<String>) {
+        if let Err(e) = write(path, value) {
+            undone.push(format!("writing {value} to {path}: {}", os_error(e)));
+        }
     }
 
-    fn backing_stat() -> BackingStat {
-        read(&format!("{ZRAM}/bd_stat"))
-            .ok()
-            .and_then(|t| BackingStat::parse(&t))
-            .unwrap_or_default()
+    /// zram's `mm_stat`; what could not be read is noted in `undone`.
+    fn zram_stat(undone: &mut Vec<String>) -> ZramStat {
+        let path = format!("{ZRAM}/mm_stat");
+        match read(&path).map(|t| ZramStat::parse(&t)) {
+            Ok(Some(stat)) => stat,
+            Ok(None) => {
+                undone.push(format!("reading {path}: not zram's statistics"));
+                ZramStat::default()
+            }
+            Err(why) => {
+                undone.push(why);
+                ZramStat::default()
+            }
+        }
     }
 
-    fn limit_left() -> u64 {
-        read(&format!("{ZRAM}/writeback_limit"))
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0)
+    /// zram's `bd_stat`; what could not be read is noted in `undone`.
+    fn backing_stat(undone: &mut Vec<String>) -> BackingStat {
+        let path = format!("{ZRAM}/bd_stat");
+        match read(&path).map(|t| BackingStat::parse(&t)) {
+            Ok(Some(stat)) => stat,
+            Ok(None) => {
+                undone.push(format!(
+                    "reading {path}: not the backing device's statistics"
+                ));
+                BackingStat::default()
+            }
+            Err(why) => {
+                undone.push(why);
+                BackingStat::default()
+            }
+        }
+    }
+
+    /// What is left of the run's budget. A limit that cannot be read is noted in `undone` and
+    /// taken for some left, so an EIO from the writeback reads as a failure, not a spent budget.
+    fn limit_left(undone: &mut Vec<String>) -> u64 {
+        let path = format!("{ZRAM}/writeback_limit");
+        match read(&path).map(|t| t.trim().parse()) {
+            Ok(Ok(left)) => left,
+            Ok(Err(_)) => {
+                undone.push(format!("reading {path}: not a number"));
+                1
+            }
+            Err(why) => {
+                undone.push(why);
+                1
+            }
+        }
     }
 
     /// `dsa-channeld --zram-writeback`: one run of at most `pages` 4 KiB pages unused for
     /// `age_secs`, writing what it did through `say`.
     pub fn run(pages: u64, age_secs: u64, say: &dyn Fn(&str)) -> i32 {
         let began = Instant::now();
-        let before = zram_stat();
-        let backing_before = backing_stat();
+        let mut undone = Vec::new();
+        let before = zram_stat(&mut undone);
+        let backing_before = backing_stat(&mut undone);
         let mut report = RunReport {
             age_secs,
             budget_pages: pages,
@@ -707,10 +870,13 @@ mod system {
             store_after_kb: before.mem_used_kb,
             reads: None,
             took: Duration::ZERO,
+            undone: Vec::new(),
         };
         if let Err(e) = write(&format!("{ZRAM}/idle"), &age_secs.to_string()) {
             say(&format!(
-                "zram writeback run: zram refused to mark idle pages (error {e}); nothing written"
+                "zram writeback run: writing {age_secs} to {ZRAM}/idle to mark idle pages failed: \
+                 {}; nothing written",
+                os_error(e)
             ));
             return 1;
         }
@@ -722,37 +888,48 @@ mod system {
         // nothing. A run that cannot keep Google Play services' pages writes nothing either.
         if report.kept_failure.is_none() {
             if let Err(e) = write(&format!("{ZRAM}/writeback_limit"), &pages.to_string()) {
-                report.huge = Step::Failed(e);
+                report.huge = Step::BudgetRefused(e);
             } else {
                 report.huge = Step::of(
                     write(&format!("{ZRAM}/writeback"), "huge_idle"),
-                    limit_left(),
+                    limit_left(&mut undone),
                 );
                 if report.huge == Step::Done {
                     report.idle = Some(Step::of(
                         write(&format!("{ZRAM}/writeback"), "idle"),
-                        limit_left(),
+                        limit_left(&mut undone),
                     ));
                 }
             }
         } else {
             report.huge = Step::NotTried;
         }
-        let _ = write(&format!("{ZRAM}/writeback_limit"), "0");
-        let _ = write(&format!("{ZRAM}/compact"), "1");
-        let _ = write(REREPORT, "1");
-        let after = zram_stat();
+        write_noting(&format!("{ZRAM}/writeback_limit"), "0", &mut undone);
+        write_noting(&format!("{ZRAM}/compact"), "1", &mut undone);
+        write_noting(REREPORT, "1", &mut undone);
+        let after = zram_stat(&mut undone);
         report.store_after_kb = after.mem_used_kb;
-        report.written_pages = backing_stat()
+        report.written_pages = backing_stat(&mut undone)
             .written_kb
             .saturating_sub(backing_before.written_kb)
             / 4;
-        let device = read(&format!("{ZRAM}/backing_dev")).unwrap_or_default();
+        let device = match read(&format!("{ZRAM}/backing_dev")) {
+            Ok(device) => device,
+            Err(why) => {
+                undone.push(why);
+                String::new()
+            }
+        };
         let name = device.trim().rsplit('/').next().unwrap_or("").to_string();
-        report.reads = read("/proc/diskstats")
-            .ok()
-            .and_then(|t| disk_reads(&t, &name));
+        report.reads = match read("/proc/diskstats") {
+            Ok(text) => disk_reads(&text, &name),
+            Err(why) => {
+                undone.push(why);
+                None
+            }
+        };
         report.took = began.elapsed();
+        report.undone = undone;
         say(&report.line());
         0
     }

@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use dsa_guest_channeld::zram_backing::{
-    crypt_params, crypt_sectors, disk_reads, dm, is_kept, partition_of, runs, swap_entry,
-    swap_type, swappable_ranges, DiskReads, KeptProcess, Partition, RunReport, Step, EAGAIN, EIO,
-    ENOSPC, KEY_BYTES, MAPPING_NAME, PARTITION_NAME,
+    crypt_params, crypt_sectors, disk_reads, dm, gone, is_kept, no_partition, partition_of, runs,
+    swap_entry, swap_type, swappable_ranges, DiskReads, KeptProcess, Partition, RunReport, Step,
+    EAGAIN, EIO, ENOSPC, KEY_BYTES, MAPPING_NAME, PARTITION_NAME,
 };
 
 #[test]
@@ -230,6 +230,7 @@ fn nfr1_a_writeback_run_tells_a_spent_budget_from_a_failure() {
             ms: 520,
         }),
         took: Duration::from_millis(1840),
+        undone: Vec::new(),
     };
     assert_eq!(
         report.line(),
@@ -257,4 +258,78 @@ fn nfr1_a_writeback_run_tells_a_spent_budget_from_a_failure() {
     );
     assert!(line.contains("incompressible pages: not tried; the rest: not tried"));
     assert!(line.ends_with("the backing device has served no read since boot"));
+}
+
+#[test]
+fn nfr1_a_writeback_run_names_the_file_and_the_error_of_each_failure() {
+    // A refused write says which of zram's files refused it and why, so a denial on the guest
+    // is found from the log line alone.
+    let report = RunReport {
+        age_secs: 240,
+        budget_pages: 16384,
+        kept: Vec::new(),
+        kept_failure: None,
+        huge: Step::BudgetRefused(13),
+        idle: None,
+        written_pages: 0,
+        store_before_kb: 70_656,
+        store_after_kb: 70_656,
+        reads: None,
+        took: Duration::from_millis(3),
+        undone: vec![
+            "writing 1 to /sys/devices/virtual/block/zram0/compact: Permission denied (os error 13)"
+                .into(),
+        ],
+    };
+    let line = report.line();
+    assert!(
+        line.contains("/sys/devices/virtual/block/zram0/writeback_limit refused the budget"),
+        "{line}"
+    );
+    assert!(line.contains("(os error 13)"), "{line}");
+    assert!(
+        line.ends_with(
+            "; not done: writing 1 to /sys/devices/virtual/block/zram0/compact: Permission denied \
+             (os error 13)"
+        ),
+        "{line}"
+    );
+    // A writeback zram failed for another reason than the budget or a full disk.
+    let failed = RunReport {
+        huge: Step::Done,
+        idle: Some(Step::Failed(EIO)),
+        undone: Vec::new(),
+        ..report
+    };
+    let line = failed.line();
+    assert!(
+        line.contains("the rest: writing /sys/devices/virtual/block/zram0/writeback failed"),
+        "{line}"
+    );
+    assert!(line.contains("(os error 5)"), "{line}");
+    assert!(!line.contains("not done"), "{line}");
+}
+
+#[test]
+fn nfr1_a_setup_that_cannot_read_a_block_device_says_which_and_why() {
+    // The partition is looked for among every block device; one whose files could not be read
+    // may be it, so the failure names those files and the errors.
+    let none = no_partition(&[]);
+    assert_eq!(
+        none,
+        "no block device in /sys/class/block is a partition named dsa_zram_backing: the host \
+         attached no disk for it"
+    );
+    let refused = no_partition(&[
+        "reading /sys/class/block/sdb1/uevent: Permission denied (os error 13)".into(),
+    ]);
+    assert!(refused.contains("dsa_zram_backing"), "{refused}");
+    assert!(
+        refused.contains("reading /sys/class/block/sdb1/uevent: Permission denied (os error 13)"),
+        "{refused}"
+    );
+    // A process that ended between the listing and the read is gone, not refused.
+    assert!(gone(&std::io::Error::from(std::io::ErrorKind::NotFound)));
+    assert!(gone(&std::io::Error::from_raw_os_error(3)), "ESRCH");
+    assert!(!gone(&std::io::Error::from_raw_os_error(13)), "EACCES");
 }
