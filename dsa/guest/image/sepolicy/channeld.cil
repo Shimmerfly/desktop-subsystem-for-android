@@ -107,6 +107,14 @@
 (allow dsa_channeld sysfs (dir (search)))
 (allow dsa_channeld dsa_sysfs_page_reporting_stats (file (read open getattr)))
 
+; Once Android has booted, the daemon logs which file backs each loop device and whether the
+; kernel reads it with direct I/O (/sys/devices/virtual/block/loop*/loop/backing_file and dio),
+; since a backing file read without it is cached twice. It lists the folder and reads; it writes
+; nothing there.
+(allow dsa_channeld sysfs_devices_block (dir (search read open getattr)))
+(allow dsa_channeld sysfs_loop (dir (search getattr)))
+(allow dsa_channeld sysfs_loop (file (read open getattr)))
+
 ; Which memory apps see as the device's: the daemon names the Play Store's and Play services'
 ; uids, from the package manager's list, in vendor.dsa.host_memory.uids, and DSA's agent's in
 ; vendor.dsa.host_memory.real_uids (their type, dsa_host_memory_prop, is in memory.cil), and
@@ -317,6 +325,29 @@
 ; /proc/<pid>/smaps, for which files the mapped page cache holds, is checked the same way, and
 ; /proc/self/mountinfo is the domain's own.
 (allow dsa_memory_report self (capability (dac_read_search sys_ptrace)))
+; The page cache walk: dsa-channeld --page-cache-files, which the report starts and reads. It
+; opens every file of the file systems whose pages are the guest's and asks the kernel what of
+; each is cached (cachestat), so the report can say which files the page cache holds beyond
+; what the processes map. That is every app's private files too, which the platform's policy
+; forbids every domain but a few of its own to open (neverallow on app_data_file and
+; privapp_data_file), so no rule here could allow it: the walk runs in a domain of its own that
+; is permissive, as the Google device ID helper's is, and nothing is allowed to it beyond being
+; started. What it does is fixed by the binary: it reads, and writes its records to the pipe the
+; report gave it. Only the report starts it, and only by running the daemon's own binary.
+(type dsa_page_cache_files)
+(roletype object_r dsa_page_cache_files)
+(typeattributeset domain (dsa_page_cache_files))
+(typeattributeset mlstrustedsubject (dsa_page_cache_files))
+(typepermissive dsa_page_cache_files)
+(typetransition dsa_memory_report dsa_channeld_exec process dsa_page_cache_files)
+(allow dsa_memory_report self (process (fork)))
+(allow dsa_memory_report self (fifo_file (read getattr)))
+(allow dsa_memory_report dsa_page_cache_files (process (transition)))
+(dontaudit dsa_memory_report dsa_page_cache_files (process (noatsecure siginh rlimitinh)))
+(allow dsa_page_cache_files dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_page_cache_files dsa_memory_report (fd (use)))
+(allow dsa_page_cache_files dsa_memory_report (fifo_file (write getattr)))
+(allow dsa_page_cache_files dsa_memory_report (process (sigchld)))
 
 ; The Google Services Framework Android ID, which Google's page for uncertified devices asks for.
 ; Google Play services refuse their provider to the agent, and keep the ID in their check-in

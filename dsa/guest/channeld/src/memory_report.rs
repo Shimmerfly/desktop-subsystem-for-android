@@ -27,9 +27,13 @@
 //! `/proc/<pid>/smaps` gives its share of every mapped file, and the shares summed over all
 //! processes are the file's mapped pages ([`crate::smaps`]). Files on the disks the guest maps
 //! in place (DAX) are listed apart: their pages are the host's, not the page cache's. What the
-//! page cache holds of files nobody maps (read, not mapped) is one number, since the kernel
-//! names no file for it.
+//! page cache holds of files nobody maps (read, not mapped) the kernel names no file for, so
+//! the report asks every file ([`crate::page_cache_files`]): it runs `dsa-channeld
+//! --page-cache-files`, which opens each file and asks the kernel what of it is cached, and lists
+//! the files and their owners by what they hold beyond the processes' mappings, and each loop
+//! device with what its backing file holds.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::smaps::{cached_files, mounts, Mapping};
@@ -493,6 +497,9 @@ pub struct Sources {
     /// `/proc/self/mountinfo`, which says which of those files are on a disk the guest maps in
     /// place (DAX) and so not in the page cache.
     pub mounts: Option<String>,
+    /// The page cache walk's records ([`crate::page_cache_files::encode`]), or why it could not
+    /// run. `None` when it was not asked for.
+    pub page_cache_walk: Option<Result<String, String>>,
 }
 
 /// Where the kernel lists its slab caches, one directory (or, for a merged cache, a link to
@@ -532,6 +539,8 @@ pub fn slab_reclaim_path(cache: &str) -> Option<String> {
 ///   of, and `dax-file <KiB> <path>` for those on a disk the guest maps in place, which are the
 ///   host's pages and not in the page cache. A path is the line's last field and may hold
 ///   spaces.
+/// - the page cache file by file, mapped or not, grouped by mount and owner, and the loop
+///   devices, when the walk ran ([`crate::page_cache_files::report_lines`])
 /// - `missing <what> <why>` for a part that could not be read
 pub fn report(sources: &Sources) -> Vec<String> {
     let mut lines = vec!["begin".to_string()];
@@ -695,8 +704,42 @@ pub fn report(sources: &Sources) -> Vec<String> {
         ),
     }
     lines.extend(mapped_file_lines(sources));
+    match &sources.page_cache_walk {
+        Some(Ok(records)) => {
+            let (mapped, unmapped) = mapped_page_cache(sources);
+            lines.extend(crate::page_cache_files::report_lines(
+                &crate::page_cache_files::parse(records),
+                &mapped,
+                unmapped,
+                sources.mounts.as_deref().unwrap_or(""),
+            ));
+        }
+        Some(Err(why)) => lines.push(format!("missing page-cache-walk {why}")),
+        None => {}
+    }
     lines.push("end".into());
     lines
+}
+
+/// What the processes map of each file of the page cache, in KiB by path, and the page cache
+/// beyond shared memory and those mappings (`page-cache-unmapped`), when `/proc/meminfo` was
+/// read.
+fn mapped_page_cache(sources: &Sources) -> (HashMap<String, u64>, Option<u64>) {
+    let mounts = mounts(sources.mounts.as_deref().unwrap_or(""));
+    let read = sources
+        .file_mappings
+        .iter()
+        .filter(|m| !m.is_empty())
+        .map(Vec::as_slice);
+    let (cached, _) = cached_files(read, &mounts);
+    let mapped_kib: u64 = cached.iter().map(|f| f.kib).sum();
+    let unmapped = sources.meminfo.as_deref().and_then(|meminfo| {
+        let page_cache = meminfo_kib(meminfo, "Cached")?;
+        let shmem = meminfo_kib(meminfo, "Shmem").unwrap_or(0);
+        Some(page_cache.saturating_sub(shmem).saturating_sub(mapped_kib))
+    });
+    let by_path = cached.into_iter().map(|f| (f.path, f.kib)).collect();
+    (by_path, unmapped)
 }
 
 /// The report's lines about the files the processes map (see [`report`]).
@@ -796,7 +839,24 @@ pub fn read_sources() -> Sources {
         slab_reclaim,
         file_mappings,
         mounts: read("/proc/self/mountinfo"),
+        page_cache_walk: Some(run_page_cache_walk()),
     }
+}
+
+/// Runs the page cache walk (`dsa-channeld --page-cache-files`, this same program, which the
+/// policy starts in a domain of its own) and returns its records, or why it gave none.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn run_page_cache_walk() -> Result<String, String> {
+    let output = std::process::Command::new(crate::page_cache_files::PROGRAM)
+        .arg(crate::page_cache_files::MODE)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("could not be started: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("ended with {}", output.status));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "wrote what is not UTF-8".to_string())
 }
 
 /// Writes the report through `say`, one line each, and returns the exit status.

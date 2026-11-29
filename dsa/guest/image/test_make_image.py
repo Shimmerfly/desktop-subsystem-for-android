@@ -146,6 +146,14 @@ class ImageLayoutTests(unittest.TestCase):
         # own size and reset.
         "/proc/swaps": [("proc_swaps", "file")],
         "/sys/class/zram-control/hot_add": [("sysfs", "dir"), ("sysfs", "file")],
+        # The loop devices' backing files and direct I/O flags, which the daemon logs once
+        # Android has booted.
+        "/sys/devices/virtual/block": [
+            ("sysfs_devices_block", "dir"),
+            ("sysfs_devices_block", "dir", "read"),
+            ("sysfs_loop", "dir"),
+            ("sysfs_loop", "file"),
+        ],
         "/sys/devices/virtual/block/zram1": [
             ("sysfs_zram", "dir"),
             ("sysfs_zram", "file"),
@@ -204,8 +212,12 @@ class ImageLayoutTests(unittest.TestCase):
         # permissive, because the platform's neverallow rules forbid any rule for the file it
         # reads, so the scans below leave its source out (see the FR-32 test on the policy).
         "google_id_reader.rs": ("dsa_google_id", "channeld.cil"),
+        # The page cache walk (dsa-channeld --page-cache-files), which the memory report starts:
+        # it opens every file, an app's private files too, which the platform's neverallow rules
+        # forbid any rule for, so its domain is permissive and the scans leave it out too.
+        "page_cache_files.rs": ("dsa_page_cache_files", "channeld.cil"),
     }
-    CHANNELD_PERMISSIVE_DOMAINS = {"dsa_google_id"}
+    CHANNELD_PERMISSIVE_DOMAINS = {"dsa_google_id", "dsa_page_cache_files"}
     # The policy files the image installs together with the daemon, so a rule for one of its
     # domains may live in any of them (the daemon's root elevation rules are in su.cil).
     CHANNELD_POLICY_FILES = ("channeld.cil", "files.cil", "su.cil", "memory.cil")
@@ -3255,6 +3267,30 @@ class GuestMemoryTests(unittest.TestCase):
             # It writes nothing but its log.
             writes = re.findall(r"\(allow dsa_memory_report (\S+) \((\S+) \([^)]*\b(?:write|append)\b", policy)
             self.assertEqual(sorted(writes), [("kmsg_debug_device", "chr_file"), ("kmsg_device", "chr_file")])
+
+    def test_nfr1_the_memory_report_starts_the_page_cache_walk_in_its_own_permissive_domain(self):
+        # The walk opens every file to ask what the page cache holds of it, an app's private
+        # files too, which the platform's neverallow rules forbid any rule for. Only the report
+        # starts it, from the daemon's own binary; it may write only to the report's pipe.
+        cil = (Path(__file__).parent / "sepolicy" / "channeld.cil").read_text()
+        rules = "\n".join(line for line in cil.splitlines() if not line.lstrip().startswith(";"))
+        self.assertIn("(typepermissive dsa_page_cache_files)", rules)
+        self.assertIn("(typetransition dsa_memory_report dsa_channeld_exec process dsa_page_cache_files)", rules)
+        starters = re.findall(r"\(allow\s+(\S+)\s+dsa_page_cache_files\s+\(\s*process\s+\(([^)]*)\)", rules)
+        self.assertEqual({who for who, perms in starters if "transition" in perms.split()}, {"dsa_memory_report"})
+        allowed = re.findall(r"\(allow\s+dsa_page_cache_files\s+(\S+)\s+\((\S+)\s+\(([^)]*)\)", rules)
+        self.assertEqual(sorted((target, cls) for target, cls, _ in allowed), [
+            ("dsa_channeld_exec", "file"), ("dsa_memory_report", "fd"),
+            ("dsa_memory_report", "fifo_file"), ("dsa_memory_report", "process")])
+        for target, cls, perms in allowed:
+            self.assertNotIn("privapp_data_file", target)
+            if cls == "fifo_file":
+                self.assertEqual(perms.split(), ["write", "getattr"])
+        # The walk is this binary's mode, and the report names it.
+        source = (Path(__file__).parent.parent / "channeld" / "src")
+        self.assertIn('pub const MODE: &str = "--page-cache-files";', (source / "page_cache_files.rs").read_text())
+        self.assertIn('pub const PROGRAM: &str = "/vendor/bin/dsa-channeld";',
+                      (source / "page_cache_files.rs").read_text())
 
     def test_nfr1_the_host_diagnostics_get_the_kernel_memory_report_without_developer_mode(self):
         # `dsa memory snapshot` carries the report (slab, vmalloc by caller, threads, page tables,
