@@ -54,6 +54,7 @@ fn launcher(
             data_disk: dir.join("data.img"),
             pstore_disk: Some(dir.join("pstore.img")),
             addon_disk: None,
+            zram_disk: Some(dir.join("zram-backing.img")),
             run_dir: dir.join("run"),
             console_log: dir.join("console.log"),
             grow_memory: true,

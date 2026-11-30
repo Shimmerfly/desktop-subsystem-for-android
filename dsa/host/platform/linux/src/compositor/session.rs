@@ -1385,6 +1385,8 @@ pub fn run() -> Result<(), String> {
         frames_shown: 0,
         drawn,
     };
+    // A window that opens with no frame asks the guest for its task's frame until one arrives.
+    main.windows.watch_frames(main.drawn.clone());
     // The user's window settings for apps, and the full screen choices every app follows, are
     // read when the windows start and again now and then, so a change made in the settings
     // app reaches the windows open already.
@@ -1486,11 +1488,11 @@ fn fade_into_app(
             }
         }
     }
-    // The DSA logo fades out over the app's first frame.
+    // The boot animation fades out over the app's first frame.
     drop(starting);
 }
 
-/// Shows the window with the DSA logo the first time a launch has to wait for Android.
+/// Shows the window with the boot animation the first time a launch has to wait for Android.
 fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>, package: &str) {
     if starting.is_none() {
         *starting = Some(super::starting_splash::StartingWindow::show(package));

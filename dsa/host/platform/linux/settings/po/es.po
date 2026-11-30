@@ -27,6 +27,9 @@ msgstr "No se cambió la configuración porque no se concedió el permiso de adm
 msgid "Unknown"
 msgstr "Desconocido"
 
+msgid "No Android image is installed"
+msgstr "No hay ninguna imagen de Android instalada"
+
 msgid "Stopped"
 msgstr "Detenido"
 
@@ -1845,8 +1848,8 @@ msgstr "Android se detiene y vuelve a iniciarse.\n\nSus ventanas de aplicaciones
 msgid "Alternative stores"
 msgstr "Tiendas alternativas"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Remove a store from the list of apps."
-msgstr "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app. DSA no incluye estas tiendas y cada nombre es una marca de su propietario. Una tienda se quita desde la lista de apps."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app. DSA no incluye estas tiendas y cada nombre es una marca de su propietario. Las tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí."
 
 msgid "Installed, version {0}"
 msgstr "Instalada, versión {0}"

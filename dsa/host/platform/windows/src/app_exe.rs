@@ -13,6 +13,18 @@
 //! that is running cannot be replaced; it stays as it is until the app's windows close, and is
 //! made again then.
 //!
+//! An update of DSA must not wait for Android to describe the apps again: the first app the
+//! user opens after it, while Android is stopped, would run the previous window program. So
+//! when the window manager starts (the installer starts it right after it replaced the window
+//! host, and sign-in starts it before any shortcut can be used), every copy made from another
+//! window host is made again from the installed one ([`refresh_all`]), with the name its note
+//! records and the icons the copy itself holds (the guest's drawings, which the copy keeps as
+//! its splash and title bar icons). Its path and name stay, so its shortcuts, pins and
+//! AppUserModelID keep working. A copy that runs is left for its windows to close or the next
+//! start. A copy the user starts before that (a shortcut clicked while the window manager is
+//! still starting) hands over to the installed window host, which waits a moment for the copy
+//! to end, makes it again, and runs it in its place ([`hand_over_if_outdated`]).
+//!
 //! The file's name follows the app's: Task Manager's Details tab shows programs by file name,
 //! so a renamed app gets a program of its new name. Every shortcut to the app runs the program
 //! by its path, so the rename is one step: the program of the new name is made, every
@@ -45,7 +57,7 @@ use dsa_host_core::hex::encode as hex;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use dsa_exe_resources::{
     dib_icon, icon_group, icon_image_side, names, png_icon, version_info, IconImage,
@@ -58,8 +70,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::System::LibraryLoader::{
-    BeginUpdateResourceW, EndUpdateResourceW, FindResourceExW, LoadLibraryExW, UpdateResourceW,
-    LOAD_LIBRARY_AS_DATAFILE,
+    BeginUpdateResourceW, EndUpdateResourceW, FindResourceExW, LoadLibraryExW, LoadResource,
+    LockResource, SizeofResource, UpdateResourceW, LOAD_LIBRARY_AS_DATAFILE,
 };
 
 use crate::start_menu::MenuEntry;
@@ -344,7 +356,9 @@ fn plan(current: Option<&Made>, mut wanted: Made) -> Plan {
     Plan::Make(wanted)
 }
 
-fn template_stamp(template: &Path) -> io::Result<String> {
+/// What the installed window host at `template` is, as a note records it: its size and its
+/// modification time. A copy whose note records another was made from another window host.
+pub fn template_stamp(template: &Path) -> io::Result<String> {
     let meta = fs::metadata(template)?;
     let modified = meta
         .modified()?
@@ -710,6 +724,443 @@ fn write_resources(
     Ok(())
 }
 
+/// The bytes of the language-neutral resource `id` of type `kind` in the program at `path`,
+/// read as data; `None` when it has none.
+fn resource_bytes(path: &Path, kind: u16, id: u16) -> Option<Vec<u8>> {
+    let path_w = wide(&path.to_string_lossy());
+    // SAFETY: loaded as data only, never run; freed below.
+    let module = unsafe {
+        LoadLibraryExW(
+            path_w.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: integer resource IDs, in a module loaded above.
+    let found = unsafe {
+        FindResourceExW(
+            module,
+            kind as usize as *const u16,
+            id as usize as *const u16,
+            0,
+        )
+    };
+    let bytes = if found.is_null() {
+        None
+    } else {
+        // SAFETY: a resource found above in the module, which stays loaded while it is copied.
+        unsafe {
+            let loaded = LoadResource(module, found);
+            let size = SizeofResource(module, found) as usize;
+            let data = LockResource(loaded) as *const u8;
+            (!data.is_null() && size > 0).then(|| std::slice::from_raw_parts(data, size).to_vec())
+        }
+    };
+    // SAFETY: the module loaded above.
+    unsafe { FreeLibrary(module) };
+    bytes
+}
+
+/// The icon the note recorded as `recorded` (its SHA-256), from the program's own resource
+/// `id`, where the program keeps the guest's drawing it was made from. `Ok(None)` when the
+/// note records none; an error when the program does not hold the one recorded.
+fn carried_icon(program: &Path, id: u16, recorded: &str) -> Result<Option<Vec<u8>>, ()> {
+    if recorded.is_empty() {
+        return Ok(None);
+    }
+    match resource_bytes(program, RT_RCDATA, id) {
+        Some(png) if hex(&Sha256::digest(&png)) == recorded => Ok(Some(png)),
+        _ => Err(()),
+    }
+}
+
+/// What became of an app's program that was looked at against the installed window host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refresh {
+    /// It was made from the installed window host already.
+    Current,
+    /// It was made again from the installed window host, with its name and icons.
+    Remade,
+    /// It was made from another window host and runs, so it cannot be replaced; it is made
+    /// again when its windows close or at the next start. Why, in a sentence.
+    Running(String),
+}
+
+/// Makes the program at `program`, an app's copy of an earlier window host, again from the
+/// installed one at `template`, without the guest: the name comes from its note, and the
+/// icons (the launcher icon and the title bar's) from the copy itself, which holds the
+/// guest's drawings as its splash and title bar icons. The note keeps everything it said but
+/// the window host. The path stays, so the app's shortcuts, pins and AppUserModelID keep
+/// working. Nothing happens to a program made from the installed window host already.
+///
+/// An error when it is not an app's program, or holds no icon its note records: making it
+/// from the window host would lose the icon, so it is left for the guest's description.
+pub fn refresh(template: &Path, program: &Path) -> Result<Refresh, String> {
+    let folder = program
+        .parent()
+        .ok_or_else(|| format!("{} is in no app's folder", program.display()))?;
+    let package = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| is_valid_package(name))
+        .ok_or_else(|| format!("{} is not in an Android app's folder", program.display()))?
+        .to_string();
+    let current = read_note(folder).ok_or_else(|| {
+        format!("{package}'s window program has no note of what it was made from")
+    })?;
+    let stamp = template_stamp(template)
+        .map_err(|e| format!("the app window host {}: {e}", template.display()))?;
+    if current.template == stamp {
+        return Ok(Refresh::Current);
+    }
+    let named = folder.join(format!("{}.exe", program_name(&package, &current.label)));
+    if !same_file(program, &named) {
+        return Err(format!(
+            "{} is not the program its note names ({}); it is left for the guest's \
+             description of {package}",
+            program.display(),
+            named.display()
+        ));
+    }
+    if !program.is_file() {
+        return Err(format!(
+            "{package}'s window program {} is missing",
+            program.display()
+        ));
+    }
+    let lost = |which: &str| {
+        format!(
+            "{package}'s window program holds no {which} to carry over, so it is made again \
+             once Android describes the app"
+        )
+    };
+    let icon = carried_icon(program, SPLASH_ICON_ID, &current.icon).map_err(|()| lost("icon"))?;
+    let caption_icon = carried_icon(program, CAPTION_ICON_ID, &current.caption_icon)
+        .map_err(|()| lost("title bar icon"))?;
+    let mut fresh = program.as_os_str().to_owned();
+    fresh.push(".new");
+    let fresh = PathBuf::from(fresh);
+    fs::copy(template, &fresh).map_err(|e| {
+        format!(
+            "could not copy {} to {}: {e}",
+            template.display(),
+            fresh.display()
+        )
+    })?;
+    if let Err(why) = write_resources(
+        &fresh,
+        &package,
+        &current.label,
+        icon.as_deref(),
+        caption_icon.as_deref(),
+    ) {
+        let _ = fs::remove_file(&fresh);
+        return Err(why);
+    }
+    match fs::rename(&fresh, program) {
+        Ok(()) => {
+            let made = Made {
+                template: stamp,
+                ..current
+            };
+            let _ = fs::write(
+                folder.join(NOTE_NAME),
+                serde_json::to_string(&made).unwrap_or_default(),
+            );
+            Ok(Refresh::Remade)
+        }
+        Err(e) if program.exists() => {
+            let _ = fs::remove_file(&fresh);
+            Ok(Refresh::Running(format!(
+                "{package}'s window program is in use ({e})"
+            )))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&fresh);
+            Err(format!(
+                "could not put {package}'s window program in place: {e}"
+            ))
+        }
+    }
+}
+
+/// What [`refresh_all`] did with each app's program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// How many programs were made from the installed window host already.
+    pub current: usize,
+    /// The packages whose program was made again.
+    pub remade: Vec<String>,
+    /// The packages whose program runs, so it waits for its windows to close.
+    pub running: Vec<String>,
+    /// The packages whose program could not be made again, with why.
+    pub failed: Vec<(String, String)>,
+}
+
+impl RefreshReport {
+    /// The one line the window manager logs at its start.
+    pub fn summary(&self) -> String {
+        let mut line = format!(
+            "app window programs at start: {} made again from the installed window host, {} \
+             current, {} kept because they run",
+            self.remade.len(),
+            self.current,
+            self.running.len()
+        );
+        if !self.running.is_empty() {
+            line.push_str(&format!(
+                " ({}; made again when their windows close or at the next start)",
+                self.running.join(", ")
+            ));
+        }
+        line.push_str(&format!(", {} failed", self.failed.len()));
+        if !self.failed.is_empty() {
+            let reasons: Vec<String> = self
+                .failed
+                .iter()
+                .map(|(package, why)| format!("{package}: {why}"))
+                .collect();
+            line.push_str(&format!(" ({})", reasons.join("; ")));
+        }
+        line
+    }
+}
+
+/// Makes every app's program in `apps_dir` that was made from another window host again from
+/// the installed one at `template` ([`refresh`]), without waiting for Android to describe the
+/// apps. The window manager does this when it starts, which the installer does right after it
+/// replaced the window host, so the first app opened after an update runs the new program.
+/// An error only when the installed window host cannot be read.
+pub fn refresh_all(template: &Path, apps_dir: &Path) -> Result<RefreshReport, String> {
+    template_stamp(template)
+        .map_err(|e| format!("the app window host {}: {e}", template.display()))?;
+    let mut report = RefreshReport::default();
+    let Ok(entries) = fs::read_dir(apps_dir) else {
+        return Ok(report);
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    for folder in folders {
+        let Some(package) = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| is_valid_package(name))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let Some(note) = read_note(&folder) else {
+            continue;
+        };
+        let program = folder.join(format!("{}.exe", program_name(&package, &note.label)));
+        if !program.is_file() {
+            continue;
+        }
+        match refresh(template, &program) {
+            Ok(Refresh::Current) => report.current += 1,
+            Ok(Refresh::Remade) => report.remade.push(package),
+            Ok(Refresh::Running(_)) => report.running.push(package),
+            Err(why) => report.failed.push((package, why)),
+        }
+    }
+    Ok(report)
+}
+
+/// The argument that has the installed window host make an app's program again and run it in
+/// place of the copy that handed over: `--refresh-app-program <pid> <program> <arguments>`.
+pub const REFRESH_ARGUMENT: &str = "--refresh-app-program";
+
+/// The argument an app's program is run with once it was handed over, so it never hands over
+/// again.
+pub const REFRESHED_ARGUMENT: &str = "--refreshed";
+
+/// The longest a launch of an outdated program waits for it to be made again.
+pub const HAND_OVER_WAIT: Duration = Duration::from_secs(2);
+
+/// How often a program held by the copy that handed over is tried again.
+const HAND_OVER_RETRY: Duration = Duration::from_millis(50);
+
+/// The installed window host, beside the installed window manager, for the app's program at
+/// `program`; `None` when DSA is not installed.
+pub fn installed_template(program: &Path) -> Option<PathBuf> {
+    crate::app_window::launch::window_manager_path(Some(program))
+        .and_then(|window_manager| window_manager.parent().map(|dir| dir.join(TEMPLATE_NAME)))
+        .filter(|path| path.is_file())
+}
+
+/// Whether the app's program at `program` was made from another window host than the one at
+/// `template`. False when it is not an app's program (it has no note) or is the window host.
+pub fn is_outdated(template: &Path, program: &Path) -> bool {
+    if same_file(template, program) {
+        return false;
+    }
+    let Some(note) = program.parent().and_then(read_note) else {
+        return false;
+    };
+    template_stamp(template).is_ok_and(|stamp| stamp != note.template)
+}
+
+/// Waits for `wait_for_parent` (the copy that handed over ending), then makes the program at
+/// `program` again from `template` ([`refresh`]), trying again while the program is still held
+/// until `deadline`. A program still held then (another window of the app runs it) is left as
+/// it is: [`Refresh::Running`].
+pub fn refresh_waiting(
+    template: &Path,
+    program: &Path,
+    deadline: Instant,
+    wait_for_parent: impl FnOnce(),
+) -> Result<Refresh, String> {
+    wait_for_parent();
+    loop {
+        match refresh(template, program) {
+            Ok(Refresh::Running(why)) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(Refresh::Running(why));
+                }
+                std::thread::sleep(HAND_OVER_RETRY.min(deadline - now));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Lets the program this process runs next take the foreground, as the user's click gave this
+/// one the right to.
+fn allow_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    // SAFETY: no pointers; it fails harmlessly when this process may not give the right.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+/// In an app's program the user started (from a shortcut, a pin or Windows search) with
+/// `args`: when it was made from another window host than the installed one, which happens
+/// only when it was started before the window manager made it again after an update, runs
+/// the installed window host to make it again and run it in its place ([`run_hand_over`]).
+/// `Some(Ok)` when it handed over, so this process ends at once and shows nothing; `None`
+/// when it is up to date or was handed over already; `Some(Err)` when the window host could
+/// not be run, and this one goes on as it is.
+pub fn hand_over_if_outdated(program: &Path, args: &[String]) -> Option<Result<(), String>> {
+    if args.iter().any(|arg| arg == REFRESHED_ARGUMENT) {
+        return None;
+    }
+    let template = installed_template(program)?;
+    if !is_outdated(&template, program) {
+        return None;
+    }
+    allow_foreground();
+    let spawned = std::process::Command::new(&template)
+        .arg(REFRESH_ARGUMENT)
+        .arg(std::process::id().to_string())
+        .arg(program)
+        .args(args)
+        .spawn();
+    Some(
+        spawned
+            .map(drop)
+            .map_err(|e| format!("could not run {}: {e}", template.display())),
+    )
+}
+
+/// Waits until the process `pid` ends, or `deadline`.
+fn wait_for_exit(pid: u32, deadline: Instant) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: a handle that may only be waited on, closed below.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        return;
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    // SAFETY: the handle opened above.
+    unsafe {
+        WaitForSingleObject(process, left.as_millis().min(u32::MAX as u128) as u32);
+        CloseHandle(process);
+    }
+}
+
+/// In the installed window host at `template`, when `args` are [`REFRESH_ARGUMENT`]'s: waits
+/// for the copy that handed over to end, makes it again ([`refresh_waiting`], at most
+/// [`HAND_OVER_WAIT`]), and runs it with the arguments it was started with. It runs even when
+/// it could not be made again, so the user's click always opens the app. Returns the exit
+/// code; `None` when `args` ask for something else.
+pub fn run_hand_over(args: &[String], template: &Path, note: &dyn Fn(&str)) -> Option<u8> {
+    if args.first().map(String::as_str) != Some(REFRESH_ARGUMENT) {
+        return None;
+    }
+    let (Some(pid), Some(program)) = (
+        args.get(1).and_then(|pid| pid.parse::<u32>().ok()),
+        args.get(2).map(PathBuf::from),
+    ) else {
+        note(&format!(
+            "{REFRESH_ARGUMENT} needs the process and the program to make again"
+        ));
+        return Some(2);
+    };
+    // Only an app's program in the user's own apps folder is made again and run, and only by
+    // the installed window host, never by another app's program.
+    let in_apps = |path: &Path| {
+        path.parent()
+            .and_then(Path::parent)
+            .zip(default_apps_dir())
+            .is_some_and(|(dir, apps)| same_file(dir, &apps))
+    };
+    if in_apps(template) {
+        note(&format!(
+            "{REFRESH_ARGUMENT} is for the installed window host, not {}",
+            template.display()
+        ));
+        return Some(2);
+    }
+    if !in_apps(&program) {
+        note(&format!(
+            "{} is not an app's window program; it is not run",
+            program.display()
+        ));
+        return Some(2);
+    }
+    let rest = &args[3.min(args.len())..];
+    let deadline = Instant::now() + HAND_OVER_WAIT;
+    match refresh_waiting(template, &program, deadline, || {
+        wait_for_exit(pid, deadline)
+    }) {
+        Ok(Refresh::Remade) => note(&format!(
+            "{} was made from an earlier window host; made again before it runs",
+            program.display()
+        )),
+        Ok(Refresh::Current) => {}
+        Ok(Refresh::Running(why)) => note(&format!(
+            "{} runs as it is, from an earlier window host: {why}",
+            program.display()
+        )),
+        Err(why) => note(&format!(
+            "{} runs as it is, from an earlier window host: {why}",
+            program.display()
+        )),
+    }
+    allow_foreground();
+    match std::process::Command::new(&program)
+        .args(rest)
+        .arg(REFRESHED_ARGUMENT)
+        .spawn()
+    {
+        Ok(_) => Some(0),
+        Err(e) => {
+            note(&format!("could not run {}: {e}", program.display()));
+            Some(1)
+        }
+    }
+}
+
 /// Starts each app's window program: makes the app's copy of the window host when it is
 /// missing or outdated, then runs it.
 pub struct ProgramLauncher {
@@ -987,6 +1438,30 @@ mod tests {
         );
         let window = made(FROM_WINDOW, "large", "caption", "");
         assert_eq!(plan(Some(&old), window.clone()), Plan::Make(window));
+    }
+
+    #[test]
+    fn fr7_the_start_refresh_says_in_one_line_what_it_did() {
+        let report = RefreshReport {
+            current: 30,
+            remade: vec!["com.example.clock".into(), "com.example.notes".into()],
+            running: vec!["com.example.chat".into()],
+            failed: vec![("com.example.maps".into(), "no icon to carry over".into())],
+        };
+        let line = report.summary();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            line,
+            "app window programs at start: 2 made again from the installed window host, 30 \
+             current, 1 kept because they run (com.example.chat; made again when their \
+             windows close or at the next start), 1 failed (com.example.maps: no icon to \
+             carry over)"
+        );
+        assert_eq!(
+            RefreshReport::default().summary(),
+            "app window programs at start: 0 made again from the installed window host, 0 \
+             current, 0 kept because they run, 0 failed"
+        );
     }
 
     #[test]

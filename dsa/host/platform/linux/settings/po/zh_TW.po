@@ -27,6 +27,9 @@ msgstr "未取得系統管理員權限，因此設定未變更。"
 msgid "Unknown"
 msgstr "不明"
 
+msgid "No Android image is installed"
+msgstr "未安裝 Android 映像"
+
 msgid "Stopped"
 msgstr "已停止"
 
@@ -1845,8 +1848,8 @@ msgstr "Android 會停止並重新啟動。\n\n它的應用程式視窗會關閉
 msgid "Alternative stores"
 msgstr "其他應用程式商店"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Remove a store from the list of apps."
-msgstr "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。DSA 不隨附這些商店，各名稱為其所有者的商標。請在應用程式清單中移除商店。"
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。DSA 不隨附這些商店，各名稱為其所有者的商標。已安裝的商店會像其他應用程式一樣顯示在應用程式清單中，解除安裝也在應用程式清單中進行。"
 
 msgid "Installed, version {0}"
 msgstr "已安裝，版本 {0}"

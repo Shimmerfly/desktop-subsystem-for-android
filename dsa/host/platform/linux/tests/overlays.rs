@@ -2921,8 +2921,8 @@ const MEMORY_BUDGET: Duration = Duration::from_secs(1740);
 /// How long the heap dump of system_server, and then copying it out, may each take.
 const HEAP_DUMP_WAIT: Duration = Duration::from_secs(60);
 /// The zram writeback's times for this check, on the guest's kernel command line: a writeback
-/// 30 s after no app is in use, of pages unused for 60 s. The defaults (ten minutes, half an
-/// hour) are longer than the check can wait.
+/// 30 s after no app is in use, of pages unused for 60 s. The defaults (four minutes each) are
+/// longer than the check can wait.
 const MEMORY_WRITEBACK_CMDLINE: &str =
     "androidboot.dsa.zram_writeback_after=30 androidboot.dsa.zram_writeback_age=60";
 /// How long after the window closes the check waits for the first zram writeback: the daemon

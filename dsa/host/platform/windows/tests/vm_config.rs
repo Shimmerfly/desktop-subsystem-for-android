@@ -64,6 +64,7 @@ fn config() -> AndroidVmConfig {
         data_disk: PathBuf::from(r"C:\Users\me\AppData\Local\DSA\data.vhdx"),
         pstore_disk: Some(PathBuf::from(r"C:\Users\me\AppData\Local\DSA\pstore.vhd")),
         addon_disk: None,
+        zram_disk: None,
         socket_sids: vec![USER_SID.into()],
         page_reporting_order: 5,
         console_pipe: Some(r"\\.\pipe\dsa-console-dsa-android-S-1-5-21-1".into()),
@@ -523,6 +524,42 @@ fn fr21_the_pstore_disk_is_attached_writable_after_the_other_disks() {
 }
 
 #[test]
+fn nfr1_the_zram_backing_disk_is_attached_writable_after_every_other_disk() {
+    let zram = r"C:\ProgramData\DSA\users\S-1-5-21-1\zram-backing.vhd";
+    let mut vm = config();
+    vm.addon_disk = Some(PathBuf::from(r"C:\Users\me\AppData\Local\DSA\addons.vhd"));
+    vm.zram_disk = Some(PathBuf::from(zram));
+    let doc = document(&vm);
+    let disks = &doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"];
+    // The disks before it keep their places: system, data, pstore, add-ons.
+    assert_eq!(
+        disks["3"]["Path"],
+        r"C:\Users\me\AppData\Local\DSA\addons.vhd"
+    );
+    assert_eq!(disks["4"]["Path"], zram);
+    assert_eq!(disks["4"]["ReadOnly"], false);
+    assert_eq!(disks["4"]["Type"], "VirtualDisk");
+    // Without one there is no such disk.
+    let doc = document(&config());
+    let disks = doc["VirtualMachine"]["Devices"]["Scsi"]["0"]["Attachments"]
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(disks
+        .values()
+        .all(|d| !d["Path"].as_str().unwrap().ends_with("zram-backing.vhd")));
+    // A relative path is refused like any other disk's.
+    vm.zram_disk = Some(PathBuf::from("zram-backing.vhd"));
+    assert!(vm.to_hcs_document_for(GuestArch::X86_64).is_err());
+    assert_eq!(
+        dsa_host_windows::paths::zram_disk_beside(std::path::Path::new(
+            r"D:\DSA\users\S-1\android.vhdx"
+        )),
+        PathBuf::from(r"D:\DSA\users\S-1\zram-backing.vhd")
+    );
+}
+
+#[test]
 fn fr32_the_addon_disk_is_attached_read_only_after_the_pstore_disk() {
     let mut with_addons = config();
     with_addons.addon_disk = Some(PathBuf::from(r"C:\Users\me\AppData\Local\DSA\addons.vhd"));
@@ -764,8 +801,15 @@ fn nfr2_the_guest_kernel_sets_little_memory_aside_at_boot() {
             config().full_kernel_cmdline_for(arch)
         };
         let words: Vec<&str> = cmdline.split_whitespace().collect();
-        // A 4 MiB bounce buffer, not the 64 MiB default, which the VMBus devices never use.
-        assert!(words.contains(&"swiotlb=2048"), "{cmdline}");
+        // No bounce buffer on x86_64, whose VMBus devices never use one. arm64 keeps 4 MiB, not
+        // the 64 MiB default: without one its kmalloc rounds every allocation up to 128 bytes.
+        let swiotlb: Vec<&&str> = words.iter().filter(|w| w.starts_with("swiotlb=")).collect();
+        let expected = if arch == GuestArch::Arm64 {
+            "swiotlb=2048"
+        } else {
+            "swiotlb=noforce"
+        };
+        assert_eq!(swiotlb, [&expected], "{cmdline}");
         // No KFENCE pool, and hash tables sized for a desktop guest rather than its memory.
         for word in [
             "kfence.sample_interval=0",
@@ -1108,4 +1152,107 @@ fn pr3_the_gpu_assignment_request_gives_the_vm_every_host_gpu() {
     // Builds before 22545 refuse a request with the settings that turn presentation and GDI
     // acceleration off, so they are never sent.
     assert_eq!(settings.len(), 2, "{request}");
+}
+
+/// What HCS answered on each attempt in #1065, on a computer where no hypervisor ran.
+const HYPER_V_NOT_INSTALLED: &str = "HcsCreateComputeSystem failed (HRESULT 0x80370102): \
+    {\"Error\":-2143878910,\"ErrorMessage\":\"The virtual machine could not be started because \
+    a required feature is not installed.\",\"ErrorEvents\":[{\"Message\":\"Cannot create system \
+    'dsa-android' since Hyper-V is not installed on the host.\"}]}";
+
+/// Runs [`start_dropping_shared_memory`] with the regions given, on a host that answers each
+/// attempt from `answers` in turn. Returns the attempts made, the log, and the result.
+fn start_against(
+    graphics: bool,
+    pictures: bool,
+    answers: &[Result<(), &str>],
+) -> (
+    Vec<dsa_host_windows::vm::StartAttempt>,
+    Vec<String>,
+    Result<(), String>,
+) {
+    use dsa_host_windows::vm::start_dropping_shared_memory;
+    let mut attempts = Vec::new();
+    let mut log = Vec::new();
+    let result = start_dropping_shared_memory(
+        "dsa-android-test",
+        graphics,
+        pictures,
+        &mut |attempt| {
+            let answer = answers[attempts.len()];
+            attempts.push(attempt);
+            answer.map_err(str::to_string)
+        },
+        &mut |line| log.push(line.to_string()),
+    );
+    (attempts, log, result)
+}
+
+#[test]
+fn fr14_a_vm_the_host_refuses_on_every_attempt_is_logged_and_keeps_its_first_and_last_reason() {
+    use dsa_host_core::start_failure::virtualization_off;
+    use dsa_host_windows::vm::StartAttempt;
+    // #1065: refused with the memory shared for graphics, without it, and without the memory
+    // for decoded video pictures. 1.0.0 logged only the first two.
+    let refused = Err(HYPER_V_NOT_INSTALLED);
+    let (attempts, log, result) = start_against(true, true, &[refused, refused, refused]);
+    assert_eq!(
+        attempts,
+        [
+            StartAttempt::AsConfigured,
+            StartAttempt::WithoutGraphicsMemory,
+            StartAttempt::WithoutPictureMemory
+        ]
+    );
+    assert_eq!(
+        log.len(),
+        3,
+        "every attempt's reason is in the log: {log:?}"
+    );
+    assert!(log[0].contains("memory shared for graphics") && log[0].contains("0x80370102"));
+    assert!(log[1].contains("decoded video pictures") && log[1].contains("0x80370102"));
+    assert_eq!(
+        log[2],
+        format!("dsa-android-test: Android did not start ({HYPER_V_NOT_INSTALLED})")
+    );
+    let why = result.unwrap_err();
+    assert!(why.starts_with(HYPER_V_NOT_INSTALLED), "{why}");
+    assert!(why.contains("all 3 attempts"), "{why}");
+    assert!(virtualization_off(&why), "{why}");
+
+    // Different reasons: the session's reason keeps the first beside the last.
+    let (_, log, result) = start_against(
+        true,
+        true,
+        &[
+            Err("HcsCreateComputeSystem failed (HRESULT 0x8037010d)"),
+            Err("HcsCreateComputeSystem failed (HRESULT 0x8037010d)"),
+            refused,
+        ],
+    );
+    assert_eq!(log.len(), 3);
+    let why = result.unwrap_err();
+    assert!(
+        why.starts_with(HYPER_V_NOT_INSTALLED),
+        "the last first: {why}"
+    );
+    assert!(
+        why.contains(
+            "the first attempt, with shared memory, failed with: \
+             HcsCreateComputeSystem failed (HRESULT 0x8037010d)"
+        ),
+        "{why}"
+    );
+
+    // A VM that starts once the graphics memory is left out says only what was left out.
+    let (attempts, log, result) = start_against(true, true, &[refused, Ok(())]);
+    assert!(result.is_ok());
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(log.len(), 1, "{log:?}");
+
+    // Without shared memory there is one attempt, and its reason as it is.
+    let (attempts, log, result) = start_against(false, false, &[refused]);
+    assert_eq!(attempts, [StartAttempt::AsConfigured]);
+    assert_eq!(log.len(), 1);
+    assert_eq!(result.unwrap_err(), HYPER_V_NOT_INSTALLED);
 }

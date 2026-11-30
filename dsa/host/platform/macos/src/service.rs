@@ -217,6 +217,30 @@ impl Planner {
                 read_only: true,
             });
         }
+        // zram's backing disk, last, made new for this boot and sized from the memory it starts
+        // with. Android starts without it when it cannot be made: zram then keeps all it holds.
+        let zram_disk = {
+            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            let path = self.user.zram_disk();
+            match make_for_boot(&path, Format::Raw, boot.memory.start_mb) {
+                Ok(line) => {
+                    eprintln!("{}: {line}", self.name);
+                    disks.push(Disk {
+                        path,
+                        read_only: false,
+                    });
+                    true
+                }
+                Err(why) => {
+                    eprintln!(
+                        "{}: {why}; Android starts without it, so what stays cold in zram stays \
+                         in memory",
+                        self.name
+                    );
+                    false
+                }
+            }
+        };
         let cmdline = crate::cmdline::for_virtualization_framework(
             &files.kernel_cmdline,
             &self.config.kernel_cmdline,
@@ -266,7 +290,11 @@ impl Planner {
                 &attached,
                 &MacFacts,
                 Some(max),
-            ),
+            ) + if zram_disk {
+                dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
+            } else {
+                ""
+            },
         })
     }
 }
@@ -668,6 +696,13 @@ pub fn serve(
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // Images an older build blamed for this computer's fault are tried again: a start that
+    // fails for the computer's sake now is not blamed on them.
+    if let Some(line) = updates.as_ref().and_then(|updates| {
+        dsa_host_core::update::service::retry_host_failures(&updates.store, true)
+    }) {
+        eprintln!("{build}: {line}");
+    }
     if let (Some(updates), Some(update)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
             settings: update,
@@ -748,6 +783,7 @@ pub fn serve(
         }),
     )
     .with_beside("image-version");
+    let trimmed_vm = process.clone();
     let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory { vm: process });
     let logs_user = user.clone();
     let identity_shared = Arc::clone(&shared);
@@ -813,6 +849,21 @@ pub fn serve(
             eprintln!("{build}: starting the memory log failed: {error}");
         }
     }
+    // The other hosts empty an idle VM's working set; this one cannot, and the log says why
+    // once.
+    {
+        let androids = androids.clone();
+        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        if let Err(error) = thread::Builder::new()
+            .name("dsa-idle-vm-trim".into())
+            .spawn(move || {
+                let vm = crate::vm_working_set::MacVmWorkingSet { vm: trimmed_vm };
+                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+            })
+        {
+            eprintln!("{build}: starting the idle VM trim failed: {error}");
+        }
+    }
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
@@ -839,9 +890,7 @@ pub fn serve(
             shared_by_users: false,
         }));
         let store = Arc::clone(&updates.store);
-        service = service.with_android_version(Arc::new(move || {
-            store.state().ok().map(|state| state.current.version)
-        }));
+        service = service.with_android_version(Arc::new(move || store.installed_version()));
     } else if let Some(disabled) = updates_disabled {
         service = service.with_android_versions(Arc::new(disabled));
     }

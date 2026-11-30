@@ -76,7 +76,22 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
     <value>DSA è in fase di aggiornamento. Avvia di nuovo Android al termine dell'aggiornamento.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>La virtualizzazione è disattivata o Hyper-V non è presente. Attiva Piattaforma macchina virtuale, poi riavvia il PC.</value>
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. Controlla questi tre punti, poi riavvia il computer: 1. Attiva la virtualizzazione (Intel VT-x o AMD-V) nelle impostazioni UEFI/BIOS del computer; quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU. 2. Attiva la funzionalità di Windows "Piattaforma macchina virtuale" (Attiva o disattiva funzionalità Windows). 3. L'hypervisor non deve essere disattivato nella configurazione di avvio: se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. {0} Poi riavvia il computer.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Questo computer non può eseguire Android perché la virtualizzazione è disattivata. La versione di Android in uso viene mantenuta. Correggi questi punti, poi riavvia il computer: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>La virtualizzazione (Intel VT-x o AMD-V) è disattivata nelle impostazioni UEFI/BIOS del computer: attivala lì; quando è attiva, Gestione attività mostra "Virtualizzazione: Abilitato" in Prestazioni, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>La funzionalità di Windows "Piattaforma macchina virtuale" è disattivata: attivala (Attiva o disattiva funzionalità Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>La configurazione di avvio impedisce l'avvio dell'hypervisor ("hypervisorlaunchtype Off"): esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows ha rifiutato le impostazioni della macchina virtuale di Android. Aggiorna o reinstalla DSA.</value>
@@ -119,7 +134,7 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}), quindi è di nuovo in uso Android {2}.
-Android {0} verrà riprovato quando ne uscirà una build più recente o una nuova versione di DSA.</value>
+Android {0} verrà riprovato quando ne uscirà una build più recente o una nuova versione di DSA, oppure quando sceglierai di nuovo la sua versione o selezionerai Controlla ora.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}), quindi è di nuovo in uso Android {2}.
@@ -127,10 +142,20 @@ Android {2} non ha ancora terminato l'avvio ({3}). Avvia di nuovo Android per av
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} non si è avviato ({1}) e non è installata nessun'altra immagine.
-DSA scarica un'altra immagine, se disponibile. La prossima versione di DSA riproverà questa.</value>
+DSA scarica un'altra immagine, se disponibile. Per riprovare questa, scegli la sua versione o seleziona Controlla ora. Anche la prossima versione di DSA la riproverà.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} resta in prova e non è la causa: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>Nessuna immagine di Android installata, perché le immagini disponibili per questo computer non si sono avviate: {0}
+Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa android use {1}). Se non riesce di nuovo, raccogli i log con dsa logs collect -o dsa-logs.zip e allega il file alla segnalazione.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>Nessuna immagine di Android installata e nessuna è ancora disponibile da installare (supportate: Android {0}). DSA continua a controllare.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} in precedenza non si è avviato su questo computer e viene riprovato. DSA lo scarica ora e lo usa al prossimo avvio di Android; se non riesce di nuovo, DSA torna indietro.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA è stato aggiornato a {0}.</value>
@@ -1093,6 +1118,15 @@ Non è affiliato, approvato o sponsorizzato da Microsoft o Google.</value>
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} è stato rimosso dal desktop.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} widget</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 widget</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>Mostra altri {0}</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK Installer</value>
@@ -2142,6 +2176,9 @@ L'operazione non può essere annullata.</value>
   <data name="Android_Unknown" xml:space="preserve">
     <value>Sconosciuto</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>Nessuna immagine di Android installata</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Versioni supportate: Android {0}</value>
   </data>
@@ -2641,7 +2678,7 @@ Ottieni la build x86_64 o arm64-v8a dell'app.</value>
     <value>Store alternativi</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app. DSA non include questi store e ogni nome è un marchio del suo proprietario. Uno store si rimuove dall'elenco delle app.</value>
+    <value>DSA scarica uno store dal suo sito ufficiale, controlla chi lo ha firmato e lo installa come qualsiasi altra app. DSA non include questi store e ogni nome è un marchio del suo proprietario. Gli store installati compaiono nell'elenco delle app come qualsiasi altra app, e si disinstallano da lì.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Non installato</value>
@@ -2663,5 +2700,39 @@ Ottieni la build x86_64 o arm64-v8a dell'app.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Apri</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Giochi</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Giochi</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Aggiorna</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>Impostazioni per giocare meglio in DSA.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>Impossibile leggere o modificare le impostazioni dei giochi</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Comodità di gioco</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Mantieni lo stato attivo del gioco</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Le app attivate qui sotto restano in esecuzione quando fai clic su un'altra finestra, anche i giochi che vanno in pausa.
+Tasti e testo vanno sempre solo alla finestra che stai usando.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Seleziona tutto</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>In Android non è ancora installata alcuna app.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Gioco · {0}</value>
   </data>
 </root>

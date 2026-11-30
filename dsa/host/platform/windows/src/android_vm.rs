@@ -25,7 +25,9 @@ use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
 use crate::console_pipe::ConsoleCapture;
 use crate::guid::Guid;
 use crate::hcs::{grant_vm_access, ComputeSystem};
-use crate::vm::{gpu_assignment_request, AndroidVmConfig, GuestArch};
+use crate::vm::{
+    gpu_assignment_request, start_dropping_shared_memory, AndroidVmConfig, GuestArch, StartAttempt,
+};
 use crate::vm_listener::VmIdSlot;
 use dsa_host_core::start_failure::FailureSide;
 
@@ -626,6 +628,7 @@ impl AndroidVmLauncher {
         access.extend(boot.vm_access());
         access.extend(config.pstore_disk.iter().cloned());
         access.extend(config.addon_disk.iter().cloned());
+        access.extend(config.zram_disk.iter().cloned());
         // Changing a file's access list as SYSTEM, in a folder its user can change, only on
         // the very file checked: the folders are held until the VM has it open.
         let _guard =
@@ -714,6 +717,22 @@ impl GuestLauncher for AndroidVmLauncher {
                 ),
             }
         }
+        // zram's backing disk, made new for this boot and sized from the memory it starts with.
+        // Android starts without it when it cannot be made: zram then keeps all it holds.
+        if let Some(path) = config.zram_disk.clone() {
+            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            match make_for_boot(&path, Format::DynamicVhd, config.memory_mb) {
+                Ok(line) => eprintln!("{}: {line}", self.id),
+                Err(why) => {
+                    eprintln!(
+                        "{}: {why}; Android starts without it, so what stays cold in zram stays \
+                         in memory",
+                        self.id
+                    );
+                    config.zram_disk = None;
+                }
+            }
+        }
         // Removed on every way out of this function: by then the VM has read them or will
         // never run.
         let mut more = self
@@ -729,6 +748,9 @@ impl GuestLauncher for AndroidVmLauncher {
             } else {
                 more.push_str(dsa_host_core::addon_disk::DIRECT_MAPPED_BOOTCONFIG);
             }
+        }
+        if config.zram_disk.is_some() {
+            more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
         let properties = self
             .boot_properties
@@ -775,46 +797,48 @@ impl GuestLauncher for AndroidVmLauncher {
         }
         self.make_picture_section(&mut config);
         self.make_graphics_sections(&mut config);
-        let mut started = self.create_and_start(&config, &boot);
         // A Windows build whose HCS does not take the shared memory regions refuses the whole
-        // VM: Android then starts without the graphics regions first, then without any, and
-        // what they would carry goes through the sockets.
-        let refused = started
-            .as_ref()
-            .err()
-            .filter(|_| config.graphics_region.is_some())
-            .cloned();
-        if let Some(why) = refused {
+        // VM: Android then starts without the graphics regions first, then without any. Every
+        // attempt's reason goes to the log, and the session reports the first and the last.
+        let id = self.id.clone();
+        let (graphics, pictures) = (
+            config.graphics_region.is_some(),
+            config.picture_region.is_some(),
+        );
+        let mut started = start_dropping_shared_memory(
+            &id,
+            graphics,
+            pictures,
+            &mut |attempt| {
+                match attempt {
+                    StartAttempt::AsConfigured => {}
+                    StartAttempt::WithoutGraphicsMemory => {
+                        config.graphics_region = None;
+                        self.graphics_sections = None;
+                        self.renew_network(&mut config);
+                    }
+                    StartAttempt::WithoutPictureMemory => {
+                        config.picture_region = None;
+                        self.picture_section = None;
+                        self.renew_network(&mut config);
+                    }
+                }
+                self.create_and_start(&config, &boot)
+            },
+            &mut |line| eprintln!("{line}"),
+        );
+        // A host that refuses zram's backing disk must not keep Android from starting: one more
+        // attempt goes without it, and the guest, which finds no partition for zram, swaps to
+        // zram alone.
+        if let (Err(why), Some(zram)) = (&started, &config.zram_disk) {
             eprintln!(
-                "{}: Android did not start with memory shared for graphics ({why}); it starts \
-                 without it",
-                self.id
+                "{id}: the Android VM did not start with zram's backing disk {} ({why}); \
+                 starting it without",
+                zram.display()
             );
-            config.graphics_region = None;
-            self.graphics_sections = None;
+            config.zram_disk = None;
             self.renew_network(&mut config);
             started = self.create_and_start(&config, &boot);
-        }
-        let refused = started
-            .as_ref()
-            .err()
-            .filter(|_| config.picture_region.is_some())
-            .cloned();
-        if let Some(why) = refused {
-            eprintln!(
-                "{}: Android did not start with memory shared for decoded video pictures ({why}); \
-                 it starts without it",
-                self.id
-            );
-            config.picture_region = None;
-            self.picture_section = None;
-            self.renew_network(&mut config);
-            started = self.create_and_start(&config, &boot);
-        }
-        // The last attempt's reason is the one the session reports, and it is logged here too
-        // so every attempt's reason is in the log.
-        if let Err(why) = &started {
-            eprintln!("{}: Android did not start ({why})", self.id);
         }
         // A VM that did not come up leaves no network behind, whether or not the session
         // stops it afterwards.
@@ -878,15 +902,16 @@ impl GuestLauncher for AndroidVmLauncher {
 
     /// A start that returned an error never ran the guest: HCS or HCN refused the VM, or its
     /// files could not be prepared. A VM that ended during boot failed on the host when its
-    /// kernel printed nothing on the console, as when the VM worker process dies at start.
+    /// kernel printed nothing on the console, as when the VM worker process dies at start, and
+    /// when no console could be kept for the boot, since then nothing shows the kernel ran.
     fn failure_side(&mut self) -> FailureSide {
         if self.system.is_none() {
             return FailureSide::Host;
         }
-        FailureSide::from_guest_output(
+        FailureSide::from_console(
             self.console
                 .as_ref()
-                .is_none_or(crate::console_pipe::ConsoleCapture::guest_printed),
+                .map(crate::console_pipe::ConsoleCapture::guest_printed),
         )
     }
 
@@ -894,6 +919,12 @@ impl GuestLauncher for AndroidVmLauncher {
         self.console_report
             .clone()
             .or_else(|| self.console.as_ref().map(ConsoleCapture::failure_report))
+    }
+
+    /// Read again at each refused start, not kept from the service's start: the user may have
+    /// changed the boot configuration or a feature meanwhile.
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        crate::host_virtualization::read()
     }
 
     fn vm_id(&self) -> Option<String> {

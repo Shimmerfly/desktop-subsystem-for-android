@@ -105,6 +105,8 @@ pub struct UserFiles {
     pub pstore_disk: PathBuf,
     /// The disk of the add-ons the user installed, which their VM attaches read only.
     pub addon_disk: PathBuf,
+    /// The disk the guest's zram writes its coldest pages to, made new at each start.
+    pub zram_disk: PathBuf,
     pub console_log: PathBuf,
     pub run_dir: PathBuf,
 }
@@ -116,6 +118,7 @@ impl UserFiles {
             data_disk: user_disk(&root),
             pstore_disk: root.join("pstore.img"),
             addon_disk: root.join("addons.img"),
+            zram_disk: root.join("zram-backing.img"),
             console_log: paths.user_logs(user)?.join("android-console.log"),
             run_dir: paths.user_tmp(user)?,
         })
@@ -345,6 +348,7 @@ pub fn create_user_android(
             data_disk: files.data_disk.clone(),
             pstore_disk: Some(files.pstore_disk.clone()),
             addon_disk: Some(files.addon_disk.clone()),
+            zram_disk: Some(files.zram_disk.clone()),
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
             grow_memory: config.grow_memory,
@@ -620,6 +624,13 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // Images an older build blamed for this computer's fault are tried again: a start that
+    // fails for the computer's sake now is not blamed on them.
+    if let Some(line) = updates.as_ref().and_then(|updates| {
+        dsa_host_core::update::service::retry_host_failures(&updates.store, true)
+    }) {
+        eprintln!("{build}: {line}");
+    }
     let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
     check_raw_system_disk(&config, updates.as_ref(), build);
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
@@ -655,7 +666,7 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
     let android_version: Option<dsa_host_core::host_api::AndroidVersionSource> =
         updates.as_ref().map(|updates| {
             let store = Arc::clone(&updates.store);
-            Arc::new(move || store.state().ok().map(|state| state.current.version))
+            Arc::new(move || store.installed_version())
                 as dsa_host_core::host_api::AndroidVersionSource
         });
     // Every user's Android follows the computer's power and sleep.
@@ -850,6 +861,20 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
             .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
+        }
+    }
+    // While a user's Android has no app window open, its VM's memory is paged out every minute.
+    {
+        let androids = androids.clone();
+        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        if let Err(error) = thread::Builder::new()
+            .name("dsa-idle-vm-trim".into())
+            .spawn(move || {
+                let vm = crate::vm_working_set::LinuxVmWorkingSet;
+                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+            })
+        {
+            eprintln!("{build}: starting the idle VM trim failed: {error}");
         }
     }
     let service = Arc::new(service);

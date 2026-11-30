@@ -22,6 +22,8 @@
 //!   host, which Android trusts beside its own.
 //! - [`host_config`]: the configuration file's defaults and rules that every host shares.
 //! - [`host_paths`]: where the host keeps its files, a port each platform fills in.
+//! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
+//!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
@@ -58,16 +60,21 @@
 //! - [`system_settings`]: the host's time zone, languages, regional format, theme and accent
 //!   color, which each user's Android follows.
 //! - [`gamepads`]: the host's game controllers, shown to the guest as gamepads.
+//! - [`games`]: the Games page's list of apps, games first, and its Select all.
 //! - [`app_windows`]: a user's window settings for each app.
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
+//! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open, every
+//!   minute, so what the idle guest does not touch leaves the host's RAM.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
 //! - [`renderer`]: the graphics renderer in a process of its own (`dsa-gfx`), which the
 //!   window manager starts, supervises and starts again when it ends.
+//! - [`loaded_modules`]: which libraries a process loaded at each stage of its start, for its
+//!   log.
 //! - [`host_keys`]: the secrets the host's credential store keeps for each user, and
 //!   [`backup`], [`passkeys`] and [`keymint_root`], the system services that use them: app data
 //!   backups in an encrypted folder of the user's, passkeys through the host's authenticator,
@@ -118,6 +125,7 @@ pub mod files;
 pub mod files_door;
 pub mod follower;
 pub mod gamepads;
+pub mod games;
 pub mod gapps;
 pub mod geocode;
 pub mod graphics_memory;
@@ -138,6 +146,8 @@ pub mod host_facts;
 pub mod host_keys;
 pub mod host_memory;
 pub mod host_paths;
+pub mod host_virtualization;
+pub mod idle_vm_trim;
 pub mod image_files;
 pub mod ime;
 pub mod input;
@@ -147,7 +157,9 @@ pub mod keymint_root;
 pub mod keys;
 pub mod language;
 pub mod links;
+pub mod loaded_modules;
 pub mod location;
+pub mod log_file;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
@@ -183,7 +195,9 @@ pub mod vhdx;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
+pub mod video_restore;
 pub mod video_slots;
+pub mod virtualization_fix;
 pub mod widevine;
 pub mod widget_windows;
 pub mod widgets;

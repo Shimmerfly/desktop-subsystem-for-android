@@ -13,6 +13,9 @@
 //! ```text
 //! lib64/libndk_translation.so        the native bridge
 //! lib64/libndk_translation_*.so      the libraries it loads (proxies of host libraries)
+//! lib64/libberberis_exec_region.so   where it runs translated code; it opens this library by
+//!                                    the absolute path /system/lib64/libberberis_exec_region.so,
+//!                                    which the guest binds the package's copy onto
 //! lib64/arm64/**, bin/arm64/**       the ARM64 guest libraries, linker and app_process
 //! bin/ndk_translation_*arm64*        the program runner binfmt_misc starts
 //! etc/binfmt_misc/arm64_exe, _dyn    the binfmt_misc rules
@@ -388,6 +391,12 @@ impl Write for Download<'_> {
     }
 }
 
+/// The library Google's translator (built from Berberis since API 37) runs translated code in.
+/// It opens it by an absolute path under /system/lib64, so a package without it leaves the
+/// guest's empty file there, and every ARM app aborts as it starts
+/// ("exec_region_elf_backed.cc:48: CHECK failed: 0 != 0").
+pub const EXEC_REGION: &str = "libberberis_exec_region.so";
+
 /// Whether the file at `path` (under the image's `system/`) is one of the translator's.
 pub fn wanted(path: &str) -> bool {
     if path.starts_with("lib64/arm64/") || path.starts_with("bin/arm64/") {
@@ -395,7 +404,9 @@ pub fn wanted(path: &str) -> bool {
     }
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     match folder {
-        "lib64" => name.starts_with("libndk_translation") && name.ends_with(".so"),
+        "lib64" => {
+            (name.starts_with("libndk_translation") && name.ends_with(".so")) || name == EXEC_REGION
+        }
         "bin" => name.starts_with("ndk_translation") && name.contains("arm64"),
         "etc" => matches!(name, "ld.config.arm64.txt" | "cpuinfo.arm64.txt"),
         "etc/binfmt_misc" => matches!(name, "arm64_exe" | "arm64_dyn"),
@@ -913,6 +924,7 @@ pub mod fixture {
             file("system/etc/ld.config.arm.txt", b"ld"),
             file("system/etc/berberis/cpuinfo.arm64.txt", b"cpu"),
             file("system/etc/init/ndk_translation.rc", b"rc"),
+            file("system/lib64/libberberis_exec_region.so", b"exec region"),
             file("system/app/Maps/Maps.apk", b"apk"),
             Item::Folder("system/lib64/arm64/bootstrap"),
         ];
@@ -1071,11 +1083,13 @@ mod tests {
             "etc/ld.config.arm64.txt",
             "etc/cpuinfo.arm64.txt",
             "etc/berberis/cpuinfo.arm64.txt",
+            "lib64/libberberis_exec_region.so",
         ] {
             assert!(wanted(path), "{path}");
         }
         for path in [
             "lib64/libc.so",
+            "lib64/libberberis_arm64.so",
             "lib64/arm/libc.so",
             "bin/ndk_translation_program_runner_binfmt_misc_arm",
             "etc/binfmt_misc/arm_exe",
@@ -1129,6 +1143,7 @@ mod tests {
                 "system/lib64/arm64/libGLESv2.so",
                 "system/lib64/arm64/libGLESv3.so",
                 "system/lib64/arm64/libc.so",
+                "system/lib64/libberberis_exec_region.so",
                 "system/lib64/libdsa_native_bridge.so",
                 "system/lib64/libndk_translation.so",
                 "system/lib64/libndk_translation_proxy_libEGL.so",
@@ -1137,6 +1152,11 @@ mod tests {
         let at = |path: &str| found.iter().find(|item| item.path == path).unwrap();
         assert_eq!(at(BRIDGE_LINK).data, b"libndk_translation.so");
         assert_eq!(at("system/lib64/arm64/libc.so").data, b"arm64 libc");
+        // Google's translator opens it by an absolute path; without it every ARM app aborts.
+        assert_eq!(
+            at("system/lib64/libberberis_exec_region.so").data,
+            b"exec region"
+        );
         assert_eq!(at(RUNNER).mode, 0o100_755);
         // The rules start the runner where the guest binds the package's system/bin.
         let runner =

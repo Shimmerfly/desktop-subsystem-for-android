@@ -403,6 +403,241 @@ fn fr17_dsa_status_gives_each_mapped_code_its_sentence() {
 }
 
 #[test]
+fn fr14_dsa_status_says_virtualization_is_off_and_how_to_turn_it_on() {
+    use dsa_host_core::host_api::Status;
+    use dsa_host_core::start_failure::{host_problem, HYPERVISOR_NOT_RUNNING};
+    // The start the host refused on every attempt, as the session reports it, and the
+    // service's own finding at its start that no hypervisor runs.
+    let refused = "HcsCreateComputeSystem failed (HRESULT 0x80370102): {\"Error\":-2143878910,\
+        \"ErrorMessage\":\"The virtual machine could not be started because a required feature \
+        is not installed.\",\"ErrorEvents\":[{\"Message\":\"Cannot create system 'dsa-android' \
+        since Hyper-V is not installed on the host.\"}]}";
+    for why in [refused, HYPERVISOR_NOT_RUNNING] {
+        let line = dsa_cli::describe(&Status {
+            state: SessionState::Stopped,
+            last_reason: Some(format!("{}\nconsole tail", host_problem(why))),
+            update_notice: None,
+            problem: None,
+            program_update: None,
+        });
+        let first = line.lines().next().unwrap();
+        for words in [
+            "virtualization is off",
+            "VT-x",
+            "AMD-V",
+            "Virtualization: Enabled",
+            "Virtual Machine Platform",
+            "hypervisorlaunchtype",
+            "The Android version in use is kept",
+        ] {
+            assert!(first.contains(words), "{words:?} in {line}");
+        }
+        assert!(!first.contains("no Android image"), "{line}");
+        // The raw account is still there, below the sentence.
+        assert!(
+            line.contains(&format!("details: {}", host_problem(why))),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_found() {
+    use dsa_host_core::host_api::Status;
+    use dsa_host_core::host_virtualization::{
+        with_reading, HostVirtualization, HypervisorLaunch, Reading,
+    };
+    use dsa_host_core::start_failure::host_problem;
+    // #1065: the firmware's virtualization and Virtual Machine Platform were on; the boot
+    // configuration kept the hypervisor from starting.
+    let reading = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let why = with_reading(
+        "HcsCreateComputeSystem failed (HRESULT 0x80370102): Cannot create system \
+         'dsa-android' since Hyper-V is not installed on the host.",
+        &reading,
+    );
+    let status = Status {
+        state: SessionState::Stopped,
+        last_reason: Some(format!("{}\nconsole tail", host_problem(&why))),
+        update_notice: None,
+        problem: None,
+        program_update: None,
+    };
+    let line = dsa_cli::describe(&status);
+    let first = line.lines().next().unwrap();
+    assert!(
+        first.contains("bcdedit /set hypervisorlaunchtype auto"),
+        "{line}"
+    );
+    for absent in ["UEFI/BIOS", "VT-x", "Virtual Machine Platform"] {
+        assert!(!first.contains(absent), "{absent:?} in {line}");
+    }
+    // The reading is in the details, for whoever reads the raw account.
+    assert!(line.contains("hypervisor_launch=off"), "{line}");
+    let json = dsa_cli::status_json(&status);
+    assert_eq!(
+        json["virtualization_causes"],
+        serde_json::json!(["hypervisor_launch_off"])
+    );
+    // Without a reading, all three; for any other reason, none.
+    let unread = dsa_cli::status_json(&Status {
+        last_reason: Some(host_problem(
+            "HcsCreateComputeSystem failed (HRESULT 0x80370102)",
+        )),
+        ..status.clone()
+    });
+    assert_eq!(
+        unread["virtualization_causes"],
+        serde_json::json!([
+            "firmware_virtualization_off",
+            "vm_platform_feature_off",
+            "hypervisor_launch_off"
+        ])
+    );
+    let other = dsa_cli::status_json(&Status {
+        last_reason: Some("stopped on request".into()),
+        ..status
+    });
+    assert!(other["virtualization_causes"].is_null());
+}
+
+#[test]
+fn fr1_dsa_status_offers_the_fix_only_for_a_cause_read_as_off() {
+    use dsa_host_core::host_api::Status;
+    use dsa_host_core::host_virtualization::{
+        with_reading, HostVirtualization, HypervisorLaunch, Reading,
+    };
+    use dsa_host_core::start_failure::host_problem;
+    let status = |reading: Option<HostVirtualization>| Status {
+        state: SessionState::Stopped,
+        last_reason: Some(match reading {
+            Some(reading) => host_problem(&with_reading(
+                "HcsCreateComputeSystem failed (HRESULT 0x80370102)",
+                &reading,
+            )),
+            None => host_problem("HcsCreateComputeSystem failed (HRESULT 0x80370102)"),
+        }),
+        update_notice: None,
+        problem: None,
+        program_update: None,
+    };
+    // #1065: the boot configuration only.
+    let issue = HostVirtualization {
+        firmware_virtualization: Reading::Known(true),
+        vm_platform_feature: Reading::Known(true),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
+        hypervisor_running: false,
+    };
+    let json = dsa_cli::status_json(&status(Some(issue)));
+    assert_eq!(
+        json["virtualization_fixes"],
+        serde_json::json!(["hypervisor_launch_off"])
+    );
+    // Nothing read: all three causes are named, and none is offered.
+    let unread = dsa_cli::status_json(&status(None));
+    assert_eq!(unread["virtualization_causes"].as_array().unwrap().len(), 3);
+    assert_eq!(unread["virtualization_fixes"], serde_json::json!([]));
+    let unknown = dsa_cli::status_json(&status(Some(HostVirtualization::unknown())));
+    assert_eq!(unknown["virtualization_fixes"], serde_json::json!([]));
+    // The firmware alone: named, never offered.
+    let firmware = HostVirtualization {
+        firmware_virtualization: Reading::Known(false),
+        hypervisor_launch: Reading::Known(HypervisorLaunch::Auto),
+        ..issue
+    };
+    let json = dsa_cli::status_json(&status(Some(firmware)));
+    assert_eq!(
+        json["virtualization_causes"],
+        serde_json::json!(["firmware_virtualization_off"])
+    );
+    assert_eq!(json["virtualization_fixes"], serde_json::json!([]));
+    // Any other reason: null.
+    let other = dsa_cli::status_json(&Status {
+        last_reason: Some("stopped on request".into()),
+        ..status(None)
+    });
+    assert!(other["virtualization_fixes"].is_null());
+}
+
+#[test]
+fn fr1_dsa_virtualization_plan_shows_what_changes_and_changes_nothing() {
+    let plan = dsa_cli::parse(&args(
+        "virtualization plan hypervisor_launch_off --lang ko --json",
+    ))
+    .unwrap();
+    assert_eq!(plan.command, Cmd::VirtualizationPlan);
+    assert_eq!(plan.virtualization, ["hypervisor_launch_off"]);
+    assert_eq!(plan.lang.as_deref(), Some("ko"));
+    // The plan needs no service: the connector would fail if it were asked.
+    let mut nothing = dsa_cli::connector(Some("dsa-no-such-endpoint")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&plan, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert_eq!(json["causes"], serde_json::json!(["hypervisor_launch_off"]));
+    assert_eq!(
+        json["arguments"],
+        serde_json::json!(["virtualization", "fix", "hypervisor_launch_off"])
+    );
+    assert_eq!(json["button"], "고치고 다시 시작");
+    let text = json["confirm"]["text"].as_str().unwrap();
+    assert!(text.contains("hypervisorlaunchtype"), "{text}");
+    assert!(!text.contains("가상 머신 플랫폼"), "{text}");
+    let outcomes = json["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 6);
+    let changed = outcomes.iter().find(|o| o["name"] == "changed").unwrap();
+    assert_eq!(changed["exit_code"], 0);
+    assert_eq!(changed["ask_restart"], true);
+    let failed = outcomes.iter().find(|o| o["name"] == "failed").unwrap();
+    assert_eq!(failed["ask_restart"], false);
+    assert!(json["restart"]["question"]
+        .as_str()
+        .unwrap()
+        .ends_with("있습니다."));
+
+    // Only the firmware, or a name this build does not know: nothing to run.
+    let firmware = dsa_cli::parse(&args(
+        "virtualization plan firmware_virtualization_off secure_boot_off --json",
+    ))
+    .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&firmware, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert!(json["arguments"].is_null());
+    assert_eq!(json["causes"], serde_json::json!([]));
+    assert_eq!(json["button"], "Fix and restart");
+}
+
+#[test]
+fn fr1_dsa_virtualization_fix_takes_only_causes_software_can_change() {
+    // What DSA Settings runs, and what setup runs.
+    let fix = dsa_cli::parse(&args(
+        "virtualization fix vm_platform_feature_off hypervisor_launch_off",
+    ))
+    .unwrap();
+    assert_eq!(fix.command, Cmd::VirtualizationFix);
+    assert!(!fix.from_setup);
+    let setup = dsa_cli::parse(&args("virtualization fix --from-setup 1")).unwrap();
+    assert!(setup.from_setup);
+    assert_eq!(setup.virtualization, ["1"]);
+    // Refused before anything runs: nothing named, the firmware, an unknown name.
+    for line in [
+        "virtualization fix",
+        "virtualization fix firmware_virtualization_off",
+        "virtualization fix secure_boot_off",
+        "virtualization",
+        "virtualization undo",
+    ] {
+        assert!(dsa_cli::parse(&args(line)).is_err(), "{line}");
+    }
+    assert!(dsa_cli::USAGE.contains("virtualization [plan"));
+}
+
+#[test]
 fn fr2_dsa_says_what_keeps_a_stalled_android_from_being_ready() {
     use dsa_host_core::host_api::Status;
     let status = Status {
@@ -1919,6 +2154,7 @@ fn fr17_dsa_memory_json_carries_the_guest_breakdown_and_the_host_processes() {
                     pss_kb: 150 * 1024,
                     swap_pss_kb: 0,
                     google_play: false,
+                    dax_pss_kb: 0,
                 }],
                 ..GuestMemory::default()
             },
@@ -2016,6 +2252,7 @@ fn nfr2_dsa_memory_json_counts_zram_compressed_and_google_play_services_apart() 
                     pss_kb: 81 * MIB,
                     swap_pss_kb: 75 * MIB,
                     google_play: true,
+                    dax_pss_kb: 0,
                 }],
                 google_play: Some(GooglePlayMemory {
                     processes: 2,
@@ -2955,6 +3192,91 @@ fn fr12_dsa_widgets_lists_adds_and_removes_widgets() {
 }
 
 #[test]
+fn fr12_dsa_widgets_lists_by_app_and_draws_the_previews_asked_for() {
+    use dsa_host_core::widgets::{PreviewSource, WidgetPreview};
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    offer_clock(&androids, &user);
+    androids
+        .of(&user)
+        .unwrap()
+        .widget_previews
+        .lock()
+        .unwrap()
+        .push(WidgetPreview {
+            provider: "com.example.clock/.ClockWidget".into(),
+            png: vec![0x89, b'P', b'N', b'G'],
+            source: PreviewSource::Layout,
+        });
+
+    let json = json_of(&dsa(&endpoint, "widgets list --by-app --json"));
+    let app = &json["apps"][0];
+    assert_eq!(app["package"], "com.example.clock");
+    assert_eq!(app["app"], "Clock App");
+    assert!(!app["icon_png"].as_str().unwrap().is_empty());
+    assert_eq!(
+        app["widgets"][0]["provider"],
+        "com.example.clock/.ClockWidget"
+    );
+    assert_eq!(app["widgets"][0]["preview_png"], "", "previews come later");
+    assert_eq!(app["widgets"][0]["default_width_dp"], 180);
+    assert_eq!(json["widgets"].as_array().unwrap().len(), 0);
+
+    let output = dsa(&endpoint, "widgets list --by-app");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Clock App (com.example.clock): 1 widget"),
+        "{}",
+        stdout(&output)
+    );
+
+    let json = json_of(&dsa(
+        &endpoint,
+        "widgets previews com.example.clock/.ClockWidget --json",
+    ));
+    assert_eq!(
+        json["previews"][0]["provider"],
+        "com.example.clock/.ClockWidget"
+    );
+    assert_eq!(json["previews"][0]["source"], "layout");
+    assert_eq!(json["previews"][0]["preview_png"], "iVBORw==");
+}
+
+#[test]
+fn fr12_dsa_widgets_previews_and_by_app_are_parsed() {
+    use dsa_cli::WidgetAction;
+    assert_eq!(
+        parse(&args("widgets list --by-app --json"))
+            .unwrap()
+            .widgets,
+        Some(WidgetAction::ListByApp)
+    );
+    assert_eq!(
+        parse(&args("widgets --by-app")).unwrap().widgets,
+        Some(WidgetAction::ListByApp)
+    );
+    assert_eq!(
+        parse(&args("widgets previews com.a/.One com.b/.Two --json"))
+            .unwrap()
+            .widgets,
+        Some(WidgetAction::Previews(vec![
+            "com.a/.One".into(),
+            "com.b/.Two".into()
+        ]))
+    );
+    assert!(parse(&args("widgets previews")).is_err());
+    assert!(parse(&args("widgets previews clock")).is_err());
+    assert!(parse(&args("widgets add com.a/.One --by-app")).is_err());
+    let many = (0..=64)
+        .map(|i| format!("com.a/.W{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(parse(&args(&format!("widgets previews {many}"))).is_err());
+    assert!(dsa_cli::USAGE.contains("previews <provider>..."));
+}
+
+#[test]
 fn fr12_dsa_widgets_says_why_a_widget_was_not_placed() {
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
@@ -3522,6 +3844,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            keep_focus: None,
         })
     );
     assert_eq!(
@@ -3536,6 +3859,7 @@ fn fr30_dsa_app_window_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            keep_focus: None,
         })
     );
     assert_eq!(
@@ -3617,6 +3941,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
                 fullscreen: None,
                 immersive: None,
                 below_title_bar: None,
+                keep_focus: None,
             })
         );
     }
@@ -3635,6 +3960,7 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
             fullscreen: None,
             immersive: None,
             below_title_bar: None,
+            keep_focus: None,
         })
     );
     assert!(parse(&args("app-window com.example.notes --dpi-scaling enhanced")).is_err());
@@ -3647,8 +3973,8 @@ fn fr4_dsa_app_window_sets_and_keeps_an_apps_dpi_scaling() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
     let none = json_of(&dsa(&endpoint, "app-window --json"));
-    // The forced way is stored but does not do what it says yet.
-    assert_eq!(none["system_forced_available"], false);
+    // The forced way does what it says.
+    assert_eq!(none["system_forced_available"], true);
     let set = json_of(&dsa(
         &endpoint,
         "app-window com.example.notes --dpi-scaling system --json",
@@ -3672,7 +3998,7 @@ fn fr4_dsa_app_window_sets_and_keeps_an_apps_dpi_scaling() {
         "app-window com.example.notes --dpi-scaling system-forced",
     );
     assert!(
-        stdout(&forced).contains("not available yet"),
+        stdout(&forced).contains("without a restart"),
         "{}",
         stdout(&forced)
     );
@@ -3701,6 +4027,7 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
             fullscreen: None,
             immersive: None,
             below_title_bar: Some(true),
+            keep_focus: None,
         })
     );
     assert!(parse(&args(
@@ -3741,6 +4068,101 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
     assert_eq!(off["apps"][0]["below_title_bar"], false);
     let listed = json_of(&dsa(&endpoint, "app-window --json"));
     assert_eq!(listed["apps"], serde_json::json!([]));
+}
+
+#[test]
+fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
+    use dsa_cli::{AppWindowAction, GamesAction};
+    assert_eq!(
+        parse(&args("app-window com.ustwo.monumentvalley --keep-focus on"))
+            .unwrap()
+            .app_window,
+        Some(AppWindowAction::Set {
+            package: "com.ustwo.monumentvalley".into(),
+            fixed_size: None,
+            start_size: None,
+            dpi_scaling: None,
+            fullscreen: None,
+            immersive: None,
+            below_title_bar: None,
+            keep_focus: Some(true),
+        })
+    );
+    assert!(parse(&args("app-window com.example.chess --keep-focus maybe")).is_err());
+    assert!(parse(&args("app-window --keep-focus on")).is_err());
+    assert_eq!(
+        parse(&args("games")).unwrap().games,
+        Some(GamesAction::List)
+    );
+    assert_eq!(
+        parse(&args("games list --json")).unwrap().games,
+        Some(GamesAction::List)
+    );
+    assert_eq!(
+        parse(&args("games select-all --json")).unwrap().games,
+        Some(GamesAction::SelectAll)
+    );
+    assert_eq!(
+        parse(&args(
+            "games keep-focus off com.example.chess com.ustwo.monumentvalley --json"
+        ))
+        .unwrap()
+        .games,
+        Some(GamesAction::KeepFocus(
+            false,
+            vec![
+                "com.example.chess".to_string(),
+                "com.ustwo.monumentvalley".to_string()
+            ]
+        ))
+    );
+    assert!(parse(&args("games keep-focus on")).is_err());
+    assert!(parse(&args("games keep-focus sometimes com.example.chess")).is_err());
+    assert!(parse(&args("games keep-focus on not/a/package")).is_err());
+}
+
+#[test]
+fn fr44_keep_game_focus_is_off_by_default_and_stored_with_the_window_settings() {
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    // Off for an app the user set nothing for.
+    let none = json_of(&dsa(&endpoint, "app-window com.example.chess --json"));
+    assert_eq!(none["apps"][0]["keep_focus"], false);
+    // Turned on, it is kept by the service (as across a restart, with the other window
+    // settings), and the app's other settings stay.
+    let on = json_of(&dsa(
+        &endpoint,
+        "app-window com.example.chess --keep-focus on --fixed-size on --json",
+    ));
+    assert_eq!(on["apps"][0]["keep_focus"], true);
+    assert_eq!(on["apps"][0]["fixed_size"], true);
+    let kept = json_of(&dsa(
+        &endpoint,
+        "app-window com.example.chess --fixed-size off --json",
+    ));
+    assert_eq!(kept["apps"][0]["keep_focus"], true);
+    let output = dsa(&endpoint, "app-window com.example.chess");
+    assert!(
+        stdout(&output).contains("keeps its focus while another app's window has it"),
+        "{}",
+        stdout(&output)
+    );
+    // dsa games turns it off and on for the apps named.
+    let games = dsa(&endpoint, "games keep-focus off com.example.chess --json");
+    assert!(games.status.success(), "{}", stdout(&games));
+    assert!(json_of(&games)["apps"].is_array());
+    let off = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(off["apps"], serde_json::json!([]));
+    let games = dsa(
+        &endpoint,
+        "games keep-focus on com.example.chess com.example.notes --json",
+    );
+    assert!(games.status.success(), "{}", stdout(&games));
+    let both = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(both["apps"][0]["package"], "com.example.chess");
+    assert_eq!(both["apps"][0]["keep_focus"], true);
+    assert_eq!(both["apps"][1]["package"], "com.example.notes");
+    assert_eq!(both["apps"][1]["keep_focus"], true);
 }
 
 #[test]
@@ -3808,6 +4230,7 @@ fn fr30_an_apps_full_screen_choice_wins_over_the_default() {
             fullscreen: Some(FullScreenPlace::Window),
             immersive: Some(FullScreenPlace::Screen),
             below_title_bar: None,
+            keep_focus: None,
         })
     );
     assert!(parse(&args("app-window com.example.video --fullscreen monitor")).is_err());
@@ -4027,6 +4450,61 @@ fn fr14_dsa_android_shows_the_version_and_moves_down_only_with_erase_data() {
     assert_eq!(parsed.android, Some(Channel::Latest));
     assert!(parse(&args("android use seventeen")).is_err());
     assert!(parse(&args("android use")).is_err());
+}
+
+/// Android versions of an installation that bundled no image and has none yet.
+struct NoImageVersions;
+
+impl dsa_host_core::update::versions::AndroidVersions for NoImageVersions {
+    fn needs_administrator(&self) -> bool {
+        false
+    }
+    fn report(&self) -> Result<dsa_host_core::update::versions::VersionReport, String> {
+        use dsa_host_core::update::versions::{Channel, VersionReport};
+        Ok(VersionReport {
+            version: "none".into(),
+            android_major: 0,
+            build: 0,
+            build_id: None,
+            security_patch: None,
+            channel: Channel::Latest,
+            supported_majors: vec![16, 17],
+            target_major: 17,
+            on_trial: false,
+            notice: Some("No Android image is installed, because the images failed".into()),
+            restart_pending: None,
+        })
+    }
+    fn choose(
+        &self,
+        _: dsa_host_core::update::versions::Channel,
+        _: bool,
+    ) -> Result<
+        dsa_host_core::update::versions::VersionReport,
+        dsa_host_core::update::versions::ChooseError,
+    > {
+        self.report()
+            .map_err(dsa_host_core::update::versions::ChooseError::Store)
+    }
+}
+
+#[test]
+fn fr14_dsa_android_version_with_no_image_says_none_is_installed() {
+    use dsa_host_core::host_api::HostApiService;
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_versions(Arc::new(NoImageVersions));
+    let _service = RunningService::start_service(listener, service);
+
+    let shown = stdout(&dsa(&endpoint, "android version"));
+    assert!(
+        shown.starts_with("No Android image is installed\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Android 0"), "{shown}");
+    assert!(!shown.contains("(none)"), "{shown}");
+    assert!(!shown.contains("unknown"), "{shown}");
+    assert!(shown.contains("Supported: Android 16, 17"), "{shown}");
 }
 
 #[test]

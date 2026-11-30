@@ -76,7 +76,22 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
     <value>DSA güncelleniyor. Güncelleme bitince Android'i yeniden başlatın.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Sanallaştırma kapalı veya Hyper-V yok. Sanal Makine Platformu'nu açın, ardından bilgisayarı yeniden başlatın.</value>
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. Şu üç noktayı denetleyin, ardından bilgisayarı yeniden başlatın: 1. Bilgisayarın UEFI/BIOS ayarlarında sanallaştırmayı (Intel VT-x veya AMD-V) açın; açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir. 2. "Sanal Makine Platformu" Windows özelliğini açın (Windows özelliklerini aç veya kapat). 3. Hipervizör önyükleme yapılandırmasında kapatılmamış olmalıdır: bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. {0} Ardından bilgisayarı yeniden başlatın.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. Şu noktaları düzeltin, ardından bilgisayarı yeniden başlatın: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Sanallaştırma (Intel VT-x veya AMD-V) bilgisayarın UEFI/BIOS ayarlarında kapalı: orada açın; açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>"Sanal Makine Platformu" Windows özelliği kapalı: açın (Windows özelliklerini aç veya kapat).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Önyükleme yapılandırması hipervizörün başlamasını engelliyor ("hypervisorlaunchtype Off"): "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows, Android'in sanal makinesi için ayarları reddetti. DSA'yı güncelleyin veya yeniden yükleyin.</value>
@@ -119,7 +134,7 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
-Android {0}, yeni bir derlemesi veya yeni bir DSA sürümü çıktığında yeniden denenir.</value>
+Android {0}, yeni bir derlemesi veya yeni bir DSA sürümü çıktığında ya da sürümünü yeniden seçtiğinizde veya Şimdi denetle'yi seçtiğinizde yeniden denenir.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} başlamadı ({1}), bu nedenle yeniden Android {2} kullanılıyor.
@@ -127,10 +142,20 @@ Android {2} henüz başlamayı bitirmedi ({3}). Önyüklemek için Android'i yen
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} başlamadı ({1}) ve yüklü başka bir görüntü yok.
-Varsa DSA başka bir görüntü indirir. Sonraki DSA sürümü bunu yeniden dener.</value>
+Varsa DSA başka bir görüntü indirir. Bunu yeniden denemek için sürümünü seçin veya Şimdi denetle'yi seçin. Sonraki DSA sürümü de bunu yeniden dener.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} denemede tutuluyor ve sorunun nedeni değil: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>Bu bilgisayar için kullanılabilen görüntüler burada başlamadığından yüklü Android görüntüsü yok: {0}
+Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da dsa android use {1} komutunu çalıştırın). Yeniden başarısız olursa günlükleri dsa logs collect -o dsa-logs.zip ile toplayın ve dosyayı raporunuza ekleyin.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>Yüklü Android görüntüsü yok ve henüz yüklenecek bir görüntü de yok (desteklenen: Android {0}). DSA denetlemeyi sürdürüyor.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} bu bilgisayarda daha önce başlamadı ve yeniden deneniyor. DSA şimdi indiriyor ve Android bir sonraki başlatılışında kullanılacak; yeniden başarısız olursa DSA geri döner.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA şu sürüme güncellendi: {0}.</value>
@@ -1093,6 +1118,15 @@ Microsoft veya Google ile bağlantılı değildir; onlar tarafından onaylanmaz 
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} masaüstünüzden kaldırıldı.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} pencere öğesi</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 pencere öğesi</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>{0} tane daha göster</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK Yükleyicisi</value>
@@ -2142,6 +2176,9 @@ Bu işlem geri alınamaz.</value>
   <data name="Android_Unknown" xml:space="preserve">
     <value>Bilinmiyor</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>Yüklü Android görüntüsü yok</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Desteklenen sürümler: Android {0}</value>
   </data>
@@ -2641,7 +2678,7 @@ Uygulamanın x86_64 veya arm64-v8a derlemesini alın.</value>
     <value>Alternatif mağazalar</value>
   </data>
   <data name="AltStoresCard.Description" xml:space="preserve">
-    <value>DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Bir mağazayı uygulama listesinden kaldırın.</value>
+    <value>DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır.</value>
   </data>
   <data name="AltStore_NotInstalled" xml:space="preserve">
     <value>Yüklü değil</value>
@@ -2663,5 +2700,39 @@ Uygulamanın x86_64 veya arm64-v8a derlemesini alın.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Aç</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Oyunlar</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Oyunlar</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Yenile</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>DSA'da oyunları daha rahat oynamak için ayarlar.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>Oyun ayarları okunamadı veya değiştirilemedi</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Oyun kolaylığı</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Oyun odağını koru</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Aşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.
+Tuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Tümünü seç</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>Android'de henüz yüklü uygulama yok.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Oyun · {0}</value>
   </data>
 </root>
