@@ -544,7 +544,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     let mut page = connector.clone();
     let list = wait_for(
         || {
-            HostApiClient::connect(&mut page, "settings", WAIT)
+            HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
                 .unwrap()
                 .gamepads()
                 .unwrap()
@@ -602,7 +602,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     // With no window manager, the page lists nothing and says so.
     let gone = wait_for(
         || {
-            let list = HostApiClient::connect(&mut page, "settings", WAIT)
+            let list = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
                 .unwrap()
                 .gamepads()
                 .unwrap();
