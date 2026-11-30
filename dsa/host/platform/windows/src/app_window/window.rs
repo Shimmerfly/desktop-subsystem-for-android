@@ -53,6 +53,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use dsa_host_core::compositor::caption::BandSample;
+use dsa_host_core::compositor::caption_resize::caption_goes_with_content;
 use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
@@ -805,6 +806,19 @@ unsafe extern "system" fn task_window_proc(
                 let height = ((lparam >> 16) & 0xffff) as u32;
                 if let Some(data) = window_data(hwnd) {
                     if let Some(presenter) = data.presenter.borrow().clone() {
+                        // The title bar of this size is drawn first, so the commit below shows
+                        // its buttons at the new right edge with the content: drawn after it,
+                        // they stood where the old edge was for a frame and then jumped. The
+                        // buttons stay at the right end, and a maximized window's middle
+                        // button restores it. A window taking the rectangle of a new monitor
+                        // scale has its title bar drawn once its SetWindowPos returns
+                        // (WM_DPICHANGED): drawn here as well, the title at the new scale and
+                        // the call to the window manager held up the desktop's move of the
+                        // window.
+                        if titled(data) && caption_goes_with_content(data.rescaling.get()) {
+                            data.caption
+                                .paint_with_content(hwnd, Some(presenter.as_ref()));
+                        }
                         // The frame of this size goes up with it, in the same commit. The size
                         // was reported when it was proposed (WM_WINDOWPOSCHANGING). A window
                         // that grew shows its last frame where it was on the screen until
@@ -820,14 +834,6 @@ unsafe extern "system" fn task_window_proc(
                     // A window that holds its size shows its frame in its new middle.
                     if data.held.get() {
                         place_ime_cursor(hwnd, data);
-                    }
-                    // The buttons stay at the right end, and a maximized window's middle
-                    // button restores it. A window taking the rectangle of a new monitor scale
-                    // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
-                    // drawn here as well, the title at the new scale and the call to the window
-                    // manager held up the desktop's move of the window.
-                    if titled(data) && !data.rescaling.get() {
-                        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
                     }
                     // The buttons move with the right edge, the middle one is Restore while
                     // the window is maximized, and a narrow window has no icon's cell.
