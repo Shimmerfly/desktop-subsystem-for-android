@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 (unreleased)
+## v1.1.0 (2026-11-30)
 
 The first feature release after 1.0, focused on memory, windows across monitors, and the
 apps and screens Android shows.
@@ -48,8 +48,12 @@ apps and screens Android shows.
 - Snap Layouts open when the pointer rests on the maximize button, also on a restored
   window, and a snapped window keeps the place Windows gave it.
 - The app name in the title bar is smooth at every monitor scale.
-- The window shown while Android starts shows the DSA logo breathing, then fades into the
-  app.
+- While a maximized or restored window waits for the app's next frame, the frame it already
+  has is shown unstretched at the window's top left and the rest is filled with the app's
+  colour, so the picture no longer jumps to the middle, squeezes, or shows the desktop
+  through the window.
+- The window shown while Android starts plays a drawn boot animation in a 16:9 window, then
+  fades into the app.
 - App windows stay open and keep drawing text and images when DSA's window manager restarts.
 - Android's own screens, such as the Android version logo, open in a window.
 
@@ -99,6 +103,7 @@ apps and screens Android shows.
   it and restart.
 - Installers ship per Android version: the default installer, and installers that stay on
   Android 17 or Android 16.
+- The APK installer's window is only as tall as what it shows.
 - Version numbers name the channel: a stable release is `X.Y.0`, a pre-release has a patch
   number above 0.
 
@@ -112,8 +117,11 @@ apps and screens Android shows.
 - Both hosts are still in development and not released.
 
 ### Fixes
-- Android starts on Windows 10, and a failure of the host no longer marks an Android image
-  as failed. An image marked failed before is tried again, and the reason is shown.
+- Fixed what kept Android from starting on Windows 10 (reported on Windows 10 LTSC 21H2), and
+  a failure of the host no longer marks an Android image as failed. An image marked failed
+  before is tried again, and the reason is shown.
+- Right after DSA is updated, apps opened from the Start menu run the updated window program
+  from their first launch, even before Android has started.
 - DSA never stops an app that is still in use, and a task stays its app's when a permission
   dialog becomes its first screen.
 - A still app's window shows its content again after DSA's agent in Android restarts,
