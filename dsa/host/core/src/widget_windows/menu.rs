@@ -49,6 +49,8 @@ pub enum MenuChoice {
     Move,
     /// Resize the widget with the arrow keys until Enter or Esc.
     Size,
+    /// Open the info of the widget's app, as a window's App info does.
+    AppInfo,
 }
 
 /// The menu item of Remove. A size is [`FIRST_SIZE`] plus its place in the list.
@@ -61,6 +63,8 @@ pub const SETTINGS: u32 = 3;
 pub const MOVE: u32 = 4;
 /// The menu item of Size, with the keyboard.
 pub const SIZE: u32 = 5;
+/// The info button of the widget's card, which opens the info of the widget's app.
+pub const APP_INFO: u32 = 6;
 /// The menu item of the first size.
 pub const FIRST_SIZE: u32 = 100;
 
@@ -110,6 +114,9 @@ pub fn choice_of(command: u32, sizes: &[SizeChoice]) -> Option<MenuChoice> {
     if command == SIZE {
         return Some(MenuChoice::Size);
     }
+    if command == APP_INFO {
+        return Some(MenuChoice::AppInfo);
+    }
     let size = sizes.get(command.checked_sub(FIRST_SIZE)? as usize)?;
     Some(MenuChoice::Resize {
         width_dp: size.width_dp,
@@ -132,6 +139,11 @@ pub struct MenuText {
     /// Resize with the arrow keys, as a window's system menu says it.
     pub size: &'static str,
     pub remove: &'static str,
+    /// Remove, as the widget's card says it under its trash can: taking the widget off the
+    /// desktop, which a phone's home screen calls home.
+    pub remove_from_home: &'static str,
+    /// What assistive technology calls the card's info button, which opens the app's info.
+    pub app_info: &'static str,
     pub small: &'static str,
     pub default: &'static str,
     pub large: &'static str,
@@ -149,6 +161,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Move",
             size: "Size",
             remove: "Remove",
+            remove_from_home: "Remove from home",
+            app_info: "App info",
             small: "Small",
             default: "Default size",
             large: "Large",
@@ -161,6 +175,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "이동",
             size: "크기 조정",
             remove: "제거",
+            remove_from_home: "홈에서 삭제",
+            app_info: "앱 정보",
             small: "작게",
             default: "기본 크기",
             large: "크게",
@@ -173,6 +189,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "移動",
             size: "サイズ変更",
             remove: "削除",
+            remove_from_home: "ホームから削除",
+            app_info: "アプリ情報",
             small: "小",
             default: "標準サイズ",
             large: "大",
@@ -185,6 +203,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "移动",
             size: "大小",
             remove: "删除",
+            remove_from_home: "从主屏幕移除",
+            app_info: "应用信息",
             small: "小",
             default: "默认大小",
             large: "大",
@@ -197,6 +217,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "移動",
             size: "大小",
             remove: "移除",
+            remove_from_home: "從主畫面移除",
+            app_info: "應用程式資訊",
             small: "小",
             default: "預設大小",
             large: "大",
@@ -209,6 +231,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Mover",
             size: "Tamaño",
             remove: "Quitar",
+            remove_from_home: "Quitar de inicio",
+            app_info: "Información de la aplicación",
             small: "Pequeño",
             default: "Tamaño predeterminado",
             large: "Grande",
@@ -221,6 +245,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Déplacer",
             size: "Taille",
             remove: "Supprimer",
+            remove_from_home: "Supprimer de l'accueil",
+            app_info: "Infos sur l'appli",
             small: "Petit",
             default: "Taille par défaut",
             large: "Grand",
@@ -233,6 +259,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Verschieben",
             size: "Größe",
             remove: "Entfernen",
+            remove_from_home: "Vom Startbildschirm entfernen",
+            app_info: "App-Info",
             small: "Klein",
             default: "Standardgröße",
             large: "Groß",
@@ -245,6 +273,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Mover",
             size: "Tamanho",
             remove: "Remover",
+            remove_from_home: "Remover da tela inicial",
+            app_info: "Informações do app",
             small: "Pequeno",
             default: "Tamanho padrão",
             large: "Grande",
@@ -257,6 +287,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Переместить",
             size: "Размер",
             remove: "Удалить",
+            remove_from_home: "Удалить с главного экрана",
+            app_info: "О приложении",
             small: "Маленький",
             default: "Стандартный размер",
             large: "Большой",
@@ -269,6 +301,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Sposta",
             size: "Dimensione",
             remove: "Rimuovi",
+            remove_from_home: "Rimuovi dalla schermata Home",
+            app_info: "Informazioni app",
             small: "Piccolo",
             default: "Dimensione predefinita",
             large: "Grande",
@@ -281,6 +315,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Di chuyển",
             size: "Kích thước",
             remove: "Gỡ bỏ",
+            remove_from_home: "Xóa khỏi màn hình chính",
+            app_info: "Thông tin ứng dụng",
             small: "Nhỏ",
             default: "Kích thước mặc định",
             large: "Lớn",
@@ -293,6 +329,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Pindahkan",
             size: "Ukuran",
             remove: "Hapus",
+            remove_from_home: "Hapus dari layar utama",
+            app_info: "Info aplikasi",
             small: "Kecil",
             default: "Ukuran default",
             large: "Besar",
@@ -305,6 +343,8 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             move_widget: "Taşı",
             size: "Boyut",
             remove: "Kaldır",
+            remove_from_home: "Ana ekrandan kaldır",
+            app_info: "Uygulama bilgileri",
             small: "Küçük",
             default: "Varsayılan boyut",
             large: "Büyük",
@@ -560,13 +600,15 @@ mod tests {
         );
     }
 
-    fn all_words(text: &MenuText) -> [&'static str; 10] {
+    fn all_words(text: &MenuText) -> [&'static str; 12] {
         [
             text.settings,
             text.resize,
             text.move_widget,
             text.size,
             text.remove,
+            text.remove_from_home,
+            text.app_info,
             text.small,
             text.default,
             text.large,
@@ -604,5 +646,18 @@ mod tests {
             menu_text(UiLanguage::English)
         );
         assert_eq!(menu_text(UiLanguage::German).remove, "Entfernen");
+    }
+
+    /// The card's Remove reads as a phone's home screen says it, and its info button has a
+    /// name of its own, in English and in Korean.
+    #[test]
+    fn fr12_the_widget_card_says_remove_from_home_and_app_info() {
+        let english = menu_text(UiLanguage::English);
+        assert_eq!(english.remove_from_home, "Remove from home");
+        assert_eq!(english.app_info, "App info");
+        let korean = menu_text(UiLanguage::Korean);
+        assert_eq!(korean.remove_from_home, "홈에서 삭제");
+        assert_eq!(korean.app_info, "앱 정보");
+        assert_eq!(choice_of(APP_INFO, &[]), Some(MenuChoice::AppInfo));
     }
 }

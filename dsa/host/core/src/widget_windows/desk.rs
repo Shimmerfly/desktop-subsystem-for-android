@@ -505,7 +505,7 @@ impl Desk {
     }
 
     /// Lifts the widget for editing: its window grows by the room for the shadow and the
-    /// handles on each side, keeping the widget where it was, and takes the keyboard. One
+    /// corner brackets on each side, keeping the widget where it was, and takes the keyboard. One
     /// widget is edited at a time.
     fn enter_edit(&mut self, widget_id: i32) {
         self.end_other_edits(widget_id);
@@ -949,6 +949,9 @@ impl Desk {
             }
             Some(MenuChoice::Move) => self.start_keyboard(widget_id, KeyboardMode::Move),
             Some(MenuChoice::Size) => self.start_keyboard(widget_id, KeyboardMode::Size),
+            // Only the widget's card has the info button, and this desk shows the menu, so
+            // nothing more than the end of the edit comes of it here.
+            Some(MenuChoice::AppInfo) => self.leave_edit(widget_id),
             None if editing && pressed_beside => self.leave_edit(widget_id),
             None => {}
         }
@@ -1034,7 +1037,7 @@ impl Desk {
     /// The window's picture at its size now: the widget's image at its own size, never
     /// scaled, from the window's top left corner (while a resize has not reached Android yet
     /// it is the last one, and the room it does not fill stays clear), or its placeholder
-    /// until Android has drawn it; raised over its shadow with its border and handles while it
+    /// until Android has drawn it; raised over its shadow inside its corner brackets while it
     /// is edited. Every pixel takes the pointer, so the whole window can be pressed.
     pub fn picture(&self, widget_id: i32, _now: Instant) -> Option<Image> {
         let window = self.windows.get(&widget_id)?;
@@ -1284,7 +1287,7 @@ mod tests {
 
         // A press held still for half a second lifts the widget: Android's press is
         // cancelled, so the long press never clicks, and the window grows by the room for the
-        // shadow and the handles, keeping the widget where it was, and takes the keyboard.
+        // shadow and the brackets, keeping the widget where it was, and takes the keyboard.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(300));
         assert!(!desk.window(7).unwrap().editing());
@@ -1340,7 +1343,7 @@ mod tests {
             "a move is never the widget's: {reports:?}"
         );
 
-        // Lifted again, a handle resizes it within what the widget allows, and letting go
+        // Lifted again, an edge resizes it within what the widget allows, and letting go
         // ends the edit with the new size in dp.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
@@ -1353,12 +1356,9 @@ mod tests {
         desk.take_reports();
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        let (_, right) = layout
-            .handles
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Right)
-            .unwrap();
-        let handle = (right.cx as i32, right.cy as i32);
+        // The middle of the lifted widget's right edge, between its corner brackets.
+        let (lx, ly, lw, lh) = layout.lifted;
+        let handle = (lx + lw - 1, ly + lh / 2);
         assert_eq!(desk.hit(7, handle), Some(Hit::Right));
         desk.down(7, handle, Button::Primary, false, now);
         desk.moved(7, (handle.0 + 60, handle.1));
@@ -1377,17 +1377,13 @@ mod tests {
             "a resize is never the widget's: {reports:?}"
         );
 
-        // A handle never makes it smaller than the widget allows.
+        // An edge never makes it smaller than the widget allows.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        let (_, bottom) = layout
-            .handles
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Bottom)
-            .unwrap();
-        let handle = (bottom.cx as i32, bottom.cy as i32);
+        let (lx, ly, lw, lh) = layout.lifted;
+        let handle = (lx + lw / 2, ly + lh - 1);
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
         desk.menu_closed(7, None, false);
         desk.down(7, handle, Button::Primary, false, now);
