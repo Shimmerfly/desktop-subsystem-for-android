@@ -5380,17 +5380,23 @@ ZRAM_BACKING_DEVICE_CONTEXT = f"{ZRAM_BACKING_DEVICE_PATH} u:object_r:dsa_zram_b
 # below names the types the image's policy really gives them. A sysfs or proc file's type is
 # its genfscon with the longest path that begins its own (zram_backing_label_problems checks
 # each against the image's policy):
-# - /sys/class/block is sysfs_block, and so is each of its entries, a link into /sys/devices
-#   (Android 17's genfs_contexts: "genfscon sysfs /class/block u:object_r:sysfs_block:s0").
-#   An image whose policy had the helper read it as plain sysfs refused the listing: "avc:
-#   denied { read } ... name="block" ... tcontext=u:object_r:sysfs_block:s0" (1.0.1-dev.45).
+# - /sys/class/block is sysfs_block on Android 17, and so is each of its entries, a link into
+#   /sys/devices ("genfscon sysfs /class/block u:object_r:sysfs_block:s0"). An image whose policy
+#   had the helper read it as plain sysfs refused the listing: "avc: denied { read } ...
+#   name="block" ... tcontext=u:object_r:sysfs_block:s0" (1.0.1-dev.45). Android 16 has no
+#   sysfs_block type and no genfscon for the folder, so there it is plain sysfs, and a rule that
+#   names sysfs_block stops its policy compiling ("Failed to resolve allow statement", the first
+#   1.0.1 release run). The helper's rules and the checks use the type the image's own policy
+#   gives the folder (class_block_type); the table below holds Android 17's.
 # - What a link leads to, the disk's folder under /sys/devices/platform/vmbus and its uevent and
 #   size, has no genfscon of its own: plain sysfs.
 # - /sys/devices/virtual/block itself is plain sysfs too: Android labels "/devices/virtual/block/"
 #   with its slash, which only the folder's entries begin with.
+CLASS_BLOCK = "/class/block"
+CLASS_BLOCK_TYPE = "sysfs_block"
 ZRAM_BACKING_LABELS = {
-    ("sysfs", "/class/block"): "sysfs_block",
-    ("sysfs", "/class/block/sdb1"): "sysfs_block",
+    ("sysfs", CLASS_BLOCK): CLASS_BLOCK_TYPE,
+    ("sysfs", f"{CLASS_BLOCK}/sdb1"): CLASS_BLOCK_TYPE,
     ("sysfs", "/devices/platform/vmbus/fd1d2cbd-ce7c-535c-966b-eb5f811c95f0/host0/target0:0:0/"
               "0:0:0:1/block/sdb/sdb1/uevent"): "sysfs",
     ("sysfs", "/devices/virtual/block"): "sysfs",
@@ -5494,11 +5500,31 @@ def genfs_label(policy, fs, path):
     return best[1] if best else None
 
 
+def class_block_type(policy):
+    """The type `policy` (CIL) gives /sys/class/block: sysfs_block on Android 17, plain sysfs on
+    Android 16, which labels the folder with nothing of its own."""
+    return genfs_label(policy, "sysfs", CLASS_BLOCK) or "sysfs"
+
+
+def memory_policy(plat_policy):
+    """sepolicy/memory.cil as the image with the policy `plat_policy` loads it: the helper's
+    rules for /sys/class/block name the type that policy gives the folder, since a rule naming a
+    type the policy does not declare stops it compiling."""
+    text = MEMORY_POLICY.read_text()
+    block = class_block_type(plat_policy)
+    if block != CLASS_BLOCK_TYPE:
+        text = text.replace(f"(allow dsa_zram_backing {CLASS_BLOCK_TYPE} ", f"(allow dsa_zram_backing {block} ")
+    return text
+
+
 def zram_backing_policy_problems(policy):
     """What `policy` (the image's plat_sepolicy.cil, DSA's rules among it) lacks or must not have
     for zram's backing device and its writeback runs to work on an enforcing guest."""
     problems = []
+    block = class_block_type(policy)
     for domain, target, cls, perms, what in ZRAM_BACKING_ACCESS:
+        if target == CLASS_BLOCK_TYPE:
+            target = block
         missing = sorted(set(perms.split()) - _allowed(policy, domain, target, cls))
         if missing:
             problems.append(f"the SELinux policy does not let {domain} {' '.join(missing)} {target} "
@@ -5518,7 +5544,10 @@ def zram_backing_label_problems(policy):
     """Where the image's policy labels a file of zram's backing path otherwise than
     ZRAM_BACKING_LABELS says, so the rules in ZRAM_BACKING_ACCESS would name the wrong type."""
     problems = []
+    block = class_block_type(policy)
     for (fs, path), expected in ZRAM_BACKING_LABELS.items():
+        if expected == CLASS_BLOCK_TYPE:
+            expected = block
         found = genfs_label(policy, fs, path) or fs
         if found != expected:
             problems.append(f"the SELinux policy labels {fs} {path} {found}, where the zram backing "
@@ -7494,7 +7523,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_orig = cil_map["SYSTEM/etc/selinux/plat_sepolicy.cil"].decode()
             plat_patched = patch_plat_sepolicy(plat_orig, fragment_text)
             # The memory controls the vendor scripts write, and the reclaim property.
-            plat_patched += "\n" + MEMORY_POLICY.read_text()
+            plat_patched += "\n" + memory_policy(plat_orig)
             # The Vulkan driver asking the kernel which pages of its copies an app wrote.
             plat_patched += "\n" + GRAPHICS_MEMORY_POLICY.read_text()
             plat_patched += userfaultfd_getattr_rules(plat_orig)
