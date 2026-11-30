@@ -36,13 +36,16 @@ pub fn card_look(theme: &Theme) -> CardLook {
     CardLook::new(theme.dark, accent, theme.transparency)
 }
 
-/// The Segoe Fluent Icons glyph of an action: a gear, the arrows of Resize, and a trash can.
+/// The Segoe Fluent Icons glyph of an action: a gear, the arrows of Resize, a trash can, a plus
+/// in a square for Create widget stack and a pencil for Edit stack.
 pub fn action_glyph(action: CardAction) -> char {
     use super::fluent::glyph;
     match action {
         CardAction::Settings => glyph::SETTINGS,
         CardAction::Resize => glyph::RESIZE,
         CardAction::Remove => glyph::DELETE,
+        CardAction::CreateStack => glyph::ADD_TO,
+        CardAction::EditStack => glyph::EDIT,
     }
 }
 
@@ -97,9 +100,9 @@ mod window {
     use dsa_host_core::widgets::WidgetProvider;
 
     use super::{
-        action_glyph, card_actions, card_appear, card_layout, card_look, card_title, draw_card,
-        on_screen, CardLayout, CardLook, CardPart, CardState, Rect, ScreenRect, ICON_DIP,
-        LABEL_TEXT_DIP, TITLE_TEXT_DIP,
+        action_glyph, card_actions_with_stack, card_appear, card_layout, card_look, card_title,
+        draw_card, on_screen, CardLayout, CardLook, CardPart, CardState, Rect, ScreenRect,
+        ICON_DIP, LABEL_TEXT_DIP, TITLE_TEXT_DIP,
     };
     use crate::compositor::fluent::glyph;
     use crate::compositor::fluent::text::{self, Align, ICON_FACES, TEXT_FACES};
@@ -120,6 +123,8 @@ mod window {
         pub provider: &'a WidgetProvider,
         /// Whether the keyboard opened it: it then starts on its first action.
         pub keyboard: bool,
+        /// Whether the widget is in a widget stack, which adds Edit stack.
+        pub stacked: bool,
     }
 
     /// A coverage mask and where it goes in the card's window.
@@ -188,7 +193,7 @@ mod window {
         let theme = read_theme();
         let text = menu_text(crate::ui_language::user_language());
         let title = card_title(&text, request.provider);
-        let actions = card_actions(request.provider);
+        let actions = card_actions_with_stack(request.provider, request.stacked);
         let target = request.target;
         // SAFETY: a hidden layered popup of this thread, made at the widget's corner so it
         // takes the DPI of the widget's monitor.
@@ -862,6 +867,8 @@ mod tests {
         assert_eq!(action_glyph(CardAction::Settings), glyph::SETTINGS);
         assert_eq!(action_glyph(CardAction::Resize), glyph::RESIZE);
         assert_eq!(action_glyph(CardAction::Remove), glyph::DELETE);
+        assert_eq!(action_glyph(CardAction::CreateStack), glyph::ADD_TO);
+        assert_eq!(action_glyph(CardAction::EditStack), glyph::EDIT);
         assert_eq!(
             on_screen((100, 200, 500, 400), (10, 20, 30, 40)),
             (110, 220, 140, 260)

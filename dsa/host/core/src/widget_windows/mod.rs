@@ -24,7 +24,8 @@
 //! as a phone's home screen frames a widget it picked up ([`geometry::edit_layout`],
 //! [`paint::draw_lifted`]). Dragging on moves it; letting go without moving opens its card
 //! under it ([`card`]): the app's name with an info button, and its actions (Widget settings,
-//! Resize, Remove from home). While it is edited, dragging it moves it, a click on it opens the
+//! Resize, Create widget stack, Edit stack, Remove from home). While it is edited, dragging it
+//! moves it (dropped on another widget, it joins that widget's stack), a click on it opens the
 //! card again, its corner brackets and edges resize it within what the widget allows
 //! ([`geometry::edit_hit_test`]), and Esc, a click anywhere else, or the end
 //! of a move or a resize ends the edit. The window is also resized by its edges when it is
@@ -46,6 +47,8 @@
 //! - [`desk`]: the widget windows' behaviour for a host that draws them itself (Linux, macOS):
 //!   everything but the windows themselves, which the host makes and moves as it is told.
 //! - [`paint`]: their pictures, drawn on the CPU.
+//! - [`stack`]: a widget stack's window: switching it with the wheel, a swipe or the arrows,
+//!   its position dots, and dropping a widget on it.
 //!
 //! The Windows host keeps its own window procedure, its Fluent menu and the text of the card,
 //! on top of the same geometry, gestures, menu, card, pictures and watch.
@@ -58,6 +61,7 @@ pub mod keyboard;
 pub mod menu;
 pub mod paint;
 pub mod service;
+pub mod stack;
 
 pub use geometry::*;
 pub use gesture::*;

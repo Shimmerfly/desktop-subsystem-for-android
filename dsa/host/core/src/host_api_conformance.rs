@@ -703,6 +703,23 @@ impl UserAndroid for FakeAndroid {
             .map(|(id, provider)| (*id, provider.clone()))
             .collect()
     }
+    fn announce_widgets(&self, ids: &[i32]) {
+        let placed: Vec<Widget> = {
+            let widgets = self.widgets.lock().unwrap();
+            ids.iter()
+                .filter_map(|id| {
+                    widgets.0.get(id).map(|provider| Widget {
+                        widget_id: *id,
+                        provider: provider.clone(),
+                        placement: Placement::default(),
+                    })
+                })
+                .collect()
+        };
+        for widget in placed {
+            self.widget_event(WidgetEvent::Placed(widget));
+        }
+    }
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         Ok(self.widget_offer.lock().unwrap().clone())
@@ -1662,6 +1679,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr12_moving_or_resizing_a_widget_window_tells_android_its_size_in_dp() {
             $crate::host_api_conformance::placed_widget_size_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn fr12_widget_stacks_are_made_switched_taken_apart_and_kept_by_the_service() {
+            $crate::host_api_conformance::widget_stacks_round_trip(&mut || $make);
         }
         #[test]
         fn fr12_pointer_input_in_a_widget_window_reaches_the_callers_android() {
@@ -5721,6 +5742,7 @@ pub fn added_widget_is_placed_and_kept(make: MakeLocal<'_>) {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         }
     );
     let second = client
@@ -5792,6 +5814,7 @@ pub fn placed_widget_size_reaches_the_caller(make: MakeLocal<'_>) {
         width_dp: 240,
         height_dp: 147,
         resized: false,
+        stack: None,
     };
     client
         .place_widget(widget.widget_id, moved, 360, 220, 240)
@@ -5834,6 +5857,152 @@ pub fn placed_widget_size_reaches_the_caller(make: MakeLocal<'_>) {
         .unwrap();
     let kept = client.widgets().unwrap().0[0].placement;
     assert_eq!((kept.width_dp, kept.height_dp), (110, 49));
+}
+
+/// A widget stack through the local API: a widget added for a stack joins it at the stack's
+/// place and size and is the one shown; one that cannot take that size is refused and goes
+/// again; every watch hears the widgets whose placement a change moved; the widget shown moves
+/// and resizes its stack, and Android draws each of the stack's widgets at its size; a widget
+/// taken out stands on its own, and a stack of one is a plain widget again.
+pub fn widget_stacks_round_trip(make: MakeLocal<'_>) {
+    use crate::widget_stacks::{is_drawn, StackChange};
+    let (_service, androids, mut connector, user, mut client) = widget_android(make);
+    let android = androids.of(&user).unwrap();
+    let clock = client
+        .add_widget("com.example.clock/.ClockWidget", WAIT)
+        .unwrap();
+    let mut watch = connect(&mut *connector).watch_widgets().unwrap();
+    let second = client
+        .add_widget_to_stack("com.example.clock/.ClockWidget", clock.widget_id, WAIT)
+        .unwrap();
+    let slot = second
+        .placement
+        .stack
+        .expect("the new widget joins a stack");
+    assert!(slot.shown);
+    assert_eq!((second.placement.x, second.placement.y), (64, 64));
+    assert_eq!(
+        (second.placement.width_dp, second.placement.height_dp),
+        (180, 110)
+    );
+    // The watch hears the widget the stack hid, placed anew in the stack.
+    let deadline = Instant::now() + WAIT;
+    let mut hidden = None;
+    while hidden.is_none() && Instant::now() < deadline {
+        if let Some(WidgetEvent::Placed(widget)) = watch.next(WAIT).unwrap() {
+            if widget.widget_id == clock.widget_id && widget.placement.stack.is_some() {
+                hidden = Some(widget);
+            }
+        }
+    }
+    let hidden = hidden.expect("the watch hears the clock join the stack");
+    assert!(!is_drawn(&hidden.placement));
+    assert_eq!(hidden.placement.stack.unwrap().id, slot.id);
+    // A widget that cannot be 180 by 110 dp is refused, and is not left placed.
+    android.widget_offer.lock().unwrap().push(WidgetProvider {
+        provider: "com.example.note/.Note".into(),
+        package_name: "com.example.note".into(),
+        min_width_dp: 100,
+        min_height_dp: 100,
+        default_width_dp: 100,
+        default_height_dp: 100,
+        resize_mode: 0,
+        ..WidgetProvider::default()
+    });
+    match client.add_widget_to_stack("com.example.note/.Note", clock.widget_id, WAIT) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::WidgetRefused, "{detail}");
+            assert!(detail.contains("180 by 110 dp"), "{detail}");
+        }
+        other => panic!("expected the widget to be refused, got {other:?}"),
+    }
+    assert_eq!(client.widgets().unwrap().0.len(), 2);
+    // Switching back to the clock.
+    client
+        .arrange_widget_stack(clock.widget_id, StackChange::Show)
+        .unwrap();
+    let placed = client.widgets().unwrap().0;
+    let of = |id: i32| placed.iter().find(|w| w.widget_id == id).unwrap().placement;
+    assert!(is_drawn(&of(clock.widget_id)) && !is_drawn(&of(second.widget_id)));
+    // The widget shown moves and resizes the stack; Android draws both at the new size.
+    android.widget_sizes.lock().unwrap().clear();
+    let moved = Placement {
+        x: 300,
+        y: 200,
+        width_dp: 240,
+        height_dp: 147,
+        ..of(clock.widget_id)
+    };
+    client
+        .place_widget(clock.widget_id, moved, 360, 220, 240)
+        .unwrap();
+    let resized: Vec<i32> = android
+        .widget_sizes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(resized, vec![clock.widget_id, second.widget_id]);
+    let placed = client.widgets().unwrap().0;
+    for widget in &placed {
+        let p = widget.placement;
+        assert_eq!((p.x, p.y, p.width_dp, p.height_dp), (300, 200, 240, 147));
+    }
+    // A hidden widget's window does not move the stack.
+    client
+        .place_widget(
+            second.widget_id,
+            Placement {
+                x: 0,
+                y: 0,
+                ..moved
+            },
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(client.widgets().unwrap().0[1].placement.x, 300);
+    // Taking one out of two leaves two plain widgets apart.
+    client
+        .arrange_widget_stack(second.widget_id, StackChange::TakeOut)
+        .unwrap();
+    let placed = client.widgets().unwrap().0;
+    assert!(placed.iter().all(|w| w.placement.stack.is_none()));
+    assert_ne!(
+        (placed[0].placement.x, placed[0].placement.y),
+        (placed[1].placement.x, placed[1].placement.y)
+    );
+    // A change that needs a stack is refused for a widget in none.
+    match client.arrange_widget_stack(clock.widget_id, StackChange::Break) {
+        Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::WidgetRefused),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // Stacked again by a drop, then the stack is broken up.
+    client
+        .arrange_widget_stack(
+            second.widget_id,
+            StackChange::Join {
+                onto: clock.widget_id,
+            },
+        )
+        .unwrap();
+    assert!(client
+        .widgets()
+        .unwrap()
+        .0
+        .iter()
+        .all(|w| w.placement.stack.is_some()));
+    client
+        .arrange_widget_stack(clock.widget_id, StackChange::Break)
+        .unwrap();
+    assert!(client
+        .widgets()
+        .unwrap()
+        .0
+        .iter()
+        .all(|w| w.placement.stack.is_none() && is_drawn(&w.placement)));
 }
 
 pub fn widget_pointer_reaches_the_caller(make: MakeLocal<'_>) {

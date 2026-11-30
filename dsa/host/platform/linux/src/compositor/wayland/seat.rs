@@ -1012,6 +1012,9 @@ impl Dispatch<WlPointer, ()> for State {
                 let Some(notches) = state.seat_state.scroll.take() else {
                     return;
                 };
+                if state.widget_wheel(notches) {
+                    return;
+                }
                 let Some(task_id) = state.seat_state.pointer_focus else {
                     return;
                 };

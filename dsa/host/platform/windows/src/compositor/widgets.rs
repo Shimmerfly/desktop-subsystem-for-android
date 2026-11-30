@@ -403,7 +403,15 @@ mod win {
 
     use std::time::Instant;
 
+    use dsa_host_core::widget_stacks::{self, StackChange};
     use dsa_host_core::widget_windows::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
+    use dsa_host_core::widget_windows::stack::{
+        arrow_step, dots_rect, draw_dots, drop_target, swipe, WheelSteps,
+    };
+    use std::collections::BTreeMap;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTTRANSPARENT, SW_HIDE, WM_MOUSEWHEEL, WS_POPUP,
+    };
 
     use super::{
         appear_progress, context_menu_at, draw_lifted, edit_layout, edit_look, edit_margin,
@@ -461,6 +469,26 @@ mod win {
         /// Some while the widget is moved or resized with the arrow keys, after its menu's
         /// Move or Size; it is edited (lifted) meanwhile.
         keyboard: Option<KeyboardEdit>,
+        /// Whether the widget is hidden in its widget stack: its window is hidden and holds
+        /// no decoded picture, and its frames are only kept, still compressed, until the stack
+        /// shows it.
+        hidden: bool,
+        /// The mouse wheel's turns on a stack.
+        wheel: WheelSteps,
+        /// Where a finger or a pen went down on the window, on the screen, for a swipe.
+        touch_from: Option<(i32, i32)>,
+    }
+
+    /// The position dots under a widget stack: their window, the widget window they belong to
+    /// (the one the stack shows, which owns them, so they stay just above it), and what they
+    /// show.
+    struct Dots {
+        hwnd: isize,
+        owner: isize,
+        rect: super::ScreenRect,
+        count: usize,
+        index: usize,
+        dpi: u32,
     }
 
     /// A widget being edited: its window has `margin` pixels of room on each side for the
@@ -523,6 +551,9 @@ mod win {
         theme: Theme,
         /// Where the widgets' accessibility trees are watched; None reads none.
         trees: Option<TreeConnect>,
+        /// The position dots under each widget stack, by stack.
+        dots: HashMap<u32, Dots>,
+        dots_class: Vec<u16>,
     }
 
     thread_local! {
@@ -668,6 +699,8 @@ mod win {
             );
         });
         present(hwnd);
+        // A lifted widget's stack shows no dots under it.
+        sync_dots();
     }
 
     /// Ends the widget's edit, if it is being edited: its window shrinks back around the
@@ -719,6 +752,8 @@ mod win {
         if keyed {
             report_placement(hwnd);
         }
+        // A stack's dots come back under the widget once it is no longer lifted.
+        sync_dots();
     }
 
     /// Starts moving or resizing the widget with the arrow keys, after its menu's Move or
@@ -856,8 +891,16 @@ mod win {
                 GetKeyState(i32::from(VK_CONTROL)) < 0,
             )
         };
-        match key_use(key_of_vk(vk), shift, ctrl, keyboard_active(hwnd)) {
-            KeyUse::Pass => false,
+        let pressed = key_of_vk(vk);
+        match key_use(pressed, shift, ctrl, keyboard_active(hwnd)) {
+            // On a stack, the arrows show the next or the previous widget.
+            KeyUse::Pass => match arrow_step(pressed) {
+                Some(forward) if switchable(hwnd) => {
+                    switch(hwnd, forward);
+                    true
+                }
+                _ => false,
+            },
             KeyUse::Swallow => true,
             KeyUse::Keyboard(key, fine) => {
                 keyboard_key(hwnd, key, fine);
@@ -911,11 +954,13 @@ mod win {
         };
         let controller_class = wide(&format!("DsaWmWidgets_{}", std::process::id()));
         let class = wide(&format!("DsaWmWidget_{}", std::process::id()));
+        let dots_class = wide(&format!("DsaWmWidgetDots_{}", std::process::id()));
         // SAFETY: the module handle of this process.
         let instance = unsafe { GetModuleHandleW(null()) };
         for (name, proc_) in [
             (&controller_class, controller_proc as WndProc),
             (&class, widget_proc as WndProc),
+            (&dots_class, dots_proc as WndProc),
         ] {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -950,6 +995,8 @@ mod win {
                 decoder,
                 theme: read_theme(),
                 trees,
+                dots: HashMap::new(),
+                dots_class,
             })
         });
         // SAFETY: a message-only window, never shown.
@@ -1087,7 +1134,9 @@ mod win {
                         window.noted = false;
                         window.frame = Some(frame);
                         window.base = None;
-                        Some(hwnd)
+                        // A widget hidden in its stack keeps the frame, still compressed, and
+                        // draws it only once the stack shows it.
+                        (!window.hidden).then_some(hwnd)
                     })
                     .flatten();
                     if let Some(hwnd) = hwnd {
@@ -1112,9 +1161,330 @@ mod win {
                         // SAFETY: a window of this thread.
                         unsafe { DestroyWindow(hwnd as HWND) };
                     }
+                    sync_dots();
                 }
             }
         }
+    }
+
+    /// The placements of the widgets that have windows, as the stacks see them.
+    fn placements() -> BTreeMap<i32, Placement> {
+        with_state(|s| {
+            s.windows
+                .values()
+                .map(|w| (w.widget.widget_id, w.widget.placement))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Asks the service to show the widget after (`forward`) or before the one the stack of
+    /// the window's widget shows. Nothing for a widget in no stack.
+    fn switch(hwnd: HWND, forward: bool) {
+        let Some(widget_id) =
+            with_state(|s| s.windows.get(&(hwnd as isize)).map(|w| w.widget.widget_id)).flatten()
+        else {
+            return;
+        };
+        if let Some(next) = widget_stacks::step(&placements(), widget_id, forward) {
+            with_state(|s| {
+                let _ = s.reports.send(WindowReport::Stack {
+                    widget_id: next,
+                    change: StackChange::Show,
+                });
+            });
+        }
+    }
+
+    /// Whether the window's widget is in a stack and not being edited, which switching needs.
+    fn switchable(hwnd: HWND) -> bool {
+        with_state(|s| {
+            s.windows.get(&(hwnd as isize)).is_some_and(|w| {
+                w.widget.placement.stack.is_some() && w.editing.is_none() && !w.hidden
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// The mouse wheel turned by `delta` over the window (positive away from the user, 120 a
+    /// notch): on a stack it shows the next widget (towards the user) or the previous one.
+    /// True when the window is a stack's.
+    fn wheel(hwnd: HWND, delta: i32) -> bool {
+        if !switchable(hwnd) {
+            return false;
+        }
+        let steps = with_state(|s| {
+            s.windows
+                .get_mut(&(hwnd as isize))
+                .map(|w| w.wheel.add(delta))
+        })
+        .flatten()
+        .unwrap_or(0);
+        if steps != 0 {
+            switch(hwnd, steps > 0);
+        }
+        true
+    }
+
+    /// The position dots of each stack whose widget shown is not being edited, as windows of
+    /// their own owned by that widget's window: opened, moved, drawn or closed to match.
+    fn sync_dots() {
+        let shown: Vec<(u32, isize, i32)> = with_state(|s| {
+            s.windows
+                .iter()
+                .filter_map(|(hwnd, w)| {
+                    let slot = w.widget.placement.stack?;
+                    (!w.hidden && w.editing.is_none()).then_some((
+                        slot.id,
+                        *hwnd,
+                        w.widget.widget_id,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        let all = placements();
+        let wanted: Vec<(u32, isize, super::ScreenRect, usize, usize, u32)> = shown
+            .into_iter()
+            .filter_map(|(id, hwnd, widget_id)| {
+                let (count, index) = widget_stacks::dots(&all, widget_id)?;
+                if count < 2 {
+                    return None;
+                }
+                let r = widget_rect(hwnd as HWND);
+                let dpi = dpi_of(hwnd as HWND);
+                let rect = dots_rect((r.left, r.top, r.right, r.bottom), count, dpi);
+                Some((id, hwnd, rect, count, index, dpi))
+            })
+            .collect();
+        let current: Vec<(u32, Dots)> =
+            with_state(|s| s.dots.drain().collect()).unwrap_or_default();
+        let mut kept: HashMap<u32, Dots> = HashMap::new();
+        for (id, dots) in current {
+            if wanted.iter().any(|w| w.0 == id && w.1 == dots.owner) {
+                kept.insert(id, dots);
+            } else {
+                // SAFETY: a window of this thread, or one already gone with its owner, which
+                // fails and changes nothing.
+                unsafe { DestroyWindow(dots.hwnd as HWND) };
+            }
+        }
+        for (id, owner, rect, count, index, dpi) in wanted {
+            let hwnd = match kept.remove(&id) {
+                Some(dots)
+                    if (dots.rect, dots.count, dots.index, dots.dpi)
+                        == (rect, count, index, dpi) =>
+                {
+                    with_state(|s| s.dots.insert(id, dots));
+                    continue;
+                }
+                Some(dots) => dots.hwnd,
+                None => match open_dots(owner) {
+                    Some(hwnd) => hwnd,
+                    None => continue,
+                },
+            };
+            paint_dots(hwnd, rect, count, index, dpi);
+            with_state(|s| {
+                s.dots.insert(
+                    id,
+                    Dots {
+                        hwnd,
+                        owner,
+                        rect,
+                        count,
+                        index,
+                        dpi,
+                    },
+                )
+            });
+        }
+    }
+
+    /// A window for a stack's position dots, owned by the widget window `owner`: layered,
+    /// see-through to the pointer, never activated and in neither the task bar nor the window
+    /// switcher.
+    fn open_dots(owner: isize) -> Option<isize> {
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+        const WS_EX_LAYERED: u32 = 0x0008_0000;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        let class = with_state(|s| s.dots_class.clone())?;
+        // SAFETY: a popup owned by a widget window of this thread; the names outlive the call.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                owner as HWND,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        (!hwnd.is_null()).then_some(hwnd as isize)
+    }
+
+    /// Draws a stack's position dots in their window at `rect` on the screen, and shows it.
+    fn paint_dots(hwnd: isize, rect: super::ScreenRect, count: usize, index: usize, dpi: u32) {
+        let image = draw_dots(count, index, dpi);
+        let (width, height) = (image.width as i32, image.height as i32);
+        // SAFETY: a DIB section of the picture's size, filled from it, selected into a memory
+        // DC for UpdateLayeredWindow and freed after.
+        unsafe {
+            let screen = GetDC(null_mut());
+            let memory = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            };
+            let mut bits: *mut core::ffi::c_void = null_mut();
+            let bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if !bitmap.is_null() && !bits.is_null() {
+                std::ptr::copy_nonoverlapping(
+                    image.pixels.as_ptr(),
+                    bits as *mut u8,
+                    image.pixels.len(),
+                );
+                let old = SelectObject(memory, bitmap);
+                let size = SIZE {
+                    cx: width,
+                    cy: height,
+                };
+                let at = POINT {
+                    x: rect.0,
+                    y: rect.1,
+                };
+                let source = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                UpdateLayeredWindow(
+                    hwnd as HWND,
+                    screen,
+                    &at,
+                    &size,
+                    memory,
+                    &source,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                SelectObject(memory, old);
+                DeleteObject(bitmap);
+            }
+            DeleteDC(memory);
+            ReleaseDC(null_mut(), screen);
+            if IsWindowVisible(hwnd as HWND) == 0 {
+                ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    /// The window procedure of a stack's position dots: the pointer goes through them, and
+    /// they never take the keyboard.
+    unsafe extern "system" fn dots_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            // SAFETY: the default handling of every other message.
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    /// What a widget dropped by a move does with stacks.
+    enum Dropped {
+        /// It was over no other widget: a plain move.
+        Apart,
+        /// It joins the stack of the widget it was dropped on.
+        Joined,
+        /// It cannot take the size of the stack it was dropped on, which `text` says, under
+        /// `at` on the screen.
+        Refused { text: String, at: super::ScreenRect },
+    }
+
+    /// A widget moved by a drag that ended over another widget joins that widget's stack,
+    /// when it can take the stack's size.
+    fn drop_on_stack(hwnd: HWND) -> Dropped {
+        let key = hwnd as isize;
+        let Some((widget_id, provider)) = with_state(|s| {
+            s.windows
+                .get(&key)
+                .map(|w| (w.widget.widget_id, w.widget.provider.clone()))
+        })
+        .flatten() else {
+            return Dropped::Apart;
+        };
+        let rect = widget_rect(hwnd);
+        let dropped = (rect.left, rect.top, rect.right, rect.bottom);
+        let others: Vec<(isize, i32, Placement)> = with_state(|s| {
+            s.windows
+                .iter()
+                .filter(|(h, w)| **h != key && !w.hidden)
+                .map(|(h, w)| (*h, w.widget.widget_id, w.widget.placement))
+                .collect()
+        })
+        .unwrap_or_default();
+        let rects: Vec<(i32, super::ScreenRect)> = others
+            .iter()
+            .map(|(h, id, _)| {
+                let r = widget_rect(*h as HWND);
+                (*id, (r.left, r.top, r.right, r.bottom))
+            })
+            .collect();
+        let Some(onto) = drop_target(widget_id, dropped, &rects) else {
+            return Dropped::Apart;
+        };
+        let Some((_, _, target)) = others.iter().find(|(_, id, _)| *id == onto) else {
+            return Dropped::Apart;
+        };
+        if !widget_stacks::fits(&provider, target.width_dp, target.height_dp) {
+            let text = widget_menu::stack_refused(
+                &widget_menu::display_text(),
+                target.width_dp,
+                target.height_dp,
+            );
+            with_state(|s| {
+                note(
+                    s.logger.as_deref(),
+                    &format!(
+                        "widget {widget_id} was not put in the stack of widget {onto}: it cannot be {} by {} dp",
+                        target.width_dp, target.height_dp
+                    ),
+                )
+            });
+            return Dropped::Refused { text, at: dropped };
+        }
+        with_state(|s| {
+            let _ = s.reports.send(WindowReport::Stack {
+                widget_id,
+                change: StackChange::Join { onto },
+            });
+        });
+        Dropped::Joined
     }
 
     /// Logs each widget window that has waited [`NO_FRAME`] for its first image from Android,
@@ -1300,6 +1670,7 @@ mod win {
                 with_state(|s| {
                     s.by_id.insert(widget.widget_id, hwnd as isize);
                     let tree = WidgetTree::new(widget.widget_id, s.trees.clone(), s.logger.clone());
+                    let hidden = !widget_stacks::is_drawn(&widget.placement);
                     s.windows.insert(
                         hwnd as isize,
                         Window {
@@ -1321,12 +1692,28 @@ mod win {
                             editing: None,
                             lifted_at: None,
                             keyboard: None,
+                            hidden,
+                            wheel: WheelSteps::default(),
+                            touch_from: None,
                         },
                     );
                 });
                 hwnd
             }
         };
+        // A widget its stack does not show is hidden: no picture, nothing drawn, nothing
+        // reported; its window keeps the stack's place for when it is shown.
+        let hidden = !widget_stacks::is_drawn(&widget.placement);
+        with_state(|s| {
+            if let Some(w) = s.windows.get_mut(&(hwnd as isize)) {
+                w.hidden = hidden;
+                if hidden {
+                    w.base = None;
+                    w.gesture = Gesture::Idle;
+                    w.touch_from = None;
+                }
+            }
+        });
         let dpi = dpi_of(hwnd);
         let (width, height) = window_size(&widget.placement, dpi);
         let (x, y) = match work_area(hwnd) {
@@ -1342,6 +1729,12 @@ mod win {
         // SAFETY: a window of this thread; it goes right above the desktop, where
         // WM_WINDOWPOSCHANGING puts it.
         unsafe { SetWindowPos(hwnd, HWND_BOTTOM, x, y, width, height, SWP_NOACTIVATE) };
+        if hidden {
+            // SAFETY: as above.
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+            sync_dots();
+            return;
+        }
         // A layered window shows nothing at all until it is given a picture, so it gets its
         // placeholder before it is shown, never after.
         present(hwnd);
@@ -1359,10 +1752,15 @@ mod win {
             let Some(window) = s.windows.get(&(hwnd as isize)) else {
                 return;
             };
+            if window.hidden {
+                return;
+            }
             let _ = s
                 .reports
                 .send(placed_report(window.widget.widget_id, widget, dpi));
         });
+        // The stack's dots follow the widget it shows.
+        sync_dots();
     }
 
     /// The widget's image at its own size, as Android drew it: its latest frame, or the last
@@ -1431,6 +1829,10 @@ mod win {
                 ..
             } = s;
             let window = windows.get_mut(&(hwnd as isize))?;
+            if window.hidden {
+                // A widget hidden in its stack is not drawn.
+                return None;
+            }
             // While it is edited the widget is lifted: its image at its own size, raised a
             // little over its shadow, inside the window's room for its frame, which fades in.
             let resize_mode = window.widget.provider.resize_mode;
@@ -1705,9 +2107,29 @@ mod win {
             }
             Step::MoveTo(to) => move_to(hwnd, to),
             Step::EndMove => {
-                report_placement(hwnd);
+                // Dropped on another widget, it joins that widget's stack, and the service
+                // places it there.
+                let dropped = drop_on_stack(hwnd);
+                if !matches!(dropped, Dropped::Joined) {
+                    report_placement(hwnd);
+                }
                 // A finished move ends the edit, as on a phone's home screen.
                 leave_edit(hwnd, true);
+                if let Dropped::Refused { text, at } = dropped {
+                    // Said under the widget, as a menu of one line the user closes.
+                    let entries = [crate::compositor::fluent_menu::MenuEntry::Item(
+                        crate::compositor::fluent_menu::MenuItem::new(0, text.clone()),
+                    )];
+                    let _ = crate::compositor::fluent_menu::show(
+                        crate::compositor::fluent_menu::Request {
+                            owner: hwnd as isize,
+                            anchor: crate::compositor::fluent_menu::Anchor::Below(at),
+                            entries: &entries,
+                            name: &text,
+                            keyboard: false,
+                        },
+                    );
+                }
             }
             Step::StartResize(edge) => {
                 with_state(|s| {
@@ -1881,18 +2303,59 @@ mod win {
             WM_LBUTTONDOWN => {
                 let rect = rect_of(hwnd);
                 let (x, y) = (lo(lparam), hi(lparam));
-                press(hwnd, (rect.left + x, rect.top + y), lparam);
+                // A finger or a pen may swipe a stack to the next or the previous widget.
+                // SAFETY: a plain read of this message's extra information.
+                let extra = unsafe { GetMessageExtraInfo() };
+                let touch = crate::app_window::pointer::made_from_touch_or_pen(extra);
+                let from = (rect.left + x, rect.top + y);
+                with_state(|s| {
+                    if let Some(w) = s.windows.get_mut(&key) {
+                        w.touch_from = touch.then_some(from);
+                    }
+                });
+                press(hwnd, from, lparam);
                 0
             }
             WM_LBUTTONUP => {
                 // SAFETY: the hold timer of this window.
                 unsafe { KillTimer(hwnd, HOLD_TIMER) };
+                let rect = rect_of(hwnd);
+                let to = (rect.left + lo(lparam), rect.top + hi(lparam));
+                let from =
+                    with_state(|s| s.windows.get_mut(&key).and_then(|w| w.touch_from.take()))
+                        .flatten();
+                let swiped = from
+                    .filter(|_| switchable(hwnd))
+                    .and_then(|from| swipe(to.0 - from.0, to.1 - from.1, dpi_of(hwnd)));
                 let step = gesture(hwnd, Gesture::up);
                 // SAFETY: gives the mouse back; the gesture has ended, so losing it ends
                 // nothing.
                 unsafe { ReleaseCapture() };
+                if let (Some(forward), Step::Android(PointerAction::Up) | Step::Nothing) =
+                    (swiped, step)
+                {
+                    // The swipe was the stack's: the widget's own press is cancelled, so it
+                    // never becomes a click.
+                    let pressed = with_state(|s| s.windows.get(&key).is_some_and(|w| w.pressed))
+                        .unwrap_or(false);
+                    if pressed {
+                        pointer(hwnd, PointerAction::Cancel, lparam);
+                        set_pressed(hwnd, false);
+                    }
+                    switch(hwnd, forward);
+                    return 0;
+                }
                 do_step(hwnd, step, lparam);
                 0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) & 0xffff) as u16 as i16 as i32;
+                if wheel(hwnd, delta) {
+                    0
+                } else {
+                    // SAFETY: the default handling of the wheel over a widget in no stack.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
             }
             WM_CAPTURECHANGED => {
                 // SAFETY: the hold timer of this window.
@@ -2258,25 +2721,35 @@ mod win {
         hwnd: HWND,
         provider: &dsa_host_core::widgets::WidgetProvider,
         placement: &Placement,
+        stack: Option<(usize, usize)>,
     ) -> Option<MenuChoice> {
         let (chosen, bounds) = widget_card::show(widget_card::Request {
             owner: hwnd as isize,
             target: shown_on_screen(hwnd),
             provider,
             keyboard: false,
+            stacked: stack.is_some(),
         })?;
         let sizes = widget_menu::size_choices(provider);
-        if chosen != widget_menu::RESIZE {
-            return widget_menu::choice_of(chosen, &sizes);
-        }
         let text = widget_menu::display_text();
-        let entries = widget_menu::size_entries(&text, &sizes, placement);
+        // Resize and Edit stack open their items under the card.
+        let (entries, name) = match (chosen, stack) {
+            (widget_menu::RESIZE, _) => (
+                widget_menu::size_entries(&text, &sizes, placement),
+                text.resize,
+            ),
+            (widget_menu::EDIT_STACK, Some((count, index))) => (
+                widget_menu::stack_entries(&text, index, count),
+                text.edit_stack,
+            ),
+            _ => return widget_menu::choice_of(chosen, &sizes),
+        };
         let picked =
             crate::compositor::fluent_menu::show(crate::compositor::fluent_menu::Request {
                 owner: hwnd as isize,
                 anchor: crate::compositor::fluent_menu::Anchor::Below(bounds),
                 entries: &entries,
-                name: text.resize,
+                name,
                 keyboard: false,
             })?;
         widget_menu::choice_of(picked, &sizes)
@@ -2333,10 +2806,11 @@ mod win {
             ..placement
         };
         set_menu_open(hwnd, true);
+        let stack = widget_stacks::dots(&placements(), widget_id);
         let choice = if at == MenuAt::Widget {
-            show_card(hwnd, &provider, &placement)
+            show_card(hwnd, &provider, &placement, stack)
         } else {
-            widget_menu::show(key, anchor, keyboard, &provider, &placement)
+            widget_menu::show(key, anchor, keyboard, &provider, &placement, stack)
         };
         set_menu_open(hwnd, false);
         match choice {
@@ -2383,6 +2857,30 @@ mod win {
             }
             Some(MenuChoice::Move) => start_keyboard(hwnd, KeyboardMode::Move),
             Some(MenuChoice::Size) => start_keyboard(hwnd, KeyboardMode::Size),
+            Some(MenuChoice::CreateStack) => {
+                // The picker is the settings app's window, which takes the keyboard.
+                leave_edit(hwnd, false);
+                if let Err(why) = crate::compositor::hosts::open_widget_picker(widget_id) {
+                    with_state(|s| {
+                        note(
+                            s.logger.as_deref(),
+                            &format!(
+                                "widget {widget_id}: the widget picker for its stack did not open: {why}"
+                            ),
+                        );
+                    });
+                }
+            }
+            Some(MenuChoice::Stack(edit)) => {
+                leave_edit(hwnd, true);
+                let order = placement.stack.map_or(0, |slot| slot.order);
+                with_state(|s| {
+                    let _ = s.reports.send(WindowReport::Stack {
+                        widget_id,
+                        change: edit.change(order),
+                    });
+                });
+            }
             Some(MenuChoice::AppInfo) => {
                 // The settings open on the app's page, as a window's App info opens them; they
                 // take the keyboard.
@@ -2658,6 +3156,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         // A dp is 0.819 of a device-independent pixel.
         assert_eq!(window_size(&placement, 96), (146, 89));
@@ -2683,6 +3182,7 @@ mod tests {
             width_dp: 369,
             height_dp: 170,
             resized: false,
+            stack: None,
         };
         for (dpi, density, pixels) in [(192, 262, (604, 278)), (120, 164, (378, 174))] {
             let (width, height) = window_size(&placement, dpi);
@@ -2920,6 +3420,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         let ids = |provider: &WidgetProvider| -> Vec<u32> {
             let sizes = widget_menu::size_choices(provider);
@@ -3369,6 +3870,7 @@ mod tests {
                 width_dp: 369,
                 height_dp: 170,
                 resized: false,
+                stack: None,
             },
             dpi,
         );
@@ -3734,6 +4236,7 @@ mod tests {
                 width_dp: 369,
                 height_dp: 170,
                 resized: false,
+                stack: None,
             },
             dpi,
         );
@@ -3840,6 +4343,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         for dark in [false, true] {
             // Transparency off: the solid fill DWM's acrylic falls back to, as a picture can
@@ -3935,7 +4439,8 @@ mod tests {
                     app_label: "Material You Widgets".into(),
                     ..clock()
                 };
-                let actions = widget_card::card_actions(&provider);
+                // In a widget stack, so the card has every action it may have.
+                let actions = widget_card::card_actions_with_stack(&provider, true);
                 let target = (lifted.0, lifted.1, lifted.0 + lifted.2, lifted.1 + lifted.3);
                 let card =
                     widget_card::card_layout(target, (-4000, -4000, 4000, 4000), dpi, &actions);
@@ -4193,6 +4698,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         windows.command(WindowCommand::Place(Widget {
             widget_id: 4242,

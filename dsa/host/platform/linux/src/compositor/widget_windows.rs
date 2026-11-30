@@ -232,6 +232,7 @@ mod tests {
                 width_dp: 180,
                 height_dp: 110,
                 resized: false,
+                stack: None,
             },
             dpi_of_scale(2),
         );

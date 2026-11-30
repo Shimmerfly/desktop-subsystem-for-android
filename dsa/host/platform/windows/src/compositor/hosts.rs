@@ -93,6 +93,15 @@ pub(crate) fn open_app_page(package: &str) -> Result<(), String> {
     dsa_host_core::links::open_app_page_with(&program, package)
 }
 
+/// Opens DSA's settings on the Widgets page as the picker of a widget that joins the stack of
+/// widget `stack_with`, as a widget's Create widget stack does. The settings app runs on its
+/// own; nothing waits for it.
+pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
+    let program =
+        crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
+    dsa_host_core::links::open_widget_picker_with(&program, stack_with)
+}
+
 /// What the other threads tell the manager.
 pub enum ManagerEvent {
     /// A new watch began; these are the guest's tasks now.

@@ -56,6 +56,16 @@ pub mod glyph {
     pub const STOP: char = '\u{E71A}';
     /// "Move": arrows out to the four sides, for moving with the keyboard.
     pub const MOVE: char = '\u{E7C2}';
+    /// "AddTo": a plus in a square, for adding to a widget stack.
+    pub const ADD_TO: char = '\u{ECC8}';
+    /// "Edit": a pencil, for changing a widget stack.
+    pub const EDIT: char = '\u{E70F}';
+    /// "ChevronLeft": a step back, for moving something earlier.
+    pub const CHEVRON_LEFT: char = '\u{E76B}';
+    /// "Remove": a minus, for taking one thing out of a group.
+    pub const REMOVE: char = '\u{E738}';
+    /// "ViewAll": four squares, for spreading a group out.
+    pub const VIEW_ALL: char = '\u{E8A9}';
 }
 
 /// The system colors of a high contrast theme that a menu and a button are drawn in.

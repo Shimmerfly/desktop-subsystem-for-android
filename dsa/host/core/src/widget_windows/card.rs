@@ -6,9 +6,10 @@
 //! Its top row has the name of the widget's app in the middle and a round info button at its
 //! right, which opens the app's info. Under a divider, a slightly darker band holds the
 //! widget's actions, each an outline icon over its label, spread evenly: Widget settings when
-//! the widget can be set up again, Resize when it has more than one size, and Remove from home
-//! ([`card_actions`]). Choosing one does what the same item of the widget's menu does
-//! ([`super::menu`]); Resize opens the sizes the menu offers.
+//! the widget can be set up again, Resize when it has more than one size, Create widget stack,
+//! Edit stack for a widget in a stack, and Remove from home ([`card_actions_with_stack`]).
+//! Choosing one does what the same item of the widget's menu does ([`super::menu`]); Resize
+//! opens the sizes the menu offers, and Edit stack the changes to the stack.
 //!
 //! What is here is the same for every host: the card's parts, where it goes on the screen
 //! ([`card_layout`]), what a point hits ([`CardLayout::hit`]), the order the keyboard moves
@@ -18,7 +19,9 @@
 //! a user who turned transparency off, gets a solid card.
 
 use super::geometry::{px_of_dip, Circle, ScreenRect};
-use super::menu::{size_choices, MenuText, APP_INFO, REMOVE, RESIZE, SETTINGS};
+use super::menu::{
+    size_choices, MenuText, APP_INFO, CREATE_STACK, EDIT_STACK, REMOVE, RESIZE, SETTINGS,
+};
 use super::paint::{frosted, rounded_distance, Argb, Canvas, Image};
 use crate::widgets::WidgetProvider;
 
@@ -80,6 +83,10 @@ pub enum CardAction {
     Resize,
     /// Take the widget off the desktop.
     Remove,
+    /// Open the widget picker for a widget that joins this widget's stack.
+    CreateStack,
+    /// Choose among the changes to the widget's stack.
+    EditStack,
 }
 
 impl CardAction {
@@ -90,6 +97,8 @@ impl CardAction {
             CardAction::Settings => SETTINGS,
             CardAction::Resize => RESIZE,
             CardAction::Remove => REMOVE,
+            CardAction::CreateStack => CREATE_STACK,
+            CardAction::EditStack => EDIT_STACK,
         }
     }
 
@@ -99,8 +108,23 @@ impl CardAction {
             CardAction::Settings => text.settings,
             CardAction::Resize => text.resize,
             CardAction::Remove => text.remove_from_home,
+            CardAction::CreateStack => text.create_stack,
+            CardAction::EditStack => text.edit_stack,
         }
     }
+}
+
+/// The actions the card offers for `provider` with widget stacks, in order: those of
+/// [`card_actions`], with Create widget stack before Remove from home, and Edit stack after it
+/// for a widget in a stack (`stacked`).
+pub fn card_actions_with_stack(provider: &WidgetProvider, stacked: bool) -> Vec<CardAction> {
+    let mut out = card_actions(provider);
+    let at = out.len().saturating_sub(1);
+    out.insert(at, CardAction::CreateStack);
+    if stacked {
+        out.insert(at + 1, CardAction::EditStack);
+    }
+    out
 }
 
 /// The actions the card offers for `provider`, in order: Widget settings when the widget can
@@ -762,9 +786,56 @@ mod tests {
 
     const AREA: ScreenRect = (0, 0, 1920, 1040);
 
+    /// The card offers Create widget stack before Remove from home for every widget, and Edit
+    /// stack for one in a stack, each doing what the same item of the menu does.
+    #[test]
+    fn fr12_the_widget_card_offers_create_widget_stack_and_edit_stack() {
+        assert_eq!(
+            card_actions_with_stack(&clock(), false),
+            [
+                CardAction::Resize,
+                CardAction::CreateStack,
+                CardAction::Remove
+            ]
+        );
+        assert_eq!(
+            card_actions_with_stack(&clock(), true),
+            [
+                CardAction::Resize,
+                CardAction::CreateStack,
+                CardAction::EditStack,
+                CardAction::Remove
+            ]
+        );
+        let korean = menu_text(UiLanguage::Korean);
+        let english = menu_text(UiLanguage::English);
+        assert_eq!(CardAction::CreateStack.label(&korean), "위젯 스택 만들기");
+        assert_eq!(
+            CardAction::CreateStack.label(&english),
+            "Create widget stack"
+        );
+        assert_eq!(CardAction::EditStack.label(&korean), "스택 편집");
+        let sizes = size_choices(&clock());
+        assert_eq!(
+            choice_of(CardAction::CreateStack.command(), &sizes),
+            Some(MenuChoice::CreateStack)
+        );
+        // Edit stack opens the stack's changes, as Resize opens the sizes.
+        assert_eq!(choice_of(CardAction::EditStack.command(), &sizes), None);
+        // Four actions still fit the card's widest.
+        let layout = card_layout(
+            (100, 100, 300, 200),
+            AREA,
+            96,
+            &card_actions_with_stack(&clock(), true),
+        );
+        assert_eq!(layout.cells.len(), 4);
+    }
+
     /// The card offers Widget settings only for a widget that can be set up again, Resize
     /// only for one with more than one size, and always Remove from home, labelled as a
-    /// phone's home screen labels it, in English and in Korean. No widget stack.
+    /// phone's home screen labels it, in English and in Korean. These are the actions without
+    /// widget stacks ([`card_actions_with_stack`] adds those).
     #[test]
     fn fr12_the_widget_card_offers_the_widgets_actions_and_no_stack() {
         assert_eq!(

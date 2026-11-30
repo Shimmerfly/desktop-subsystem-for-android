@@ -188,15 +188,19 @@
 //! `dsa widgets list` (or `dsa widgets`) lists the widgets the apps in Android offer, each by
 //! its provider (`package/class`), and the widgets placed on the desktop, each by its ID.
 //! `dsa widgets add <provider>` places one; when its app asks the user to set it up first, its
-//! setup shows in a window and the command waits for the user. `dsa widgets settings <id>`
+//! setup shows in a window and the command waits for the user. With `--stack-with <id>` the new
+//! widget joins the widget stack of that widget (which becomes one when it is in none), takes
+//! the stack's size and is the one it shows; a widget that cannot take that size is not kept,
+//! and the command says why. `dsa widgets settings <id>`
 //! opens the setup of a placed widget again, for a widget whose app offers one, and waits for
 //! the user in the same way. `dsa widgets remove <id>` removes one, with its window. Android
 //! is started first when it is not running. With `--json`, `list` prints `providers` (each
 //! with `provider`, `package`, `label`, `preview_png` in base64, its sizes in dp,
 //! `resize_mode`, `needs_configuration`, `reconfigurable` and `app`, the name of the app that
 //! offers it) and `widgets` (each with `id`, `provider`, `label`, `app` and its
-//! `placement`), `add` and `settings` print the widget, and `remove` prints `removed` with
-//! the widget's ID.
+//! `placement`, which has `stack`, with the stack's `id`, the widget's `order` in it and
+//! whether it is `shown`, for a widget in a stack), `add` and `settings` print the widget, and
+//! `remove` prints `removed` with the widget's ID.
 //!
 //! `dsa widgets list --by-app` lists the widgets grouped by the app that offers them, one
 //! entry per app in name order, without the widgets' previews, so an app with hundreds of
@@ -767,8 +771,9 @@ pub enum WidgetAction {
     ListByApp,
     /// Draw the previews of these widgets.
     Previews(Vec<String>),
-    /// Place a widget of this provider.
-    Add(String),
+    /// Place a widget of this provider, in the stack of the widget with this ID when it is
+    /// above 0.
+    Add(String, i32),
     /// Remove the widget with this ID.
     Remove(i32),
     /// Open the settings of the widget with this ID again.
@@ -1632,7 +1637,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                          such as com.example.clock/.ClockWidget"
                     ));
                 }
-                widgets = Some(WidgetAction::Add(provider.clone()));
+                let stack_with = if args.next_if(|arg| *arg == "--stack-with").is_some() {
+                    let id = args.next().ok_or(
+                        "--stack-with needs the ID of a placed widget; dsa widgets list shows them",
+                    )?;
+                    id.parse()
+                        .ok()
+                        .filter(|id: &i32| *id > 0)
+                        .ok_or_else(|| format!("a widget's ID is a number above 0, not {id:?}"))?
+                } else {
+                    0
+                };
+                widgets = Some(WidgetAction::Add(provider.clone(), stack_with));
             }
             verb @ ("remove" | "settings")
                 if command == Some(Command::Widgets) && widgets.is_none() =>
@@ -2070,6 +2086,11 @@ pub fn widget_json(widget: &Widget) -> Value {
             "y": widget.placement.y,
             "width_dp": widget.placement.width_dp,
             "height_dp": widget.placement.height_dp,
+            "stack": widget.placement.stack.map(|slot| json!({
+                "id": slot.id,
+                "order": slot.order,
+                "shown": slot.shown,
+            })),
         },
     })
 }
@@ -2131,7 +2152,7 @@ fn widgets(
     if invocation.endpoint.is_none()
         && matches!(
             action,
-            WidgetAction::Add(_) | WidgetAction::Remove(_) | WidgetAction::Settings(_)
+            WidgetAction::Add(..) | WidgetAction::Remove(_) | WidgetAction::Settings(_)
         )
     {
         ensure_window_manager()?;
@@ -2182,10 +2203,11 @@ fn widgets(
                 describe_previews(&previews)
             })
         }
-        WidgetAction::Add(provider) => {
+        WidgetAction::Add(provider, stack_with) => {
             let widget = client
-                .add_widget(
+                .add_widget_to_stack(
                     &provider,
+                    stack_with,
                     dsa_host_core::host_api::WIDGET_ADD_WAIT + Duration::from_secs(10),
                 )
                 .map_err(|e| format!("the widget was not placed: {e}"))?;

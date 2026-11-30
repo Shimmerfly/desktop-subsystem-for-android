@@ -162,6 +162,7 @@ pub fn placement_of(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Placem
         width_dp: dp_of_px(width, dpi).max(1),
         height_dp: dp_of_px(height, dpi).max(1),
         resized: false,
+        stack: None,
     }
 }
 
