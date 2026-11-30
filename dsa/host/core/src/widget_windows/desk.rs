@@ -44,7 +44,7 @@ use super::geometry::{
 use super::gesture::{Gesture, Press, ResizePoll, ResizeReports, Step};
 use super::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
 use super::menu::{self, choice_of, size_choices, Entry, MenuChoice, MenuText};
-use super::paint::{draw_lifted, Image, Look};
+use super::paint::{draw_edited, Image, Look};
 use super::service::{placed_report, WindowCommand, WindowReport};
 use super::stack::{arrow_step, dots_rect, draw_dots, drop_target, swipe, WheelSteps};
 use crate::ui_language::UiLanguage;
@@ -309,21 +309,23 @@ impl DeskWindow {
         placed_report(self.widget.widget_id, self.widget_on_screen(), self.dpi)
     }
 
-    /// The lifted widget's rectangle on the screen while it is edited, else the widget's.
+    /// The outer edge of the widget's frame on the screen while it is edited, else the
+    /// widget's rectangle: what its card or menu is placed against.
     fn shown_on_screen(&self) -> ScreenRect {
-        let (x, y, w, h) = if self.editing() {
-            edit_layout(
-                self.size.0,
-                self.size.1,
-                self.dpi,
-                self.widget.provider.resize_mode,
-            )
-            .lifted
-        } else {
-            self.widget_rect()
-        };
-        let (left, top) = self.screen((x, y));
-        (left, top, left + w, top + h)
+        if !self.editing() {
+            let (x, y, w, h) = self.widget_rect();
+            let (left, top) = self.screen((x, y));
+            return (left, top, left + w, top + h);
+        }
+        let (left, top, right, bottom) = edit_layout(
+            self.size.0,
+            self.size.1,
+            self.dpi,
+            self.widget.provider.resize_mode,
+        )
+        .outer();
+        let (x, y) = self.screen((left, top));
+        (x, y, x + right - left, y + bottom - top)
     }
 
     /// The image the widget shows: its latest frame, or the last that had something in it
@@ -799,8 +801,8 @@ impl Desk {
         self.sync_dots();
     }
 
-    /// Lifts the widget for editing: its window grows by the room for the shadow and the
-    /// corner brackets on each side, keeping the widget where it was, and takes the keyboard. One
+    /// Starts editing the widget: its window grows by the room for the frame on each side,
+    /// the widget staying exactly where it was and as large, and takes the keyboard. One
     /// widget is edited at a time.
     fn enter_edit(&mut self, widget_id: i32) {
         self.end_other_edits(widget_id);
@@ -1382,8 +1384,8 @@ impl Desk {
     /// The window's picture at its size now: the widget's image at its own size, never
     /// scaled, from the window's top left corner (while a resize has not reached Android yet
     /// it is the last one, and the room it does not fill stays clear), or its placeholder
-    /// until Android has drawn it; raised over its shadow inside its corner brackets while it
-    /// is edited. Every pixel takes the pointer, so the whole window can be pressed.
+    /// until Android has drawn it; just where it is, with no shadow, inside its frame while
+    /// it is edited. Every pixel takes the pointer, so the whole window can be pressed.
     pub fn picture(&self, widget_id: i32, _now: Instant) -> Option<Image> {
         if let Some((_, count, index, dpi)) = self.dots.get(&widget_id) {
             return Some(draw_dots(*count, *index, *dpi));
@@ -1410,7 +1412,7 @@ impl Desk {
         };
         let mut pixels = if window.editing() {
             let resize_mode = window.widget.provider.resize_mode;
-            draw_lifted(image, width, height, window.dpi, resize_mode, &self.look)
+            draw_edited(image, width, height, window.dpi, resize_mode, &self.look)
         } else {
             let from = (image.width as usize, image.height as usize);
             unscaled(&image.pixels, from, (width, height))
@@ -1937,7 +1939,7 @@ mod tests {
 
         // A press held still for half a second lifts the widget: Android's press is
         // cancelled, so the long press never clicks, and the window grows by the room for the
-        // shadow and the brackets, keeping the widget where it was, and takes the keyboard.
+        // frame, keeping the widget where it was and as large, and takes the keyboard.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(300));
         assert!(!desk.window(7).unwrap().editing());
@@ -1946,6 +1948,8 @@ mod tests {
         assert!(window.editing());
         assert_eq!(window.origin, (100 - margin, 200 - margin));
         assert_eq!(window.size, (w0 + 2 * margin, h0 + 2 * margin));
+        // Not lifted: the widget is on the same pixels of the screen, as large as before.
+        assert_eq!(window.widget_on_screen(), (100, 200, 100 + w0, 200 + h0));
         assert_eq!(
             pointers(&desk.take_reports()),
             vec![PointerAction::Down, PointerAction::Cancel]
@@ -2006,9 +2010,9 @@ mod tests {
         desk.take_reports();
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        // The middle of the lifted widget's right edge, between its corner brackets.
-        let (lx, ly, lw, lh) = layout.lifted;
-        let handle = (lx + lw - 1, ly + lh / 2);
+        // The middle of the frame's right side, between its corner brackets.
+        let (fx, fy, fw, fh) = layout.frame;
+        let handle = ((fx + fw) as i32, (fy + fh / 2.0) as i32);
         assert_eq!(desk.hit(7, handle), Some(Hit::Right));
         desk.down(7, handle, Button::Primary, false, now);
         desk.moved(7, (handle.0 + 60, handle.1));
@@ -2032,8 +2036,8 @@ mod tests {
         desk.tick(now + Duration::from_millis(600));
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        let (lx, ly, lw, lh) = layout.lifted;
-        let handle = (lx + lw / 2, ly + lh - 1);
+        let (fx, fy, fw, fh) = layout.frame;
+        let handle = ((fx + fw / 2.0) as i32, (fy + fh) as i32);
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
         desk.menu_closed(7, None, false);
         desk.down(7, handle, Button::Primary, false, now);

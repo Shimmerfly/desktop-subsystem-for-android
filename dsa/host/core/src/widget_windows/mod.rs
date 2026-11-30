@@ -19,10 +19,10 @@
 //! A long press anywhere on the widget edits it as Android's home screen does: a finger or a
 //! pen held on it, or the mouse's left button held, for [`geometry::HOLD_TO_MOVE`] without
 //! moving past the drag threshold. Android's press is cancelled then, so the long press never
-//! also clicks. The widget lifts: its image, at its own size and in its own colors, rises a
-//! little over a soft shadow inside a frame of four white corner brackets joined by thin lines,
-//! as a phone's home screen frames a widget it picked up ([`geometry::edit_layout`],
-//! [`paint::draw_lifted`]). Dragging on moves it; letting go without moving opens its card
+//! also clicks. The widget stays where it is, at its own size and in its own colors, with no
+//! shadow, inside a frame of four white corner brackets joined by thin lines a little outside
+//! its edges, as a phone's home screen frames a widget it picked up
+//! ([`geometry::edit_layout`], [`paint::draw_edited`]). Dragging on moves it; letting go without moving opens its card
 //! under it ([`card`]): the app's name with an info button, and its actions (Widget settings,
 //! Resize, Create widget stack, Edit stack, Remove from home). While it is edited, dragging it
 //! moves it (dropped on another widget, it joins that widget's stack), a click on it opens the
