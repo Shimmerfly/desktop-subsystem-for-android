@@ -2846,19 +2846,32 @@ class GuestMemoryTests(unittest.TestCase):
         '(genfscon proc "/diskstats" (u object_r proc_diskstats ((s0) (s0))))',
     ])
 
-    def _zram_backing_policy(self):
-        """Android 17's labels and DSA's rules for the helper and the daemon, as the image loads
-        them."""
+    # Android 16's, as its image's plat_sepolicy.cil (16.0.0-15581820) has them: no sysfs_block
+    # type and no label of its own for /sys/class/block, which is plain sysfs there.
+    ANDROID_16_GENFS = "\n".join(line for line in ANDROID_17_GENFS.splitlines()
+                                  if '"/class/block"' not in line)
+    # Every supported Android release, so a rule written against one is checked on each.
+    GENFS_BY_ANDROID = {"16": ANDROID_16_GENFS, "17": ANDROID_17_GENFS}
+
+    def _zram_backing_policy(self, genfs=None):
+        """An Android release's labels (Android 17's by default) and DSA's rules for the helper
+        and the daemon, as the image loads them over that release's policy."""
+        genfs = self.ANDROID_17_GENFS if genfs is None else genfs
         here = Path(make_image.__file__).with_name("sepolicy")
-        return "\n".join([self.ANDROID_17_GENFS] + [(here / name).read_text() for name in
-                                                    ("memory.cil", "channeld.cil")])
+        return "\n".join([genfs, make_image.memory_policy(genfs), (here / "channeld.cil").read_text()])
 
     def test_nfr1_the_policy_lets_zram_get_its_backing_device_on_an_enforcing_guest(self):
         # Every access the helper makes, from finding the host's disk to the end of a writeback
-        # run, and the daemon's, against the types Android 17 gives those files.
-        policy = self._zram_backing_policy()
-        self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
-        self.assertEqual(make_image.zram_backing_label_problems(policy), [])
+        # run, and the daemon's, against the types each supported Android release gives those
+        # files.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.GENFS_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its labels here")
+        for android, genfs in self.GENFS_BY_ANDROID.items():
+            with self.subTest(android=android):
+                policy = self._zram_backing_policy(genfs)
+                self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
+                self.assertEqual(make_image.zram_backing_label_problems(policy), [])
         check = Path(__file__).with_name("check-image.py").read_text()
         self.assertIn("make_image.zram_backing_policy_problems(", check)
         self.assertIn("make_image.zram_backing_label_problems(", check)
@@ -2896,8 +2909,7 @@ class GuestMemoryTests(unittest.TestCase):
         # stopped the policy compiling ("Failed to resolve allow statement") and no image was
         # made. Its /sys/class/block has no genfscon of its own and is plain sysfs, so the helper
         # gets its listing and link rules for sysfs, and the checks hold the policy to that.
-        android_16 = "\n".join(line for line in self.ANDROID_17_GENFS.splitlines()
-                               if '"/class/block"' not in line)
+        android_16 = self.ANDROID_16_GENFS
         self.assertEqual(make_image.class_block_type(android_16), "sysfs")
         rendered = make_image.memory_policy(android_16)
         self.assertNotIn("(allow dsa_zram_backing sysfs_block ", rendered)
@@ -4896,6 +4908,25 @@ class BootLogTests(unittest.TestCase):
         self.assertNotIn("(allow ", policy)
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
+
+
+class FilesystemConfigTests(unittest.TestCase):
+    def test_fr42_a_file_in_a_folder_the_partition_lacks_gets_the_folder_in_its_filesystem_config(self):
+        # The first 1.0.1 release run: Android 16's system has no etc/default-permissions, so the
+        # default apps' permissions file had no line for its folder and mkfs.erofs stopped
+        # ("failed to find system/etc/default-permissions in canned fs_config").
+        android_16 = "system 0 0 755 capabilities=0x0\nsystem/etc 0 0 755 capabilities=0x0\n"
+        rule = f"{make_image.fs_config_path(make_image.DEFAULT_APPS_PERMISSIONS)} 0 0 644 capabilities=0x0"
+        lines = make_image.add_filesystem_config(android_16, [rule]).splitlines()
+        self.assertIn("system/etc/default-permissions 0 0 755 capabilities=0x0", lines)
+        self.assertIn(rule, lines)
+        self.assertEqual(len(lines), 4, lines)
+        # Folders the partition has keep their own lines, and nothing is added twice.
+        android_17 = android_16 + "system/etc/default-permissions 0 0 750 capabilities=0x0\n"
+        lines = make_image.add_filesystem_config(android_17, [rule, rule]).splitlines()
+        self.assertIn("system/etc/default-permissions 0 0 750 capabilities=0x0", lines)
+        self.assertNotIn("system/etc/default-permissions 0 0 755 capabilities=0x0", lines)
+        self.assertEqual(lines.count(rule), 1)
 
 
 class DeveloperModeTests(unittest.TestCase):

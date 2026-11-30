@@ -6776,12 +6776,24 @@ def compile_file_contexts(otatools, text):
 
 
 def add_filesystem_config(fs_config_text, rules):
-    """Adds each rule (path uid gid mode capabilities) whose path the configuration lacks."""
+    """Adds each rule (path uid gid mode capabilities) whose path the configuration lacks, and a
+    line (root, 0755) for each folder above it that the configuration lacks too: a file DSA puts
+    in a folder the partition does not have, as Android 16's system has no etc/default-permissions,
+    otherwise stops mkfs.erofs ("failed to find system/etc/default-permissions in canned
+    fs_config"). The partition's own top folder is always there."""
     lines = fs_config_text.splitlines()
+    present = {line.split(" ", 1)[0] for line in lines}
     for rule in rules:
         path = rule.split(" ", 1)[0]
-        if not any(line.startswith(path + " ") for line in lines):
+        parts = path.split("/")
+        for depth in range(2, len(parts)):
+            folder = "/".join(parts[:depth])
+            if folder not in present:
+                lines.append(f"{folder} 0 0 755 capabilities=0x0")
+                present.add(folder)
+        if path not in present:
             lines.append(rule)
+            present.add(path)
     return "\n".join(lines) + ("\n" if lines else "")
 
 
