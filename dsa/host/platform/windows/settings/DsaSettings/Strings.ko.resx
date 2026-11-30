@@ -1848,7 +1848,7 @@ Windows 설정의 앱 &gt; 설치된 앱에도 나옵니다.</value>
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>동영상의 전체 화면 단추처럼 앱이 전체 화면을 요청할 때 어디에 보일지 정합니다.
-화면 전체로 보이면 화면 위쪽 끝에서 제목 표시줄이 나타납니다.
+화면 전체로 보일 때는 Alt를 누르면 제목 표시줄이 나타납니다.
 앱 페이지에서 앱마다 고른 값이 우선합니다.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1856,32 @@ Windows 설정의 앱 &gt; 설치된 앱에도 나옵니다.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>짧은 동영상 피드처럼 앱이 막대만 숨길 때 어디에 보일지 정합니다.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>위쪽 끝의 제목 표시줄</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>전체 화면에서 포인터가 화면 위쪽 끝에 닿으면 제목 표시줄을 보입니다.
+게임을 가리지 않도록 기본값은 꺼짐입니다. Alt를 누르면 언제나 제목 표시줄이 나타나고, Esc를 누르면 사라집니다.
+앱 페이지에서 앱마다 고른 값이 우선합니다.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>위쪽 끝의 제목 표시줄</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>전체 화면에서 포인터가 화면 위쪽 끝에 닿을 때 이 앱의 제목 표시줄을 보일지 정합니다. Alt를 누르면 언제나 나타나고, Esc를 누르면 사라집니다.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>기본값 따르기 (켜짐)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>기본값 따르기 (꺼짐)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>켜짐</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>꺼짐</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>화면 전체로</value>

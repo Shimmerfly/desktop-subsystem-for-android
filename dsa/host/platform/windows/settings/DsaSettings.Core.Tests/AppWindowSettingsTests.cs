@@ -391,6 +391,107 @@ public class AppWindowSettingsTests
     }
 
     [Fact]
+    public async Task Fr30_the_top_edge_reveal_is_read_and_changed_for_each_app()
+    {
+        var cli = new FakeCli()
+            .Answer("apps list --json", ThreeApps)
+            .Answer("app-window --json",
+                "{\"apps\":[" +
+                "{\"package\":\"com.example.reader\",\"fixed_size\":false,\"start_size\":null,\"top_edge_reveal\":\"on\"}," +
+                "{\"package\":\"com.example.player\",\"fixed_size\":true,\"start_size\":null,\"top_edge_reveal\":\"off\"}," +
+                "{\"package\":\"com.example.notes\",\"fixed_size\":true,\"start_size\":null}]," +
+                "\"defaults\":{\"fullscreen\":\"screen\",\"immersive\":\"window\",\"top_edge_reveal\":false}}")
+            .Answer("app-window com.example.notes --top-edge-reveal on --json",
+                "{\"apps\":[{\"package\":\"com.example.notes\",\"fixed_size\":true,\"start_size\":null,\"top_edge_reveal\":\"on\"}]}")
+            .Answer("app-window com.example.notes --top-edge-reveal default --json",
+                "{\"apps\":[{\"package\":\"com.example.notes\",\"fixed_size\":true,\"start_size\":null,\"top_edge_reveal\":\"default\"}]}");
+        var vm = Make(cli);
+        await vm.RefreshAsync();
+        await vm.LoadWindowSettingsAsync();
+        Assert.False(vm.HasError, vm.Error);
+        // Off for every app by default, and the first choice says so.
+        Assert.False(vm.DefaultTopEdgeReveal);
+        Assert.Equal(
+            new[] { "Apps_TopEdgeReveal_DefaultOff", "Apps_TopEdgeReveal_On", "Apps_TopEdgeReveal_Off" },
+            vm.TopEdgeRevealChoices.Select(choice => choice.Label));
+        // On, off, and an entry from a dsa that does not name the choice, which follows the default.
+        Assert.Equal((int)TopEdgeReveal.On, vm.Rows.Single(r => r.Package == "com.example.reader").TopEdgeRevealIndex);
+        Assert.Equal((int)TopEdgeReveal.Off, vm.Rows.Single(r => r.Package == "com.example.player").TopEdgeRevealIndex);
+        Assert.Equal((int)TopEdgeReveal.Default, vm.Rows.Single(r => r.Package == "com.example.notes").TopEdgeRevealIndex);
+
+        await vm.SetTopEdgeRevealAsync("com.example.notes", (int)TopEdgeReveal.On);
+        Assert.False(vm.HasError, vm.Error);
+        Assert.Equal("app-window com.example.notes --top-edge-reveal on --json", cli.Calls[^1]);
+        var notes = vm.Rows.Single(r => r.Package == "com.example.notes");
+        Assert.Equal((int)TopEdgeReveal.On, notes.TopEdgeRevealIndex);
+        // The app's other window settings stay as they were.
+        Assert.False(notes.Resizable);
+        // Choosing what the app has already sends nothing.
+        var calls = cli.Calls.Count;
+        await vm.SetTopEdgeRevealAsync("com.example.notes", (int)TopEdgeReveal.On);
+        Assert.Equal(calls, cli.Calls.Count);
+
+        await vm.SetTopEdgeRevealAsync("com.example.notes", (int)TopEdgeReveal.Default);
+        Assert.False(vm.HasError, vm.Error);
+        Assert.Equal("app-window com.example.notes --top-edge-reveal default --json", cli.Calls[^1]);
+        Assert.Equal((int)TopEdgeReveal.Default,
+            vm.Rows.Single(r => r.Package == "com.example.notes").TopEdgeRevealIndex);
+    }
+
+    [Fact]
+    public async Task Fr30_the_display_pages_top_edge_reveal_switch_is_off_by_default_and_the_apps_follow_it()
+    {
+        const string Settings =
+            "{\"render_gpu\":\"display\",\"freeze\":false,\"program_updates\":true,\"image_updates\":true," +
+            "\"program_updates_available\":true,\"image_updates_available\":false,\"version\":\"0.0.9\"," +
+            "\"developer_mode\":false,\"adb_port\":58526,\"app_fullscreen\":\"screen\",\"app_immersive\":\"window\"," +
+            "\"app_top_edge_reveal\":false}";
+        var cli = new FakeCli()
+            .Answer("settings --json", Settings)
+            .Fail("gpus --json", "dsa: no GPU list")
+            .Answer("settings set app-top-edge-reveal on --json",
+                Settings.Replace("\"app_top_edge_reveal\":false", "\"app_top_edge_reveal\":true"));
+        var settings = new SettingsViewModel(new DsaService(cli), new KeyText());
+        var vm = Make(cli);
+        vm.Follow(settings);
+        await settings.LoadAsync();
+        Assert.False(settings.AppTopEdgeReveal);
+        Assert.Equal("Apps_TopEdgeReveal_DefaultOff", vm.TopEdgeRevealChoices[0].Label);
+        await settings.SetAppTopEdgeRevealAsync(true);
+        Assert.Equal("settings set app-top-edge-reveal on --json", cli.Calls[^1]);
+        Assert.True(settings.AppTopEdgeReveal);
+        Assert.Equal("Apps_TopEdgeReveal_DefaultOn", vm.TopEdgeRevealChoices[0].Label);
+        // Choosing what it is already sends nothing.
+        var calls = cli.Calls.Count;
+        await settings.SetAppTopEdgeRevealAsync(true);
+        Assert.Equal(calls, cli.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Fr30_a_service_older_than_the_top_edge_reveal_reads_as_off()
+    {
+        var cli = new FakeCli()
+            .Answer("settings --json",
+                "{\"render_gpu\":\"display\",\"freeze\":false,\"program_updates\":true,\"image_updates\":true," +
+                "\"version\":\"0.0.9\",\"developer_mode\":false,\"adb_port\":58526}")
+            .Fail("gpus --json", "dsa: no GPU list");
+        var settings = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await settings.LoadAsync();
+        Assert.False(settings.AppTopEdgeReveal);
+    }
+
+    [Theory]
+    [InlineData("Strings.resx", "Follow the default (off)", "Follow the default (on)")]
+    [InlineData("Strings.ko.resx", "기본값 따르기 (꺼짐)", "기본값 따르기 (켜짐)")]
+    public void Fr30_follow_the_default_says_whether_the_top_edge_reveal_is_on(string file, string off, string on)
+    {
+        var vm = new AppsViewModel(new AppsService(new FakeCli()), TableText.Of(file));
+        Assert.Equal(off, vm.TopEdgeRevealChoices[0].Label);
+        vm.FollowTopEdgeRevealDefault(true);
+        Assert.Equal(on, vm.TopEdgeRevealChoices[0].Label);
+    }
+
+    [Fact]
     public async Task Fr30_an_app_on_the_built_in_list_starts_below_the_title_bar_until_the_user_says_otherwise()
     {
         var cli = new FakeCli()
