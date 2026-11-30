@@ -844,7 +844,12 @@ jobs:
       contents: write
       actions: read
     strategy:
-      fail-fast: true
+      # Every image runs to its end, so one run shows what is wrong with each of them. With
+      # fail-fast the first image to fail cancelled the others, and a problem of one Android
+      # release hid behind another's: the first 1.0.1 runs found Android 16's two problems one
+      # run at a time. The signed list waits for all of them (list: needs.image.result), so a
+      # computer never reads a release that is missing an image.
+      fail-fast: false
       matrix:
         android: [17, 16]
         # ARM64 Windows hosts boot the arm64 image, which is 64-bit only.

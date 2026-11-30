@@ -1488,11 +1488,11 @@ fn fade_into_app(
             }
         }
     }
-    // The DSA logo fades out over the app's first frame.
+    // The boot animation fades out over the app's first frame.
     drop(starting);
 }
 
-/// Shows the window with the DSA logo the first time a launch has to wait for Android.
+/// Shows the window with the boot animation the first time a launch has to wait for Android.
 fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>, package: &str) {
     if starting.is_none() {
         *starting = Some(super::starting_splash::StartingWindow::show(package));

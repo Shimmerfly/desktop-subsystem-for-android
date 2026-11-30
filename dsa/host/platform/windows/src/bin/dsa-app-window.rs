@@ -45,6 +45,13 @@ fn main() -> std::process::ExitCode {
     dsa_host_windows::compositor::log::log_crashes_to(logger.clone());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let program = std::env::current_exe().unwrap_or_default();
+    // Run as the installed window host by an app's program that was made from an earlier
+    // one: that program is made again and run in its place.
+    if let Some(code) = dsa_host_windows::app_exe::run_hand_over(&args, &program, &|line| {
+        note(logger.as_deref(), line)
+    }) {
+        return std::process::ExitCode::from(code);
+    }
     // Started by the service to ask the computer's administrator to approve one of the app's
     // root requests (the UAC prompt under this program's name and icon), or to say whether a
     // screen reader runs in this session, which gives that prompt longer.
@@ -97,7 +104,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE)),
+                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
                     )
                 },
             )?;
@@ -174,7 +181,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE)),
+                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
                     )
                 },
             )?;
@@ -227,7 +234,7 @@ fn main() -> std::process::ExitCode {
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
-            || starting = Some(StartingWindow::show(TITLE)),
+            || starting = Some(StartingWindow::show(TITLE, logger.clone())),
         )
         .and_then(|()| {
             // The files door first, the address the navigation pane keeps; then the session's
@@ -328,6 +335,20 @@ fn main() -> std::process::ExitCode {
         note(logger.as_deref(), &why);
     }
     let launch = !args.iter().any(|arg| arg == STARTED_BY_WINDOW_MANAGER);
+    // Started by the user while still made from an earlier window host (a shortcut clicked
+    // before the window manager made it again after an update): this is the earlier
+    // program, so it hands over to the installed window host, which makes it again and runs
+    // it, and ends before it shows anything.
+    if launch {
+        match dsa_host_windows::app_exe::hand_over_if_outdated(&program, &args) {
+            Some(Ok(())) => return std::process::ExitCode::SUCCESS,
+            Some(Err(why)) => note(
+                logger.as_deref(),
+                &format!("{package}: runs from an earlier window host: {why}"),
+            ),
+            None => {}
+        }
+    }
     let window_manager_pipe =
         argument(&args, PIPE_ARGUMENT).unwrap_or_else(|| pipe_name(current_session()));
     let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
@@ -367,7 +388,7 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
-                    || starting = Some(StartingWindow::show(&title)),
+                    || starting = Some(StartingWindow::show(&title, logger.clone())),
                 )
             },
         );

@@ -808,7 +808,8 @@ unsafe extern "system" fn task_window_proc(
                         // The frame of this size goes up with it, in the same commit. The size
                         // was reported when it was proposed (WM_WINDOWPOSCHANGING). A window
                         // that grew shows its last frame where it was on the screen until
-                        // then; one taking a new monitor scale has no place to keep it in.
+                        // then, and one that shrank shows it from its top left, cropped; one
+                        // taking a new monitor scale has no place to keep it in.
                         let now = client_on_screen(hwnd, (width, height));
                         let before = data
                             .client_on_screen
