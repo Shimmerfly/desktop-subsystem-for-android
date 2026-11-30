@@ -1062,12 +1062,29 @@ impl CaptionWindow {
         self.report_band(CaptionBand::default(), report);
     }
 
-    /// Draws the title bar as it is now, unless that is what was drawn last.
+    /// Draws the title bar as it is now, unless that is what was drawn last, and shows it at
+    /// once.
     ///
     /// # Safety
     ///
     /// `hwnd` is this window, a live window of the calling thread.
     pub unsafe fn paint(&self, hwnd: HWND, presenter: Option<&WindowPresenter>) {
+        self.draw(hwnd, presenter, false);
+    }
+
+    /// Draws the title bar for the size the window has just taken, unless that is what was
+    /// drawn last, to go up in the commit of the window's content of that size
+    /// ([`WindowPresenter::stage_caption`]). Called in the window's change of size before the
+    /// content is committed, so the buttons move with the right edge on every frame.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, a live window of the calling thread.
+    pub unsafe fn paint_with_content(&self, hwnd: HWND, presenter: Option<&WindowPresenter>) {
+        self.draw(hwnd, presenter, true);
+    }
+
+    unsafe fn draw(&self, hwnd: HWND, presenter: Option<&WindowPresenter>, with_content: bool) {
         let Some(presenter) = presenter else {
             return;
         };
@@ -1112,10 +1129,13 @@ impl CaptionWindow {
             back: self.back_button(),
         };
         let pixels = paint_title_bar(&layout, dpi, &palette, &state, &content);
-        if presenter
-            .show_caption(0, (layout.width, layout.height), &pixels)
-            .is_ok()
-        {
+        let size = (layout.width, layout.height);
+        let shown = if with_content {
+            presenter.stage_caption(0, size, &pixels)
+        } else {
+            presenter.show_caption(0, size, &pixels)
+        };
+        if shown.is_ok() {
             *self.drawn.borrow_mut() = now;
         }
     }
