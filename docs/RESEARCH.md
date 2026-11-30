@@ -4323,3 +4323,47 @@ FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였
 ### 확인하지 못한 것
 
 - 모두 PC와 CI에서: dm-crypt를 쓰는 SELinux 규칙이 플랫폼의 neverallow에 걸리지 않는지(secilc가 이미지 빌드에서 본다), Hyper-V가 이 동적 VHD를 붙이는지, ueventd가 `dm-N`을 `dm_device`로 만드는지, 실제 되읽기 시간(도우미 줄의 "µs each on average"), 저장소와 DSA 전체의 숫자.
+
+## R65. 기본 번역기에서 SQLCipher 데이터베이스가 "file is not a database"로 열리지 않던 까닭 (FR-25)
+
+2026-11-30. 이슈 #1076의 두 번째 보고. Endless Nightmare(`endless.nightmare.horror.scary.free.android` 1.1.9, arm64-v8a만, Unity 2021.3, il2cpp)가 기본 번역기 Digitalis 17-abefbe2b1600에서 스플래시 뒤 검은 화면에 머문다. 소유자 PC의 1.0.1-dev.50/51에서 재현했다. 이 절의 분석은 그 logcat과 번역기 원본만 읽었다. 빌드도 실행도 하지 않았다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| logcat `logcat_game_clean.txt`, `en-logcat.txt`(소유자 PC) | 1.0.1-dev.50/51, Android 17 x86_64 이미지 |
+| Digitalis `platform_frameworks_libs_binary_translation` | android17 `abefbe2b1600`, android16 `8ab8e93225ce`(둘 다 잠금 파일의 고정 커밋), 2026-11-30의 각 브랜치 끝 `5d66dd11`, `246557a3` |
+| 비교 기준 | ARM ARM의 SHA512H, SHA512H2, SHA512SU0, SHA512SU1 의사코드, QEMU `target/arm/tcg/crypto_helper.c`의 같은 도우미, Linux `arch/arm64/crypto/sha512-ce-core.S`, FIPS 180-4 |
+
+### 로그가 말한 것
+
+- 게임은 `Config_Lock.db`를 SQLCipher 비밀번호와 함께 연다(`GetSqlConnection` 여섯 번). 약 10초 뒤 `SQLiteException: file is not a database`(`SqlCipher4Unity3D.SQLite3.Prepare2`). 10초는 SQLCipher 4의 PBKDF2-HMAC-SHA512 256000회를 번역해서 돌린 시간에 맞는다. 키 유도는 끝까지 돌고, 결과가 틀렸다는 뜻이다.
+- `libsqlcipher.so`를 여는 동안(`DlOpen ENTER`부터 `EXIT 84ms`까지) 두 명령이 번역 대신 인터프리터로 갔다: `JIT break #8 insn=0xcec08000`(`sha512su0 v0.2d, v0.2d`), `JIT break #9 insn=0xd53be040`(`mrs x0, cntvct_el0`). 라이브러리에 든 OpenSSL의 CPU 기능 조사가 바로 이 둘을 실행한다. OpenSSL은 SHA-512 명령을 `AT_HWCAP`으로 묻지 않고 하나를 실행해 보고(`_armv8_sha512_probe`), SIGILL이 나지 않으면 쓴다. 번역기는 `HWCAP_SHA512`를 알리지 않지만 명령은 실행하므로, OpenSSL은 SHA-512를 이 명령으로 계산한다.
+- 그래서 2026-11-30의 두 실험(SHA1, SHA2 hwcap을 숨긴 번역기, 암호 hwcap을 모두 숨긴 번역기)에서 결과가 같았다. 숨긴 비트는 SHA-512 경로와 무관하다.
+
+### 인터프리터의 SHA-512
+
+- 이 명령은 인터프리터만 실행한다. lite 번역기는 디코더에 없어 인터프리터로 넘기고(`JIT break`), heavy optimizer의 `Sha512`는 `UndefinedReturningVoid()`다.
+- `cpu_emulation/interpreter/arm64/interpreter.h`(android16 트리는 `interpreter/arm64/interpreter.h`) 2554행부터:
+  - SHA512H: `e = m[0]`이어야 할 자리에서 Vm의 낮은 레인을 쓰고(의사코드는 높은 레인 `Y<127:64>`), 두 번째 라운드를 계산하지 않고 `out[1] = d[0] + tmp`, `out[0] = tmp`를 쓴다.
+  - SHA512H2: Σ0의 인자가 `n[0]`이고(의사코드는 `Y<63:0>` = `m[0]`), Maj의 인자도 레인이 다르다.
+  - SHA512SU0, SHA512SU1은 의사코드와 같다. 디코더의 레지스터 번호도 맞다.
+- 두 브랜치의 끝(`5d66dd11`, `246557a3`)도 같은 코드다. 업스트림은 아직 고치지 않았다.
+- 같은 파일의 SHA-1(SHA1C/P/M, SHA1H, SHA1SU0/1)과 SHA-256(SHA256H/H2, SU0/1)은 의사코드와 대조해 맞았다.
+
+### 확인한 방법
+
+- 모델(`.scratch/sqlcipher/kat/sha512_ce_model.py`): 네 명령을 두 가지로(고정 커밋의 식, 의사코드의 식) 만들고, 커널의 `sha512-ce-core.S` 순서(EXT, ADD와 네 명령, 라운드 둘씩 40번)로 SHA-512를 계산해 `hashlib`과 비교했다. 길이 0, 3, 111, 112, 380바이트에서 의사코드 식은 모두 맞고 고정 커밋의 식은 모두 틀렸다.
+- 그러므로 OpenSSL의 SHA-512, HMAC-SHA512, PBKDF2-HMAC-SHA512가 모두 틀리고, SQLCipher 4의 키가 틀려 첫 페이지의 HMAC이 맞지 않는다. 그 결과가 "file is not a database"다. 데이터베이스 파일 자체나 관리 코드가 넘긴 키를 의심할 근거는 로그에 없다(경로와 비밀번호는 Unity 로그에 그대로 나온다).
+
+### 결정과 한 것
+
+- 번역기에 DSA의 패치를 적용하는 길을 만들었다(`dsa/guest/arm-translation/patches/<project>/<android>/`, `apply-patches.py`). 패키지 버전은 패치의 해시를 붙여 `17-abefbe2b1600-dsa<8자리>`가 되고, 릴리스는 그 이름의 Translator build 아티팩트만 가져간다.
+- 패치 0001은 SHA512H, SHA512H2를 의사코드(QEMU와 같은 식)로 바꾸고, 인터프리터 호스트 테스트에 명령마다의 골든 값과 SHA-512("abc") 한 블록을 네 명령으로 계산하는 테스트를 더한다.
+- 패치 0002는 Digitalis의 디버그 줄 `BAD proxy PRE-EXTRACT`에 호스트 함수의 심볼과 라이브러리를 붙인다. 이 줄은 예외 0.02초 뒤부터 두 함수에서 수천 번 나왔다(첫 인자가 포인터로 선언된 프록시 함수에 x0 = 0x1). 주소만으로는 어떤 함수인지 알 수 없었다. 예외 뒤의 오류 처리 경로에서 나오는 것으로 보이며, 키가 맞으면 사라지는지는 PC에서 본다.
+- ARM probe가 SHA-1, SHA-256, SHA-512(명령과 정수 코드), HMAC-SHA512, PBKDF2-HMAC-SHA512(4096회), AES-256-CBC 암복호화를 알려진 답과 비교하고, 부팅 검사가 틀린 답을 실패로 센다. 기대값은 x86_64의 `hashlib`, `hmac`, FIPS 180-4와 FIPS 197의 예, NIST SP 800-38A의 CBC-AES256 벡터다. probe의 명령 순서는 `.scratch/sqlcipher/kat/probe_model.py`로 그 값들과 맞춰 보았다.
+
+### 확인하지 못한 것
+
+- 모두 CI와 PC에서: 두 버전의 Translator build(패치 적용, 빌드, `berberis_arm64_host_tests`), probe의 컴파일(`.arch_extension`이 든 인라인 asm)과 부팅 검사, 게임이 메뉴까지 가는지, `BAD proxy` 줄이 사라지는지, 다른 ARM 앱과 게임.

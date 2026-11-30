@@ -829,7 +829,7 @@ jobs:
               echo "Run $run was built from \`${built:0:12}\`; \`${changed:0:12}\` changed $* after it. Start the $label build by hand."
             } >> "$GITHUB_STEP_SUMMARY"
           }
-          check Translator "$TRANSLATOR_RUN" translator.yml dsa/guest/arm-translation/digitalis-lock.json
+          check Translator "$TRANSLATOR_RUN" translator.yml dsa/guest/arm-translation/digitalis-lock.json dsa/guest/arm-translation/patches
           check Framework "$FRAMEWORK_RUN" framework.yml dsa/guest/framework/framework-lock.json dsa/guest/framework/patches
 
   image:
