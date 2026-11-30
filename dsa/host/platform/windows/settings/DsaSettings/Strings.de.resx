@@ -2735,4 +2735,85 @@ Tasten und Texteingaben gehen weiterhin nur an das Fenster, das Sie gerade benut
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Spiel · {0}</value>
   </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Gamecontroller</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Controller, die Windows erkennt. Mit Android verbundene Controller erreichen die App des Fensters, das Sie verwenden.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Kein Gamecontroller ist verbunden.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Controller werden gelesen, sobald Sie am Desktop angemeldet sind.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Akku etwa {0} %</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Kabel</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Drahtlos</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Verbindung unbekannt</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Mit Android verbinden</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Eingabetest</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Tasten: {0}
+Linker Stick {1}, {2} · Rechter Stick {3}, {4}
+Trigger {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>keine</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Vibrieren</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Tastatur-zu-Touch-Belegung</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Tastenbelegungen</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie
+Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Importieren</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Exportieren</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Löschen</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Noch kein Spiel hat eine Tastenbelegung.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} Steuerelemente: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Tastenbelegung exportieren</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Tastenbelegung importieren</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA-Tastenbelegungen (*.json)</value>
+  </data>
 </root>

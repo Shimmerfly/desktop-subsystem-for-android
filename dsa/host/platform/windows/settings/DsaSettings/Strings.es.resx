@@ -2735,4 +2735,85 @@ Las teclas y el texto siguen yendo solo a la ventana que está usando.</value>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Juego · {0}</value>
   </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Mandos de juego</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Mandos que Windows reconoce. Los conectados a Android llegan a la app de la ventana que estás usando.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>No hay ningún mando conectado.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Los mandos se leen cuando inicias sesión en el escritorio.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Batería: aprox. {0} %</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Con cable</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Inalámbrico</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Conexión desconocida</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Conectar a Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Prueba de entrada</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Botones: {0}
+Stick izquierdo {1}, {2} · Stick derecho {3}, {4}
+Gatillos {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>ninguno</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Vibrar</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Asignación de teclado a toques</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Asignaciones de teclas</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
+en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Importar</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Exportar</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Eliminar</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Ningún juego tiene aún una asignación de teclas.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} controles: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Exportar la asignación de teclas</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Importar una asignación de teclas</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Asignaciones de teclas de DSA (*.json)</value>
+  </data>
 </root>

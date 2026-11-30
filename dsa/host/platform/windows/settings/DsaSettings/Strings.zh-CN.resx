@@ -2735,4 +2735,85 @@ Android 会拒绝安装它。</value>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>游戏 · {0}</value>
   </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>游戏控制器</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows 识别到的控制器。连接到 Android 的控制器会输入到你正在使用的窗口的应用。</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>未连接游戏控制器。</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>登录桌面后即可读取控制器。</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>电量约 {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>有线</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>无线</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>蓝牙</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>连接方式未知</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>连接到 Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>输入测试</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>按钮: {0}
+左摇杆 {1}, {2} · 右摇杆 {3}, {4}
+扳机 {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>无</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>振动</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>键盘触控映射</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>按键映射</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。
+游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>导入</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>导出</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>删除</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>还没有游戏设置按键映射。</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} 个控件: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>导出按键映射</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>导入按键映射</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA 按键映射 (*.json)</value>
+  </data>
 </root>
