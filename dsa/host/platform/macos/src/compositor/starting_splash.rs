@@ -12,7 +12,8 @@
 //!
 //! The animation fills the whole window, as a task window's app runs under its title bar: the
 //! title bar is transparent over full-size content, so the frames start at the window's top
-//! edge and their centre is the window's centre (`boot_splash::layout`). The traffic lights
+//! edge and their centre is the window's centre, as core lays the waiting window out
+//! (`boot_splash::SplashLayout`: the view is the whole window). The traffic lights
 //! stay where AppKit puts them, and the app's name stands after them as on a task window's
 //! title bar ([`super::title_bar::title_layout`]), in the text colour of the appearance the
 //! animation's background calls for. Dragging the title bar moves the window, as AppKit does.
