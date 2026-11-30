@@ -1848,7 +1848,7 @@ Henüz kullanılamıyor: bu derlemede olmayan bir Android çerçeve değişikli�
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Uygulamanın tam ekran isteğinin (ör. videonun tam ekran düğmesi) nerede görüneceği.
-Tüm ekranda başlık çubuğu üst kenarda belirir.
+Tüm ekranda başlık çubuğunu Alt gösterir.
 Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1856,32 @@ Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Kısa video akışlarının yaptığı gibi bir uygulama yalnızca çubuklarını gizlediğinde nerede gösterileceği.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Üst kenarda başlık çubuğu</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Tam ekranda işaretçi ekranın üst kenarına geldiğinde başlık çubuğunu göster.
+Oyunları örtmemesi için varsayılan olarak kapalıdır. Alt başlık çubuğunu her zaman gösterir, Esc gizler.
+Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Üst kenarda başlık çubuğu</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Bu uygulamanın tam ekranında işaretçi ekranın üst kenarına geldiğinde başlık çubuğunun gösterilip gösterilmeyeceği. Alt onu her zaman gösterir, Esc gizler.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Varsayılanı izle (Açık)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Varsayılanı izle (Kapalı)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Açık</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Kapalı</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Tüm ekranda</value>
