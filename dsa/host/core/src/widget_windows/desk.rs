@@ -21,6 +21,15 @@
 //! own to drag. While it is resized its size goes to the service when the drag pauses and when
 //! it ends ([`ResizeReports`]), and the widget's last image shows unscaled meanwhile; the host
 //! keeps calling [`Desk::tick`] while [`Desk::busy`] says so.
+//!
+//! A widget stack ([`crate::widget_stacks`]) has one window open: the one of the widget it
+//! shows. A hidden widget's window is closed and keeps only the last image its app drew, still
+//! compressed, so a stack holds no more pictures than the widgets placed apart would. Under
+//! the stack, its position dots are a window of their own, with no widget of its own: the
+//! desk names it with the stack's ID made negative ([`dots_window`]), and its picture is the
+//! dots ([`Desk::picture`]). The wheel ([`Desk::wheel`]), a horizontal swipe of a finger or a
+//! pen and the arrow keys show the next or the previous widget, and dropping a widget being
+//! moved on another puts it in that widget's stack.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -37,7 +46,9 @@ use super::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
 use super::menu::{self, choice_of, size_choices, Entry, MenuChoice, MenuText};
 use super::paint::{draw_lifted, Image, Look};
 use super::service::{placed_report, WindowCommand, WindowReport};
+use super::stack::{arrow_step, dots_rect, draw_dots, drop_target, swipe, WheelSteps};
 use crate::ui_language::UiLanguage;
+use crate::widget_stacks::{self, StackChange};
 use crate::widgets::{Placement, Widget, WidgetFrame};
 
 /// How far the pointer moves before a press is a drag, in device-independent pixels: the
@@ -146,6 +157,9 @@ pub enum Effect {
     /// The window takes the keyboard while its widget is edited, so Esc ends the edit and a
     /// click on another window does too.
     Focus { widget_id: i32 },
+    /// Open the widget picker (the settings app's widget page) for a widget that joins the
+    /// stack of widget `stack_with`, as the edit menu's Create widget stack asks.
+    PickWidget { stack_with: i32 },
     /// A line for the window manager's log.
     Log(String),
 }
@@ -193,6 +207,20 @@ pub struct DeskWindow {
     touch: bool,
     waiting_since: Option<Instant>,
     noted: bool,
+    /// Whether the widget is hidden in its stack: its window is closed and it is not drawn.
+    hidden: bool,
+    /// The last image its app drew, still compressed, kept while it is hidden.
+    png: Option<Vec<u8>>,
+    /// The mouse wheel's turns on a stack.
+    wheel: WheelSteps,
+    /// Where a finger or a pen went down on the window, on the screen, for a swipe.
+    pressed_at: Option<(i32, i32)>,
+}
+
+/// The window of the position dots of stack `stack`: the stack's ID made negative, so it is
+/// never a widget's.
+pub fn dots_window(stack: u32) -> i32 {
+    -(stack.min(i32::MAX as u32) as i32)
 }
 
 impl DeskWindow {
@@ -321,6 +349,9 @@ pub struct Desk {
     areas: Vec<ScreenRect>,
     text: MenuText,
     decode: Decode,
+    /// The position dots shown, by their window ([`dots_window`]): where, how many dots, the
+    /// one shown, and the density they are drawn at.
+    dots: BTreeMap<i32, (ScreenRect, usize, usize, u32)>,
 }
 
 impl Desk {
@@ -336,7 +367,145 @@ impl Desk {
             areas: Vec::new(),
             text: menu::menu_text(lang),
             decode,
+            dots: BTreeMap::new(),
         }
+    }
+
+    /// The placements of the widgets that have windows, as the stacks see them.
+    fn placements(&self) -> BTreeMap<i32, Placement> {
+        self.windows
+            .iter()
+            .map(|(id, w)| (*id, w.widget.placement))
+            .collect()
+    }
+
+    /// The position dots of each stack whose widget shown is not being edited, as windows:
+    /// opened, moved or closed to match.
+    fn sync_dots(&mut self) {
+        let all = self.placements();
+        let mut wanted: BTreeMap<i32, (ScreenRect, usize, usize, u32)> = BTreeMap::new();
+        for (widget_id, window) in &self.windows {
+            let Some(slot) = window.widget.placement.stack else {
+                continue;
+            };
+            if window.hidden || window.editing() {
+                continue;
+            }
+            if let Some((count, index)) = widget_stacks::dots(&all, *widget_id) {
+                if count > 1 {
+                    let rect = dots_rect(window.widget_on_screen(), count, window.dpi);
+                    wanted.insert(dots_window(slot.id), (rect, count, index, window.dpi));
+                }
+            }
+        }
+        let gone: Vec<i32> = self
+            .dots
+            .keys()
+            .filter(|id| !wanted.contains_key(id))
+            .copied()
+            .collect();
+        for widget_id in gone {
+            self.dots.remove(&widget_id);
+            self.effects.push(Effect::Close { widget_id });
+        }
+        for (widget_id, dots) in wanted {
+            let (l, t, r, b) = dots.0;
+            let (origin, size) = ((l, t), (r - l, b - t));
+            match self.dots.insert(widget_id, dots) {
+                None => self.effects.push(Effect::Open {
+                    widget_id,
+                    origin,
+                    size,
+                }),
+                Some(was) if was == dots => continue,
+                Some(_) => self.effects.push(Effect::Place {
+                    widget_id,
+                    origin,
+                    size,
+                }),
+            }
+            self.effects.push(Effect::Redraw { widget_id });
+        }
+    }
+
+    /// Asks the service to show the widget after (`forward`) or before the one the stack of
+    /// `widget_id` shows. Nothing for a widget in no stack.
+    fn switch(&mut self, widget_id: i32, forward: bool) {
+        if let Some(next) = widget_stacks::step(&self.placements(), widget_id, forward) {
+            self.reports.push(WindowReport::Stack {
+                widget_id: next,
+                change: StackChange::Show,
+            });
+        }
+    }
+
+    /// The mouse wheel turned by `delta` over the window (positive away from the user, 120 a
+    /// notch): on a stack, it shows the next widget (towards the user) or the previous one.
+    pub fn wheel(&mut self, widget_id: i32, delta: i32) {
+        let Some(window) = self.windows.get_mut(&widget_id) else {
+            return;
+        };
+        if window.widget.placement.stack.is_none() || window.editing() {
+            return;
+        }
+        let steps = window.wheel.add(delta);
+        if steps != 0 {
+            self.switch(widget_id, steps > 0);
+        }
+    }
+
+    /// Says `text` at the widget, as a menu of one line the user closes.
+    fn notice(&mut self, widget_id: i32, text: String) {
+        let Some(window) = self.windows.get_mut(&widget_id) else {
+            return;
+        };
+        window.menu_open = true;
+        let anchor = Anchor::Below(window.widget_on_screen());
+        self.effects.push(Effect::Menu {
+            widget_id,
+            anchor,
+            entries: vec![Entry::Item {
+                command: 0,
+                label: text.clone(),
+                checked: false,
+            }],
+            name: text,
+        });
+    }
+
+    /// A widget moved by a drag that ended over another widget joins that widget's stack, when
+    /// it can take the stack's size; else it stays where it was dropped, and the user is told
+    /// why. True when it was put in a stack.
+    fn drop_on_stack(&mut self, widget_id: i32) -> bool {
+        let Some(window) = self.windows.get(&widget_id) else {
+            return false;
+        };
+        let dropped = window.widget_on_screen();
+        let provider = window.widget.provider.clone();
+        let others: Vec<(i32, ScreenRect)> = self
+            .windows
+            .iter()
+            .filter(|(id, w)| **id != widget_id && !w.hidden)
+            .map(|(id, w)| (*id, w.widget_on_screen()))
+            .collect();
+        let Some(onto) = drop_target(widget_id, dropped, &others) else {
+            return false;
+        };
+        let target = self.windows[&onto].widget.placement;
+        if !widget_stacks::fits(&provider, target.width_dp, target.height_dp) {
+            let text = menu::stack_refused(&self.text, target.width_dp, target.height_dp);
+            self.effects.push(Effect::Log(format!(
+                "widget {widget_id} was not put in the stack of widget {onto}: it cannot be {} by {} dp",
+                target.width_dp, target.height_dp
+            )));
+            self.notice(widget_id, text);
+            return false;
+        }
+        self.reports.push(WindowReport::Stack {
+            widget_id,
+            change: StackChange::Join { onto },
+        });
+        true
     }
 
     /// What the host has to do, in order.
@@ -382,15 +551,73 @@ impl Desk {
             WindowCommand::Place(widget) => self.place(widget, now),
             WindowCommand::Frame(frame) => self.frame(frame),
             WindowCommand::Remove(widget_id) => {
-                if self.windows.remove(&widget_id).is_some() {
-                    self.effects.push(Effect::Close { widget_id });
+                if let Some(window) = self.windows.remove(&widget_id) {
+                    if !window.hidden {
+                        self.effects.push(Effect::Close { widget_id });
+                    }
                 }
+                self.sync_dots();
             }
         }
     }
 
     fn place(&mut self, widget: Widget, now: Instant) {
+        self.place_window(widget, now);
+        self.sync_dots();
+    }
+
+    /// Hides the window of a widget its stack does not show: closed, its pictures dropped but
+    /// for the last one compressed.
+    fn hide(&mut self, widget_id: i32, widget: Widget) {
+        let Some(window) = self.windows.get_mut(&widget_id) else {
+            return;
+        };
+        window.widget = widget;
+        if window.hidden {
+            return;
+        }
+        window.hidden = true;
+        window.frame = None;
+        window.kept = None;
+        window.gesture = Gesture::Idle;
+        window.pressed = false;
+        self.effects.push(Effect::Close { widget_id });
+    }
+
+    fn place_window(&mut self, widget: Widget, now: Instant) {
         let widget_id = widget.widget_id;
+        let drawn = widget_stacks::is_drawn(&widget.placement);
+        if !drawn {
+            if let Some(window) = self.windows.get(&widget_id) {
+                if !window.hidden {
+                    self.leave_edit(widget_id);
+                }
+                self.hide(widget_id, widget);
+                return;
+            }
+        }
+        // A widget its stack shows again: its window opens anew, with its last image.
+        let shown_again = self.windows.get(&widget_id).is_some_and(|w| w.hidden) && drawn;
+        if shown_again {
+            if let Some(mut window) = self.windows.remove(&widget_id) {
+                window.hidden = false;
+                if let Some(png) = window.png.take() {
+                    match (self.decode)(&png) {
+                        Ok(image) => {
+                            if !all_clear(&image.pixels) {
+                                window.kept = Some(image.clone());
+                            }
+                            window.frame = Some(image);
+                        }
+                        Err(why) => self.effects.push(Effect::Log(format!(
+                            "a picture of widget {widget_id} could not be read: {why}"
+                        ))),
+                    }
+                }
+                self.place_new(widget, window, now);
+            }
+            return;
+        }
         let opened = !self.windows.contains_key(&widget_id);
         if let Some(window) = self.windows.get_mut(&widget_id) {
             if window.keyboard.is_some() {
@@ -427,6 +654,7 @@ impl Desk {
                 });
             }
             None => {
+                let hidden = !drawn;
                 self.windows.insert(
                     widget_id,
                     DeskWindow {
@@ -448,8 +676,16 @@ impl Desk {
                         touch: false,
                         waiting_since: Some(now),
                         noted: false,
+                        hidden,
+                        png: None,
+                        wheel: WheelSteps::default(),
+                        pressed_at: None,
                     },
                 );
+                if hidden {
+                    // A widget hidden in its stack opens no window until the stack shows it.
+                    return;
+                }
                 self.effects.push(Effect::Open {
                     widget_id,
                     origin,
@@ -461,9 +697,57 @@ impl Desk {
         self.report(widget_id);
     }
 
+    /// Opens the window of `widget` again, keeping what `kept` had (its pictures, its density),
+    /// as its stack shows it again.
+    fn place_new(&mut self, widget: Widget, kept: DeskWindow, now: Instant) {
+        let widget_id = widget.widget_id;
+        let dpi = kept.dpi;
+        let size = window_size(&widget.placement, dpi);
+        let origin = reachable_origin(
+            widget.placement.x,
+            widget.placement.y,
+            size.0,
+            size.1,
+            &self.areas,
+        );
+        self.windows.insert(
+            widget_id,
+            DeskWindow {
+                widget,
+                origin,
+                size,
+                gesture: Gesture::Idle,
+                edit: None,
+                keyboard: None,
+                pressed: false,
+                pointer: origin,
+                hidden: false,
+                waiting_since: if kept.frame.is_some() {
+                    None
+                } else {
+                    Some(now)
+                },
+                ..kept
+            },
+        );
+        self.effects.push(Effect::Open {
+            widget_id,
+            origin,
+            size,
+        });
+        self.effects.push(Effect::Redraw { widget_id });
+        self.report(widget_id);
+    }
+
     fn frame(&mut self, frame: WidgetFrame) {
         let widget_id = frame.widget_id;
-        if !self.windows.contains_key(&widget_id) {
+        let Some(window) = self.windows.get_mut(&widget_id) else {
+            return;
+        };
+        if window.hidden {
+            // Kept as it came, and drawn only once its stack shows it.
+            window.png = Some(frame.png);
+            window.waiting_since = None;
             return;
         }
         match (self.decode)(&frame.png) {
@@ -488,13 +772,23 @@ impl Desk {
         let Some(window) = self.windows.get_mut(&widget_id) else {
             return;
         };
+        if window.hidden {
+            return;
+        }
         let report = window.report();
-        window.widget.placement = window.placement();
+        let stack = window.widget.placement.stack;
+        window.widget.placement = Placement {
+            stack,
+            ..window.placement()
+        };
         self.reports.push(report);
     }
 
     fn place_effect(&mut self, widget_id: i32) {
         if let Some(window) = self.windows.get(&widget_id) {
+            if window.hidden {
+                return;
+            }
             self.effects.push(Effect::Place {
                 widget_id,
                 origin: window.origin,
@@ -502,10 +796,11 @@ impl Desk {
             });
             self.effects.push(Effect::Redraw { widget_id });
         }
+        self.sync_dots();
     }
 
     /// Lifts the widget for editing: its window grows by the room for the shadow and the
-    /// handles on each side, keeping the widget where it was, and takes the keyboard. One
+    /// corner brackets on each side, keeping the widget where it was, and takes the keyboard. One
     /// widget is edited at a time.
     fn enter_edit(&mut self, widget_id: i32) {
         self.end_other_edits(widget_id);
@@ -645,7 +940,12 @@ impl Desk {
         };
         window.menu_open = true;
         let placement = window.placement();
-        let entries = menu::entries(&self.text, &window.widget.provider, &placement);
+        let provider = window.widget.provider.clone();
+        let stack = widget_stacks::dots(&self.placements(), widget_id);
+        let entries = menu::entries_with_stack(&self.text, &provider, &placement, stack);
+        let Some(window) = self.windows.get_mut(&widget_id) else {
+            return;
+        };
         let name = menu::menu_name(&self.text, &window.widget.provider);
         self.effects.push(Effect::Menu {
             widget_id,
@@ -718,7 +1018,11 @@ impl Desk {
                 self.place_effect(widget_id);
             }
             Step::EndMove => {
-                self.report(widget_id);
+                // Dropped on another widget, it joins that widget's stack; the service places
+                // it there.
+                if !self.drop_on_stack(widget_id) {
+                    self.report(widget_id);
+                }
                 // A finished move ends the edit, as on a phone's home screen.
                 self.leave_edit(widget_id);
             }
@@ -795,6 +1099,7 @@ impl Desk {
         let at = window.screen(local);
         window.pointer = at;
         window.touch = touch;
+        window.pressed_at = touch.then_some(at);
         if button == Button::Secondary {
             self.open_menu(widget_id, Anchor::At(at.0, at.1));
             return;
@@ -837,7 +1142,23 @@ impl Desk {
         let Some(window) = self.windows.get_mut(&widget_id) else {
             return;
         };
+        // A finger or a pen that swiped across a stack shows the next or the previous widget;
+        // the widget's own press is cancelled, so it never becomes a click.
+        let swiped = match window.pressed_at.take() {
+            Some(from) if window.widget.placement.stack.is_some() && !window.editing() => {
+                let to = window.screen(local);
+                swipe(to.0 - from.0, to.1 - from.1, window.dpi)
+            }
+            _ => None,
+        };
         let step = window.gesture.up();
+        if let (Some(forward), Step::Android(PointerAction::Up) | Step::Nothing) = (swiped, step) {
+            if window.pressed {
+                self.pointer(widget_id, PointerAction::Cancel, local);
+            }
+            self.switch(widget_id, forward);
+            return;
+        }
         self.step(widget_id, step, local, Instant::now());
     }
 
@@ -905,7 +1226,12 @@ impl Desk {
         match key {
             Key::Escape => self.leave_edit(widget_id),
             Key::Menu | Key::Enter => self.open_menu_below(widget_id),
-            Key::Arrow { .. } => {}
+            // On a stack, the arrows show the next or the previous widget.
+            Key::Arrow { arrow, .. } => {
+                if let Some(forward) = arrow_step(arrow.key()) {
+                    self.switch(widget_id, forward);
+                }
+            }
         }
     }
 
@@ -949,6 +1275,28 @@ impl Desk {
             }
             Some(MenuChoice::Move) => self.start_keyboard(widget_id, KeyboardMode::Move),
             Some(MenuChoice::Size) => self.start_keyboard(widget_id, KeyboardMode::Size),
+            // Only the widget's card has the info button, and this desk shows the menu, so
+            // nothing more than the end of the edit comes of it here.
+            Some(MenuChoice::AppInfo) => self.leave_edit(widget_id),
+            Some(MenuChoice::CreateStack) => {
+                // The picker is the settings app's window, which takes the keyboard.
+                self.leave_edit(widget_id);
+                self.effects.push(Effect::PickWidget {
+                    stack_with: widget_id,
+                });
+            }
+            Some(MenuChoice::Stack(edit)) => {
+                self.leave_edit(widget_id);
+                let order = self
+                    .windows
+                    .get(&widget_id)
+                    .and_then(|w| w.widget.placement.stack)
+                    .map_or(0, |slot| slot.order);
+                self.reports.push(WindowReport::Stack {
+                    widget_id,
+                    change: edit.change(order),
+                });
+            }
             None if editing && pressed_beside => self.leave_edit(widget_id),
             None => {}
         }
@@ -1034,10 +1382,17 @@ impl Desk {
     /// The window's picture at its size now: the widget's image at its own size, never
     /// scaled, from the window's top left corner (while a resize has not reached Android yet
     /// it is the last one, and the room it does not fill stays clear), or its placeholder
-    /// until Android has drawn it; raised over its shadow with its border and handles while it
+    /// until Android has drawn it; raised over its shadow inside its corner brackets while it
     /// is edited. Every pixel takes the pointer, so the whole window can be pressed.
     pub fn picture(&self, widget_id: i32, _now: Instant) -> Option<Image> {
+        if let Some((_, count, index, dpi)) = self.dots.get(&widget_id) {
+            return Some(draw_dots(*count, *index, *dpi));
+        }
         let window = self.windows.get(&widget_id)?;
+        if window.hidden {
+            // A widget hidden in its stack is not drawn.
+            return None;
+        }
         let (width, height) = (window.size.0.max(1) as usize, window.size.1.max(1) as usize);
         let (_, _, ww, wh) = window.widget_rect();
         let card;
@@ -1097,6 +1452,7 @@ mod tests {
                 width_dp: 180,
                 height_dp: 110,
                 resized: false,
+                stack: None,
             },
         }
     }
@@ -1116,6 +1472,302 @@ mod tests {
                     .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
             }),
         )
+    }
+
+    /// The clock, as widget `widget_id` in stack 1 at place `order`, shown or not.
+    fn stacked(widget_id: i32, order: u32, shown: bool) -> Widget {
+        let clock = clock(false);
+        Widget {
+            widget_id,
+            placement: Placement {
+                resized: true,
+                stack: Some(crate::widget_stacks::StackSlot {
+                    id: 1,
+                    order,
+                    shown,
+                }),
+                ..clock.placement
+            },
+            ..clock
+        }
+    }
+
+    /// A desk with a stack of the clocks 7 and 8, 8 shown, and the frames it decoded counted.
+    fn stack_desk() -> (
+        Desk,
+        Instant,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let decoded = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&decoded);
+        let mut desk = Desk::new(
+            Look::new(false, 0xFF35_84E4),
+            96,
+            UiLanguage::English,
+            Box::new(move |png: &[u8]| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                crate::png::decode(png)
+                    .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
+            }),
+        );
+        let now = Instant::now();
+        desk.command(WindowCommand::Place(stacked(7, 0, false)), now);
+        desk.command(WindowCommand::Place(stacked(8, 1, true)), now);
+        (desk, now, decoded)
+    }
+
+    fn shown_next(reports: Vec<WindowReport>) -> Vec<i32> {
+        reports
+            .into_iter()
+            .filter_map(|r| match r {
+                WindowReport::Stack {
+                    widget_id,
+                    change: StackChange::Show,
+                } => Some(widget_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fr12_a_hidden_widget_in_a_stack_is_not_drawn() {
+        use std::sync::atomic::Ordering;
+        let (mut desk, now, decoded) = stack_desk();
+        let effects = desk.take_effects();
+        // Only the widget shown has a window, and the stack's dots one of their own.
+        assert!(!effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open { widget_id: 7, .. })));
+        assert!(effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open { widget_id: 8, .. })));
+        assert!(effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open { widget_id, .. } if *widget_id == dots_window(1))));
+        // The hidden widget's frames still come, kept compressed, and are never decoded.
+        desk.command(WindowCommand::Frame(frame_of(4, 4, [255, 0, 0, 255])), now);
+        assert_eq!(decoded.load(Ordering::SeqCst), 0);
+        assert!(desk.picture(7, now).is_none());
+        assert!(desk.picture(8, now).is_some());
+        // No placement of a hidden widget goes to the service.
+        assert!(!desk
+            .take_reports()
+            .iter()
+            .any(|r| matches!(r, WindowReport::Placed { widget_id: 7, .. })));
+        // The dots: two, the second shown.
+        let dots = desk.picture(dots_window(1), now).unwrap();
+        assert_eq!(dots, draw_dots(2, 1, 96));
+        // Shown again, it opens with the image it kept, decoded once, and the other hides.
+        desk.take_effects();
+        desk.command(WindowCommand::Place(stacked(7, 0, true)), now);
+        desk.command(WindowCommand::Place(stacked(8, 1, false)), now);
+        assert_eq!(decoded.load(Ordering::SeqCst), 1);
+        assert!(desk.picture(7, now).is_some());
+        assert!(desk.picture(8, now).is_none());
+        let effects = desk.take_effects();
+        assert!(effects.contains(&Effect::Close { widget_id: 8 }));
+        assert!(effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open { widget_id: 7, .. })));
+        assert_eq!(
+            desk.picture(dots_window(1), now).unwrap(),
+            draw_dots(2, 0, 96)
+        );
+    }
+
+    #[test]
+    fn fr12_the_wheel_the_arrows_and_a_swipe_switch_a_stack() {
+        let (mut desk, now, _) = stack_desk();
+        desk.take_reports();
+        desk.wheel(8, -120);
+        assert_eq!(
+            shown_next(desk.take_reports()),
+            vec![7],
+            "comes round to the first"
+        );
+        desk.wheel(8, 120);
+        assert_eq!(shown_next(desk.take_reports()), vec![7]);
+        desk.key(
+            8,
+            Key::Arrow {
+                arrow: Arrow::Right,
+                fine: false,
+            },
+        );
+        assert_eq!(shown_next(desk.take_reports()), vec![7]);
+        // A finger swiping left across it: the next, and the widget's press is cancelled.
+        desk.down(8, (100, 40), Button::Primary, true, now);
+        desk.moved(8, (70, 42));
+        desk.moved(8, (20, 44));
+        desk.up(8, (20, 44), Button::Primary);
+        let reports = desk.take_reports();
+        assert!(!pointers(&reports).contains(&PointerAction::Up));
+        assert_eq!(shown_next(reports), vec![7]);
+        // A tap is still the widget's.
+        desk.down(8, (100, 40), Button::Primary, true, now);
+        desk.up(8, (100, 40), Button::Primary);
+        let reports = desk.take_reports();
+        assert!(pointers(&reports).contains(&PointerAction::Up));
+        assert!(shown_next(reports).is_empty());
+        // A widget in no stack does not switch.
+        let (mut plain, _) = placed(96, false);
+        plain.take_reports();
+        plain.wheel(7, -120);
+        assert!(plain.take_reports().is_empty());
+    }
+
+    #[test]
+    fn fr12_the_stack_menu_creates_reorders_takes_out_and_breaks() {
+        let (mut desk, _, _) = stack_desk();
+        desk.take_effects();
+        desk.key(8, Key::Menu);
+        let (_, entries) = menu_of(&desk.take_effects()).expect("the menu opens");
+        assert!(entries.iter().any(|e| matches!(
+            e,
+            Entry::Item { command: menu::CREATE_STACK, label, .. } if label == "Create widget stack"
+        )));
+        let Some(Entry::Sizes { sizes, .. }) = entries
+            .iter()
+            .find(|e| matches!(e, Entry::Sizes { label, .. } if label == "Edit stack"))
+        else {
+            panic!("no Edit stack in {entries:?}");
+        };
+        // The last of two: it moves left, not right.
+        let commands: Vec<u32> = sizes
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { command, .. } => Some(*command),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            vec![menu::STACK_EARLIER, menu::STACK_TAKE_OUT, menu::STACK_BREAK]
+        );
+        desk.menu_closed(8, Some(menu::STACK_EARLIER), false);
+        desk.key(8, Key::Menu);
+        desk.menu_closed(8, Some(menu::STACK_TAKE_OUT), false);
+        desk.key(8, Key::Menu);
+        desk.menu_closed(8, Some(menu::STACK_BREAK), false);
+        let changes: Vec<StackChange> = desk
+            .take_reports()
+            .into_iter()
+            .filter_map(|r| match r {
+                WindowReport::Stack {
+                    widget_id: 8,
+                    change,
+                } => Some(change),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                StackChange::Move { to: 0 },
+                StackChange::TakeOut,
+                StackChange::Break
+            ]
+        );
+        desk.key(8, Key::Menu);
+        desk.take_effects();
+        desk.menu_closed(8, Some(menu::CREATE_STACK), false);
+        assert!(desk
+            .take_effects()
+            .contains(&Effect::PickWidget { stack_with: 8 }));
+        // A widget in no stack offers Create widget stack, and no Edit stack.
+        let (mut plain, _) = placed(96, false);
+        plain.key(7, Key::Menu);
+        let (_, entries) = menu_of(&plain.take_effects()).unwrap();
+        assert!(entries.iter().any(|e| matches!(
+            e,
+            Entry::Item {
+                command: menu::CREATE_STACK,
+                ..
+            }
+        )));
+        assert!(!entries
+            .iter()
+            .any(|e| matches!(e, Entry::Sizes { label, .. } if label == "Edit stack")));
+        assert!(matches!(
+            entries.last(),
+            Some(Entry::Item {
+                command: menu::REMOVE,
+                ..
+            })
+        ));
+    }
+
+    /// Lifts widget 7 of `desk` and drags it 500 pixels right, onto widget 9.
+    fn drag_onto_nine(desk: &mut Desk, now: Instant) {
+        let margin = edit_margin(96);
+        desk.down(7, (20, 20), Button::Primary, false, now);
+        desk.tick(now + Duration::from_millis(600));
+        desk.moved(7, (20 + margin + 10, 20 + margin));
+        desk.moved(7, (20 + margin + 500, 20 + margin));
+        desk.up(7, (20 + margin + 500, 20 + margin), Button::Primary);
+    }
+
+    /// The clock 7, which allows at most `max_width_dp` across, and widget 9 of 400 by 300 dp
+    /// to its right.
+    fn desk_of_two(now: Instant, max_width_dp: u32) -> Desk {
+        let mut desk = desk(96);
+        let clock = clock(false);
+        let first = Widget {
+            provider: WidgetProvider {
+                max_width_dp,
+                ..clock.provider.clone()
+            },
+            ..clock.clone()
+        };
+        desk.command(WindowCommand::Place(first), now);
+        desk.command(
+            WindowCommand::Place(Widget {
+                widget_id: 9,
+                placement: Placement {
+                    x: 600,
+                    y: 200,
+                    width_dp: 400,
+                    height_dp: 300,
+                    ..clock.placement
+                },
+                ..clock
+            }),
+            now,
+        );
+        desk.take_reports();
+        desk.take_effects();
+        desk
+    }
+
+    #[test]
+    fn fr12_a_widget_dropped_on_another_joins_its_stack_or_is_told_why_not() {
+        let now = Instant::now();
+        let mut desk = desk_of_two(now, 0);
+        drag_onto_nine(&mut desk, now);
+        let reports = desk.take_reports();
+        assert!(
+            reports.contains(&WindowReport::Stack {
+                widget_id: 7,
+                change: StackChange::Join { onto: 9 },
+            }),
+            "{reports:?}"
+        );
+        // One that cannot take the other's size stays a plain move, and the user is told.
+        let mut desk = desk_of_two(now, 200);
+        drag_onto_nine(&mut desk, now);
+        let reports = desk.take_reports();
+        assert!(!reports
+            .iter()
+            .any(|r| matches!(r, WindowReport::Stack { .. })));
+        assert!(reports
+            .iter()
+            .any(|r| matches!(r, WindowReport::Placed { widget_id: 7, .. })));
+        let (_, entries) = menu_of(&desk.take_effects()).expect("the user is told why");
+        assert!(matches!(
+            &entries[0],
+            Entry::Item { label, .. } if label.contains("400 × 300")
+        ));
     }
 
     fn placed(dpi: u32, reconfigurable: bool) -> (Desk, Instant) {
@@ -1193,6 +1845,7 @@ mod tests {
                     width_dp: 180,
                     height_dp: 110,
                     resized: false,
+                    stack: None,
                 },
                 width: size.0 as u32,
                 height: size.1 as u32,
@@ -1284,7 +1937,7 @@ mod tests {
 
         // A press held still for half a second lifts the widget: Android's press is
         // cancelled, so the long press never clicks, and the window grows by the room for the
-        // shadow and the handles, keeping the widget where it was, and takes the keyboard.
+        // shadow and the brackets, keeping the widget where it was, and takes the keyboard.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(300));
         assert!(!desk.window(7).unwrap().editing());
@@ -1340,7 +1993,7 @@ mod tests {
             "a move is never the widget's: {reports:?}"
         );
 
-        // Lifted again, a handle resizes it within what the widget allows, and letting go
+        // Lifted again, an edge resizes it within what the widget allows, and letting go
         // ends the edit with the new size in dp.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
@@ -1353,12 +2006,9 @@ mod tests {
         desk.take_reports();
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        let (_, right) = layout
-            .handles
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Right)
-            .unwrap();
-        let handle = (right.cx as i32, right.cy as i32);
+        // The middle of the lifted widget's right edge, between its corner brackets.
+        let (lx, ly, lw, lh) = layout.lifted;
+        let handle = (lx + lw - 1, ly + lh / 2);
         assert_eq!(desk.hit(7, handle), Some(Hit::Right));
         desk.down(7, handle, Button::Primary, false, now);
         desk.moved(7, (handle.0 + 60, handle.1));
@@ -1377,17 +2027,13 @@ mod tests {
             "a resize is never the widget's: {reports:?}"
         );
 
-        // A handle never makes it smaller than the widget allows.
+        // An edge never makes it smaller than the widget allows.
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         let size = desk.window(7).unwrap().size;
         let layout = edit_layout(size.0, size.1, 160, 3);
-        let (_, bottom) = layout
-            .handles
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Bottom)
-            .unwrap();
-        let handle = (bottom.cx as i32, bottom.cy as i32);
+        let (lx, ly, lw, lh) = layout.lifted;
+        let handle = (lx + lw / 2, ly + lh - 1);
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
         desk.menu_closed(7, None, false);
         desk.down(7, handle, Button::Primary, false, now);
@@ -1538,6 +2184,7 @@ mod tests {
                     width_dp: dp_of_px(w + 120, 192),
                     height_dp: dp_of_px(h, 192),
                     resized: false,
+                    stack: None,
                 },
                 width: (w + 120) as u32,
                 height: h as u32,

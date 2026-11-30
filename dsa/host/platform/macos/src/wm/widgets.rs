@@ -301,6 +301,45 @@ unsafe extern "C-unwind" fn pressure_change(this: &AnyObject, _: Sel, event: *mu
     }
 }
 
+/// How many of the desk's wheel units (120 a notch) one point of a trackpad's precise scroll
+/// is: about 40 points make a notch.
+const WHEEL_PER_POINT: f64 = 3.0;
+
+unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    let Some(widget_id) = widget_of(this) else {
+        return;
+    };
+    // Positive is away from the user, as the desk counts it.
+    let delta: f64 = msg_send![event, scrollingDeltaY];
+    let precise: Bool = msg_send![event, hasPreciseScrollingDeltas];
+    let units = if precise.as_bool() {
+        delta * WHEEL_PER_POINT
+    } else {
+        delta * 120.0
+    };
+    with_panels(|panels| panels.desk.wheel(widget_id, units.round() as i32));
+    after_input();
+}
+
+/// Opens DSA's settings on the Widgets page as the picker of a widget that joins the stack of
+/// widget `stack_with`, through the settings app's URL scheme, which reaches it whether it
+/// runs already or has to start.
+fn open_widget_picker(stack_with: i32) -> Result<(), String> {
+    let url = super::manager::widget_picker_url(stack_with)
+        .ok_or_else(|| format!("{stack_with} is not a widget"))?;
+    let mut child = std::process::Command::new("/usr/bin/open")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| format!("could not open {url}: {e}"))?;
+    // Waited for apart from the panels, so it leaves no zombie and holds nothing up.
+    let _ = std::thread::Builder::new()
+        .name("dsa-wm-widget-picker".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
 unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     let Some(widget_id) = widget_of(this) else {
         return;
@@ -374,6 +413,7 @@ fn view_class() -> Result<&'static AnyClass, String> {
             b.add_method(sel!(mouseExited:), mouse_exited as Event<'_>);
             b.add_method(sel!(pressureChangeWithEvent:), pressure_change as Event<'_>);
             b.add_method(sel!(keyDown:), key_down as Event<'_>);
+            b.add_method(sel!(scrollWheel:), scroll_wheel as Event<'_>);
             b.add_method(
                 sel!(acceptsFirstResponder),
                 yes as unsafe extern "C-unwind" fn(_, _) -> _,
@@ -758,6 +798,13 @@ fn after_input() {
                             let _: () = msg_send![&*panel.window, makeKeyWindow];
                             let _: Bool =
                                 msg_send![&*panel.window, makeFirstResponder: &*panel.view];
+                        }
+                    }
+                    Effect::PickWidget { stack_with } => {
+                        if let Err(why) = open_widget_picker(stack_with) {
+                            log(&format!(
+                                "the widget picker for the stack of widget {stack_with} did not open: {why}"
+                            ));
                         }
                     }
                     Effect::Log(line) => log(&line),

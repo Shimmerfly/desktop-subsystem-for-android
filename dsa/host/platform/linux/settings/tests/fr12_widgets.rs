@@ -17,6 +17,45 @@ fn placed(id: i64, x: i64) -> serde_json::Value {
     })
 }
 
+/// A stand-in for the service: it records each command line and answers with a placed clock.
+struct Fake {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+impl dsa_settings_linux::api::Dsa for Fake {
+    fn run(&self, args: &[String]) -> Result<String, dsa_settings_linux::api::Failure> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        Ok(placed(7, 10).to_string())
+    }
+}
+
+#[test]
+fn fr12_create_widget_stack_places_the_widget_picked_in_the_stack() {
+    let fake = std::sync::Arc::new(Fake {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let client = dsa_settings_linux::model::Client::new(fake.clone(), fake.clone(), false);
+    let widget = client
+        .add_widget_to_stack("org.example/.Clock", 12)
+        .unwrap();
+    assert_eq!(widget.id, 7);
+    let calls = fake.calls.lock().unwrap().clone();
+    let call = calls.last().expect("the service was asked");
+    let at = call
+        .iter()
+        .position(|arg| arg == "add")
+        .expect("dsa widgets add");
+    assert_eq!(
+        call[at - 1..at + 4],
+        ["widgets", "add", "org.example/.Clock", "--stack-with", "12"]
+    );
+    // The settings app is started so by a widget's Create widget stack.
+    assert_eq!(
+        dsa_host_core::links::widget_picker_arguments(12),
+        ["--page", "widgets", "--stack-with", "12"]
+    );
+}
+
 #[test]
 fn fr12_the_widget_page_lists_every_widget_with_its_app_name_preview_and_size() {
     let list = Widgets::read(&json!({

@@ -132,6 +132,15 @@ fn open_app_page(package: &str) -> Result<(), String> {
     dsa_host_core::links::open_app_page_with(&program, package)
 }
 
+/// Opens DSA Settings on the Widgets page as the picker of a widget that joins the stack of
+/// widget `stack_with`, as a widget's Create widget stack does. Nothing waits for it.
+pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
+    let program = std::env::current_exe()
+        .map_err(|e| format!("this program's place is not known: {e}"))?
+        .with_file_name("dsa-settings");
+    dsa_host_core::links::open_widget_picker_with(&program, stack_with)
+}
+
 /// Opens DSA Settings on the Updates page, as a click on DSA's news about an update does.
 fn open_update_page() -> Result<(), String> {
     let program = std::env::current_exe()

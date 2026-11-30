@@ -1119,6 +1119,18 @@ Ele não é afiliado à Microsoft nem ao Google, nem endossado ou patrocinado po
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} foi removido da sua área de trabalho.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Criar pilha de widgets</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Escolha um widget para adicionar à pilha. Ele fica do tamanho da pilha.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Cancelar</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} foi adicionado à pilha de widgets.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widgets</value>
   </data>

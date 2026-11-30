@@ -17,6 +17,9 @@
 //! ```text
 //! <dir>/users/<user>.widgets.json   {"12": {"x": 64, "y": 64, "width_dp": 180, "height_dp": 110}}
 //! ```
+//!
+//! A widget in a stack has its place in it too:
+//! `"stack": {"id": 1, "order": 0, "shown": true}` ([`crate::widget_stacks`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -327,7 +330,14 @@ pub struct Placement {
     /// The service keeps it; the local API does not carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resized: bool,
+    /// The widget stack the window is in, if any ([`crate::widget_stacks`]). A placement kept
+    /// before stacks existed has none, and one in no stack is written without it, so the file
+    /// reads the same either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<StackSlot>,
 }
+
+pub use crate::widget_stacks::StackSlot;
 
 /// One widget placed on the desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -609,6 +619,7 @@ pub fn default_placement(provider: &WidgetProvider, placed: &[Placement]) -> Pla
         width_dp,
         height_dp,
         resized: false,
+        stack: None,
     }
 }
 
@@ -699,6 +710,21 @@ pub trait WidgetPlacements: Send + Sync {
     fn set(&self, user: &str, widget_id: i32, placement: Placement) -> Result<(), String>;
     /// Forgets the widget.
     fn remove(&self, user: &str, widget_id: i32) -> Result<(), String>;
+    /// Remembers `placement` for a widget that has none yet, and returns the one kept: a
+    /// placement another request kept meanwhile (as a widget stack's) is never replaced by a
+    /// new widget's first place.
+    fn set_new(
+        &self,
+        user: &str,
+        widget_id: i32,
+        placement: Placement,
+    ) -> Result<Placement, String> {
+        if let Some(kept) = self.all(user)?.get(&widget_id) {
+            return Ok(*kept);
+        }
+        self.set(user, widget_id, placement)?;
+        Ok(placement)
+    }
 }
 
 /// The placements in a JSON file per user in the service's own folder, beside the user's
@@ -770,6 +796,25 @@ impl WidgetPlacements for FileWidgetPlacements {
         }
         self.write(user, &all)
     }
+
+    fn set_new(
+        &self,
+        user: &str,
+        widget_id: i32,
+        placement: Placement,
+    ) -> Result<Placement, String> {
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.read(user).unwrap_or_default();
+        if let Some(kept) = all.get(&widget_id) {
+            return Ok(*kept);
+        }
+        if all.len() >= MAX_WIDGETS {
+            return Err(format!("{MAX_WIDGETS} widgets are placed already"));
+        }
+        all.insert(widget_id, placement);
+        self.write(user, &all)?;
+        Ok(placement)
+    }
 }
 
 /// Placements kept in memory, for tests and for a service that keeps no folder.
@@ -809,6 +854,24 @@ impl WidgetPlacements for MemoryWidgetPlacements {
             all.remove(&widget_id);
         }
         Ok(())
+    }
+
+    fn set_new(
+        &self,
+        user: &str,
+        widget_id: i32,
+        placement: Placement,
+    ) -> Result<Placement, String> {
+        let mut users = self.users.lock().unwrap_or_else(|e| e.into_inner());
+        let all = users.entry(user.to_string()).or_default();
+        if let Some(kept) = all.get(&widget_id) {
+            return Ok(*kept);
+        }
+        if all.len() >= MAX_WIDGETS {
+            return Err(format!("{MAX_WIDGETS} widgets are placed already"));
+        }
+        all.insert(widget_id, placement);
+        Ok(placement)
     }
 }
 
@@ -1105,6 +1168,7 @@ mod tests {
                 width_dp: 180,
                 height_dp: 110,
                 resized: false,
+                stack: None,
             }
         );
         let second = default_placement(&provider, &[first]);
@@ -1134,6 +1198,7 @@ mod tests {
             width_dp: 369,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         // Android describes it again with a default that holds its content.
         let grown = refreshed_placement(&music(168), kept);
@@ -1177,6 +1242,7 @@ mod tests {
             width_dp: 369,
             height_dp: 132,
             resized: false,
+            stack: None,
         };
         // The user makes it wider and shorter.
         let chosen = reported_placement(
@@ -1229,6 +1295,7 @@ mod tests {
             width_dp: 200,
             height_dp: 120,
             resized: false,
+            stack: None,
         };
         store.set("uid:1000", 12, here).unwrap();
         store.set("uid:1000", 15, Placement::default()).unwrap();
@@ -1239,6 +1306,103 @@ mod tests {
         let left = FileWidgetPlacements::new(&dir).all("uid:1000").unwrap();
         assert_eq!(left.keys().copied().collect::<Vec<_>>(), vec![15]);
         assert!(store.all("../x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr12_placements_saved_by_1_1_0_load_unchanged() {
+        // A file as DSA 1.1.0 wrote it: no stacks, one size the user chose.
+        let dir = scratch("migrate");
+        std::fs::create_dir_all(dir.join("users")).unwrap();
+        let saved = r#"{"12":{"x":64,"y":64,"width_dp":180,"height_dp":110},"15":{"x":-40,"y":300,"width_dp":369,"height_dp":168,"resized":true}}"#;
+        std::fs::write(dir.join("users").join("uid_1000.widgets.json"), saved).unwrap();
+        let store = FileWidgetPlacements::new(&dir);
+        let read = store.all("uid:1000").unwrap();
+        assert_eq!(
+            read.get(&12),
+            Some(&Placement {
+                x: 64,
+                y: 64,
+                width_dp: 180,
+                height_dp: 110,
+                resized: false,
+                stack: None,
+            })
+        );
+        assert!(read[&15].resized);
+        assert_eq!(read[&15].stack, None);
+        assert!(read.values().all(crate::widget_stacks::is_drawn));
+        // Written again, a widget in no stack has no stack in the file, as before.
+        store.set("uid:1000", 12, read[&12]).unwrap();
+        store
+            .set("uid:1000", 16, Placement { x: 1, ..read[&12] })
+            .unwrap();
+        let text =
+            std::fs::read_to_string(dir.join("users").join("uid_1000.widgets.json")).unwrap();
+        assert!(!text.contains("stack"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr12_widget_stacks_their_order_and_the_widget_shown_survive_a_restart() {
+        use crate::widget_stacks::{arrange, dots, is_drawn, members, StackChange};
+        let dir = scratch("stacks");
+        let store = FileWidgetPlacements::new(&dir);
+        let user = "uid:1000";
+        let flexible = WidgetProvider {
+            resize_mode: RESIZE_HORIZONTAL | RESIZE_VERTICAL,
+            min_width_dp: 60,
+            min_height_dp: 60,
+            ..WidgetProvider::default()
+        };
+        let providers: BTreeMap<i32, WidgetProvider> =
+            (1..=3).map(|id| (id, flexible.clone())).collect();
+        for (id, x) in [(1, 100), (2, 400), (3, 700)] {
+            store
+                .set(
+                    user,
+                    id,
+                    Placement {
+                        x,
+                        y: 100,
+                        width_dp: 200,
+                        height_dp: 120,
+                        resized: false,
+                        stack: None,
+                    },
+                )
+                .unwrap();
+        }
+        let save = |change: BTreeMap<i32, Placement>| {
+            for (id, placement) in change {
+                store.set(user, id, placement).unwrap();
+            }
+        };
+        let all = store.all(user).unwrap();
+        save(arrange(&all, &providers, 2, StackChange::Join { onto: 1 }).unwrap());
+        let all = store.all(user).unwrap();
+        save(arrange(&all, &providers, 3, StackChange::Join { onto: 1 }).unwrap());
+        let all = store.all(user).unwrap();
+        save(arrange(&all, &providers, 3, StackChange::Move { to: 0 }).unwrap());
+        let all = store.all(user).unwrap();
+        save(arrange(&all, &providers, 2, StackChange::Show).unwrap());
+        // The service starts again and reads the file afresh.
+        let again = FileWidgetPlacements::new(&dir).all(user).unwrap();
+        let id = again[&1].stack.unwrap().id;
+        assert_eq!(members(&again, id), vec![3, 1, 2]);
+        assert!(is_drawn(&again[&2]));
+        assert!(!is_drawn(&again[&1]) && !is_drawn(&again[&3]));
+        assert_eq!(dots(&again, 1), Some((3, 2)));
+        assert!(again
+            .values()
+            .all(|p| (p.x, p.y, p.width_dp, p.height_dp) == (100, 100, 200, 120)));
+        // Taken out and broken up, the stack is gone after a restart too.
+        save(arrange(&again, &providers, 3, StackChange::TakeOut).unwrap());
+        let all = FileWidgetPlacements::new(&dir).all(user).unwrap();
+        assert_eq!(all[&3].stack, None);
+        save(arrange(&all, &providers, 1, StackChange::Break).unwrap());
+        let all = FileWidgetPlacements::new(&dir).all(user).unwrap();
+        assert!(all.values().all(|p| p.stack.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

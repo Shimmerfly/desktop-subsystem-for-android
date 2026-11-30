@@ -546,6 +546,15 @@ msgstr "meminta Anda menyiapkannya"
 msgid "Add to desktop"
 msgstr "Tambahkan ke desktop"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Pilih widget untuk ditambahkan ke tumpukan. Ukurannya mengikuti tumpukan."
+
+msgid "Add to stack"
+msgstr "Tambahkan ke tumpukan"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} ditambahkan ke tumpukan widget."
+
 msgid "{0} is on your desktop."
 msgstr "{0} ada di desktop Anda."
 

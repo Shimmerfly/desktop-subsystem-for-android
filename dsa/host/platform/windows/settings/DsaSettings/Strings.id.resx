@@ -1119,6 +1119,18 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} telah dihapus dari desktop Anda.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Buat tumpukan widget</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Pilih widget untuk ditambahkan ke tumpukan. Ukurannya mengikuti tumpukan.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} ditambahkan ke tumpukan widget.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widget</value>
   </data>

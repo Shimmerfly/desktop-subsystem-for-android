@@ -28,6 +28,12 @@ public final class WidgetsViewModel: ObservableObject {
     @Published public private(set) var list: WidgetList?
     @Published public private(set) var error: String?
     @Published public private(set) var message: String?
+    /// The widget whose stack the next widget placed joins, when a widget's Create widget stack
+    /// opened this page as the widget picker; 0 for none. The page says so until a widget joins
+    /// or the user cancels.
+    @Published public var stackWith = 0
+    /// Whether the page is the picker of a widget for a widget stack.
+    public var isPickingForStack: Bool { stackWith > 0 }
     @Published public private(set) var isBusy = false
     /// The icons of the apps whose widgets have no preview, by package, which stand in for it.
     @Published public private(set) var appIcons: [String: Data] = [:]
@@ -116,11 +122,18 @@ public final class WidgetsViewModel: ObservableObject {
     /// Reads the widgets on offer and the ones placed.
     public func refresh() async { await run { nil } }
 
-    /// Places a widget of `provider` on the desktop.
+    /// Places a widget of `provider` on the desktop: in the widget stack of `stackWith` while the
+    /// page is that stack's picker, which it then is no longer. A widget the stack refuses
+    /// leaves the page the picker, so another can be chosen.
     public func add(_ provider: String) async {
+        let stack = stackWith
         await run {
-            let placed = try await service.addWidget(provider)
-            return text.format("Widgets_Placed", placed.label.isEmpty ? placed.provider : placed.label)
+            let placed = try await service.addWidget(provider, stackWith: stack)
+            if stack > 0 {
+                stackWith = 0
+            }
+            return text.format(stack > 0 ? "Widgets_AddedToStack" : "Widgets_Placed",
+                               placed.label.isEmpty ? placed.provider : placed.label)
         }
     }
 

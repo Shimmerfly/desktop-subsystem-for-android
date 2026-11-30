@@ -1119,6 +1119,18 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
   <data name="Widgets_Removed" xml:space="preserve">
     <value>已從您的桌面移除 {0}。</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>建立小工具堆疊</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>選擇要加入堆疊的小工具。它會調整為堆疊的大小。</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>已將 {0} 加入小工具堆疊。</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} 個小工具</value>
   </data>

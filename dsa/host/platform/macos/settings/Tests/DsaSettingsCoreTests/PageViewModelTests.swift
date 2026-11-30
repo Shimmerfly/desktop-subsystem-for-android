@@ -349,6 +349,27 @@ final class PageViewModelTests: XCTestCase {
         XCTAssertEqual(widgets.offers.count, 1)
     }
 
+    func test_fr12_the_widget_picked_for_a_stack_joins_it_and_a_refused_one_says_why() async {
+        let cli = FakeCli()
+        let clock = #"{"id":7,"provider":"org.example/.Clock","label":"Clock","placement":{"x":10,"y":20,"width_dp":180,"height_dp":110}}"#
+        cli.answer("widgets list --json", #"{"providers":[],"widgets":[]}"#)
+        cli.fail("widgets add org.example/.Note --stack-with 12 --json",
+                 "dsa: the widget was not placed: widget 8 cannot be 180 by 110 dp, the size of the widget stack, so it was not added to it")
+        cli.answer("widgets add org.example/.Clock --stack-with 12 --json", clock)
+        cli.answer("widgets add org.example/.Clock --json", clock)
+        let widgets = WidgetsViewModel(service: DsaService(cli: cli), text: KeyText(), stream: cli)
+        widgets.stackWith = 12
+        XCTAssertTrue(widgets.isPickingForStack)
+        await widgets.add("org.example/.Note")
+        XCTAssertNotNil(widgets.error)
+        XCTAssertTrue(widgets.isPickingForStack, "refused: still the picker")
+        await widgets.add("org.example/.Clock")
+        XCTAssertEqual(widgets.message, "Widgets_AddedToStack")
+        XCTAssertFalse(widgets.isPickingForStack)
+        await widgets.add("org.example/.Clock")
+        XCTAssertEqual(widgets.message, "Widgets_Placed")
+    }
+
     func test_fr12_a_widget_without_a_preview_shows_its_apps_icon() async {
         let cli = FakeCli()
         let icon = Data([0x89, 0x50, 0x4E, 0x47])

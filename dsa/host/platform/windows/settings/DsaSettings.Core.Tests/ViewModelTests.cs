@@ -51,6 +51,7 @@ internal sealed class KeyText : ITextSource
         "Widgets_At" => "{0},{1} {2}x{3}",
         "Widgets_Placed" => "placed {0}",
         "Widgets_Removed" => "removed {0}",
+        "Widgets_AddedToStack" => "stacked {0}",
         "Widgets_Count" => "{0} widgets",
         "Widgets_CountOne" => "1 widget",
         "Widgets_ShowMore" => "show {0} more",
@@ -920,6 +921,39 @@ public class ViewModelTests
             },
             cli.Calls);
         Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task Fr12_create_widget_stack_opens_the_widgets_page_as_the_stacks_picker()
+    {
+        Assert.Equal(12, StartArguments.StackWithOf(new[] { "DsaSettings.exe", "--page", "widgets", "--stack-with", "12" }));
+        Assert.Null(StartArguments.StackWithOf(new[] { "DsaSettings.exe", "--page", "widgets" }));
+        Assert.Null(StartArguments.StackWithOf(new[] { "DsaSettings.exe", "--stack-with", "0" }));
+        Assert.Null(StartArguments.StackWithOf(new[] { "DsaSettings.exe", "--stack-with", "-3" }));
+        Assert.Null(StartArguments.StackWithOf(new[] { "DsaSettings.exe", "--stack-with" }));
+        // The stack refuses the first widget: the page stays the picker and says why.
+        var cli = new FakeCli()
+            .Fail("widgets add com.example.note/.Note --stack-with 12 --json",
+                "dsa: the widget was not placed: widget 4 cannot be 180 by 110 dp, the size of the widget stack, so it was not added to it")
+            .Answer("widgets add com.example.clock/.ClockWidget --stack-with 12 --json", PlacedClock)
+            .Answer("widgets add com.example.clock/.ClockWidget --json", PlacedClock)
+            .Answer(ListByApp, "{\"apps\":[" + ClockApp + "],\"widgets\":[" + PlacedClock + "]}");
+        var vm = new WidgetsViewModel(new DsaService(cli), new KeyText()) { StackWith = 12 };
+        Assert.True(vm.IsPickingForStack);
+        await vm.AddAsync("com.example.note/.Note");
+        Assert.True(vm.HasError);
+        Assert.Contains("size of the widget stack", vm.Error);
+        Assert.True(vm.IsPickingForStack);
+        // The next joins, and the page is the plain Widgets page again.
+        await vm.AddAsync("com.example.clock/.ClockWidget");
+        Assert.Equal("stacked Clock", vm.Message);
+        Assert.False(vm.IsPickingForStack);
+        await vm.AddAsync("com.example.clock/.ClockWidget");
+        Assert.Equal("placed Clock", vm.Message);
+        // Cancelled, nothing joins.
+        vm.StackWith = 5;
+        vm.StackWith = 0;
+        Assert.False(vm.IsPickingForStack);
     }
 
     [Fact]

@@ -1119,6 +1119,18 @@ Microsoft나 Google과 제휴하거나 그들의 보증 또는 후원을 받지 
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0}을(를) 바탕 화면에서 제거했습니다.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>위젯 스택 만들기</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>스택에 넣을 위젯을 고르세요. 위젯은 스택 크기에 맞춰집니다.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>취소</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0}을(를) 위젯 스택에 넣었습니다.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>위젯 {0}개</value>
   </data>
