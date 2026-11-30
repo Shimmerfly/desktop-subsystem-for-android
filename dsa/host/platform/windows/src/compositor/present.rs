@@ -54,7 +54,9 @@ use dsa_host_core::compositor::frame_buffers::{
     wanted_swapchain_buffers, HiddenBuffers, HiddenFrame,
 };
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
-use dsa_host_core::compositor::grown_window::{in_place_fill, InPlaceFrame, ScreenRect};
+use dsa_host_core::compositor::grown_window::{
+    in_place_fill, Area, InPlaceFrame, Reshape, ScreenRect,
+};
 use dsa_host_core::compositor::present_watch::{FrameStatistics, PresentWatch};
 use dsa_host_core::compositor::resize_latency::ResizeLatency;
 use dsa_host_core::compositor::splash;
@@ -73,8 +75,9 @@ use dsa_protocol::window_host::types::{envelope::Body, SurfaceAnswer, SurfaceCal
 use dsa_transport::FrameSender;
 use windows::core::IUnknown;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget,
+    DCompositionCreateDevice2, IDCompositionClip, IDCompositionDesktopDevice, IDCompositionTarget,
     IDCompositionVisual, IDCompositionVisual2,
     DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE_HARD,
 };
@@ -298,13 +301,14 @@ unsafe fn surface_of(
 }
 
 /// What a visual is committed for: the buffers' size, the frame's, where the window shows the
-/// frame, the window's size and the fill's colour.
+/// frame, the window's size, the fill's colour and the part of the window the frame is cut to.
 type Committed = (
     (u32, u32),
     (u32, u32),
     FramePlacement,
     (u32, u32),
     Option<u32>,
+    Option<Area>,
 );
 
 /// The newest frame: the window manager's texture it came in and the region it fills.
@@ -367,9 +371,12 @@ struct State {
     captured: Option<Result<CapturedFrame, String>>,
     /// Where the frame on the screen is in the window, as last committed.
     placed: Option<FramePlacement>,
-    /// While a window that grew shows its last frame in place: since when, and whether that
-    /// has been logged.
-    in_place_since: Option<(Instant, bool)>,
+    /// While a window that grew shows its last frame in place, or one that shrank shows it
+    /// cropped: since when, whether that has been logged, and which of the two.
+    in_place_since: Option<(Instant, bool, Reshape)>,
+    /// The part of the window the frame's visual was last cut to, while a shrunk window shows
+    /// its last frame cropped.
+    frame_clip: Option<Area>,
     /// The colour the window's title bar shows for the app, when it shows one.
     title_bar_colour: Option<u32>,
 }
@@ -537,6 +544,7 @@ impl WindowPresenter {
                 captured: None,
                 placed: None,
                 in_place_since: None,
+                frame_clip: None,
                 title_bar_colour: None,
             }),
             claim_released: Condvar::new(),
@@ -961,8 +969,15 @@ impl WindowPresenter {
         // An in-place frame the new size replaced ends here, before a new one starts.
         self.note_in_place_end(&mut state);
         if let (Some(before), Some(now), Some(placed)) = (before, now, state.placed) {
-            if state.follow.grew(before, now, placed).is_some() {
-                state.in_place_since = Some((Instant::now(), false));
+            // A window that grew keeps its last frame where it was on the screen; one that
+            // became smaller shows it unscaled from its top left, cropped to the window.
+            let (frame, scale) = (state.frame, state.scale);
+            let reshaped = state
+                .follow
+                .grew(before, now, placed)
+                .or_else(|| state.follow.shrank(before, now, frame, scale));
+            if let Some(reshaped) = reshaped {
+                state.in_place_since = Some((Instant::now(), false, reshaped.change));
             }
         }
         if took_frame {
@@ -1510,8 +1525,13 @@ impl WindowPresenter {
         self.note_in_place_end(state);
         // A window that grew (a maximise, a snap that makes it larger) shows its last frame
         // where it was on the screen, and fills the rest of itself, until its frame of the new
-        // size comes. Core says where (FrameFollow::in_place).
+        // size comes. One that became smaller (a restore, a snap that makes it smaller) shows
+        // it unscaled from its top left, cut to the window, and fills what it does not cover.
+        // Core says where (FrameFollow::in_place).
         let in_place = state.follow.in_place();
+        let clip = in_place
+            .filter(|in_place| in_place.change == Reshape::Shrunk)
+            .map(|in_place| in_place.visible());
         let placement = match in_place {
             Some(in_place) => in_place.placement,
             None => shown_frame_placement(
@@ -1527,9 +1547,9 @@ impl WindowPresenter {
         // frame shown in a larger window, the desktop shows through unless the fill under the
         // frame covers it. Core decides from where the frame is (FrameFollow::strips_filled):
         // only when the placed frame does not cover a held window and cannot (the window is
-        // beyond what the guest can draw) or no longer will (nothing is pending). While a
-        // restore or a smaller snap waits for the app, nothing is drawn around the last frame.
-        // A grown window's frame in place always has the rest of the window filled.
+        // beyond what the guest can draw) or no longer will (nothing is pending). A grown
+        // window's frame in place, and a shrunk window's cropped frame, always have the rest of
+        // the window filled.
         let colour = if in_place.is_some() {
             in_place_fill(
                 self.see_through,
@@ -1549,7 +1569,7 @@ impl WindowPresenter {
         } else {
             None
         };
-        let wanted = (buffers, state.frame, placement, view, colour);
+        let wanted = (buffers, state.frame, placement, view, colour, clip);
         if state.committed == Some(wanted) {
             return false;
         }
@@ -1599,12 +1619,28 @@ impl WindowPresenter {
             unsafe {
                 let _ = tree.fill.SetTransform2(&fill);
                 let _ = tree.visual.SetTransform2(&matrix);
+                // A shrunk window's last frame reaches past the window's right or bottom edge:
+                // it is cut to the window, never scaled. The clip is in the visual's own
+                // coordinates, before its transform. Any other frame has no clip, as before.
+                match clip {
+                    Some(area) => {
+                        let rect = clip_in_frame(area, (x, y, dx, dy));
+                        let _ = tree.visual.SetClip2(&rect);
+                    }
+                    None if state.frame_clip.is_some() => {
+                        let _ = tree.visual.SetClip(None::<&IDCompositionClip>);
+                    }
+                    None => {}
+                }
                 if drop_splash {
                     // The first frame is presented, and this commit shows it: the splash
                     // under it goes in the same commit, so nothing shows between the two.
                     let _ = tree.splash.SetContent(None::<&IUnknown>);
                 }
             }
+        }
+        if state.tree.is_some() {
+            state.frame_clip = clip;
         }
         let committed = self.commit(state);
         if drop_splash {
@@ -1631,10 +1667,11 @@ impl WindowPresenter {
         committed
     }
 
-    /// Logs, once, that a grown window shows its last frame in place: where in the window, and
-    /// what is filled around it with which colour.
+    /// Logs, once, that a grown window shows its last frame in place, or a shrunk one shows it
+    /// cropped: where in the window, how much of it is shown, and what is filled around it with
+    /// which colour.
     fn note_in_place_start(&self, state: &mut State, in_place: &InPlaceFrame, colour: Option<u32>) {
-        let Some((since, logged)) = state.in_place_since.as_mut() else {
+        let Some((since, logged, _)) = state.in_place_since.as_mut() else {
             return;
         };
         if *logged {
@@ -1652,9 +1689,9 @@ impl WindowPresenter {
                 )
             })
             .collect();
-        note(
-            self.logger.as_deref(),
-            &format!(
+        let colour = colour.map_or_else(|| "none".to_string(), |c| format!("#{c:08X}"));
+        let message = match in_place.change {
+            Reshape::Grown => format!(
                 "task {}: grown window {}x{} keeps its last frame in place: frame={}x{} at \
                  {},{} in the window, filled={} px [{}] colour={} committed_after={} ms",
                 self.task_id,
@@ -1666,35 +1703,66 @@ impl WindowPresenter {
                 placement.origin.1,
                 in_place.filled_pixels(),
                 areas.join(" "),
-                colour.map_or_else(|| "none".to_string(), |c| format!("#{c:08X}")),
+                colour,
                 millis(committed_after),
             ),
-        );
+            Reshape::Shrunk => {
+                let visible = in_place.visible();
+                format!(
+                    "task {}: shrunk window {}x{} shows its last frame cropped: frame={}x{} at \
+                     {},{} in the window, shown={}x{} scale={}/{}, filled={} px [{}] \
+                     colour={} committed_after={} ms",
+                    self.task_id,
+                    in_place.view.0,
+                    in_place.view.1,
+                    placement.size.0,
+                    placement.size.1,
+                    placement.origin.0,
+                    placement.origin.1,
+                    visible.size.0,
+                    visible.size.1,
+                    placement.scale.0,
+                    placement.scale.1,
+                    in_place.filled_pixels(),
+                    areas.join(" "),
+                    colour,
+                    millis(committed_after),
+                )
+            }
+        };
+        note(self.logger.as_deref(), &message);
     }
 
-    /// Logs the end of a grown window's in-place frame once core no longer places one: how long
+    /// Logs the end of a grown window's in-place frame, or a shrunk window's cropped frame, once
+    /// core no longer places one: how long
     /// the window waited, and whether its frame of the new size came or the window changed
     /// again first.
     fn note_in_place_end(&self, state: &mut State) {
         if state.follow.in_place().is_some() {
             return;
         }
-        let Some((since, _)) = state.in_place_since.take() else {
+        let Some((since, _, change)) = state.in_place_since.take() else {
             return;
         };
         let waited = millis(since.elapsed());
         let view = state.follow.view();
+        let (window, showing) = match change {
+            Reshape::Grown => ("grown", "keeping its last frame in place"),
+            Reshape::Shrunk => ("shrunk", "showing its last frame cropped"),
+        };
         let message = if state.follow.held() && !state.follow.pending() {
             let frame = state.follow.shown().unwrap_or_default();
             format!(
-                "task {}: grown window {}x{} got its frame after waited={} ms: frame={}x{}",
-                self.task_id, view.0, view.1, waited, frame.0, frame.1
+                "task {}: {} window {}x{} got its frame after waited={} ms: frame={}x{}",
+                self.task_id, window, view.0, view.1, waited, frame.0, frame.1
             )
         } else {
             format!(
-                "task {}: grown window stopped keeping its last frame in place after waited={} \
-                 ms without its frame: the window changed again (now {}x{}, held={})",
+                "task {}: {} window stopped {} after waited={} ms without its frame: the \
+                 window changed again (now {}x{}, held={})",
                 self.task_id,
+                window,
+                showing,
                 waited,
                 view.0,
                 view.1,
@@ -1984,10 +2052,49 @@ fn frame_transform(
     )
 }
 
+/// `area` of the window, in the coordinates of the frame's visual before its `transform`
+/// (`frame_transform`'s scale on each axis, then offset): the clip that cuts the frame to that
+/// part of the window.
+fn clip_in_frame(area: Area, (x, y, dx, dy): (f32, f32, f32, f32)) -> D2D_RECT_F {
+    let local = |position: u32, offset: f32, scale: f32| {
+        if scale == 0.0 {
+            0.0
+        } else {
+            (position as f32 - offset) / scale
+        }
+    };
+    D2D_RECT_F {
+        left: local(area.origin.0, dx, x),
+        top: local(area.origin.1, dy, y),
+        right: local(area.origin.0 + area.size.0, dx, x),
+        bottom: local(area.origin.1 + area.size.1, dy, y),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dsa_host_core::compositor::window_sizing::{frame_placement, vectors};
+
+    #[test]
+    fn fr4_a_shrunk_windows_clip_cuts_its_frame_to_the_window_unscaled() {
+        // The restored FLO window, 471x831, shows the top left of its 2880x1704 frame 1:1.
+        let area = Area {
+            origin: (0, 0),
+            size: (471, 831),
+        };
+        let rect = clip_in_frame(area, (1.0, 1.0, 0.0, 0.0));
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0.0, 0.0, 471.0, 831.0)
+        );
+        // A swapchain at half the window's pixels (scaled by 2): the clip is in its pixels.
+        let rect = clip_in_frame(area, (2.0, 2.0, 0.0, 0.0));
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0.0, 0.0, 235.5, 415.5)
+        );
+    }
 
     #[test]
     fn nfr8_windows_places_each_frame_as_the_shared_vectors_say() {
