@@ -5,14 +5,14 @@
 //! a window larger gives the window its new size at once, and the app needs some time to draw at
 //! that size. Until its frame comes, the window shows the frame it already has:
 //!
-//! - neither stretched nor moved: it stays on the same screen pixels as before the window grew,
-//!   so relative to the new window it sits at the old window's offset from it, kept inside the
-//!   window when the old place is partly outside it;
+//! - not stretched: its top left is at the window's top left, as a restored window's is, so
+//!   the picture starts where the app's own frame at the new size will start;
 //! - every other part of the window is filled with the app's colour, so no part of the window is
 //!   transparent at any moment.
 //!
 //! Moved to the window's middle instead, the picture jumped and the rest of the window showed the
-//! desktop for as long as the app took to draw.
+//! desktop for as long as the app took to draw. Kept on its old screen pixels, it sat in the
+//! middle of the maximised window, away from where the app's frame then begins.
 //!
 //! A window that has become smaller on either axis (a restore by the button, a double click on
 //! the title bar or the keyboard, and a snap that makes it smaller) shows its last frame
@@ -77,7 +77,7 @@ impl Area {
 /// How a held window's size changed while it waits for its frame at the new size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reshape {
-    /// It grew ([`grown`]): the last frame stays where it was on the screen.
+    /// It grew ([`grown`]): the last frame is at the window's top left, unstretched.
     Grown,
     /// It became smaller on an axis ([`shrunk`]): the last frame is shown from its top left,
     /// cropped to the window.
@@ -145,8 +145,8 @@ pub fn grown(old: ScreenRect, new: ScreenRect) -> bool {
 /// where the frame was in the old window. `None` when the window has not grown, or when the
 /// frame would not fit the new window unchanged: it is then placed as before.
 ///
-/// The frame keeps its screen pixels: its place in the new window is its old place on the
-/// screen less the new window's origin, moved only as far as needed to stay inside the window.
+/// The frame is not stretched and its top left is at the window's top left; the rest of the
+/// window, below it and to its right, is filled.
 pub fn in_place_frame(
     old: ScreenRect,
     new: ScreenRect,
@@ -160,14 +160,7 @@ pub fn in_place_frame(
     if width == 0 || height == 0 || width > view.0 || height > view.1 {
         return None;
     }
-    let axis = |old_origin: i32, placed: u32, new_origin: i32, size: u32, view: u32| -> u32 {
-        let on_screen = i64::from(old_origin) + i64::from(placed);
-        let local = on_screen - i64::from(new_origin);
-        // `size <= view`, checked above.
-        local.clamp(0, i64::from(view - size)) as u32
-    };
-    let x = axis(old.origin.0, shown.origin.0, new.origin.0, width, view.0);
-    let y = axis(old.origin.1, shown.origin.1, new.origin.1, height, view.1);
+    let (x, y) = (0u32, 0u32);
     let area = |origin: (u32, u32), size: (u32, u32)| {
         (size.0 > 0 && size.1 > 0).then_some(Area { origin, size })
     };
@@ -321,19 +314,19 @@ mod tests {
     }
 
     #[test]
-    fn fr4_a_maximised_window_keeps_its_last_frame_where_it_was_until_its_frame_arrives() {
+    fn fr4_a_maximised_window_shows_its_last_frame_at_its_top_left_until_its_frame_arrives() {
         let (old, new) = flo_maximised();
         let mut follow = maximise(old, new);
         assert!(follow.pending());
         let in_place = follow
             .in_place()
             .expect("a maximised window shows its frame in place");
-        // The same screen pixels as before: 1:1, at the old client area's place.
+        // Not stretched, at the window's top left.
         assert_eq!(
             in_place.placement,
             FramePlacement {
                 scale: (1, 1),
-                origin: (1200, 300),
+                origin: (0, 0),
                 size: (471, 831),
             }
         );
@@ -417,12 +410,12 @@ mod tests {
     }
 
     #[test]
-    fn fr4_a_grown_window_keeps_its_frame_inside_when_the_old_place_is_partly_outside() {
+    fn fr4_a_grown_window_shows_its_frame_at_its_top_left_wherever_it_was() {
         // The window was partly off the left and the bottom of the monitor.
         let old = rect(-200, 1200, 471, 831);
         let new = rect(0, 0, 2880, 1704);
         let in_place = in_place_frame(old, new, top_left((471, 831))).unwrap();
-        assert_eq!(in_place.placement.origin, (0, 1704 - 831));
+        assert_eq!(in_place.placement.origin, (0, 0));
         assert_eq!(in_place.placement.size, (471, 831));
         assert!(covers_the_window_once(&in_place));
         // A window maximised on a secondary monitor to the left of the main one, whose client
@@ -430,13 +423,14 @@ mod tests {
         let old = rect(-2000, 200, 600, 900);
         let new = rect(-2560, 0, 2560, 1380);
         let in_place = in_place_frame(old, new, top_left((600, 900))).unwrap();
-        assert_eq!(in_place.placement.origin, (560, 200));
+        assert_eq!(in_place.placement.origin, (0, 0));
+        assert_eq!(in_place.filled().count(), 2, "below it and to its right");
     }
 
     #[test]
-    fn fr4_a_snapped_window_that_grows_keeps_its_frame_where_the_snap_showed_it() {
+    fn fr4_a_snapped_window_that_grows_shows_its_frame_at_its_top_left() {
         // Snapped to the left half (held, its own frame at its top left), then maximised: the
-        // frame stays at the left, where it was on the screen.
+        // frame is at the window's top left.
         let snapped = rect(0, 0, 1440, 1704);
         let maximised = rect(0, 0, 2880, 1704);
         let shown = shown_frame_placement((1440, 1704), (1440, 1704), (1, 1), true, false);
@@ -448,7 +442,7 @@ mod tests {
         let in_place = in_place_frame(rect(100, 100, 1050, 1500), maximised, shown).unwrap();
         assert_eq!(in_place.placement.scale, (3, 2));
         assert_eq!(in_place.placement.size, (1050, 1500));
-        assert_eq!(in_place.placement.origin, (100, 100));
+        assert_eq!(in_place.placement.origin, (0, 0));
     }
 
     /// The window and its frames through a restore (or a smaller snap), as the presenter drives
@@ -591,7 +585,7 @@ mod tests {
 
     #[test]
     fn fr4_a_maximise_is_unchanged_by_the_restore_crop() {
-        // A maximise is a growth, never a shrink: its frame stays where it was on the screen.
+        // A maximise is a growth, never a shrink: its frame is at the window's top left, whole.
         let (old, new) = flo_maximised();
         assert!(!shrunk(old, new));
         assert_eq!(cropped_frame(old, new, (471, 831), (1, 1)), None);
@@ -599,7 +593,7 @@ mod tests {
         assert_eq!(follow.shrank(old, new, (471, 831), (1, 1)), None);
         let in_place = follow.in_place().unwrap();
         assert_eq!(in_place.change, Reshape::Grown);
-        assert_eq!(in_place.placement.origin, (1200, 300));
+        assert_eq!(in_place.placement.origin, (0, 0));
         assert!(!in_place.cropped());
         // A snap that makes the window larger is a growth too.
         assert!(!shrunk(rect(0, 0, 1440, 1704), rect(0, 0, 2880, 1704)));
