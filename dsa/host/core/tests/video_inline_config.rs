@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::video::{
-    serve_connection_idle, Codec, CodecSupport, Packet, Picture, VideoDecoder, VideoDecoders,
-    VideoEnd,
+    serve_connection_idle, Codec, CodecSupport, Packet, Picture, StreamStats, VideoDecoder,
+    VideoDecoders, VideoEnd, STATS_INTERVAL,
 };
 use dsa_host_core::video_keyframe::{inline_parameter_sets, Access};
 use dsa_host_core::video_restore::{Restore, MAX_RESTORE_PACKETS};
@@ -381,4 +381,41 @@ fn pr4_firefox_stream_decodes_its_next_key_frame_on_a_decoder_opened_again() {
     assert_eq!(value(&frame(guest.as_mut())), Some(32));
     guest.close();
     assert_eq!(host.join().unwrap(), VideoEnd::Closed);
+}
+
+#[test]
+fn pr4_pictures_out_of_presentation_order_are_counted_in_the_streams_line() {
+    // Firefox keeps only a picture later than the last it showed. A decoder that gives its
+    // pictures in decode order (I0 P3 B1 B2) gets most of them dropped there, so the host's
+    // line says how many went out of order, and a flush or a seek back is not counted.
+    let mut stats = StreamStats::default();
+    let start = Instant::now();
+    stats.decoded(start, Duration::from_millis(1), 1);
+    for timestamp in [0, 120_000, 40_000, 80_000, 240_000] {
+        stats.presented(timestamp);
+    }
+    assert_eq!(stats.out_of_order(), 1);
+    stats.order_reset();
+    stats.presented(0);
+    assert_eq!(stats.out_of_order(), 1);
+    let line = stats
+        .report(start + STATS_INTERVAL, Codec::H264)
+        .expect("a line once the interval has passed");
+    assert!(
+        line.contains("; 1 went out after a later picture (out of presentation order); average ms"),
+        "{line}"
+    );
+    // The count starts again, the order does not: a picture earlier than the last still counts.
+    assert_eq!(stats.out_of_order(), 0);
+    stats.presented(40_000);
+    stats.presented(0);
+    assert_eq!(stats.out_of_order(), 1);
+    // A stream in order says nothing of it.
+    let mut ordered = StreamStats::default();
+    ordered.decoded(start, Duration::from_millis(1), 1);
+    for timestamp in [0, 40_000, 80_000] {
+        ordered.presented(timestamp);
+    }
+    let line = ordered.report(start + STATS_INTERVAL, Codec::H264).unwrap();
+    assert!(!line.contains("presentation order"), "{line}");
 }
