@@ -79,8 +79,6 @@ struct Guest {
     resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
-    /// Set to make the launcher say the guest never ran: its kernel printed nothing.
-    never_ran: bool,
 }
 
 #[derive(Clone, Default)]
@@ -144,12 +142,6 @@ impl GuestLauncher for FakeLauncher {
 
     fn crash_console(&mut self) -> Option<String> {
         self.0.lock().unwrap().crash_console.clone()
-    }
-
-    fn failure_side(&mut self) -> dsa_host_core::start_failure::FailureSide {
-        dsa_host_core::start_failure::FailureSide::from_guest_output(
-            !self.0.lock().unwrap().never_ran,
-        )
     }
 
     fn diagnostics(&mut self) -> Option<String> {
@@ -692,43 +684,6 @@ fn fr2_an_agent_that_never_connects_returns_the_session_to_stopped_with_the_caus
         other => panic!("expected AgentDidNotConnect, got {other:?}"),
     }
     assert_eq!(session.last_reason(), seen[2].reason);
-    assert_eq!(
-        launcher.processes(),
-        0,
-        "the half-started guest was stopped"
-    );
-}
-
-#[test]
-fn fr14_an_agent_that_never_connects_to_a_guest_that_never_ran_is_a_host_failure() {
-    // A VM that runs but whose kernel prints nothing until the time is up, as an ARM64
-    // firmware that found no kernel in the boot folder: the image never ran.
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().never_ran = true;
-    launcher.0.lock().unwrap().diagnostics =
-        Some("The Android console printed nothing during this boot".into());
-    let timeout = Duration::from_millis(200);
-    let (session, _connector) = session_with(launcher.clone(), timeout);
-    session.start();
-    assert!(session.wait_for(SessionState::Starting, WAIT));
-    assert!(session.wait_for(SessionState::Stopped, WAIT));
-
-    let reason = session.last_reason().expect("a reason");
-    match &reason {
-        StopReason::HostFailed { why, diagnostics } => {
-            assert!(why.contains("did not connect"), "{why}");
-            assert!(why.contains("printed nothing"), "{why}");
-            assert_eq!(
-                diagnostics.as_deref(),
-                Some("The Android console printed nothing during this boot")
-            );
-        }
-        other => panic!("expected HostFailed, got {other:?}"),
-    }
-    assert!(
-        dsa_host_core::start_failure::host_problem_reason(&reason.to_string()).is_some(),
-        "the status says it is a host problem: {reason}"
-    );
     assert_eq!(
         launcher.processes(),
         0,

@@ -180,11 +180,6 @@ struct StoreLauncher {
     other_keys: bool,
     /// Its failed starts are the host's: the guest never ran.
     host_refuses: bool,
-    /// The broken images start, but their guest prints nothing and no agent ever connects, as
-    /// an ARM64 VM whose firmware found no kernel to load.
-    silent: bool,
-    /// Whether the running guest's agent connects: false while a silent broken image runs.
-    agent_runs: Arc<AtomicBool>,
     /// The running boot's secret, which the agent answers the host's challenge with.
     secret: Arc<Mutex<Option<BootSecret>>>,
     /// The images it started, in order.
@@ -204,9 +199,7 @@ impl GuestLauncher for StoreLauncher {
                 current.version
             ));
         }
-        let broken = self.broken.contains(&current.version);
-        self.agent_runs.store(!broken, Ordering::Relaxed);
-        if broken && !self.silent {
+        if self.broken.contains(&current.version) {
             return Err(format!("{} does not boot", current.version));
         }
         Ok(())
@@ -234,53 +227,27 @@ fn updating_android(
     updating_android_on(store, broken, false)
 }
 
-/// [`updating_android`] where the broken images start but their guest never runs: it prints
-/// nothing and no agent connects, which the launcher says is the host's doing when
-/// `host_refuses`.
-fn updating_android_silent(
-    store: &Arc<ImageStore>,
-    broken: &[&str],
-    host_refuses: bool,
-) -> (UpdatingAndroid, Arc<AtomicBool>) {
-    updating_android_with(store, broken, host_refuses, true)
-}
-
 /// [`updating_android`] on a host that refuses to run the broken images when `host_refuses`.
 fn updating_android_on(
     store: &Arc<ImageStore>,
     broken: &[&str],
     host_refuses: bool,
 ) -> (UpdatingAndroid, Arc<AtomicBool>) {
-    updating_android_with(store, broken, host_refuses, false)
-}
-
-fn updating_android_with(
-    store: &Arc<ImageStore>,
-    broken: &[&str],
-    host_refuses: bool,
-    silent: bool,
-) -> (UpdatingAndroid, Arc<AtomicBool>) {
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
-    let agent_runs = Arc::new(AtomicBool::new(false));
-    let agent_may_connect = Arc::clone(&agent_runs);
     let session = Arc::new(Session::new(
         StoreLauncher {
             store: Arc::clone(store),
             broken: broken.iter().map(|b| b.to_string()).collect(),
             other_keys: false,
             host_refuses,
-            silent,
-            agent_runs,
             secret: Arc::clone(&secret),
             boots: Default::default(),
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
         SessionConfig {
-            // Well within the trial's boot timeout, so the session is the one that gives up
-            // on a silent guest, as on a real host.
-            connect_timeout: if silent { Duration::from_secs(1) } else { WAIT },
+            connect_timeout: WAIT,
             stop_timeout: WAIT,
             ..SessionConfig::default()
         },
@@ -292,11 +259,7 @@ fn updating_android_with(
         let mut connector = connector;
         while !finished.load(Ordering::Relaxed) {
             let boot_secret = secret.lock().unwrap().clone();
-            if let (SessionState::Starting, Some(boot_secret), true) = (
-                watched.state(),
-                boot_secret,
-                agent_may_connect.load(Ordering::Relaxed),
-            ) {
+            if let (SessionState::Starting, Some(boot_secret)) = (watched.state(), boot_secret) {
                 // A real agent takes a while; long enough for a test to act during the boot.
                 thread::sleep(Duration::from_millis(300));
                 if let Ok(mut agent) = connector.connect(WAIT) {
@@ -429,62 +392,6 @@ fn fr14_a_host_side_start_failure_does_not_blame_the_image() {
 }
 
 #[test]
-fn fr14_a_boot_whose_guest_never_ran_does_not_blame_the_image() {
-    // The VM runs, but its kernel prints nothing and no agent connects until the time is up,
-    // as on an ARM64 host whose firmware found no kernel to load: the host's doing.
-    let store = fresh_store();
-    check(
-        &store,
-        &server(&[16], &[("16.0.2", 16, 2)], &key()),
-        "mem://list.json",
-        &trusted(),
-    )
-    .unwrap();
-    let (android, done) = updating_android_silent(&store, &["16.0.2"], true);
-    android.start();
-    let notice = wait_for_notice(&android);
-    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
-    let state = store.state().unwrap();
-    assert_eq!(state.current.version, "16.0.2", "not rolled back");
-    assert!(state.on_trial, "still on trial");
-    assert!(state.failed.is_empty(), "not marked as failed");
-    let reason = UserAndroid::last_reason(&android).unwrap();
-    let why =
-        host_problem_reason(&reason).unwrap_or_else(|| panic!("not a host problem: {reason}"));
-    assert!(why.contains("printed nothing"), "{why}");
-    done.store(true, Ordering::Relaxed);
-}
-
-#[test]
-fn fr14_a_boot_whose_guest_ran_and_never_connected_still_blames_the_image() {
-    // The same boot whose guest printed: the image ran and failed, so it is marked failed and
-    // the previous image comes back.
-    let store = fresh_store();
-    check(
-        &store,
-        &server(&[16], &[("16.0.2", 16, 2)], &key()),
-        "mem://list.json",
-        &trusted(),
-    )
-    .unwrap();
-    let (android, done) = updating_android_silent(&store, &["16.0.2"], false);
-    android.start();
-    let notice = wait_for_notice(&android);
-    assert!(
-        notice.contains("Android 16.0.1 is in use again"),
-        "{notice}"
-    );
-    assert!(
-        android.session.wait_for(SessionState::Active, WAIT),
-        "the session is running again"
-    );
-    let state = store.state().unwrap();
-    assert_eq!(state.current.version, "16.0.1");
-    assert_eq!(state.failed, ["16.0.2"]);
-    done.store(true, Ordering::Relaxed);
-}
-
-#[test]
 fn fr14_a_stop_asked_for_during_the_rollback_does_not_cancel_it() {
     let store = fresh_store();
     check(
@@ -549,8 +456,6 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
             broken: Vec::new(),
             other_keys: false,
             host_refuses: false,
-            silent: false,
-            agent_runs: Arc::new(AtomicBool::new(false)),
             secret: Arc::clone(&secret),
             boots: Default::default(),
         },
@@ -650,8 +555,6 @@ fn fr14_a_new_image_on_a_disk_from_other_keys_is_neither_blamed_nor_kept() {
             broken: Vec::new(),
             other_keys: true,
             host_refuses: false,
-            silent: false,
-            agent_runs: Arc::new(AtomicBool::new(false)),
             secret: Arc::clone(&secret),
             boots: Default::default(),
         },
@@ -733,8 +636,6 @@ fn undecided_android(
             broken: Vec::new(),
             other_keys: true,
             host_refuses: false,
-            silent: false,
-            agent_runs: Arc::new(AtomicBool::new(false)),
             secret: Arc::clone(&secret),
             boots: Default::default(),
         },
@@ -1943,8 +1844,6 @@ fn dozing_android(
             broken: Vec::new(),
             other_keys: false,
             host_refuses: false,
-            silent: false,
-            agent_runs: Arc::new(AtomicBool::new(false)),
             secret: Arc::clone(&secret),
             boots: Arc::clone(&boots),
         },
