@@ -58,7 +58,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::accessibility::ApiConnect;
 use super::keys::guest_key;
 use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};
-use crate::compositor::log::{note, CompositorLogger};
+use crate::compositor::log::{input_trace, input_trace_on, note, CompositorLogger};
 
 /// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the Android items'
 /// (which end at 0xE060), with its low four bits zero as Windows wants.
@@ -513,6 +513,16 @@ impl State {
             } else {
                 1.0
             };
+            if input_trace_on() {
+                input_trace(
+                    "app.keymap",
+                    task_id,
+                    &format!(
+                        "phase={:?} pointer={:#x} x={:.1} y={:.1} task={}x{}",
+                        touch.phase, touch.pointer_id, event.x, event.y, task_size.0, task_size.1
+                    ),
+                );
+            }
             // The sender ends only when the window host stops; input then has nowhere to go.
             let _ = self.events.send(InputEvent::Pointer(event));
         }
