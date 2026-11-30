@@ -399,6 +399,25 @@ impl PointerWindow {
         ))
     }
 
+    /// The task's size in its own pixels, and where its frame shows in a client area of
+    /// `client` (left, top, width and height in client pixels): the whole client area, but
+    /// for a window that holds its size and shows the frame in its middle.
+    pub fn frame_in(&self, client: (u32, u32)) -> ((u32, u32), (f32, f32, f32, f32)) {
+        let task = self.task_size.get();
+        match self.placement(client) {
+            Some(placement) => (
+                task,
+                (
+                    placement.origin.0 as f32,
+                    placement.origin.1 as f32,
+                    placement.size.0 as f32,
+                    placement.size.1 as f32,
+                ),
+            ),
+            None => (task, (0.0, 0.0, client.0 as f32, client.1 as f32)),
+        }
+    }
+
     /// What the window's points are converted with, for a client area of `client`, and where
     /// the frame is in it when that is not its top left at the window's size: a point is then
     /// first made a point of the frame ([`FramePlacement::to_frame`]).
@@ -666,7 +685,7 @@ unsafe fn client_origin(hwnd: HWND) -> (i32, i32) {
 }
 
 /// The size of the window's client area, in its pixels.
-unsafe fn client_size(hwnd: HWND) -> (u32, u32) {
+pub(super) unsafe fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = RECT {
         left: 0,
         top: 0,
