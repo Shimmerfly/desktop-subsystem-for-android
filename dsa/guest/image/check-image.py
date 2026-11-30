@@ -320,7 +320,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
                         "backing device")
     # Every access the helper and the daemon make on the way, against the policy the image
     # loads, and the labels those rules assume (1.0.1-dev.45 had the helper read /sys/class/block
-    # as plain sysfs, where Android 17 labels it sysfs_block, and zram never got its disk).
+    # as plain sysfs, where Android 17 labels it sysfs_block, and zram never got its disk; Android
+    # 16 has no sysfs_block, and there the folder is plain sysfs).
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
         loaded = z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
         if "VENDOR/etc/selinux/vendor_sepolicy.cil" in names:
