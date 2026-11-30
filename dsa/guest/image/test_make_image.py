@@ -2875,15 +2875,42 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not let dsa_zram_backing open read search sysfs_block (dir) for listing "
                       "/sys/class/block", problems[0])
-        # Rules written for the wrong type fail too: the dev.45 rules took /sys/class/block for
-        # plain sysfs.
-        relabelled = policy.replace('"/class/block" (u object_r sysfs_block', '"/class/block" (u object_r sysfs')
-        problems = make_image.zram_backing_label_problems(relabelled)
-        self.assertIn("labels sysfs /class/block sysfs, where the zram backing rules expect sysfs_block",
-                      problems[0])
+        # Rules written for the wrong type fail too: the dev.45 rules took Android 17's
+        # /sys/class/block for plain sysfs.
+        plain = policy.replace("(allow dsa_zram_backing sysfs_block ", "(allow dsa_zram_backing sysfs ")
+        problems = make_image.zram_backing_policy_problems(plain)
+        self.assertTrue(any("sysfs_block (dir) for listing /sys/class/block" in p for p in problems),
+                        problems)
         # /sys/devices/virtual/block itself is plain sysfs: Android's label has a slash after it.
         self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block"), "sysfs")
         self.assertEqual(make_image.genfs_label(policy, "sysfs", "/devices/virtual/block/loop0"), "sysfs_loop")
+
+    def test_nfr1_android_17_gets_the_zram_backing_rules_for_sysfs_block(self):
+        # Android 17 labels /sys/class/block sysfs_block: memory.cil goes in as it is written.
+        memory = (Path(make_image.__file__).with_name("sepolicy") / "memory.cil").read_text()
+        self.assertEqual(make_image.class_block_type(self.ANDROID_17_GENFS), "sysfs_block")
+        self.assertEqual(make_image.memory_policy(self.ANDROID_17_GENFS), memory)
+
+    def test_nfr1_android_16_gets_the_zram_backing_rules_for_plain_sysfs(self):
+        # The first 1.0.1 release run: Android 16 declares no sysfs_block, so the rules naming it
+        # stopped the policy compiling ("Failed to resolve allow statement") and no image was
+        # made. Its /sys/class/block has no genfscon of its own and is plain sysfs, so the helper
+        # gets its listing and link rules for sysfs, and the checks hold the policy to that.
+        android_16 = "\n".join(line for line in self.ANDROID_17_GENFS.splitlines()
+                               if '"/class/block"' not in line)
+        self.assertEqual(make_image.class_block_type(android_16), "sysfs")
+        rendered = make_image.memory_policy(android_16)
+        self.assertNotIn("(allow dsa_zram_backing sysfs_block ", rendered)
+        self.assertIn("(allow dsa_zram_backing sysfs (dir (search read open getattr)))", rendered)
+        self.assertIn("(allow dsa_zram_backing sysfs (lnk_file (read getattr)))", rendered)
+        channeld = (Path(make_image.__file__).with_name("sepolicy") / "channeld.cil").read_text()
+        policy = "\n".join([android_16, rendered, channeld])
+        self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
+        self.assertEqual(make_image.zram_backing_label_problems(policy), [])
+        # Without the listing rule the check names it, for the type Android 16 has.
+        without = policy.replace("(allow dsa_zram_backing sysfs (dir (search read open getattr)))", "")
+        problems = make_image.zram_backing_policy_problems(without)
+        self.assertTrue(any("sysfs (dir) for listing /sys/class/block" in p for p in problems), problems)
 
     def test_nfr1_the_zram_backing_helper_can_read_google_play_services_pagemap(self):
         # pagemap is mode 0400 and the app's own user's: with sys_ptrace alone the guest denied
