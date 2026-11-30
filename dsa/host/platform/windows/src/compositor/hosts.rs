@@ -144,19 +144,6 @@ pub fn any_window_focused() -> bool {
     FOCUSED_WINDOWS.load(Ordering::Relaxed) > 0
 }
 
-/// Whether no task window is the active window, but the last one that was still shows an app
-/// that keeps its focus.
-static KEPT_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether the game controllers reach Android now: a task window is the active window, or the
-/// last one was and its app keeps its focus.
-pub fn controllers_reach_android() -> bool {
-    dsa_host_core::gamepads::controllers_reach_android(
-        any_window_focused(),
-        KEPT_FOCUS.load(Ordering::Relaxed),
-    )
-}
-
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
@@ -982,8 +969,6 @@ struct Manager {
     covers_checked: Instant,
     /// The task windows that are the active window.
     focused: std::collections::BTreeSet<i32>,
-    /// The task window that was the active window last, while it is known.
-    last_focused: Option<i32>,
     /// Whether a task window was the active window, as `fronts` was last told.
     front: bool,
     setup: ManagerSetup,
@@ -1010,7 +995,6 @@ pub fn manage(setup: ManagerSetup) {
         covers: CoverWatch::default(),
         covers_checked: Instant::now(),
         focused: std::collections::BTreeSet::new(),
-        last_focused: None,
         front: false,
         setup,
     };
@@ -1019,12 +1003,7 @@ pub fn manage(setup: ManagerSetup) {
     let mut last_tick = Instant::now();
     while !manager.setup.stop.load(Ordering::Relaxed) {
         match manager.setup.events.recv_timeout(TICK) {
-            Ok(event) => {
-                manager.handle(event);
-                // A window that closed or an app's setting that changed may change whether the
-                // last active window keeps its focus.
-                manager.focus_changed();
-            }
+            Ok(event) => manager.handle(event),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -1346,7 +1325,6 @@ impl Manager {
             FromHost::Focus { task_id, focused } => {
                 if focused {
                     self.focused.insert(task_id);
-                    self.last_focused = Some(task_id);
                 } else {
                     self.focused.remove(&task_id);
                 }
@@ -1388,11 +1366,6 @@ impl Manager {
     /// any is changes.
     fn focus_changed(&mut self) {
         FOCUSED_WINDOWS.store(self.focused.len(), Ordering::Relaxed);
-        let kept = self.focused.is_empty()
-            && self
-                .last_focused
-                .is_some_and(|task_id| self.windows.keeps_focus(task_id));
-        KEPT_FOCUS.store(kept, Ordering::Relaxed);
         let front = !self.focused.is_empty();
         if front != self.front {
             self.front = front;

@@ -12,20 +12,18 @@ public sealed record GameAppRow(string Package, string Label, string Detail, boo
 /// game that pauses when it loses the focus keeps running; keys still go only to the window
 /// the user is in. "Select all" turns every app on, and pressed again (every app on) turns
 /// every app off. Reading the list never starts Android.</summary>
-public sealed partial class GamesViewModel : ObservableObject
+public sealed class GamesViewModel : ObservableObject
 {
     private readonly DsaService _service;
     private readonly ITextSource _text;
-    private readonly ILogStream? _stream;
     private IReadOnlyList<GameApp>? _apps;
     private string? _error;
     private bool _busy;
 
-    public GamesViewModel(DsaService service, ITextSource text, ILogStream? stream = null)
+    public GamesViewModel(DsaService service, ITextSource text)
     {
         _service = service;
         _text = text;
-        _stream = stream;
     }
 
     public bool IsBusy => _busy;
@@ -60,7 +58,6 @@ public sealed partial class GamesViewModel : ObservableObject
             return;
         }
         _apps = null;
-        ReleaseControls();
         ChangedAll();
     }
 

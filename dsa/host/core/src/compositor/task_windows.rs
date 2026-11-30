@@ -766,16 +766,6 @@ impl TaskWindows {
             .map(|task| task.package_name.as_str())
     }
 
-    /// Whether the task has a window and its app keeps its focus while another window has it
-    /// (the Games page's "keep game focus").
-    pub fn keeps_focus(&self, task_id: i32) -> bool {
-        self.windows().contains(&task_id)
-            && self
-                .package_of(task_id)
-                .and_then(|package| self.app_windows.get(package))
-                .is_some_and(|app| app.keep_focus)
-    }
-
     /// The packages of the tasks that have a window, each once, in task ID order of their
     /// first window: the apps to open again once Android has started again.
     pub fn window_packages(&self) -> Vec<String> {

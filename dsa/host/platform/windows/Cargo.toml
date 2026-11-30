@@ -139,7 +139,6 @@ windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     # The computer's location, which the user's Android gets as its GNSS location.
     "Devices_Geolocation",
-    "Devices_Power",
     # The computer's motion and light sensors, for the guest's sensors HAL.
     "Devices_Sensors",
     "Foundation",
