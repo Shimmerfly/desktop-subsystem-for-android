@@ -7176,7 +7176,11 @@ impl HostApiService {
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             host_certificates: wanted.host_certificates,
-            app_full_screen: app_full_screen_from_wire(wanted.app_fullscreen, wanted.app_immersive),
+            app_full_screen: app_full_screen_from_wire(
+                wanted.app_fullscreen,
+                wanted.app_immersive,
+                wanted.app_top_edge_reveal,
+            ),
             // A client older than the setting sends none, which keeps what the user chose.
             vulkan_driver: if wanted.vulkan_driver.trim().is_empty() {
                 store
@@ -7269,7 +7273,8 @@ impl HostApiService {
                      {}, input trace {}, resize trace {}, developer mode {} (adb port {}, \
                      auto-connect {}), file sharing {} ({}), advanced networking {}, touch \
                      gestures off in task windows {}, image auto-restart {}, host certificates {}, \
-                     app full screen on the {} (bars hidden alone: on the {})",
+                     app full screen on the {} (bars hidden alone: on the {}), full screen \
+                     title bar at the top edge {}",
                     peer.user,
                     settings.render_gpu,
                     settings.vulkan_driver,
@@ -7293,7 +7298,8 @@ impl HostApiService {
                     on_off(settings.image_auto_restart),
                     on_off(settings.host_certificates),
                     settings.app_full_screen.fullscreen.name(),
-                    settings.app_full_screen.immersive.name()
+                    settings.app_full_screen.immersive.name(),
+                    on_off(settings.app_full_screen.top_edge_reveal)
                 );
                 if settings.root_elevation != machine.root_elevation {
                     // The switch is the computer's, so every user's Android follows it. The
@@ -7336,10 +7342,15 @@ impl HostApiService {
 
 /// The full screen choices for every app a local API message carries; a part left to the
 /// default is DSA's default for it.
-fn app_full_screen_from_wire(fullscreen: i32, immersive: i32) -> FullScreenDefaults {
+fn app_full_screen_from_wire(
+    fullscreen: i32,
+    immersive: i32,
+    top_edge_reveal: bool,
+) -> FullScreenDefaults {
     FullScreenDefaults {
         fullscreen: FullScreenPlace::from_wire(fullscreen),
         immersive: FullScreenPlace::from_wire(immersive),
+        top_edge_reveal,
     }
     .resolved()
 }
@@ -7390,6 +7401,7 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         host_certificates: settings.host_certificates,
         app_fullscreen: settings.app_full_screen.resolved().fullscreen.to_wire(),
         app_immersive: settings.app_full_screen.resolved().immersive.to_wire(),
+        app_top_edge_reveal: settings.app_full_screen.top_edge_reveal,
         imported_certificates: Vec::new(),
         touch_gestures_state: String::new(),
         touch_gestures_problem: String::new(),
@@ -7437,6 +7449,7 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
             app_full_screen: app_full_screen_from_wire(
                 settings.app_fullscreen,
                 settings.app_immersive,
+                settings.app_top_edge_reveal,
             ),
             // An older service sends none: its renderer chooses as `auto` does.
             vulkan_driver: crate::settings::normalise_vulkan_driver(&settings.vulkan_driver)
