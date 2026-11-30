@@ -31,11 +31,9 @@
 //! screen gets a window that covers its monitor with no title bar, and one in
 //! picture-in-picture a small window in the corner of the work area that stays above the
 //! others. F11 and the window menu's Full screen turn full screen on and off. A window that fills
-//! its monitor hides its title bar. Where the user's settings for the app turn the top edge reveal
-//! on, the bar shows while the pointer is at the monitor's top edge
-//! ([`pointer_reveals_caption`]); off, the default, the pointer never brings it out, as a game
-//! keeps the pointer there. Its middle button leaves full screen. The keyboard always reaches
-//! it: Alt pressed and released alone brings the title bar
+//! its monitor shows its title bar while the pointer is at the monitor's top edge
+//! ([`caption_revealed`]), so minimize and close stay in reach; its middle button leaves full
+//! screen. The keyboard reaches it too: Alt pressed and released alone brings the title bar
 //! out and keeps it out ([`AltTap`], [`keyboard_reveal`]), and Alt again, Esc or a press in the
 //! app takes it away. Alt still reaches the app, and Alt with another key stays a shortcut.
 //! Each change of mode proposes the new size like any
@@ -55,12 +53,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use dsa_host_core::compositor::caption::BandSample;
-use dsa_host_core::compositor::caption_resize::caption_goes_with_content;
 use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
-    picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
+    caption_revealed, picture_in_picture_place, ModeState, WindowMode,
 };
 use dsa_host_core::compositor::window_monitor::{
     placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
@@ -391,10 +388,6 @@ struct WindowData {
     alt_tap: Cell<AltTap>,
     /// Whether the user may resize the window, as the user's settings for the app say.
     resizable: Cell<bool>,
-    /// Whether the pointer at the top edge brings out the title bar of the window while it
-    /// fills its monitor, as the user's settings for the app say. Off until the window manager
-    /// says otherwise.
-    top_edge_reveal: Cell<bool>,
     /// Where an ordinary window was before it filled its monitor or went into
     /// picture-in-picture, for when it comes back.
     restore: Cell<Option<WINDOWPLACEMENT>>,
@@ -543,15 +536,6 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
             )));
             return;
         }
-        // The app's key map, which the task windows turn keys into touches by.
-        super::key_mapping::start(
-            &setup.package,
-            setup.accessibility.clone(),
-            setup.input.clone(),
-            key_map_frame,
-            message_window as isize,
-            setup.logger.clone(),
-        );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
                 open: HashMap::new(),
@@ -582,11 +566,6 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-            // A key or button the app's key map takes is neither translated into a
-            // character nor seen by the window.
-            if super::key_mapping::intercept(&message) {
-                continue;
-            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -633,10 +612,6 @@ unsafe extern "system" fn message_window_proc(
             PostQuitMessage(0);
             0
         }
-        _ if message == super::key_mapping::map_changed_message() => {
-            super::key_mapping::map_arrived();
-            0
-        }
         WM_TIMER => {
             UI.with(|ui| {
                 // Commands whose wake-up could not be posted are taken here.
@@ -660,20 +635,6 @@ unsafe extern "system" fn message_window_proc(
 unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
     data.as_ref()
-}
-
-/// Where a task window's task frame is, for its key map.
-///
-/// # Safety
-///
-/// `hwnd` is a task window of this thread.
-unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
-    let data = window_data(hwnd)?;
-    let (task_size, in_client) = data.pointer.frame_in(super::pointer::client_size(hwnd));
-    Some(super::key_mapping::TaskFrame {
-        task_size,
-        in_client,
-    })
 }
 
 /// The registered message dsa tap sends before a press it injects through the local API.
@@ -731,16 +692,8 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
-        // The key map's touches lift when the window loses the keyboard.
-        if message == WM_KILLFOCUS {
-            super::key_mapping::focus_lost(hwnd as isize);
-        }
         // The Android items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
-            if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
-                super::key_mapping::toggle_editor(hwnd as isize);
-                return 0;
-            }
             // How the move or size loop that may follow starts: an edge drag is the size
             // command only, whatever WM_SIZING Windows sends inside a title bar move.
             let command = (wparam & 0xfff0) as u32;
@@ -852,19 +805,6 @@ unsafe extern "system" fn task_window_proc(
                 let height = ((lparam >> 16) & 0xffff) as u32;
                 if let Some(data) = window_data(hwnd) {
                     if let Some(presenter) = data.presenter.borrow().clone() {
-                        // The title bar of this size is drawn first, so the commit below shows
-                        // its buttons at the new right edge with the content: drawn after it,
-                        // they stood where the old edge was for a frame and then jumped. The
-                        // buttons stay at the right end, and a maximized window's middle
-                        // button restores it. A window taking the rectangle of a new monitor
-                        // scale has its title bar drawn once its SetWindowPos returns
-                        // (WM_DPICHANGED): drawn here as well, the title at the new scale and
-                        // the call to the window manager held up the desktop's move of the
-                        // window.
-                        if titled(data) && caption_goes_with_content(data.rescaling.get()) {
-                            data.caption
-                                .paint_with_content(hwnd, Some(presenter.as_ref()));
-                        }
                         // The frame of this size goes up with it, in the same commit. The size
                         // was reported when it was proposed (WM_WINDOWPOSCHANGING). A window
                         // that grew shows its last frame where it was on the screen until
@@ -880,6 +820,14 @@ unsafe extern "system" fn task_window_proc(
                     // A window that holds its size shows its frame in its new middle.
                     if data.held.get() {
                         place_ime_cursor(hwnd, data);
+                    }
+                    // The buttons stay at the right end, and a maximized window's middle
+                    // button restores it. A window taking the rectangle of a new monitor scale
+                    // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
+                    // drawn here as well, the title at the new scale and the call to the window
+                    // manager held up the desktop's move of the window.
+                    if titled(data) && !data.rescaling.get() {
+                        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
                     }
                     // The buttons move with the right edge, the middle one is Restore while
                     // the window is maximized, and a narrow window has no icon's cell.
@@ -1131,8 +1079,6 @@ unsafe extern "system" fn task_window_proc(
             // Sends WM_SIZE, where the window takes a new size with its frame. A size it chose
             // and did not get no longer holds frames back.
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
-            // The key map's hints and editor follow the window.
-            super::key_mapping::window_moved(hwnd as isize);
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -1714,9 +1660,9 @@ unsafe fn maximized_border(hwnd: HWND) -> (i32, i32) {
     (left, top)
 }
 
-/// Follows the pointer over a window that fills its monitor: where the top edge reveal is on, the
-/// title bar comes out when the pointer reaches the top edge, and goes once the pointer is below
-/// its band or out of the window. Off, the pointer brings nothing out. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
+/// Follows the pointer over a window that fills its monitor: the title bar comes out when the
+/// pointer reaches the top edge, and goes once the pointer is below its band or out of the
+/// window. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
 /// window hears the pointer over it as non-client moves, and a move in the client area below
 /// is the pointer leaving it.
 ///
@@ -1752,13 +1698,7 @@ unsafe fn follow_reveal(
     };
     let dpi = GetDpiForWindow(hwnd).max(96);
     let band = data.caption.layout(hwnd).height;
-    let now = pointer_reveals_caption(
-        data.top_edge_reveal.get(),
-        data.revealed.get(),
-        pointer_y,
-        band,
-        dpi,
-    );
+    let now = caption_revealed(data.revealed.get(), pointer_y, band, dpi);
     show_revealed(hwnd, data, now, presenter);
 }
 
@@ -1801,7 +1741,7 @@ enum RevealInput {
 /// brought it out (`by_keys`); `None` when the input changes nothing. Alt alone brings it out
 /// and keeps it out, as Alt shows a menu bar; Alt again, Esc or a press in the app takes away
 /// what the keyboard brought out. The pointer's reveal follows the pointer instead
-/// ([`pointer_reveals_caption`]), so Esc and presses leave it to the app.
+/// ([`caption_revealed`]), so Esc and presses leave it to the app.
 fn keyboard_reveal(revealed: bool, by_keys: bool, input: RevealInput) -> Option<(bool, bool)> {
     let held = revealed && by_keys;
     match input {
@@ -2510,25 +2450,19 @@ impl Ui {
                     }
                     ToHost::ImeEditor { task_id, editor } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
-                            let takes_text = editor.kind.takes_text();
                             if let Some(data) = window_data(*hwnd) {
                                 data.ime.editor_changed(editor);
                             }
-                            // Typing into a text field of the game turns its key map off until
-                            // the field loses the focus.
-                            super::key_mapping::text_field(*hwnd as isize, takes_text);
                         }
                     }
                     ToHost::Mode {
                         task_id,
                         mode,
                         resizable,
-                        top_edge_reveal,
                     } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
                                 data.resizable.set(resizable);
-                                data.top_edge_reveal.set(top_edge_reveal);
                                 let mut state = data.mode.get();
                                 let shown = state.app_asks(mode);
                                 data.mode.set(state);
@@ -2680,9 +2614,6 @@ impl Ui {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&task_id);
         let hwnd = self.open.remove(&task_id);
-        if let Some(hwnd) = hwnd {
-            super::key_mapping::window_closed(hwnd as isize);
-        }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
 
@@ -2739,7 +2670,6 @@ impl Ui {
             revealed_by_keys: Cell::new(false),
             alt_tap: Cell::new(AltTap::default()),
             resizable: Cell::new(true),
-            top_edge_reveal: Cell::new(false),
             restore: Cell::new(None),
             self_sizing: Cell::new(false),
             rescaling: Cell::new(false),
@@ -2778,7 +2708,6 @@ impl Ui {
             data.ime.attach(hwnd);
         }
         window_marks::mark_task(hwnd as isize, task_id);
-        super::key_mapping::window_opened(hwnd as isize, task_id);
         // The Android window menu, under Windows' own items.
         system_menu::apply(hwnd, self.new_window);
         // The app's icon, when it changed after the program was made.

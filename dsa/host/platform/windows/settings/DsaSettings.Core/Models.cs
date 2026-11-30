@@ -120,8 +120,7 @@ public sealed record SettingsInfo(
     FullScreenPlace AppImmersive = FullScreenPlace.Window,
     string VulkanDriver = "auto",
     GraphicsState Graphics = GraphicsState.Unknown,
-    string? GraphicsDetail = null,
-    bool AppTopEdgeReveal = false)
+    string? GraphicsDetail = null)
 {
     /// <summary>The Windows folders that can be shared with Android, in the order the service
     /// keeps them.</summary>
