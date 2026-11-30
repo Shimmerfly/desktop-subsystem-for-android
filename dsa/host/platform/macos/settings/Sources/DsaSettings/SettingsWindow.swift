@@ -150,6 +150,14 @@ struct SettingsWindow: View {
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
+            // A widget's Create widget stack: the Widgets page, as the picker of a widget that
+            // joins that widget's stack.
+            if let stackWith = AppPageLink.stackWith(of: url) {
+                model.widgets.stackWith = stackWith
+                page = .widgets
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
             guard let package = AppPageLink.package(of: url) else { return }
             page = .apps
             model.apps.show(package)

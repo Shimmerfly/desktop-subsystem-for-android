@@ -201,6 +201,7 @@ pub mod video_restore;
 pub mod video_slots;
 pub mod virtualization_fix;
 pub mod widevine;
+pub mod widget_stacks;
 pub mod widget_windows;
 pub mod widgets;
 pub mod window_manager;

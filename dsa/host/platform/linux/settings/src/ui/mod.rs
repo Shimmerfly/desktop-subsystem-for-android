@@ -30,21 +30,27 @@ struct Start {
     page: Option<Page>,
     app: Option<String>,
     apks: Vec<String>,
+    /// The widget whose stack the widget picked joins, as a widget's Create widget stack asks.
+    stack_with: Option<i32>,
 }
 
 fn parse_args(args: &[String]) -> Start {
     let mut start = Start {
         app: app_of(args),
+        stack_with: dsa_host_core::links::stack_with_of(args),
         ..Start::default()
     };
     if start.app.is_some() && start.page.is_none() {
         start.page = Some(Page::Apps);
     }
+    if start.stack_with.is_some() && start.page.is_none() {
+        start.page = Some(Page::Widgets);
+    }
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--page" => start.page = args.next().and_then(|id| Page::from_id(id)),
-            "--app" => {
+            "--app" | "--stack-with" => {
                 args.next();
             }
             "--install-apk" => start.apks.extend(args.next().cloned()),
@@ -85,10 +91,30 @@ pub fn run() -> glib::ExitCode {
         });
     }
     app.add_action(&open);
+    // The window that runs already becomes the picker of a widget for a stack, as a second
+    // start from a widget's Create widget stack asks.
+    let stack = gio::SimpleAction::new("stack", glib::VariantTy::new("i").ok());
+    {
+        let opener = opener.clone();
+        stack.connect_activate(move |_, parameter| {
+            let Some(stack_with) = parameter.and_then(|v| v.get::<i32>()) else {
+                return;
+            };
+            if let Some(opener) = opener.borrow().as_ref() {
+                opener.ctx.stack_with.set(stack_with.max(0));
+                opener.open(Some(Page::Widgets), None);
+            }
+        });
+    }
+    app.add_action(&stack);
     if start.page.is_some() && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
-        let page = start.page.map(Page::id).unwrap_or_default().to_string();
-        let package = start.app.clone().unwrap_or_default();
-        app.activate_action("open", Some(&(page, package).to_variant()));
+        if let Some(stack_with) = start.stack_with {
+            app.activate_action("stack", Some(&stack_with.to_variant()));
+        } else {
+            let page = start.page.map(Page::id).unwrap_or_default().to_string();
+            let package = start.app.clone().unwrap_or_default();
+            app.activate_action("open", Some(&(page, package).to_variant()));
+        }
     }
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
@@ -160,6 +186,7 @@ fn build(app: &adw::Application, start: &Start, opener: &Rc<RefCell<Option<Opene
         window: window.clone(),
         toasts,
         focus_app: RefCell::new(start.app.clone()),
+        stack_with: std::cell::Cell::new(start.stack_with.unwrap_or(0)),
     });
 
     // The sidebar.

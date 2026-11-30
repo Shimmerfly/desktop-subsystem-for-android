@@ -1119,6 +1119,18 @@ Microsoft および Google とは提携しておらず、両社による承認�
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} をデスクトップから削除しました。</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>ウィジェットスタックを作成</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>スタックに追加するウィジェットを選んでください。スタックのサイズに合わせられます。</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} をウィジェットスタックに追加しました。</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>ウィジェット {0} 個</value>
   </data>
@@ -1848,7 +1860,7 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>動画の全画面ボタンのような、アプリからの全画面表示の要求の表示先です。
-画面全体の場合、上端にタイトル バーが現れます。
+画面全体の場合、Alt キーでタイトル バーが現れます。
 [アプリ] ページでアプリごとに選んだ値が優先されます。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>ショート動画のフィードのように、アプリがバーを隠すだけのときの表示先です。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全画面表示で、ポインターが画面の上端に触れたらタイトル バーを表示します。
+ゲームを覆わないよう、既定ではオフです。Alt キーでいつでもタイトル バーが現れ、Esc キーで消えます。
+[アプリ] ページでアプリごとに選んだ値が優先されます。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>このアプリの全画面表示で、ポインターが画面の上端に触れたときにタイトル バーを表示するかどうかを決めます。Alt キーでいつでも現れ、Esc キーで消えます。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>既定に従う (オン)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>既定に従う (オフ)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>オン</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>オフ</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>画面全体</value>

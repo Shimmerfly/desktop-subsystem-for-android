@@ -31,9 +31,11 @@
 //! screen gets a window that covers its monitor with no title bar, and one in
 //! picture-in-picture a small window in the corner of the work area that stays above the
 //! others. F11 and the window menu's Full screen turn full screen on and off. A window that fills
-//! its monitor shows its title bar while the pointer is at the monitor's top edge
-//! ([`caption_revealed`]), so minimize and close stay in reach; its middle button leaves full
-//! screen. The keyboard reaches it too: Alt pressed and released alone brings the title bar
+//! its monitor hides its title bar. Where the user's settings for the app turn the top edge reveal
+//! on, the bar shows while the pointer is at the monitor's top edge
+//! ([`pointer_reveals_caption`]); off, the default, the pointer never brings it out, as a game
+//! keeps the pointer there. Its middle button leaves full screen. The keyboard always reaches
+//! it: Alt pressed and released alone brings the title bar
 //! out and keeps it out ([`AltTap`], [`keyboard_reveal`]), and Alt again, Esc or a press in the
 //! app takes it away. Alt still reaches the app, and Alt with another key stays a shortcut.
 //! Each change of mode proposes the new size like any
@@ -58,7 +60,7 @@ use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
-    caption_revealed, picture_in_picture_place, ModeState, WindowMode,
+    picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
 use dsa_host_core::compositor::window_monitor::{
     placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
@@ -389,6 +391,10 @@ struct WindowData {
     alt_tap: Cell<AltTap>,
     /// Whether the user may resize the window, as the user's settings for the app say.
     resizable: Cell<bool>,
+    /// Whether the pointer at the top edge brings out the title bar of the window while it
+    /// fills its monitor, as the user's settings for the app say. Off until the window manager
+    /// says otherwise.
+    top_edge_reveal: Cell<bool>,
     /// Where an ordinary window was before it filled its monitor or went into
     /// picture-in-picture, for when it comes back.
     restore: Cell<Option<WINDOWPLACEMENT>>,
@@ -1708,9 +1714,9 @@ unsafe fn maximized_border(hwnd: HWND) -> (i32, i32) {
     (left, top)
 }
 
-/// Follows the pointer over a window that fills its monitor: the title bar comes out when the
-/// pointer reaches the top edge, and goes once the pointer is below its band or out of the
-/// window. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
+/// Follows the pointer over a window that fills its monitor: where the top edge reveal is on, the
+/// title bar comes out when the pointer reaches the top edge, and goes once the pointer is below
+/// its band or out of the window. Off, the pointer brings nothing out. While it shows, the band's points are the title bar's (`WM_NCHITTEST`), so the
 /// window hears the pointer over it as non-client moves, and a move in the client area below
 /// is the pointer leaving it.
 ///
@@ -1746,7 +1752,13 @@ unsafe fn follow_reveal(
     };
     let dpi = GetDpiForWindow(hwnd).max(96);
     let band = data.caption.layout(hwnd).height;
-    let now = caption_revealed(data.revealed.get(), pointer_y, band, dpi);
+    let now = pointer_reveals_caption(
+        data.top_edge_reveal.get(),
+        data.revealed.get(),
+        pointer_y,
+        band,
+        dpi,
+    );
     show_revealed(hwnd, data, now, presenter);
 }
 
@@ -1789,7 +1801,7 @@ enum RevealInput {
 /// brought it out (`by_keys`); `None` when the input changes nothing. Alt alone brings it out
 /// and keeps it out, as Alt shows a menu bar; Alt again, Esc or a press in the app takes away
 /// what the keyboard brought out. The pointer's reveal follows the pointer instead
-/// ([`caption_revealed`]), so Esc and presses leave it to the app.
+/// ([`pointer_reveals_caption`]), so Esc and presses leave it to the app.
 fn keyboard_reveal(revealed: bool, by_keys: bool, input: RevealInput) -> Option<(bool, bool)> {
     let held = revealed && by_keys;
     match input {
@@ -2511,10 +2523,12 @@ impl Ui {
                         task_id,
                         mode,
                         resizable,
+                        top_edge_reveal,
                     } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
                                 data.resizable.set(resizable);
+                                data.top_edge_reveal.set(top_edge_reveal);
                                 let mut state = data.mode.get();
                                 let shown = state.app_asks(mode);
                                 data.mode.set(state);
@@ -2725,6 +2739,7 @@ impl Ui {
             revealed_by_keys: Cell::new(false),
             alt_tap: Cell::new(AltTap::default()),
             resizable: Cell::new(true),
+            top_edge_reveal: Cell::new(false),
             restore: Cell::new(None),
             self_sizing: Cell::new(false),
             rescaling: Cell::new(false),

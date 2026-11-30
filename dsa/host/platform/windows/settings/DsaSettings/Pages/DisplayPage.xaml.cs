@@ -65,6 +65,9 @@ public partial class DisplayPage : Page
         }
     }
 
+    private async void OnAppTopEdgeRevealToggled(object sender, RoutedEventArgs e) =>
+        await ViewModel.SetAppTopEdgeRevealAsync(AppTopEdgeRevealSwitch.IsChecked == true);
+
     private async void OnTouchGesturesToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetTouchGesturesOffAsync(TouchGesturesSwitch.IsChecked == true);
 

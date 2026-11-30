@@ -1,5 +1,5 @@
 //! Where the parts of a widget window are, in its pixels: its size at a monitor's scale, the
-//! edges that resize it, the room, border and handles of a widget being edited, and how the
+//! edges that resize it, the room, frame and corner brackets of a widget being edited, and how the
 //! widget's image sits in its window, never scaled.
 //!
 //! Every host measures its windows in device-independent pixels of 1/96 inch: Windows' DIPs,
@@ -29,7 +29,7 @@ pub const TOUCH_SLOP_DIP: u32 = 8;
 /// on the mouse moves it further in pixels.
 pub const MOUSE_SLOP_DIP: u32 = 4;
 
-/// The room around a widget being edited, for its shadow and its handles, in
+/// The room around a widget being edited, for its shadow and its corner brackets, in
 /// device-independent pixels.
 pub const EDIT_MARGIN_DIP: u32 = 16;
 
@@ -42,17 +42,74 @@ pub const LIFT_DIP: u32 = 4;
 /// picked up. The image itself is never scaled.
 pub const RAISE_DIP: u32 = 2;
 
-/// The width of the accent border of a widget being edited.
-pub const EDIT_BORDER_DIP: u32 = 2;
+/// The width of each of the four corner brackets that frame a widget being edited, as a
+/// phone's home screen frames a widget it picked up: thick, so they read as the places a
+/// resize starts.
+pub const BRACKET_DIP: u32 = 4;
 
-/// The corner radius of that border: the radius of a Windows 11 window.
+/// How far each arm of a corner bracket reaches along its edge from the corner, at most. A
+/// small widget's brackets are shorter, so the four never meet.
+pub const BRACKET_ARM_DIP: u32 = 20;
+
+/// The width of the thin lines that join the brackets along the edges.
+pub const FRAME_LINE_DIP: u32 = 1;
+
+/// The least corner radius of the frame around a widget being edited: the radius of a
+/// Windows 11 window. A widget with square corners still gets softly rounded brackets.
 pub const EDIT_RADIUS_DIP: u32 = 8;
 
-/// The diameter of a resize handle of a widget being edited.
-pub const HANDLE_DIP: u32 = 12;
+/// The largest corner radius the frame takes from a widget's own corners
+/// ([`corner_radius`]). A widget whose corner is clear further in than this (a round clock,
+/// a widget with a see-through background) gets the least radius instead.
+pub const WIDGET_RADIUS_MAX_DIP: u32 = 32;
 
-/// How far from a handle's middle a press still grabs it.
+/// How long the frame of a widget being edited takes to fade in as the widget lifts.
+pub const EDIT_APPEAR: Duration = Duration::from_millis(180);
+
+/// How far the frame of a widget that began to lift at `since` has faded in at `now`, from 0
+/// to 1, easing out: quick at first, settling at the end.
+pub fn appear_progress(since: Instant, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(since).as_secs_f32();
+    let t = (elapsed / EDIT_APPEAR.as_secs_f32()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// How far from a corner bracket a press still grabs it.
 pub const HANDLE_HIT_DIP: u32 = 10;
+
+/// The corner radius of a widget's own shape, in pixels, read from its image of `size`
+/// pixels (premultiplied BGRA) on a monitor of `dpi`, so the brackets around a widget being
+/// edited follow its corners. Along the diagonal of each corner, the first pixel the widget
+/// covers at least half of lies `r x (1 - 1/sqrt 2)` in from a corner rounded to `r`. The
+/// smallest corner found wins, kept between [`EDIT_RADIUS_DIP`] and
+/// [`WIDGET_RADIUS_MAX_DIP`] and to half the widget's shorter side. A widget with no corner
+/// found within that reach (round, or clear around its content) gets [`EDIT_RADIUS_DIP`].
+pub fn corner_radius(image: &[u8], size: (usize, usize), dpi: u32) -> f32 {
+    let (w, h) = size;
+    let least = px_of_dip(EDIT_RADIUS_DIP, dpi) as f32;
+    if w == 0 || h == 0 || image.len() < w * h * 4 {
+        return least;
+    }
+    let inset = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    let most = (px_of_dip(WIDGET_RADIUS_MAX_DIP, dpi) as f32).min(w.min(h) as f32 / 2.0);
+    let reach = ((most * inset).ceil() as usize).min(w / 2).min(h / 2);
+    let alpha = |x: usize, y: usize| image[(y * w + x) * 4 + 3];
+    let corners = [(false, false), (true, false), (false, true), (true, true)];
+    let found = corners
+        .iter()
+        .filter_map(|&(right, bottom)| {
+            (0..=reach).find(|&d| {
+                let x = if right { w - 1 - d } else { d };
+                let y = if bottom { h - 1 - d } else { d };
+                alpha(x, y) >= 128
+            })
+        })
+        .min();
+    match found {
+        Some(d) => ((d as f32 + 0.5) / inset).clamp(least, most.max(least)),
+        None => least,
+    }
+}
 
 /// The host's density at a scale of 100%.
 pub const HOST_BASE_DPI: u32 = 96;
@@ -105,6 +162,7 @@ pub fn placement_of(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Placem
         width_dp: dp_of_px(width, dpi).max(1),
         height_dp: dp_of_px(height, dpi).max(1),
         resized: false,
+        stack: None,
     }
 }
 
@@ -217,7 +275,7 @@ pub enum Hit {
 
 /// What `x`, `y` (from the window's top left corner) hits in a widget's window of `width` by
 /// `height` pixels on a monitor of `dpi`, while the widget is `editing` or not. A widget
-/// being edited is resized by its handles and the edges of its lifted image
+/// being edited is resized by its corner brackets and the edges of its lifted image
 /// ([`edit_hit_test`]); one that is not, by a band of [`BORDER_DIP`] along its edges. Either
 /// way only the edges the widget may be resized along (`resize_mode`) resize it, so no other
 /// edge shows a resize cursor, and there is no band along the top of a widget that is not
@@ -302,7 +360,7 @@ pub enum Cursor {
 /// it was `start` when the press went `down`, and the pointer is `at` now. The sides the edge
 /// does not name stay where they were, and the size stays within `min` and `max` (width and
 /// height in pixels), the sides being moved stopping where a limit is reached. The same for
-/// the edges of a widget and the handles of one being edited.
+/// the edges of a widget and the corner brackets of one being edited.
 pub fn resize_rect(
     edge: Hit,
     start: ScreenRect,
@@ -334,20 +392,85 @@ pub fn resize_rect(
 }
 
 /// Where the parts of a widget being edited are in its window, which has
-/// [`EDIT_MARGIN_DIP`] of room on every side of the widget. Each is left, top, width and
-/// height in the window's pixels.
+/// [`EDIT_MARGIN_DIP`] of room on every side of the widget. Each rectangle is left, top,
+/// width and height in the window's pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditLayout {
     /// The widget's own place, where it sits when it is not edited.
     pub widget: (i32, i32, i32, i32),
-    /// The widget lifted: [`LIFT_DIP`] larger on each side, which its border and shadow are
-    /// drawn around.
+    /// The widget lifted: [`LIFT_DIP`] larger on each side. Its frame (the corner brackets
+    /// and the thin lines between them) and its shadow are drawn around it.
     pub lifted: (i32, i32, i32, i32),
     /// Where its image goes while it is lifted: at its own size, never scaled, raised by
     /// [`RAISE_DIP`] from its own place.
     pub image: (i32, i32, i32, i32),
-    /// A handle in the middle of each edge the widget may be resized along, with that edge.
-    pub handles: Vec<(Hit, Circle)>,
+    /// The four corner brackets of the frame, top left, top right, bottom left and bottom
+    /// right.
+    pub brackets: [Bracket; 4],
+}
+
+/// One corner bracket of the frame around a widget being edited: an L that bends around a
+/// corner of the lifted widget, its arms along the two edges that meet there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bracket {
+    /// The corner it bends around: [`Hit::TopLeft`], [`Hit::TopRight`], [`Hit::BottomLeft`]
+    /// or [`Hit::BottomRight`].
+    pub corner: Hit,
+    /// That corner of the lifted widget, in the window's pixels.
+    pub at: (f32, f32),
+    /// How far each arm reaches along its edge from the corner.
+    pub arm: f32,
+    /// What dragging it does: the corner for a widget resized both ways, the side it is on
+    /// for one resized along one axis only, and nothing for a widget that cannot be resized,
+    /// whose brackets only frame it.
+    pub resize: Option<Hit>,
+}
+
+impl Bracket {
+    /// How far the point `x`, `y` is from the bracket's L, in pixels.
+    pub fn distance(&self, x: f32, y: f32) -> f32 {
+        let (cx, cy) = self.at;
+        let (sx, sy) = self.inward();
+        let along = |from: f32, to: f32, p: f32| {
+            let (low, high) = if from <= to { (from, to) } else { (to, from) };
+            p.clamp(low, high)
+        };
+        // The arm along the top or bottom edge, then the one along the left or right edge.
+        let hx = along(cx, cx + sx * self.arm, x);
+        let horizontal = ((x - hx).powi(2) + (y - cy).powi(2)).sqrt();
+        let vy = along(cy, cy + sy * self.arm, y);
+        let vertical = ((x - cx).powi(2) + (y - vy).powi(2)).sqrt();
+        horizontal.min(vertical)
+    }
+
+    /// Which way its arms point from its corner: +1 to the right or down, -1 to the left or
+    /// up.
+    pub fn inward(&self) -> (f32, f32) {
+        match self.corner {
+            Hit::TopRight => (-1.0, 1.0),
+            Hit::BottomLeft => (1.0, -1.0),
+            Hit::BottomRight => (-1.0, -1.0),
+            _ => (1.0, 1.0),
+        }
+    }
+}
+
+/// What dragging the bracket on `corner` does for a widget resized as `resize_mode` allows.
+fn bracket_resize(corner: Hit, resize_mode: u32) -> Option<Hit> {
+    let horizontal = resize_mode & widgets::RESIZE_HORIZONTAL != 0;
+    let vertical = resize_mode & widgets::RESIZE_VERTICAL != 0;
+    let (left, top) = match corner {
+        Hit::TopLeft => (true, true),
+        Hit::TopRight => (false, true),
+        Hit::BottomLeft => (true, false),
+        _ => (false, false),
+    };
+    edge_of(
+        horizontal && left,
+        horizontal && !left,
+        vertical && top,
+        vertical && !top,
+    )
 }
 
 /// The room around a widget being edited on a monitor of `dpi`, in pixels.
@@ -356,47 +479,54 @@ pub fn edit_margin(dpi: u32) -> i32 {
 }
 
 /// The parts of a widget being edited in a window of `width` by `height` pixels (the widget
-/// and its margin) on a monitor of `dpi`, with handles on the edges `resize_mode` allows.
+/// and its margin) on a monitor of `dpi`, its brackets resizing it along the edges
+/// `resize_mode` allows.
 pub fn edit_layout(width: i32, height: i32, dpi: u32, resize_mode: u32) -> EditLayout {
     let margin = edit_margin(dpi);
     let (w, h) = ((width - 2 * margin).max(1), (height - 2 * margin).max(1));
     let lift = px_of_dip(LIFT_DIP, dpi).min(margin);
     let lifted = (margin - lift, margin - lift, w + 2 * lift, h + 2 * lift);
     let (lx, ly, lw, lh) = lifted;
-    let radius = px_of_dip(HANDLE_DIP, dpi) as f32 / 2.0;
-    let (cx, cy) = (lx as f32 + lw as f32 / 2.0, ly as f32 + lh as f32 / 2.0);
-    let at = |cx: f32, cy: f32| Circle { cx, cy, radius };
-    let mut handles = Vec::with_capacity(4);
-    if resize_mode & widgets::RESIZE_HORIZONTAL != 0 {
-        handles.push((Hit::Left, at(lx as f32, cy)));
-        handles.push((Hit::Right, at((lx + lw) as f32, cy)));
-    }
-    if resize_mode & widgets::RESIZE_VERTICAL != 0 {
-        handles.push((Hit::Top, at(cx, ly as f32)));
-        handles.push((Hit::Bottom, at(cx, (ly + lh) as f32)));
-    }
+    let (left, top) = (lx as f32, ly as f32);
+    let (right, bottom) = ((lx + lw) as f32, (ly + lh) as f32);
+    // A third of the shorter side at most, so the brackets of a small widget never meet.
+    let arm = (px_of_dip(BRACKET_ARM_DIP, dpi) as f32).min(lw.min(lh) as f32 / 3.0);
+    let bracket = |corner: Hit, at: (f32, f32)| Bracket {
+        corner,
+        at,
+        arm,
+        resize: bracket_resize(corner, resize_mode),
+    };
     let raise = px_of_dip(RAISE_DIP, dpi).min(lift);
     EditLayout {
         widget: (margin, margin, w, h),
         lifted,
         image: (margin, margin - raise, w, h),
-        handles,
+        brackets: [
+            bracket(Hit::TopLeft, (left, top)),
+            bracket(Hit::TopRight, (right, top)),
+            bracket(Hit::BottomLeft, (left, bottom)),
+            bracket(Hit::BottomRight, (right, bottom)),
+        ],
     }
 }
 
 /// What `x`, `y` (from the window's top left corner) hits in the window of a widget being
-/// edited, `width` by `height` pixels on a monitor of `dpi`: a handle or an edge of the lifted
-/// widget resizes it along the edges `resize_mode` allows, inside it is the widget (a drag
-/// moves it), and around it is [`Hit::Outside`].
+/// edited, `width` by `height` pixels on a monitor of `dpi`: a corner bracket or an edge of
+/// the lifted widget resizes it along the edges `resize_mode` allows, inside it is the widget
+/// (a drag moves it), and around it is [`Hit::Outside`].
 pub fn edit_hit_test(x: i32, y: i32, width: i32, height: i32, dpi: u32, resize_mode: u32) -> Hit {
     let layout = edit_layout(width, height, dpi, resize_mode);
     let reach = px_of_dip(HANDLE_HIT_DIP, dpi) as f32;
     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-    for (hit, handle) in &layout.handles {
-        let (dx, dy) = (px - handle.cx, py - handle.cy);
-        if dx * dx + dy * dy <= reach * reach {
-            return *hit;
-        }
+    let nearest = layout
+        .brackets
+        .iter()
+        .filter_map(|bracket| Some((bracket.resize?, bracket.distance(px, py))))
+        .filter(|(_, distance)| *distance <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((hit, _)) = nearest {
+        return hit;
     }
     let (lx, ly, lw, lh) = layout.lifted;
     let band = px_of_dip(BORDER_DIP as u32, dpi).max(1);
@@ -547,4 +677,142 @@ pub fn to_frame(x: i32, y: i32, frame: (u32, u32)) -> (f32, f32) {
         (x as f32).clamp(0.0, frame.0 as f32),
         (y as f32).clamp(0.0, frame.1 as f32),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::{RESIZE_HORIZONTAL, RESIZE_VERTICAL};
+
+    /// A widget being edited is framed by four corner brackets on the corners of its lifted
+    /// rectangle, and a resize starts on them: from a corner for a widget resized both ways,
+    /// from the side for one resized along one axis, and not at all for one that cannot be
+    /// resized.
+    #[test]
+    fn fr12_a_widget_being_edited_is_framed_by_corner_brackets_that_start_a_resize() {
+        let dpi = 96;
+        let margin = edit_margin(dpi);
+        let (width, height) = (180 + 2 * margin, 110 + 2 * margin);
+        let both = RESIZE_HORIZONTAL | RESIZE_VERTICAL;
+        let layout = edit_layout(width, height, dpi, both);
+        let (lx, ly, lw, lh) = layout.lifted;
+        let corners: Vec<Hit> = layout.brackets.iter().map(|b| b.corner).collect();
+        assert_eq!(
+            corners,
+            [
+                Hit::TopLeft,
+                Hit::TopRight,
+                Hit::BottomLeft,
+                Hit::BottomRight
+            ]
+        );
+        assert_eq!(layout.brackets[0].at, (lx as f32, ly as f32));
+        assert_eq!(layout.brackets[3].at, ((lx + lw) as f32, (ly + lh) as f32));
+        assert_eq!(
+            layout.brackets[0].arm,
+            px_of_dip(BRACKET_ARM_DIP, dpi) as f32
+        );
+        // On a bracket's arm, a little way from the corner, a drag resizes from the corner.
+        let on_top_left = (lx + 12, ly - 1);
+        assert_eq!(
+            edit_hit_test(on_top_left.0, on_top_left.1, width, height, dpi, both),
+            Hit::TopLeft
+        );
+        let on_bottom_right = (lx + lw + 1, ly + lh - 12);
+        assert_eq!(
+            edit_hit_test(
+                on_bottom_right.0,
+                on_bottom_right.1,
+                width,
+                height,
+                dpi,
+                both
+            ),
+            Hit::BottomRight
+        );
+        // Sideways only: the same bracket resizes its side.
+        assert_eq!(
+            edit_hit_test(
+                on_top_left.0,
+                on_top_left.1,
+                width,
+                height,
+                dpi,
+                RESIZE_HORIZONTAL
+            ),
+            Hit::Left
+        );
+        assert_eq!(
+            edit_hit_test(
+                on_top_left.0,
+                on_top_left.1,
+                width,
+                height,
+                dpi,
+                RESIZE_VERTICAL
+            ),
+            Hit::Top
+        );
+        // A widget that cannot be resized keeps its brackets, which resize nothing.
+        let fixed = edit_layout(width, height, dpi, 0);
+        assert!(fixed.brackets.iter().all(|b| b.resize.is_none()));
+        assert!(
+            edit_hit_test(on_top_left.0, on_top_left.1, width, height, dpi, 0)
+                .sides()
+                .is_none()
+        );
+        // The middle stays the widget's, so a drag there moves it.
+        assert_eq!(
+            edit_hit_test(width / 2, height / 2, width, height, dpi, both),
+            Hit::Client
+        );
+        // Far around it is outside, which ends the edit.
+        assert_eq!(
+            edit_hit_test(0, height / 2, width, height, dpi, both),
+            Hit::Outside
+        );
+    }
+
+    /// The brackets of a small widget stay a third of its shorter side, so they never meet.
+    #[test]
+    fn fr12_the_brackets_of_a_small_widget_never_meet() {
+        let dpi = 192;
+        let margin = edit_margin(dpi);
+        let layout = edit_layout(60 + 2 * margin, 40 + 2 * margin, dpi, 3);
+        let (_, _, lw, lh) = layout.lifted;
+        assert!(layout.brackets[0].arm * 2.0 < lw.min(lh) as f32);
+    }
+
+    /// The frame follows the widget's own corners: a widget rounded to 24 pixels gets
+    /// brackets rounded so, a square one the least radius, and one clear in its corners
+    /// (round) the least radius too.
+    #[test]
+    fn fr12_the_frame_follows_the_widgets_own_corners() {
+        let rounded = |radius: f32, size: usize| -> Vec<u8> {
+            let mut pixels = vec![0u8; size * size * 4];
+            for y in 0..size {
+                for x in 0..size {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let dx = (radius - cx).max(cx - (size as f32 - radius)).max(0.0);
+                    let dy = (radius - cy).max(cy - (size as f32 - radius)).max(0.0);
+                    if (dx * dx + dy * dy).sqrt() <= radius {
+                        pixels[(y * size + x) * 4 + 3] = 255;
+                    }
+                }
+            }
+            pixels
+        };
+        let found = corner_radius(&rounded(24.0, 120), (120, 120), 96);
+        assert!((found - 24.0).abs() <= 3.0, "{found}");
+        let square = vec![255u8; 120 * 120 * 4];
+        assert_eq!(
+            corner_radius(&square, (120, 120), 96),
+            px_of_dip(EDIT_RADIUS_DIP, 96) as f32
+        );
+        let clear = vec![0u8; 120 * 120 * 4];
+        assert_eq!(
+            corner_radius(&clear, (120, 120), 96),
+            px_of_dip(EDIT_RADIUS_DIP, 96) as f32
+        );
+    }
 }

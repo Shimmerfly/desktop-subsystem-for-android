@@ -225,6 +225,7 @@ mod tests {
                 width_dp: 180,
                 height_dp: 110,
                 resized: false,
+                stack: None,
             },
             dpi_of_backing(2.0),
         );
@@ -275,6 +276,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         let items = menu_items(&entries(
             &menu_text(UiLanguage::English),
@@ -352,6 +354,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         for (lang, words) in [
             (UiLanguage::English, ["Move", "Size"]),
@@ -393,6 +396,7 @@ mod tests {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         };
         fn titles(items: &[MenuItem], into: &mut Vec<String>) {
             for item in items {

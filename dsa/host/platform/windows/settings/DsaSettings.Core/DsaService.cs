@@ -189,7 +189,8 @@ public sealed partial class DsaService
         FullScreenPlaces.Parse(OptionalString(json, "app_immersive"), FullScreenPlace.Window),
         OptionalString(json, "vulkan_driver") is { Length: > 0 } vulkan ? vulkan : "auto",
         ReadGraphicsState(OptionalString(json, "graphics_state")),
-        OptionalString(json, "graphics_detail") is { Length: > 0 } detail ? detail : null);
+        OptionalString(json, "graphics_detail") is { Length: > 0 } detail ? detail : null,
+        Bool(json, "app_top_edge_reveal"));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>
@@ -316,6 +317,11 @@ public sealed partial class DsaService
     /// <summary>Where every app without its own choice shows its bars hidden alone.</summary>
     public Task<SettingsInfo> SetAppImmersiveAsync(FullScreenPlace place) =>
         SetAsync("app-immersive", FullScreenPlaces.Code(place));
+
+    /// <summary>Whether a full screen window shows its title bar when the pointer reaches the
+    /// top edge of the screen, for every app without its own choice.</summary>
+    public Task<SettingsInfo> SetAppTopEdgeRevealAsync(bool on) =>
+        SetAsync("app-top-edge-reveal", on ? "on" : "off");
 
     /// <summary>Whether Android restarts by itself into an Android image the service
     /// downloaded.</summary>
@@ -667,7 +673,17 @@ public sealed partial class DsaService
     /// <summary>Places a widget of <paramref name="provider"/> on the desktop. When its app asks
     /// for a setup, this waits for the user to finish it.</summary>
     public async Task<PlacedWidget> AddWidgetAsync(string provider) =>
-        ReadPlaced(await RunJsonAsync("widgets", "add", provider).ConfigureAwait(true));
+        await AddWidgetAsync(provider, 0).ConfigureAwait(true);
+
+    /// <summary>Places a widget of <paramref name="provider"/> as <see cref="AddWidgetAsync(string)"/>
+    /// does, in the widget stack of <paramref name="stackWith"/> when it is above 0: it takes the
+    /// stack's size and is the one the stack shows. A widget that cannot take that size is not
+    /// kept, and the error says why.</summary>
+    public async Task<PlacedWidget> AddWidgetAsync(string provider, int stackWith) =>
+        ReadPlaced(await (stackWith > 0
+            ? RunJsonAsync("widgets", "add", provider, "--stack-with",
+                stackWith.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            : RunJsonAsync("widgets", "add", provider)).ConfigureAwait(true));
 
     /// <summary>Removes the widget <paramref name="id"/> from the desktop.</summary>
     public async Task RemoveWidgetAsync(int id) =>

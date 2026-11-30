@@ -1119,6 +1119,18 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} telah dihapus dari desktop Anda.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Buat tumpukan widget</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Pilih widget untuk ditambahkan ke tumpukan. Ukurannya mengikuti tumpukan.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} ditambahkan ke tumpukan widget.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widget</value>
   </data>
@@ -1848,7 +1860,7 @@ Belum tersedia: fitur ini memerlukan perubahan framework Android yang tidak ada 
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Tempat permintaan layar penuh aplikasi tampil, seperti tombol layar penuh video.
-Di seluruh layar, bilah judul muncul di tepi atas.
+Di seluruh layar, Alt menampilkan bilah judul.
 Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Tempat aplikasi tampil saat hanya menyembunyikan bilahnya, seperti feed video pendek.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Dalam layar penuh, tampilkan bilah judul saat penunjuk mencapai tepi atas layar.
+Nonaktif secara bawaan agar tidak menutupi game. Alt selalu menampilkan bilah judul, dan Esc menyembunyikannya.
+Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Apakah layar penuh aplikasi ini menampilkan bilah judul saat penunjuk mencapai tepi atas layar. Alt selalu menampilkannya, dan Esc menyembunyikannya.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Ikuti bawaan (Aktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Ikuti bawaan (Nonaktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Aktif</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Nonaktif</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Di seluruh layar</value>

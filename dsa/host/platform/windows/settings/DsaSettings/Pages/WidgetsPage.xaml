@@ -27,6 +27,12 @@
                             IsOpen="{Binding HasError, Mode=OneWay}" Message="{Binding Error, Mode=OneWay}" />
                 <ui:InfoBar Title="{l:Text WidgetsDoneBar.Title}" Severity="Success" IsClosable="False"
                             IsOpen="{Binding HasMessage, Mode=OneWay}" Message="{Binding Message, Mode=OneWay}" />
+                <!-- Opened by a widget's Create widget stack: the widget chosen joins its stack. -->
+                <ui:InfoBar Title="{l:Text WidgetsStackBar.Title}" Severity="Informational" IsClosable="False"
+                            Message="{l:Text WidgetsStackBar.Message}"
+                            IsOpen="{Binding IsPickingForStack, Mode=OneWay}" />
+                <ui:Button Content="{l:Text WidgetsStackCancel.Content}" Click="OnCancelStack" Margin="0,4,0,0"
+                           Visibility="{Binding IsPickingForStack, Converter={StaticResource Visible}}" />
 
                 <TextBlock Text="{l:Text WidgetsPlacedHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <TextBlock Text="{l:Text WidgetsPlacedNone.Text}" Style="{StaticResource Note}"

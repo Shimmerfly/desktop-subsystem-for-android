@@ -1119,6 +1119,18 @@ Es steht in keiner Verbindung zu Microsoft oder Google und wird von ihnen weder 
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} wurde von Ihrem Desktop entfernt.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Widget-Stapel erstellen</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Wählen Sie ein Widget für den Stapel. Es übernimmt die Größe des Stapels.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Abbrechen</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} wurde dem Widget-Stapel hinzugefügt.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} Widgets</value>
   </data>
@@ -1848,7 +1860,7 @@ Noch nicht verfügbar: Es braucht eine Änderung am Android-Framework, die diese
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Wo eine App erscheint, die Vollbild anfordert, etwa per Vollbild-Schaltfläche eines Videos.
-Bildschirmfüllend erscheint die Titelleiste am oberen Rand.
+Bildschirmfüllend zeigt Alt die Titelleiste.
 Die Wahl pro App auf der Seite Apps hat Vorrang.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Die Wahl pro App auf der Seite Apps hat Vorrang.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Wo eine App erscheint, wenn sie nur ihre Leisten ausblendet, wie ein Feed mit kurzen Videos.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Titelleiste am oberen Rand</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Im Vollbild die Titelleiste zeigen, wenn der Zeiger den oberen Bildschirmrand erreicht.
+Standardmäßig aus, damit sie kein Spiel verdeckt. Alt zeigt die Titelleiste immer, Esc blendet sie aus.
+Die Wahl pro App auf der Seite Apps hat Vorrang.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Titelleiste am oberen Rand</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Ob das Vollbild dieser App die Titelleiste zeigt, wenn der Zeiger den oberen Bildschirmrand erreicht. Alt zeigt sie immer, Esc blendet sie aus.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Dem Standard folgen (Ein)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Dem Standard folgen (Aus)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Ein</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Aus</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Auf dem ganzen Bildschirm</value>

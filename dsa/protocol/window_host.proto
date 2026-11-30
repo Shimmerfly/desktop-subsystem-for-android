@@ -410,7 +410,8 @@ enum WindowMode {
   // An ordinary window with a title bar, which the user moves and resizes.
   WINDOW_MODE_NORMAL = 0;
   // The window covers its whole monitor, as the app asked and the user's setting says, or as
-  // the user's F11 chose. Its title bar shows only while the pointer is at the top edge.
+  // the user's F11 chose. Its title bar is hidden; Alt pressed and released shows it, and so
+  // does the pointer at the top edge while SetWindowMode.top_edge_reveal is on.
   WINDOW_MODE_FULLSCREEN = 1;
   // The app went into picture-in-picture: a small window that stays above the others.
   WINDOW_MODE_PICTURE_IN_PICTURE = 2;
@@ -456,6 +457,10 @@ message SetWindowMode {
   WindowMode mode = 2;
   // Whether the user may resize the window: off when the user's settings for the app say so.
   bool resizable = 3;
+  // Whether the window, while it fills its monitor, shows its title bar when the pointer
+  // reaches the top edge, as the user's settings for the app say. Off, only Alt pressed and
+  // released brings it out there, and Esc takes it away.
+  bool top_edge_reveal = 4;
 }
 
 // Window manager to window host: the window opened for task `task_id` shows task

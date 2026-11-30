@@ -29,6 +29,36 @@ pub fn app_page_arguments(package: &str) -> [String; 4] {
     ]
 }
 
+/// The argument that names the widget whose stack the widget the user picks joins.
+pub const STACK_WITH_ARGUMENT: &str = "--stack-with";
+
+/// The arguments that open DSA's settings on the Widgets page as the picker of a widget that
+/// joins the stack of widget `stack_with`, as a widget's Create widget stack does.
+pub fn widget_picker_arguments(stack_with: i32) -> [String; 4] {
+    [
+        "--page".into(),
+        "widgets".into(),
+        STACK_WITH_ARGUMENT.into(),
+        stack_with.to_string(),
+    ]
+}
+
+/// The widget `--stack-with` names in `args`: above 0, else None.
+pub fn stack_with_of(args: &[String]) -> Option<i32> {
+    let at = args.iter().position(|arg| arg == STACK_WITH_ARGUMENT)?;
+    args.get(at + 1)?.parse().ok().filter(|id: &i32| *id > 0)
+}
+
+/// Starts the settings app `program` as the picker of a widget that joins the stack of widget
+/// `stack_with` ([`widget_picker_arguments`]). It is not waited for.
+pub fn open_widget_picker_with(program: &std::path::Path, stack_with: i32) -> Result<(), String> {
+    std::process::Command::new(program)
+        .args(widget_picker_arguments(stack_with))
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("could not start {}: {e}", program.display()))
+}
+
 /// Checks that `url` is a web link the host may open, and returns it without the spaces
 /// around it. The scheme is `http` or `https` (in any case), a host follows `//`, and the link
 /// has no whitespace or control character, which a correctly encoded link never has.
@@ -192,6 +222,20 @@ pub fn open_command(program: &str, url: &str) -> Result<std::process::Command, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr12_create_widget_stack_opens_the_widget_picker_for_the_stack() {
+        let args = widget_picker_arguments(42);
+        assert_eq!(args, ["--page", "widgets", "--stack-with", "42"]);
+        assert_eq!(stack_with_of(&args), Some(42));
+        let bad =
+            |args: &[&str]| stack_with_of(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(bad(&["--page", "widgets"]), None);
+        assert_eq!(bad(&["--stack-with"]), None);
+        assert_eq!(bad(&["--stack-with", "0"]), None);
+        assert_eq!(bad(&["--stack-with", "-3"]), None);
+        assert_eq!(bad(&["--stack-with", "x"]), None);
+    }
 
     #[test]
     fn fr9_the_open_command_carries_the_checked_link_as_its_one_argument() {

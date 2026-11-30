@@ -1047,14 +1047,33 @@ pub fn widgets(ctx: &Shared) -> gtk::Widget {
     page.add(&placed.group);
     let offers = Rows::new(group(&tr("Widgets your apps offer"), None));
     page.add(&offers.group);
+    // Opened by a widget's Create widget stack: the widget chosen joins its stack, until one
+    // does or the user cancels.
+    let stack_banner = adw::Banner::builder()
+        .title(tr(
+            "Choose a widget to add to the stack. It takes the stack's size.",
+        ))
+        .button_label(tr("Cancel"))
+        .revealed(ctx.stack_with.get() > 0)
+        .build();
+    {
+        let ctx = ctx.clone();
+        stack_banner.connect_button_clicked(move |banner| {
+            ctx.stack_with.set(0);
+            banner.set_revealed(false);
+        });
+    }
+    page.root.prepend(&stack_banner);
 
     let reload: Hook = Rc::default();
     {
         let (ctx, page, slot) = (ctx.clone(), page.clone(), reload.clone());
         let (placed, offers) = (placed.clone(), offers.clone());
+        let stack_banner = stack_banner.clone();
         *reload.borrow_mut() = Some(Rc::new(move || {
             let (ctx2, page, slot) = (ctx.clone(), page.clone(), slot.clone());
             let (placed, offers) = (placed.clone(), offers.clone());
+            let stack_banner = stack_banner.clone();
             request(
                 &ctx,
                 |c| c.widgets(),
@@ -1122,17 +1141,43 @@ pub fn widgets(ctx: &Shared) -> gtk::Widget {
                         }
                         let row = action_row(&offer.label, &detail.join(" · "));
                         row.add_prefix(&offer_image(offer));
-                        let add = item_button(&tr("Add to desktop"), &offer.label);
+                        let label = if ctx2.stack_with.get() > 0 {
+                            tr("Add to stack")
+                        } else {
+                            tr("Add to desktop")
+                        };
+                        let add = item_button(&label, &offer.label);
                         row.add_suffix(&add);
                         let (ctx, provider) = (ctx2.clone(), offer.provider.clone());
                         let done = trf("{0} is on your desktop.", &[&offer.label]);
+                        let stacked = trf("{0} was added to the widget stack.", &[&offer.label]);
                         let after = after.clone();
+                        let stack_banner = stack_banner.clone();
                         add.connect_clicked(move |_| {
                             let provider = provider.clone();
+                            let stack_with = ctx.stack_with.get();
+                            if stack_with <= 0 {
+                                request(
+                                    &ctx,
+                                    move |c| c.add_widget(&provider).map(|_| ()),
+                                    after(done.clone()),
+                                );
+                                return;
+                            }
+                            // One widget joins per Create widget stack; one the stack refuses
+                            // leaves the page the picker, so another can be chosen.
+                            let then = after(stacked.clone());
+                            let (ctx2, banner) = (ctx.clone(), stack_banner.clone());
                             request(
                                 &ctx,
-                                move |c| c.add_widget(&provider).map(|_| ()),
-                                after(done.clone()),
+                                move |c| c.add_widget_to_stack(&provider, stack_with).map(|_| ()),
+                                move |r| {
+                                    if r.is_ok() {
+                                        ctx2.stack_with.set(0);
+                                        banner.set_revealed(false);
+                                    }
+                                    then(r);
+                                },
                             );
                         });
                         offers.add(&row);

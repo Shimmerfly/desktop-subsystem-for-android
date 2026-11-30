@@ -1119,6 +1119,18 @@ Non è affiliato, approvato o sponsorizzato da Microsoft o Google.</value>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} è stato rimosso dal desktop.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Crea pila di widget</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Scegli un widget da aggiungere alla pila. Prenderà le dimensioni della pila.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Annulla</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} è stato aggiunto alla pila di widget.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widget</value>
   </data>
@@ -1848,7 +1860,7 @@ Non ancora disponibile: richiede una modifica al framework Android che questa bu
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Dove compare la richiesta di schermo intero di un'app, come il pulsante di un video.
-A schermo intero, la barra del titolo appare dal bordo superiore.
+A schermo intero, Alt mostra la barra del titolo.
 Prevale la scelta per un'app nella pagina App.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Prevale la scelta per un'app nella pagina App.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Dove compare un'app quando nasconde solo le barre, come fa un feed di video brevi.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Barra del titolo dal bordo superiore</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>A schermo intero, mostra la barra del titolo quando il puntatore raggiunge il bordo superiore dello schermo.
+Disattivato per impostazione predefinita, per non coprire i giochi. Alt mostra sempre la barra del titolo ed Esc la nasconde.
+Prevale la scelta per un'app nella pagina App.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Barra del titolo dal bordo superiore</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Se lo schermo intero di questa app mostra la barra del titolo quando il puntatore raggiunge il bordo superiore dello schermo. Alt la mostra sempre ed Esc la nasconde.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Segui l'impostazione predefinita (Attivo)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Segui l'impostazione predefinita (Disattivato)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Attivo</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Disattivato</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Su tutto lo schermo</value>

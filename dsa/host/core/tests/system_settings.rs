@@ -279,6 +279,7 @@ fn fr30_an_apps_full_screen_choice_and_the_default_cross_the_local_api() {
         package_name: "com.example.video".into(),
         fullscreen: FullScreenPlace::Window,
         immersive: FullScreenPlace::Screen,
+        top_edge_reveal: Some(true),
         ..AppWindowSettings::default()
     };
     assert_eq!(
@@ -291,6 +292,7 @@ fn fr30_an_apps_full_screen_choice_and_the_default_cross_the_local_api() {
     settings.app_full_screen = FullScreenDefaults {
         fullscreen: FullScreenPlace::Window,
         immersive: FullScreenPlace::Window,
+        top_edge_reveal: true,
     };
     let changed = client.set_settings(&settings).unwrap();
     assert_eq!(changed.settings.app_full_screen, settings.app_full_screen);
