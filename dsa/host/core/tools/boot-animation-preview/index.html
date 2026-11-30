@@ -45,8 +45,8 @@
       <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
     </label>
     <label>Window
-      <input id="width" type="number" min="40" max="2000" value="400"> &times;
-      <input id="height" type="number" min="40" max="2000" value="320"> DIP
+      <input id="width" type="number" min="40" max="2000" value="640"> &times;
+      <input id="height" type="number" min="40" max="2000" value="360"> DIP
     </label>
     <label>DPI
       <select id="dpi"><option value="96" selected>96 (100%)</option><option value="120">120 (125%)</option><option value="144">144 (150%)</option><option value="192">192 (200%)</option><option value="288">288 (300%)</option></select>
@@ -84,7 +84,7 @@ const canvas = $("canvas"), g = canvas.getContext("2d"), json = $("json"), error
 let anim = null, playing = true, t = 0, last = performance.now(), fileText = "";
 
 function view() {
-  const dpi = +$("dpi").value, w = +$("width").value || 400, h = +$("height").value || 320;
+  const dpi = +$("dpi").value, w = +$("width").value || 640, h = +$("height").value || 360;
   return { dpi, dip: [w, h], px: [Math.round(w * dpi / 96), Math.round(h * dpi / 96)] };
 }
 
