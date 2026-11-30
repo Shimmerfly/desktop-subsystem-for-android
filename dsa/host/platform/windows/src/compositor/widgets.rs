@@ -4453,8 +4453,14 @@ mod tests {
                 };
                 // In a widget stack, so the card has every action it may have.
                 let actions = widget_card::card_actions_with_stack(&provider, true);
-                let card =
-                    widget_card::card_layout(outer, (-4000, -4000, 4000, 4000), dpi, &actions);
+                let widths = widget_card::label_widths(&actions, &words, dpi);
+                let card = widget_card::card_layout(
+                    outer,
+                    (-4000, -4000, 4000, 4000),
+                    dpi,
+                    &actions,
+                    &widths,
+                );
                 assert!(card.below, "the card goes under the widget");
                 let left = card.window.0.min(0);
                 let right = card.window.2.max(ew);

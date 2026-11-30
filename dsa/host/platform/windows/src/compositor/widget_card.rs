@@ -62,7 +62,7 @@ pub fn on_screen(window: ScreenRect, bounds: Rect) -> ScreenRect {
 }
 
 #[cfg(windows)]
-pub use window::{picture, show, Request};
+pub use window::{label_widths, picture, show, Request};
 
 #[cfg(windows)]
 mod window {
@@ -101,8 +101,8 @@ mod window {
 
     use super::{
         action_glyph, card_actions_with_stack, card_appear, card_layout, card_look, card_title,
-        draw_card, on_screen, CardLayout, CardLook, CardPart, CardState, Rect, ScreenRect,
-        ICON_DIP, LABEL_TEXT_DIP, TITLE_TEXT_DIP,
+        draw_card, on_screen, CardAction, CardLayout, CardLook, CardPart, CardState, Rect,
+        ScreenRect, ICON_DIP, LABEL_TEXT_DIP, TITLE_TEXT_DIP,
     };
     use crate::compositor::fluent::glyph;
     use crate::compositor::fluent::text::{self, Align, ICON_FACES, TEXT_FACES};
@@ -156,6 +156,16 @@ mod window {
 
     thread_local! {
         static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    }
+
+    /// How wide each action's label is in pixels on a monitor of `dpi`, in the text face and
+    /// size the card writes it in, which the card's width follows.
+    pub fn label_widths(actions: &[CardAction], text: &MenuText, dpi: u32) -> Vec<i32> {
+        let em = px_of_dip(LABEL_TEXT_DIP, dpi);
+        actions
+            .iter()
+            .map(|action| text::measure(action.label(text), &TEXT_FACES, em))
+            .collect()
     }
 
     fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> Option<R> {
@@ -228,7 +238,8 @@ mod window {
             target.2 + 4000,
             target.3 + 4000,
         ));
-        let layout = card_layout(target, area, dpi, &actions);
+        let widths = label_widths(&actions, &text, dpi);
+        let layout = card_layout(target, area, dpi, &actions, &widths);
         let look = card_look(&theme);
         // The glass shows what is under the card now, taken before the card covers it.
         let behind = look.glass().then(|| capture(layout.window)).flatten();
