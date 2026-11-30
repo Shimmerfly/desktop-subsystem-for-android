@@ -1119,6 +1119,18 @@ DSA không liên kết với Microsoft hay Google, và không được hai công
   <data name="Widgets_Removed" xml:space="preserve">
     <value>Đã gỡ {0} khỏi màn hình nền.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Tạo ngăn xếp tiện ích</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Chọn một tiện ích để thêm vào ngăn xếp. Tiện ích sẽ có kích thước của ngăn xếp.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>Đã thêm {0} vào ngăn xếp tiện ích.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widget</value>
   </data>

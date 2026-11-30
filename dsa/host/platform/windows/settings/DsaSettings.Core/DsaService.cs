@@ -667,7 +667,17 @@ public sealed partial class DsaService
     /// <summary>Places a widget of <paramref name="provider"/> on the desktop. When its app asks
     /// for a setup, this waits for the user to finish it.</summary>
     public async Task<PlacedWidget> AddWidgetAsync(string provider) =>
-        ReadPlaced(await RunJsonAsync("widgets", "add", provider).ConfigureAwait(true));
+        await AddWidgetAsync(provider, 0).ConfigureAwait(true);
+
+    /// <summary>Places a widget of <paramref name="provider"/> as <see cref="AddWidgetAsync(string)"/>
+    /// does, in the widget stack of <paramref name="stackWith"/> when it is above 0: it takes the
+    /// stack's size and is the one the stack shows. A widget that cannot take that size is not
+    /// kept, and the error says why.</summary>
+    public async Task<PlacedWidget> AddWidgetAsync(string provider, int stackWith) =>
+        ReadPlaced(await (stackWith > 0
+            ? RunJsonAsync("widgets", "add", provider, "--stack-with",
+                stackWith.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            : RunJsonAsync("widgets", "add", provider)).ConfigureAwait(true));
 
     /// <summary>Removes the widget <paramref name="id"/> from the desktop.</summary>
     public async Task RemoveWidgetAsync(int id) =>

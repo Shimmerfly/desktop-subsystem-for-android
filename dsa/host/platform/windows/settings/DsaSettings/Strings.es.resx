@@ -1119,6 +1119,18 @@ No está afiliado a Microsoft ni a Google, ni cuenta con su respaldo o patrocini
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} se quitó de su escritorio.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Crear pila de widgets</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Elige un widget para añadirlo a la pila. Tomará el tamaño de la pila.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Cancelar</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} se ha añadido a la pila de widgets.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widgets</value>
   </data>
