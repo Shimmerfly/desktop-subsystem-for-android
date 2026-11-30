@@ -53,6 +53,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use dsa_host_core::compositor::caption::BandSample;
+use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
@@ -75,8 +76,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -349,6 +350,9 @@ struct WindowData {
     drag_edges: Cell<(bool, bool)>,
     /// The rectangle the pointer last asked for in an edge drag (WM_SIZING); `None` outside one.
     drag_pointer: Cell<Option<(i32, i32, i32, i32)>>,
+    /// Where the client area was on the screen after the window last changed place or size,
+    /// while it is not minimized: a window that grows shows its last frame there.
+    client_on_screen: Cell<Option<ScreenRect>>,
     /// Whether the move loop has moved the window or dragged an edge yet: only then is the
     /// user dragging it.
     move_loop: Cell<MoveLoop>,
@@ -802,8 +806,16 @@ unsafe extern "system" fn task_window_proc(
                 if let Some(data) = window_data(hwnd) {
                     if let Some(presenter) = data.presenter.borrow().clone() {
                         // The frame of this size goes up with it, in the same commit. The size
-                        // was reported when it was proposed (WM_WINDOWPOSCHANGING).
-                        presenter.view_resized((width, height));
+                        // was reported when it was proposed (WM_WINDOWPOSCHANGING). A window
+                        // that grew shows its last frame where it was on the screen until
+                        // then, and one that shrank shows it from its top left, cropped; one
+                        // taking a new monitor scale has no place to keep it in.
+                        let now = client_on_screen(hwnd, (width, height));
+                        let before = data
+                            .client_on_screen
+                            .get()
+                            .filter(|_| !data.rescaling.get());
+                        presenter.view_resized_on_screen(before, now);
                     }
                     // A window that holds its size shows its frame in its new middle.
                     if data.held.get() {
@@ -1080,6 +1092,18 @@ unsafe extern "system" fn task_window_proc(
                 window_data(hwnd).and_then(|data| data.presenter.borrow().clone())
             {
                 presenter.release_claim();
+            }
+            // Where the client area is now, for the next change of size (WM_SIZE above ran
+            // with the place before). A minimized window is off every screen and keeps the
+            // place it had.
+            if let Some(data) = window_data(hwnd) {
+                if IsIconic(hwnd) == 0 {
+                    let mut client: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
+                    let (_, size) = rect_parts(&client);
+                    data.client_on_screen
+                        .set(Some(client_on_screen(hwnd, size)));
+                }
             }
             result
         }
@@ -1853,6 +1877,16 @@ unsafe fn window_work_area(hwnd: HWND) -> Option<RECT> {
 const SWP_STATECHANGED: u32 = 0x8000;
 
 /// `hwnd`'s window rectangle as position and size.
+/// The client area of `hwnd`, `size` pixels, on the screen.
+unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
+    let mut origin = POINT { x: 0, y: 0 };
+    ClientToScreen(hwnd, &mut origin);
+    ScreenRect {
+        origin: (origin.x, origin.y),
+        size,
+    }
+}
+
 unsafe fn window_rect(hwnd: HWND) -> ((i32, i32), (u32, u32)) {
     let mut rect: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut rect);
@@ -2621,6 +2655,7 @@ impl Ui {
             ),
             drag_edges: Cell::new((false, false)),
             drag_pointer: Cell::new(None),
+            client_on_screen: Cell::new(None),
             move_loop: Cell::new(MoveLoop::default()),
             in_move_loop: Cell::new(false),
             loop_kind: Cell::new(LoopKind::None),

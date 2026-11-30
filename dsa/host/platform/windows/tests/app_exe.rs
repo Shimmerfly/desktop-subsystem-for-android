@@ -4,11 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-use dsa_exe_resources::{parse_ico, LANG_EN_US, RT_GROUP_ICON, RT_ICON, RT_VERSION};
+use dsa_exe_resources::{
+    parse_ico, CAPTION_ICON_ID, LANG_EN_US, RT_GROUP_ICON, RT_ICON, RT_RCDATA, RT_VERSION,
+    SPLASH_ICON_ID,
+};
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::app_exe::{
     ensure, ensure_following, ensure_installed, ensure_installed_following, program_name,
-    program_path, ProgramLauncher, NOTE_NAME,
+    program_path, refresh_all, refresh_waiting, template_stamp, ProgramLauncher, Refresh,
+    NOTE_NAME,
 };
 use dsa_host_windows::start_menu::MenuEntry;
 use windows_sys::Win32::Foundation::FreeLibrary;
@@ -523,6 +527,223 @@ fn fr7_a_program_that_ran_without_its_icon_takes_it_when_its_window_host_ends() 
     launcher.tick();
     assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
     assert_eq!(resource(&program, RT_ICON, 2, 0), None);
+}
+
+/// The note beside the program of `package` in `dir`, as JSON.
+fn note_of(dir: &Path, package: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.join(package).join(NOTE_NAME)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Makes the note of `package` in `dir` say its program was made from another window host,
+/// as the note of a program made before DSA was updated says.
+fn made_from_an_older_window_host(dir: &Path, package: &str) {
+    let mut note = note_of(dir, package);
+    note["template"] = serde_json::Value::from("1-1");
+    std::fs::write(
+        dir.join(package).join(NOTE_NAME),
+        serde_json::to_string(&note).unwrap(),
+    )
+    .unwrap();
+}
+
+/// `note` without what it says of the window host.
+fn without_template(mut note: serde_json::Value) -> serde_json::Value {
+    note.as_object_mut().unwrap().remove("template");
+    note
+}
+
+/// Clock with its title bar's icon beside its launcher icon, made first from the list of
+/// installed apps and then from its window's description, so its note has every field.
+fn clock_made_from_both(dir: &Path) -> PathBuf {
+    let template = Path::new(TEMPLATE);
+    ensure_installed(template, dir, &listed_clock(png(), 1)).unwrap();
+    let window = AppInfo {
+        caption_icon_png: png(),
+        ..clock()
+    };
+    let (program, _) = ensure(template, dir, "com.example.clock", Some(&window)).unwrap();
+    program
+}
+
+#[test]
+fn fr7_a_program_of_an_older_window_host_is_made_again_at_start_with_its_name_and_icon() {
+    let dir = fresh_dir("refresh");
+    let program = clock_made_from_both(&dir);
+    let before = note_of(&dir, "com.example.clock");
+    assert_eq!(before["source"], "window");
+    assert_eq!(before["updated"], "1-1700000000000");
+    assert_ne!(before["caption_icon"], "");
+    made_from_an_older_window_host(&dir, "com.example.clock");
+
+    // The window manager starts after DSA was updated, with Android stopped.
+    let report = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
+    assert_eq!(report.remade, vec!["com.example.clock".to_string()]);
+    assert!(report.running.is_empty(), "{report:?}");
+    assert!(report.failed.is_empty(), "{report:?}");
+
+    // The same file, so every shortcut, pin and AppUserModelID still runs it.
+    assert_eq!(program, dir.join("com.example.clock").join("Clock.exe"));
+    assert_eq!(description(&program), "Clock");
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
+    assert_eq!(resource(&program, RT_ICON, 2, 0), None);
+    assert_eq!(
+        resource(&program, RT_RCDATA, SPLASH_ICON_ID, 0),
+        Some(png())
+    );
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+    // The note says the installed window host, and keeps everything else it said.
+    let after = note_of(&dir, "com.example.clock");
+    assert_eq!(
+        after["template"],
+        template_stamp(Path::new(TEMPLATE)).unwrap()
+    );
+    assert_eq!(without_template(after), without_template(before));
+    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+
+    // The next start has nothing left to do.
+    let again = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
+    assert_eq!(again.current, 1);
+    assert!(again.remade.is_empty(), "{again:?}");
+}
+
+#[test]
+fn fr7_a_running_program_of_an_older_window_host_is_skipped_and_made_again_later() {
+    use dsa_host_windows::compositor::hosts::HostLauncher;
+    let dir = fresh_dir("refresh-running");
+    let template = Path::new(TEMPLATE);
+    let (program, _) = ensure(template, &dir, "com.example.clock", Some(&clock())).unwrap();
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    let held = hold(&program);
+    let report = refresh_all(template, &dir).unwrap();
+    assert_eq!(report.running, vec!["com.example.clock".to_string()]);
+    assert!(
+        report.remade.is_empty() && report.failed.is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(note_of(&dir, "com.example.clock")["template"], "1-1");
+    assert!(program.exists());
+    assert!(!dir.join("com.example.clock").join("Clock.exe.new").exists());
+
+    // Its windows close: it is made again then, as any outdated program is.
+    drop(held);
+    let mut launcher = ProgramLauncher::new(template.to_path_buf(), dir.clone(), None);
+    launcher.ended("com.example.clock", Some(&clock()));
+    assert_eq!(
+        note_of(&dir, "com.example.clock")["template"],
+        template_stamp(template).unwrap()
+    );
+
+    // Or at the next start, when it had not closed before.
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    let report = refresh_all(template, &dir).unwrap();
+    assert_eq!(report.remade, vec!["com.example.clock".to_string()]);
+    assert_eq!(description(&program), "Clock");
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
+}
+
+#[test]
+fn fr7_a_program_of_the_installed_window_host_is_left_alone_at_start() {
+    let dir = fresh_dir("refresh-current");
+    let program = clock_made_from_both(&dir);
+    let before = note_of(&dir, "com.example.clock");
+    let made = std::fs::metadata(&program).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let report = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
+    assert_eq!(report.current, 1);
+    assert!(report.remade.is_empty() && report.running.is_empty() && report.failed.is_empty());
+    assert_eq!(
+        std::fs::metadata(&program).unwrap().modified().unwrap(),
+        made
+    );
+    assert_eq!(note_of(&dir, "com.example.clock"), before);
+}
+
+#[test]
+fn fr7_a_program_whose_icon_cannot_be_carried_over_is_left_for_the_guest() {
+    // The note names an icon the program does not hold: making it again from the window host
+    // would lose the icon, so it is left as it is, and the guest's description makes it.
+    let dir = fresh_dir("refresh-no-icon");
+    let (program, _) = ensure(
+        Path::new(TEMPLATE),
+        &dir,
+        "com.example.clock",
+        Some(&clock()),
+    )
+    .unwrap();
+    let mut note = note_of(&dir, "com.example.clock");
+    note["template"] = serde_json::Value::from("1-1");
+    note["icon"] = serde_json::Value::from("beef");
+    std::fs::write(
+        dir.join("com.example.clock").join(NOTE_NAME),
+        serde_json::to_string(&note).unwrap(),
+    )
+    .unwrap();
+    let made = std::fs::metadata(&program).unwrap().modified().unwrap();
+    let report = refresh_all(Path::new(TEMPLATE), &dir).unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(report.failed[0].0, "com.example.clock");
+    assert_eq!(
+        std::fs::metadata(&program).unwrap().modified().unwrap(),
+        made
+    );
+    assert_eq!(note_of(&dir, "com.example.clock"), note);
+}
+
+#[test]
+fn fr7_a_launch_of_an_outdated_program_waits_for_its_refresh_at_most_two_seconds() {
+    use std::time::{Duration, Instant};
+    let dir = fresh_dir("refresh-launch");
+    let template = Path::new(TEMPLATE);
+    let (program, _) = ensure(template, &dir, "com.example.clock", Some(&clock())).unwrap();
+    made_from_an_older_window_host(&dir, "com.example.clock");
+
+    // The copy the user started hands over and ends a moment later: the refresh waits for it.
+    let held = hold(&program);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let waited = std::cell::Cell::new(false);
+    let outcome = refresh_waiting(
+        template,
+        &program,
+        Instant::now() + Duration::from_secs(2),
+        || waited.set(true),
+    );
+    release.join().unwrap();
+    assert!(waited.get(), "it waits for the copy that handed over first");
+    assert_eq!(outcome, Ok(Refresh::Remade));
+    assert_eq!(description(&program), "Clock");
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
+
+    // Held for good (another window of the app runs it): the wait ends at its bound, and the
+    // program runs as it is.
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    let held = hold(&program);
+    let started = Instant::now();
+    let outcome = refresh_waiting(
+        template,
+        &program,
+        started + Duration::from_millis(500),
+        || {},
+    );
+    assert!(matches!(outcome, Ok(Refresh::Running(_))), "{outcome:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(note_of(&dir, "com.example.clock")["template"], "1-1");
+    drop(held);
+    assert_eq!(
+        refresh_waiting(template, &program, Instant::now(), || {}),
+        Ok(Refresh::Remade)
+    );
+    // A program already made from the installed window host needs no wait.
+    assert_eq!(
+        refresh_waiting(template, &program, Instant::now(), || {}),
+        Ok(Refresh::Current)
+    );
 }
 
 #[test]

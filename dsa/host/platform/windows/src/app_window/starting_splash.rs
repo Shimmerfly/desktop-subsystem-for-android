@@ -1,30 +1,29 @@
-//! The window an app's window program shows while Android starts: the DSA logo, the one the
-//! DSA programs on Windows carry as their icon, centred on the splash background of the user's
-//! theme and breathing slowly, until the app's own window opens; then it fades out over it.
+//! The window an app's window program shows while Android starts: the boot animation, drawn
+//! with Direct2D on the splash background of the user's theme, until the app's own window
+//! opens; then it fades out over it.
 //!
-//! The timing, the sizes and the pixels of each frame are `dsa_host_core::compositor::boot_splash`,
-//! which every host shares. This draws them: one window of the app's name and icon (so the
-//! taskbar shows the app), whose client area is a child window named with what the window
-//! used to say ("Starting Android..."), so a screen reader still reads it although nothing
-//! of it is written on the screen. A frame timer runs only while the logo moves and the
-//! window can be seen: it stops when the window is minimized, and never starts when the user
-//! turned animations off (the logo then stands still). The fade out goes through DWM's
-//! window opacity, so no frame is drawn for it at all. Once the window is gone nothing of it
-//! is left: its thread ends and its buffers are freed.
+//! What each frame shows, and when one is due, is `dsa_host_core::compositor::boot_animation`,
+//! which every host shares; the fade and the window's size are
+//! `dsa_host_core::compositor::boot_splash`. This only draws core's commands: one window of the
+//! app's name and icon (so the taskbar shows the app), whose client area is a child window
+//! named with what the window used to say ("Starting Android..."), so a screen reader still
+//! reads it although nothing of it is written on the screen. A frame timer runs only while the
+//! animation moves and the window can be seen: it stops when the window is minimized, and
+//! never starts when the user turned animations off (the first frame then stands still). The
+//! fade out goes through DWM's window opacity, so no frame is drawn for it at all. Once the
+//! window is gone nothing of it is left: its thread ends and its Direct2D target is released.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::boot_splash::{self, BootSplash};
-use dsa_host_core::compositor::splash::Icon;
+use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
+use dsa_host_core::compositor::boot_splash;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, SetDIBitsToDevice, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, PAINTSTRUCT,
-};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -38,23 +37,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
+use crate::compositor::log::{note, CompositorLogger};
+
 /// The class of the window shown while the app is being opened.
 const STARTING_CLASS: &str = "DsaStartingApp";
 
-/// The class of its client area, which draws the logo and carries the accessible name.
+/// The class of its client area, which draws the animation and carries the accessible name.
 const SPLASH_CLASS: &str = "DsaStartingSplash";
 
 /// The program's own icon: the app's, in an app's copy of the window host.
 const ICON_ID: usize = 1;
 
-/// The timer that draws the logo's next frame.
+/// The timer that draws the animation's next frame.
 const FRAME_TIMER: usize = 1;
 
 /// The timer that steps the fade out.
 const FADE_TIMER: usize = 2;
-
-/// The DSA logo, as the settings app and the installer carry it for their icon.
-const LOGO_PNG: &[u8] = include_bytes!("../../settings/DsaSettings/Assets/logo.png");
 
 /// What the window's thread keeps while it is open.
 struct State {
@@ -62,10 +60,13 @@ struct State {
     fade: Option<Instant>,
     reduce_motion: bool,
     dark: bool,
-    logo: Option<(Vec<u8>, (u32, u32))>,
-    splash: Option<BootSplash>,
-    pixels: Vec<u8>,
+    animation: Option<&'static BootAnimation>,
+    painter: Option<Painter>,
+    view: (u32, u32),
+    dpi: u32,
+    stats: FrameStats,
     child: HWND,
+    logger: Option<Arc<CompositorLogger>>,
 }
 
 thread_local! {
@@ -92,16 +93,6 @@ fn dark() -> bool {
     crate::compositor::system_settings::read().dark_mode
 }
 
-/// The logo, decoded to premultiplied BGRA at its own size.
-fn decode_logo() -> Option<(Vec<u8>, (u32, u32))> {
-    let (width, height) = crate::compositor::widgets::png::size(LOGO_PNG)?;
-    let pixels = crate::compositor::widgets::png::with_com(|| {
-        let decoder = crate::compositor::widgets::png::Decoder::new().ok()?;
-        decoder.decode(LOGO_PNG, width, height).ok()
-    })?;
-    Some((pixels, (width, height)))
-}
-
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -121,33 +112,48 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
-/// Draws the frames again for the window's size, DPI and theme.
+/// Takes the window's size and DPI for the next frames, and fits the client area to it.
 fn rebuild(hwnd: HWND, state: &mut State) {
-    let view = client_size(hwnd);
+    state.view = client_size(hwnd);
     // SAFETY: a window of this thread.
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let logo = state.logo.as_ref().map(|(pixels, size)| Icon {
-        size: *size,
-        pixels,
-    });
-    state.splash = Some(BootSplash::new(view, state.dark, logo, dpi));
+    state.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     if !state.child.is_null() {
         // SAFETY: the child of this window, on this thread.
         unsafe {
-            MoveWindow(state.child, 0, 0, view.0 as i32, view.1 as i32, 1);
+            MoveWindow(
+                state.child,
+                0,
+                0,
+                state.view.0 as i32,
+                state.view.1 as i32,
+                1,
+            );
         }
     }
 }
 
-/// Starts or stops the frame timer as the logo and the window's visibility ask.
+/// The timer's period for a frame `interval`. A Win32 timer fires on the system's timer tick
+/// (15.6 ms unless a program asked for finer), at the first tick after its period has passed,
+/// so a period a little shorter than the interval keeps it on every tick rather than every
+/// other one. Each frame shows the moment it is drawn at, so a frame early is never wrong.
+fn timer_period(interval: Duration) -> u32 {
+    ((interval.as_secs_f64() * 1000.0).floor() as u32)
+        .saturating_sub(2)
+        .max(1)
+}
+
+/// Starts or stops the frame timer as the animation and the window's visibility ask.
 fn schedule(hwnd: HWND, state: &State) {
     // SAFETY: a window of this thread.
     let visible = unsafe { IsIconic(hwnd) } == 0;
     let moving = state.fade.is_none();
-    match boot_splash::next_frame(state.reduce_motion, visible && moving) {
+    let interval = state
+        .animation
+        .and_then(|animation| animation.frame_interval(state.reduce_motion, visible && moving));
+    match interval {
         // SAFETY: a timer of this thread's window; setting it again only resets it.
         Some(interval) => unsafe {
-            SetTimer(hwnd, FRAME_TIMER, interval.as_millis() as u32, None);
+            SetTimer(hwnd, FRAME_TIMER, timer_period(interval), None);
         },
         // SAFETY: as above; killing a timer that is not set does nothing.
         None => unsafe {
@@ -157,12 +163,23 @@ fn schedule(hwnd: HWND, state: &State) {
 }
 
 /// Runs the window, titled `title`, on the calling thread until it is closed; `hwnd` gets
-/// the window once it is open.
-pub fn run(title: &str, hwnd: &AtomicIsize) {
+/// the window once it is open. What it shows and how long its frames took is written to
+/// `logger`.
+pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>>) {
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
     let title = wide(title);
     let name = wide(super::launch::starting_text());
+    let animation = match boot_animation::embedded() {
+        Ok(animation) => Some(animation),
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &format!("boot animation: not shown, the embedded file is wrong: {why}"),
+            );
+            None
+        }
+    };
     // SAFETY: plain Win32 calls on this thread's own windows; the strings outlive them.
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
@@ -204,10 +221,13 @@ pub fn run(title: &str, hwnd: &AtomicIsize) {
                 fade: None,
                 reduce_motion: reduce_motion(),
                 dark: dark(),
-                logo: decode_logo(),
-                splash: None,
-                pixels: Vec::new(),
+                animation,
+                painter: None,
+                view: (0, 0),
+                dpi: 96,
+                stats: FrameStats::default(),
                 child: std::ptr::null_mut(),
+                logger,
             })
         });
         let window = CreateWindowExW(
@@ -261,6 +281,19 @@ pub fn run(title: &str, hwnd: &AtomicIsize) {
                 state.child = child;
                 rebuild(window, state);
                 schedule(window, state);
+                let interval = state
+                    .animation
+                    .and_then(|animation| animation.frame_interval(state.reduce_motion, true));
+                note(
+                    state.logger.as_deref(),
+                    &FrameStats::shown_line(
+                        state.view,
+                        state.dpi,
+                        state.dark,
+                        state.reduce_motion,
+                        interval,
+                    ),
+                );
             }
         });
         hwnd.store(window as isize, Ordering::SeqCst);
@@ -272,7 +305,14 @@ pub fn run(title: &str, hwnd: &AtomicIsize) {
         }
     }
     // Nothing of the window outlives it.
-    STATE.with(|cell| cell.borrow_mut().take());
+    if let Some(state) = STATE.with(|cell| cell.borrow_mut().take()) {
+        note(
+            state.logger.as_deref(),
+            &state
+                .stats
+                .faded_line(state.view, state.dpi, state.started.elapsed()),
+        );
+    }
 }
 
 /// The outer size of a window of `style` whose client area is the splash's size at `dpi`.
@@ -311,7 +351,7 @@ unsafe extern "system" fn window_proc(
         WM_DPICHANGED => {
             // SAFETY: Windows passes the suggested window rectangle for the new DPI.
             let rect = unsafe { &*(lparam as *const RECT) };
-            // SAFETY: this thread's window. WM_SIZE then draws the frames again.
+            // SAFETY: this thread's window. WM_SIZE then takes the new size and DPI.
             unsafe {
                 SetWindowPos(
                     hwnd,
@@ -388,12 +428,7 @@ unsafe extern "system" fn window_proc(
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
                     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                     KillTimer(hwnd, FRAME_TIMER);
-                    SetTimer(
-                        hwnd,
-                        FADE_TIMER,
-                        boot_splash::FRAME_INTERVAL.as_millis() as u32,
-                        None,
-                    );
+                    SetTimer(hwnd, FADE_TIMER, timer_period(boot_splash::FADE_STEP), None);
                 },
                 // SAFETY: this thread's window.
                 Some(false) => unsafe {
@@ -441,44 +476,9 @@ unsafe extern "system" fn splash_proc(
                 let mut paint: PAINTSTRUCT = std::mem::zeroed();
                 let dc = BeginPaint(hwnd, &mut paint);
                 STATE.with(|cell| {
-                    let mut state = cell.borrow_mut();
-                    let Some(state) = state.as_mut() else {
-                        return;
-                    };
-                    let opacity =
-                        boot_splash::logo_opacity(state.started.elapsed(), state.reduce_motion);
-                    let Some(splash) = state.splash.as_ref() else {
-                        return;
-                    };
-                    let (width, height) = splash.view();
-                    if width == 0 || height == 0 {
-                        return;
+                    if let Some(state) = cell.borrow_mut().as_mut() {
+                        draw_frame(dc, state);
                     }
-                    splash.frame_into(opacity, &mut state.pixels);
-                    let mut info: BITMAPINFO = std::mem::zeroed();
-                    info.bmiHeader = BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: width as i32,
-                        biHeight: -(height as i32),
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB,
-                        ..std::mem::zeroed()
-                    };
-                    SetDIBitsToDevice(
-                        dc,
-                        0,
-                        0,
-                        width,
-                        height,
-                        0,
-                        0,
-                        0,
-                        height,
-                        state.pixels.as_ptr().cast(),
-                        &info,
-                        DIB_RGB_COLORS,
-                    );
                 });
                 EndPaint(hwnd, &paint);
             }
@@ -486,5 +486,239 @@ unsafe extern "system" fn splash_proc(
         }
         // SAFETY: the default handling of every other message.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Builds the frame for now and draws it into `dc`, the client area's paint DC.
+///
+/// # Safety
+/// `dc` is the DC of a `BeginPaint` on this thread, valid until its `EndPaint`.
+unsafe fn draw_frame(dc: HDC, state: &mut State) {
+    let (width, height) = state.view;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let built = Instant::now();
+    let frame = match state.animation {
+        Some(animation) => {
+            let t = animation.time_at(state.started.elapsed(), state.reduce_motion);
+            animation.frame(t, state.view, state.dpi, state.dark)
+        }
+        None => Frame {
+            size: state.view,
+            dpi: state.dpi,
+            background: rgb(dsa_host_core::compositor::splash::background(state.dark)),
+            commands: Vec::new(),
+        },
+    };
+    let build = built.elapsed();
+    let drawn = Instant::now();
+    if state.painter.is_none() {
+        // SAFETY: Direct2D calls on this thread.
+        state.painter = unsafe { Painter::new() }.ok();
+    }
+    let Some(painter) = state.painter.as_ref() else {
+        return;
+    };
+    // SAFETY: `dc` is valid for this paint, as the caller promises.
+    if unsafe { painter.draw(dc, &frame) }.is_err() {
+        // A lost target is made again for the next frame.
+        state.painter = None;
+        return;
+    }
+    state.stats.add(build, drawn.elapsed());
+}
+
+/// `[r, g, b]` of `0xAARRGGBB`.
+fn rgb(argb: u32) -> [u8; 3] {
+    [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8]
+}
+
+/// Direct2D's factory and a render target that draws into a GDI DC.
+struct Painter {
+    factory: windows::Win32::Graphics::Direct2D::ID2D1Factory,
+    target: windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
+}
+
+impl Painter {
+    /// # Safety
+    /// Called on the window's thread; the factory is single threaded.
+    unsafe fn new() -> windows::core::Result<Painter> {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+            D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        // SAFETY: as the caller promises.
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            // 96 DPI: one unit is one of the window's pixels, which core's commands are in.
+            let properties = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let target = factory.CreateDCRenderTarget(&properties)?;
+            Ok(Painter { factory, target })
+        }
+    }
+
+    /// Draws `frame`'s commands, back to front, over its background.
+    ///
+    /// # Safety
+    /// `dc` is a valid DC of this thread for the whole call.
+    unsafe fn draw(&self, dc: HDC, frame: &Frame) -> windows::core::Result<()> {
+        use boot_animation::{Paint, Shape};
+        use windows::Win32::Foundation::RECT as WinRect;
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING,
+            D2D_RECT_F, D2D_SIZE_F,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            ID2D1Brush, ID2D1PathGeometry, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ROUNDED_RECT,
+            D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        };
+        use windows::Win32::Graphics::Gdi::HDC as WinHdc;
+        use windows_numerics::{Matrix3x2, Vector2};
+
+        let color = |[r, g, b]: [u8; 3]| D2D1_COLOR_F {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        };
+        let turned = |centre: [f32; 2], rotation: f32| {
+            let (sin, cos) = rotation.sin_cos();
+            Matrix3x2 {
+                M11: cos,
+                M12: sin,
+                M21: -sin,
+                M22: cos,
+                M31: centre[0],
+                M32: centre[1],
+            }
+        };
+        let identity = turned([0.0, 0.0], 0.0);
+        let bounds = WinRect {
+            left: 0,
+            top: 0,
+            right: frame.size.0 as i32,
+            bottom: frame.size.1 as i32,
+        };
+        // SAFETY: Direct2D calls on this thread, between BeginDraw and EndDraw, into the DC
+        // the caller vouches for.
+        unsafe {
+            let target = &self.target;
+            target.BindDC(WinHdc(dc), &bounds)?;
+            target.BeginDraw();
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.SetTransform(&identity);
+            target.Clear(Some(&color(frame.background)));
+            let brush = target.CreateSolidColorBrush(&color([0, 0, 0]), None)?;
+            for command in &frame.commands {
+                brush.SetColor(&color(command.color));
+                brush.SetOpacity(command.opacity);
+                match &command.shape {
+                    Shape::Polygon(points) => {
+                        let Some((first, rest)) = points.split_first() else {
+                            continue;
+                        };
+                        let geometry: ID2D1PathGeometry = self.factory.CreatePathGeometry()?;
+                        let sink = geometry.Open()?;
+                        sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+                        sink.BeginFigure(
+                            Vector2 {
+                                X: first[0],
+                                Y: first[1],
+                            },
+                            D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        let rest: Vec<Vector2> =
+                            rest.iter().map(|p| Vector2 { X: p[0], Y: p[1] }).collect();
+                        sink.AddLines(&rest);
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink.Close()?;
+                        target.SetTransform(&identity);
+                        target.FillGeometry(&geometry, &brush, None::<&ID2D1Brush>);
+                    }
+                    Shape::RoundRect {
+                        centre,
+                        rotation,
+                        width,
+                        height,
+                        radius,
+                    } => {
+                        let rounded = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: -width / 2.0,
+                                top: -height / 2.0,
+                                right: width / 2.0,
+                                bottom: height / 2.0,
+                            },
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        target.SetTransform(&turned(*centre, *rotation));
+                        match command.paint {
+                            Paint::Fill => target.FillRoundedRectangle(&rounded, &brush),
+                            Paint::Stroke(line) => target.DrawRoundedRectangle(
+                                &rounded,
+                                &brush,
+                                line,
+                                None::<&ID2D1StrokeStyle>,
+                            ),
+                        }
+                    }
+                    Shape::HalfDisc {
+                        centre,
+                        rotation,
+                        radius,
+                        drop,
+                    } => {
+                        // The upper half of the circle around (0, drop): from its left end over
+                        // the top to its right end, closed by the diameter.
+                        let geometry: ID2D1PathGeometry = self.factory.CreatePathGeometry()?;
+                        let sink = geometry.Open()?;
+                        sink.BeginFigure(
+                            Vector2 {
+                                X: -radius,
+                                Y: *drop,
+                            },
+                            D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: Vector2 {
+                                X: *radius,
+                                Y: *drop,
+                            },
+                            size: D2D_SIZE_F {
+                                width: *radius,
+                                height: *radius,
+                            },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: D2D1_ARC_SIZE_SMALL,
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink.Close()?;
+                        target.SetTransform(&turned(*centre, *rotation));
+                        target.FillGeometry(&geometry, &brush, None::<&ID2D1Brush>);
+                    }
+                }
+            }
+            target.SetTransform(&identity);
+            target.EndDraw(None, None)
+        }
     }
 }
