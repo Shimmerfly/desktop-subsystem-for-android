@@ -219,7 +219,7 @@ impl FrameFollow {
     /// The window's client area went from `old` to `new` on the screen, after
     /// [`view_taken`](Self::view_taken) of `new`'s size, and the frame on the screen was at
     /// `shown` in the old window. A window that holds its size and has grown (a maximise, a snap
-    /// that makes it larger) shows that frame where it was on the screen, with the rest of the
+    /// that makes it larger) shows that frame at its top left, unstretched, with the rest of the
     /// window filled, until the guest answers its new size ([`in_place`](Self::in_place)).
     /// Returns how, or `None` when the window has not grown and places the frame as before.
     pub fn grew(
