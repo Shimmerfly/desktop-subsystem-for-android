@@ -273,6 +273,19 @@ fn fr27_the_host_architecture_picks_the_guest_architecture() {
 }
 
 #[test]
+fn fr27_an_arm64_boot_folder_stays_while_the_vm_runs() {
+    use dsa_host_core::boot_files::BootFileReads;
+    // ARM64's firmware reads the kernel and the initrd from the folder once the VM runs; an
+    // empty folder left the VM running without a kernel.
+    assert_eq!(
+        GuestArch::Arm64.boot_file_reads(),
+        BootFileReads::WhileRunning
+    );
+    // x86_64's direct kernel boot has read its files by the time the VM runs.
+    assert_eq!(GuestArch::X86_64.boot_file_reads(), BootFileReads::AtStart);
+}
+
+#[test]
 fn fr27_an_arm64_vm_boots_the_kernels_efi_stub_from_its_boot_folder() {
     let doc = arm64_document(&arm64_config());
     let chipset = &doc["VirtualMachine"]["Chipset"];
