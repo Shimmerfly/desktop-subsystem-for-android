@@ -360,9 +360,9 @@ impl GuestLauncher for MacVmLauncher {
     }
 
     /// A start that returned an error never ran the guest: the Virtualization framework
-    /// refused to create or start the VM. A VM that ended during boot failed on the host when
-    /// the guest printed nothing on its console, and when it had no console log, since then
-    /// nothing shows the guest ran.
+    /// refused to create or start the VM. A VM that ended during boot, or whose agent did not
+    /// connect in time, failed on the host when the guest printed nothing on its console, and
+    /// when it had no console log, since then nothing shows the guest ran.
     fn failure_side(&mut self) -> FailureSide {
         if self.slot.get().is_none() {
             return FailureSide::Host;

@@ -913,9 +913,10 @@ impl GuestLauncher for AndroidVmLauncher {
     }
 
     /// A start that returned an error never ran the guest: HCS or HCN refused the VM, or its
-    /// files could not be prepared. A VM that ended during boot failed on the host when its
-    /// kernel printed nothing on the console, as when the VM worker process dies at start, and
-    /// when no console could be kept for the boot, since then nothing shows the kernel ran.
+    /// files could not be prepared. A VM that ended during boot, or whose agent did not connect
+    /// in time, failed on the host when its kernel printed nothing on the console, as when the
+    /// VM worker process dies at start or the firmware finds no kernel to load, and when no
+    /// console could be kept for the boot, since then nothing shows the kernel ran.
     fn failure_side(&mut self) -> FailureSide {
         if self.system.is_none() {
             return FailureSide::Host;
