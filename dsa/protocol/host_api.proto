@@ -2138,6 +2138,12 @@ message Settings {
   // The window manager's words for it: the GPU and why, or what to install. A client cannot
   // change it.
   string graphics_detail = 46;
+  // Whether a window that fills its monitor shows its title bar when the pointer reaches the
+  // top edge, for every app without its own choice (AppWindowSettings.top_edge_reveal). Off
+  // by default, because in a game the pointer reaches the top all the time. Alt pressed and
+  // released shows the title bar whatever this says, and Esc hides it. A client sends back
+  // the value it read. It applies at once, to the windows open already.
+  bool app_top_edge_reveal = 47;
   // A run mode setting (run_mode, a RunMode enum, stop_after_secs and keep_for_notifications)
   // was here and is gone: an idle Android stays in Doze. Its numbers and names are never
   // used again, so an older peer that still sends them is read without them. The enum name
@@ -3027,6 +3033,21 @@ message AppWindowSettings {
   // that pauses when it loses the focus keeps running while the user works in another app's
   // window. Keys and text still go only to the window that has the focus. Off by default.
   bool keep_focus = 9;
+  // Whether the app's windows, in full screen, show their title bar when the pointer reaches
+  // the top edge. DEFAULT, the default, follows the user's choice for every app
+  // (Settings.app_top_edge_reveal, off unless the user turned it on).
+  TopEdgeReveal top_edge_reveal = 10;
+}
+
+// Whether an app's full screen windows show their title bar when the pointer reaches the top
+// edge of the screen.
+enum TopEdgeReveal {
+  // As the user's choice for every app says (Settings.app_top_edge_reveal).
+  TOP_EDGE_REVEAL_DEFAULT = 0;
+  // The title bar comes out at the top edge.
+  TOP_EDGE_REVEAL_ON = 1;
+  // The pointer never brings the title bar out; Alt pressed and released still does.
+  TOP_EDGE_REVEAL_OFF = 2;
 }
 
 // Where a window shows an app that asks to fill the screen.
@@ -3034,8 +3055,8 @@ enum FullScreenPlace {
   // As the default says: for one app, the user's choice for every app; for every app, what
   // DSA does without a choice (SCREEN for a clear request, WINDOW for bars hidden alone).
   FULL_SCREEN_PLACE_DEFAULT = 0;
-  // On the whole screen: the window fills its monitor, and its title bar shows while the
-  // pointer is at the top edge.
+  // On the whole screen: the window fills its monitor with no title bar. Alt pressed and
+  // released shows it, and so does the pointer at the top edge where top_edge_reveal is on.
   FULL_SCREEN_PLACE_SCREEN = 1;
   // Inside the window: it keeps its size and title bar, and the app fills it with no title
   // band of its own.
@@ -3047,6 +3068,9 @@ enum FullScreenPlace {
 message FullScreenDefaults {
   FullScreenPlace fullscreen = 1;
   FullScreenPlace immersive = 2;
+  // Whether a full screen window shows its title bar when the pointer reaches the top edge
+  // (Settings.app_top_edge_reveal).
+  bool top_edge_reveal = 3;
 }
 
 // How an app follows its window to a monitor of another scale, as Windows' "high DPI scaling

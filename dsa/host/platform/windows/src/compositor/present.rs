@@ -28,7 +28,9 @@
 //! ([`WindowPresenter::on_frame_ready`]). The window takes that size
 //! ([`WindowPresenter::size_for`] in `WM_WINDOWPOSCHANGING`), and the frame is presented and the
 //! visual committed in its `WM_SIZE` ([`WindowPresenter::view_resized`]), so the new window size
-//! and the frame of that size reach the screen together.
+//! and the frame of that size reach the screen together. The title bar of the new size is drawn
+//! just before ([`WindowPresenter::stage_caption`]), so the same commit carries its buttons to
+//! the new right edge.
 //!
 //! When the window manager's devices are made again (a GPU reset), every answer says so by a new
 //! generation: the window draws its caption, fill and splash again, and the next frame comes in
@@ -49,6 +51,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
+use dsa_host_core::compositor::caption_resize::{CaptionFollow, CaptionPlacement, CAPTION_STAGE};
 use dsa_host_core::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
     wanted_swapchain_buffers, HiddenBuffers, HiddenFrame,
@@ -94,6 +97,12 @@ use dsa_host_core::resize_trace::millis;
 
 fn failed(what: &str, error: windows::core::Error) -> String {
     format!("{what}: {error}")
+}
+
+/// Where the title bar's image, `size` pixels with its left edge at `left`, ends: the right
+/// edge of its close button, in client pixels.
+fn caption_right(left: i32, size: (u32, u32)) -> u32 {
+    (left.max(0) as u32).saturating_add(size.0)
 }
 
 /// How long a call to the window manager waits for its answer.
@@ -329,6 +338,9 @@ struct State {
     wm_generation: u64,
     caption_image: Option<CaptionImage>,
     caption_hidden: bool,
+    /// When the caption was drawn against when the content was committed, so a title bar
+    /// drawn for the content's next commit goes up with it and the resize trace says so.
+    caption_follow: CaptionFollow,
     /// Whether the splash's surface is shown, at which client size.
     splash_shown: Option<(u32, u32)>,
     splash_image: Option<SplashImage>,
@@ -512,6 +524,7 @@ impl WindowPresenter {
                 wm_generation: 0,
                 caption_image: None,
                 caption_hidden: false,
+                caption_follow: CaptionFollow::new(),
                 splash_shown: None,
                 splash_image: None,
                 splash_background: None,
@@ -780,7 +793,7 @@ impl WindowPresenter {
     /// drew: the caption buttons and the splash. The fill follows at the next commit.
     fn redraw(&self, state: &mut State) {
         if let Some((left, size, pixels)) = state.caption_image.clone() {
-            if let Err(why) = self.draw_caption(state, left, size, &pixels) {
+            if let Err(why) = self.draw_caption(state, left, size, &pixels, true) {
                 note(self.logger.as_deref(), &why);
             }
         }
@@ -988,7 +1001,18 @@ impl WindowPresenter {
                 Err(why) => note(self.logger.as_deref(), &why),
             }
         }
-        let committed = self.commit_visual(&mut state);
+        let mut committed = self.commit_visual(&mut state);
+        // A title bar drawn for this size waits for this commit
+        // ([`WindowPresenter::stage_caption`]), even when nothing else of the frame changed.
+        if state.caption_follow.staged() && !committed {
+            committed = self.commit(&mut state);
+        }
+        if let Some(placed) = state
+            .caption_follow
+            .content_committed(view.0, Instant::now())
+        {
+            self.trace_caption(&state, placed);
+        }
         // Not while the window moves onto a monitor of another scale: this runs inside the
         // desktop's SetWindowPos of the suggested rectangle, which the wait held up.
         let wait = committed && state.follow.waits_for_commit();
@@ -1158,7 +1182,27 @@ impl WindowPresenter {
         self.commit(&mut state);
     }
 
+    /// Shows the title bar's image, `size` pixels with its left edge at `left`, and commits it
+    /// on its own.
     pub fn show_caption(&self, left: i32, size: (u32, u32), pixels: &[u8]) -> Result<(), String> {
+        self.caption(left, size, pixels, false)
+    }
+
+    /// Draws the title bar's image for the window's new size, to go up with the content of
+    /// that size: the commit of the window's resize ([`Self::view_resized_on_screen`]), which
+    /// is called right after, shows both together, so the buttons never stand at the old right
+    /// edge while the content already reaches the new one.
+    pub fn stage_caption(&self, left: i32, size: (u32, u32), pixels: &[u8]) -> Result<(), String> {
+        self.caption(left, size, pixels, true)
+    }
+
+    fn caption(
+        &self,
+        left: i32,
+        size: (u32, u32),
+        pixels: &[u8],
+        with_content: bool,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || size.0 == 0 || size.1 == 0 {
             return Ok(());
@@ -1170,20 +1214,50 @@ impl WindowPresenter {
         state.caption_hidden = false;
         state.caption_image = Some((left, size, pixels.to_vec()));
         let generation = state.wm_generation;
-        let drawn = self.draw_caption(&mut state, left, size, pixels);
+        let drawn = self.draw_caption(&mut state, left, size, pixels, !with_content);
         if generation != 0 && generation != state.wm_generation {
             // Everything else this window drew went with the old devices.
             self.redraw(&mut state);
         }
+        if drawn.is_ok() {
+            let placed = state.caption_follow.caption_drawn(
+                caption_right(left, size),
+                Instant::now(),
+                with_content,
+            );
+            if let Some(placed) = placed {
+                self.trace_caption(&state, placed);
+            }
+        }
         drawn
     }
 
+    /// Writes the resize trace line that says when the title bar of the window's width went up
+    /// against the window's content.
+    fn trace_caption(&self, state: &State, placed: CaptionPlacement) {
+        let view = state.follow.view();
+        let right = state
+            .caption_image
+            .as_ref()
+            .map_or(view.0, |(left, size, _)| caption_right(*left, *size));
+        trace_stage(
+            self.logger.as_deref(),
+            self.task_id,
+            CAPTION_STAGE,
+            view,
+            &placed.trace_detail(right),
+        );
+    }
+
+    /// Hands the title bar's image to the window manager and places it at `left`; `commit`
+    /// shows it at once, else the window's next commit does.
     fn draw_caption(
         &self,
         state: &mut State,
         left: i32,
         size: (u32, u32),
         pixels: &[u8],
+        commit: bool,
     ) -> Result<(), String> {
         let call = SurfaceCall {
             op: SURFACE_OP_CAPTION,
@@ -1200,7 +1274,9 @@ impl WindowPresenter {
                 let _ = tree.caption.SetOffsetY2(0.0);
             }
         }
-        self.commit(state);
+        if commit {
+            self.commit(state);
+        }
         Ok(())
     }
 

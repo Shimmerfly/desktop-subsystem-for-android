@@ -189,7 +189,8 @@ public sealed partial class DsaService
         FullScreenPlaces.Parse(OptionalString(json, "app_immersive"), FullScreenPlace.Window),
         OptionalString(json, "vulkan_driver") is { Length: > 0 } vulkan ? vulkan : "auto",
         ReadGraphicsState(OptionalString(json, "graphics_state")),
-        OptionalString(json, "graphics_detail") is { Length: > 0 } detail ? detail : null);
+        OptionalString(json, "graphics_detail") is { Length: > 0 } detail ? detail : null,
+        Bool(json, "app_top_edge_reveal"));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>
@@ -316,6 +317,11 @@ public sealed partial class DsaService
     /// <summary>Where every app without its own choice shows its bars hidden alone.</summary>
     public Task<SettingsInfo> SetAppImmersiveAsync(FullScreenPlace place) =>
         SetAsync("app-immersive", FullScreenPlaces.Code(place));
+
+    /// <summary>Whether a full screen window shows its title bar when the pointer reaches the
+    /// top edge of the screen, for every app without its own choice.</summary>
+    public Task<SettingsInfo> SetAppTopEdgeRevealAsync(bool on) =>
+        SetAsync("app-top-edge-reveal", on ? "on" : "off");
 
     /// <summary>Whether Android restarts by itself into an Android image the service
     /// downloaded.</summary>

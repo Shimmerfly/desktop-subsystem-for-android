@@ -9,8 +9,11 @@
 //! window's side of this; the window host carries out the mode it returns. It names no window
 //! system.
 //!
-//! A window that fills its monitor has no title bar, but it shows one while the pointer is at
-//! the monitor's top edge ([`caption_revealed`]), so minimize and close are always in reach.
+//! A window that fills its monitor has no title bar. Where the user's settings for the app turn
+//! the top edge reveal on, it shows one while the pointer is at the monitor's top edge
+//! ([`caption_revealed`], [`pointer_reveals_caption`]); off, the default, the pointer never
+//! brings it out, because in a game the pointer reaches the top all the time. The keyboard
+//! brings it out either way (Alt pressed and released), so minimize and close stay in reach.
 //!
 //! A window that changes mode still changes size only together with a frame of the new size:
 //! the size of the monitor (or of the small window) is proposed like any other, the guest is
@@ -22,7 +25,8 @@ pub enum WindowMode {
     /// An ordinary window with a title bar.
     #[default]
     Normal,
-    /// Covers its whole monitor; its title bar shows only while the pointer is at the top.
+    /// Covers its whole monitor with no title bar; Alt brings the bar out, and so does the
+    /// pointer at the top edge where the user turned that on.
     Fullscreen,
     /// A small window that stays above the others.
     PictureInPicture,
@@ -106,6 +110,21 @@ pub fn caption_revealed(shown: bool, pointer_y: Option<i32>, band: u32, dpi: u32
         Some(y) if y < reveal_edge(dpi) => true,
         Some(y) => shown && y < band as i32,
     }
+}
+
+/// Whether the pointer keeps a full screen window's title bar out, as [`caption_revealed`]
+/// says, when the user's settings for the app turn the top edge reveal on (`top_edge_reveal`,
+/// [`crate::app_windows::top_edge_reveals`]). Off, the pointer never brings the bar out, and
+/// takes away one it brought out before the setting was turned off; a bar the keyboard brought
+/// out is the keyboard's to take away, and the window does not ask this for it.
+pub fn pointer_reveals_caption(
+    top_edge_reveal: bool,
+    shown: bool,
+    pointer_y: Option<i32>,
+    band: u32,
+    dpi: u32,
+) -> bool {
+    top_edge_reveal && caption_revealed(shown, pointer_y, band, dpi)
 }
 
 /// Where a picture-in-picture window of a task `task` pixels in size goes on a work area of
@@ -200,6 +219,25 @@ mod tests {
         // It hides below the band and when the pointer leaves the window.
         assert!(!caption_revealed(true, Some(32), band, 96));
         assert!(!caption_revealed(true, None, band, 96));
+    }
+
+    #[test]
+    fn fr30_the_pointer_at_the_top_edge_shows_nothing_unless_the_setting_is_on() {
+        let band = 32;
+        // Off, the default: the top edge brings nothing out, at any scale or place.
+        for y in [Some(0), Some(1), Some(20), Some(400), None] {
+            assert!(!pointer_reveals_caption(false, false, y, band, 96));
+            assert!(!pointer_reveals_caption(false, false, y, band * 2, 192));
+        }
+        // A bar the pointer brought out before the setting went off goes at the next move.
+        assert!(!pointer_reveals_caption(false, true, Some(10), band, 96));
+        // On, it is today's reveal: out at the top edge, kept over the band, gone below it.
+        assert!(pointer_reveals_caption(true, false, Some(0), band, 96));
+        assert!(pointer_reveals_caption(true, false, Some(3), band * 2, 192));
+        assert!(!pointer_reveals_caption(true, false, Some(10), band, 96));
+        assert!(pointer_reveals_caption(true, true, Some(31), band, 96));
+        assert!(!pointer_reveals_caption(true, true, Some(32), band, 96));
+        assert!(!pointer_reveals_caption(true, true, None, band, 96));
     }
 
     #[test]

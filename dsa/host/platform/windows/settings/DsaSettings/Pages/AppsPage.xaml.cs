@@ -157,6 +157,17 @@ public partial class AppsPage : Page
         }
     }
 
+    private async void OnTopEdgeReveal(object sender, SelectionChangedEventArgs e)
+    {
+        // The list is set again whenever the rows are made; only the user's choice is sent.
+        var chosen = e.RemovedItems.Count > 0 || sender is ComboBox { IsDropDownOpen: true }
+            || sender is ComboBox { IsKeyboardFocusWithin: true };
+        if (sender is ComboBox { Tag: string package, SelectedIndex: >= 0 } box && chosen)
+        {
+            await ViewModel.SetTopEdgeRevealAsync(package, box.SelectedIndex);
+        }
+    }
+
     private async void OnRoot(object sender, SelectionChangedEventArgs e)
     {
         // As with the start size, only a choice the user makes counts, not the list filling in.

@@ -1860,7 +1860,7 @@ Android 的设置会显示设备名称和芯片。型号名称只显示在这里
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>应用的全屏请求（例如视频的全屏按钮）显示的位置。
-在整个屏幕上显示时，标题栏会出现在屏幕顶部边缘。
+在整个屏幕上显示时，按 Alt 键会显示标题栏。
 “应用”页面中为单个应用所做的选择优先。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,6 +1868,32 @@ Android 的设置会显示设备名称和芯片。型号名称只显示在这里
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>应用只隐藏其栏时（例如短视频信息流）显示的位置。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>顶部边缘的标题栏</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全屏时，指针移到屏幕顶部边缘就显示标题栏。
+默认关闭，以免遮住游戏。按 Alt 键总会显示标题栏，按 Esc 键隐藏。
+“应用”页面中为单个应用所做的选择优先。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>顶部边缘的标题栏</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>此应用全屏时，指针移到屏幕顶部边缘是否显示标题栏。按 Alt 键总会显示，按 Esc 键隐藏。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>使用默认设置（开启）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>使用默认设置（关闭）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>开启</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>关闭</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>在整个屏幕上</value>
