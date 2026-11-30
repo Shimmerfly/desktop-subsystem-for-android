@@ -5,7 +5,7 @@
 //! window manager when its pipe is not there, because Android cannot finish booting without the
 //! renderer in it, then asks the service to start the user's Android and waits until it is
 //! ready. While it waits it shows a window under the app's name
-//! and icon with the DSA logo breathing in it, so the taskbar shows the app at once. Then it connects to the window manager
+//! and icon with the boot animation in it, so the taskbar shows the app at once. Then it connects to the window manager
 //! as the app's window host, which asks Android for the app; if the app has a window host
 //! already, that one gets the app and this program ends, so an app never has two.
 
@@ -220,7 +220,7 @@ pub fn starting_text() -> &'static str {
 }
 
 /// A window under the app's name and icon, shown while the app is being opened, so the
-/// taskbar shows the app at once. It shows the DSA logo breathing while Android starts
+/// taskbar shows the app at once. It shows the boot animation while Android starts
 /// ([`super::starting_splash`]) and fades out when it is closed.
 pub struct StartingWindow {
     hwnd: Arc<AtomicIsize>,
@@ -228,14 +228,18 @@ pub struct StartingWindow {
 }
 
 impl StartingWindow {
-    /// Shows the window, titled `title`, on a thread of its own.
-    pub fn show(title: &str) -> StartingWindow {
+    /// Shows the window, titled `title`, on a thread of its own. What it showed, and how long
+    /// its frames took, goes to `logger`.
+    pub fn show(
+        title: &str,
+        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+    ) -> StartingWindow {
         let hwnd = Arc::new(AtomicIsize::new(0));
         let shared = Arc::clone(&hwnd);
         let title = title.to_string();
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || super::starting_splash::run(&title, &shared))
+            .spawn(move || super::starting_splash::run(&title, &shared, logger))
             .ok();
         StartingWindow { hwnd, thread }
     }
