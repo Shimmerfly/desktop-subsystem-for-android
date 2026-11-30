@@ -948,7 +948,7 @@ impl WindowPresenter {
 
     /// The window's client area is now `view` pixels at `now` on the screen, and was at `before`
     /// (`None`: not known, as for a window taking a new monitor scale). A window that holds its
-    /// size and has grown shows its last frame where it was on the screen until its frame of
+    /// size and has grown shows its last frame at its top left, unstretched, until its frame of
     /// the new size comes, with the rest of the window filled, as core places it
     /// ([`FrameFollow::grew`]).
     pub fn view_resized_on_screen(&self, before: Option<ScreenRect>, now: ScreenRect) {
