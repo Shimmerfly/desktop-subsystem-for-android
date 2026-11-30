@@ -1158,11 +1158,234 @@ pub fn editor_drag(
     control
 }
 
+/// The intervals the editor offers a repeat control, in milliseconds.
+pub const REPEAT_CHOICES: [u32; 4] = [50, 100, 200, 500];
+
+/// One control as the window draws it over the game: where, how large, and its label, in the
+/// window's client pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub index: usize,
+    pub kind: ControlKind,
+    pub centre: (f32, f32),
+    pub radius: f32,
+    pub label: String,
+    /// Whether the editor has it selected.
+    pub selected: bool,
+    /// A swipe's end.
+    pub swipe_end: Option<(f32, f32)>,
+    /// Whether it has a key or button yet.
+    pub assigned: bool,
+}
+
+/// The marks of `map`'s controls over a frame at `origin` of `size` (client pixels), with the
+/// control at `selected` marked so.
+pub fn marks(
+    map: &KeyMap,
+    origin: (f32, f32),
+    size: (f32, f32),
+    selected: Option<usize>,
+) -> Vec<Mark> {
+    let smaller = size.0.min(size.1);
+    map.controls
+        .iter()
+        .enumerate()
+        .map(|(index, control)| Mark {
+            index,
+            kind: control.kind,
+            centre: (origin.0 + control.x * size.0, origin.1 + control.y * size.1),
+            radius: (control.radius * smaller).max(4.0),
+            label: control_label(control),
+            selected: selected == Some(index),
+            swipe_end: (control.kind == ControlKind::Swipe).then_some((
+                origin.0 + (control.x + control.dx) * size.0,
+                origin.1 + (control.y + control.dy) * size.1,
+            )),
+            assigned: control.is_assigned(),
+        })
+        .collect()
+}
+
+/// What a key does in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorKey {
+    /// Esc: the editor closes and keeps what it made.
+    Close,
+    /// The key changed the map (deleted or assigned a control).
+    Changed,
+    /// Nothing to do (no control selected).
+    Nothing,
+}
+
+/// The editor over a game's window: the map being edited, the control selected, and the drag
+/// under way. Points are in the frame's own pixels, from its top left; `size` is the frame's.
+#[derive(Debug, Clone)]
+pub struct KeyMapEditor {
+    pub map: KeyMap,
+    pub selected: Option<usize>,
+    drag: Option<(usize, EditorPart, KeyControl, (f32, f32))>,
+}
+
+impl KeyMapEditor {
+    pub fn new(map: KeyMap) -> KeyMapEditor {
+        KeyMapEditor {
+            map,
+            selected: None,
+            drag: None,
+        }
+    }
+
+    /// The left button went down at `point`: the control there is selected and its drag
+    /// begins, or nothing is selected.
+    pub fn press(&mut self, point: (f32, f32), size: (f32, f32)) {
+        match editor_hit(&self.map, size, point) {
+            Some((index, part)) => {
+                self.selected = Some(index);
+                self.drag = Some((index, part, self.map.controls[index].clone(), point));
+            }
+            None => {
+                self.selected = None;
+                self.drag = None;
+            }
+        }
+    }
+
+    /// The pointer moved to `point`; true when a drag changed the map.
+    pub fn drag_to(&mut self, point: (f32, f32), size: (f32, f32)) -> bool {
+        let Some((index, part, start, from)) = &self.drag else {
+            return false;
+        };
+        let moved = editor_drag(start, *part, size, *from, point);
+        if self.map.controls.get(*index) == Some(&moved) {
+            return false;
+        }
+        self.map.controls[*index] = moved;
+        true
+    }
+
+    /// The left button went up: the drag ends.
+    pub fn release(&mut self) {
+        self.drag = None;
+    }
+
+    /// Whether a drag is under way.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Adds a control of `kind` at `point` and selects it; false when the map is full.
+    pub fn add(&mut self, kind: ControlKind, point: (f32, f32), size: (f32, f32)) -> bool {
+        if self.map.controls.len() >= MAX_CONTROLS || size.0 <= 0.0 || size.1 <= 0.0 {
+            return false;
+        }
+        let mut control = KeyControl::new(kind, point.0 / size.0, point.1 / size.1);
+        // A swipe keeps its end inside the window.
+        control.dy = control.dy.clamp(-control.y, 1.0 - control.y);
+        if control.kind == ControlKind::Swipe && control.dy == 0.0 {
+            control.dy = 0.2_f32.min(1.0 - control.y);
+        }
+        self.map.controls.push(control);
+        let index = self.map.controls.len() - 1;
+        // A joystick starts on W, A, S and D: any other control that had them gives them up.
+        if kind == ControlKind::Joystick {
+            self.map = self.map.assigned(index, Trigger::Key(WASD[0]));
+        }
+        self.selected = Some(index);
+        self.drag = None;
+        true
+    }
+
+    /// Removes the control at `index`.
+    pub fn delete(&mut self, index: usize) {
+        if index < self.map.controls.len() {
+            self.map.controls.remove(index);
+        }
+        self.selected = None;
+        self.drag = None;
+    }
+
+    /// A repeat control's interval.
+    pub fn set_interval(&mut self, index: usize, interval_ms: u32) {
+        if let Some(control) = self.map.controls.get_mut(index) {
+            control.interval_ms = interval_ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+        }
+    }
+
+    /// Gives the selected control `trigger`; false when none is selected.
+    pub fn assign(&mut self, trigger: Trigger) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        self.map = self.map.assigned(index, trigger);
+        true
+    }
+
+    /// A key pressed while the editor is open: Esc closes it, Delete or Backspace removes the
+    /// selected control, and any other key is given to the selected control.
+    pub fn key(&mut self, key: u32) -> EditorKey {
+        if key == keycode::ESCAPE {
+            return EditorKey::Close;
+        }
+        let Some(index) = self.selected else {
+            return EditorKey::Nothing;
+        };
+        if key == keycode::FORWARD_DEL || key == keycode::DEL {
+            self.delete(index);
+            return EditorKey::Changed;
+        }
+        self.assign(Trigger::Key(key));
+        EditorKey::Changed
+    }
+
+    /// What the editor made, to keep: the map without a joystick that gave up its keys.
+    pub fn finished(&self) -> KeyMap {
+        self.map.without_broken()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SPACE: u32 = keycode::SPACE;
+
+    #[test]
+    fn fr44_the_editor_places_moves_assigns_and_removes_controls() {
+        let size = (1000.0, 500.0);
+        let mut editor = KeyMapEditor::new(KeyMap::empty("com.example.game"));
+        assert!(editor.add(ControlKind::Tap, (500.0, 250.0), size));
+        assert_eq!(editor.selected, Some(0));
+        assert_eq!(editor.key(SPACE), EditorKey::Changed);
+        assert_eq!(editor.map.controls[0].keys, vec![SPACE]);
+        // Dragged by its body to the right.
+        editor.press((500.0, 250.0), size);
+        assert!(editor.dragging());
+        assert!(editor.drag_to((600.0, 250.0), size));
+        editor.release();
+        assert!((editor.map.controls[0].x - 0.6).abs() < 1e-6);
+        // A joystick added takes WASD; a key with nothing selected does nothing.
+        assert!(editor.add(ControlKind::Joystick, (200.0, 350.0), size));
+        assert_eq!(editor.map.controls[1].keys, WASD.to_vec());
+        editor.press((900.0, 30.0), size);
+        assert_eq!(editor.selected, None);
+        assert_eq!(
+            editor.key(keycode::letter('q').unwrap()),
+            EditorKey::Nothing
+        );
+        // Delete removes the selected control; Esc closes.
+        editor.press((600.0, 250.0), size);
+        assert_eq!(editor.key(keycode::FORWARD_DEL), EditorKey::Changed);
+        assert_eq!(editor.map.controls.len(), 1);
+        assert_eq!(editor.key(keycode::ESCAPE), EditorKey::Close);
+        let kept = editor.finished();
+        assert!(kept.clone().checked().is_ok());
+        assert_eq!(kept.controls[0].kind, ControlKind::Joystick);
+        // The marks follow the frame.
+        let marks = marks(&kept, (10.0, 20.0), size, Some(0));
+        assert_eq!(marks[0].centre, (210.0, 370.0));
+        assert!(marks[0].selected);
+        assert_eq!(marks[0].label, "WASD");
+    }
 
     fn key(letter: char) -> u32 {
         keycode::letter(letter).unwrap()
