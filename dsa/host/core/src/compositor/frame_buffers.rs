@@ -35,30 +35,53 @@ pub fn swapchain_buffers() -> u32 {
     3
 }
 
-/// How long a shown window goes without a new frame before its swapchain lets its third
-/// buffer go. A still window needs no free buffer to copy into, and the buffer holds a whole
-/// frame of the task's size; the next frame brings it back.
+/// How long a shown window goes without keeping pace with the display (no two frames closer
+/// than [`PACED_FRAME_GAP`]) before its swapchain lets its third buffer go. A still window, or
+/// one that draws a frame every so often, never finds its second buffer on screen, and the
+/// third holds a whole frame of the task's size; a burst of frames brings it back.
 pub const IDLE_SWAPCHAIN_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How many buffers a shown window's swapchain keeps when its last frame came `quiet_for`
-/// ago: the fewest a flip-model swapchain can have once the window is still.
-pub fn wanted_swapchain_buffers(quiet_for: std::time::Duration) -> u32 {
-    if quiet_for >= IDLE_SWAPCHAIN_DELAY {
+/// The gap between two frames under which a window keeps pace with the display and needs its
+/// third buffer.
+///
+/// The window manager copies each frame into the swapchain's back buffer, presents it with
+/// sync interval 0, and answers once the GPU has made the copy, so the renderer may write the
+/// window's texture again. In a flip-model swapchain of two buffers the back buffer after a
+/// present is the one the desktop compositor still shows; it lets go of it when it composes
+/// the new one, at the next vertical blank (at most 16.7 ms at 60 Hz, 33.3 ms at 30 Hz). A
+/// frame that comes sooner waits in its copy for that blank, the renderer waits for the answer,
+/// and the hwcomposer composes the next frame into a second ColorBuffer. A frame 50 ms or more
+/// after the one before finds the other buffer free at 30 Hz and above.
+pub const PACED_FRAME_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How many buffers a shown window's swapchain keeps when it last kept pace with the display
+/// `since_paced` ago (its first frame counts as keeping pace): the fewest a flip-model
+/// swapchain can have once no frame comes on the heels of another.
+pub fn wanted_swapchain_buffers(since_paced: std::time::Duration) -> u32 {
+    if since_paced >= IDLE_SWAPCHAIN_DELAY {
         2
     } else {
         swapchain_buffers()
     }
 }
 
+/// Whether a frame that came `since_last` after the one before (`None` for a window's first
+/// frame) keeps pace with the display, which restarts [`IDLE_SWAPCHAIN_DELAY`].
+pub fn frame_keeps_pace(since_last: Option<std::time::Duration>) -> bool {
+    since_last.is_none_or(|gap| gap < PACED_FRAME_GAP)
+}
+
 /// How many buffers a window's swapchain is to have once a frame arrives, `since_last` after
-/// the one before (`None` for its first frame), when it was to have `wanted`. A lone frame of
-/// a still window is shown with the two buffers it has: taking the third back means resizing
-/// the swapchain, which takes longer than waiting for the next vertical blank. A second frame
-/// soon after says the window is drawing again, and the third buffer comes back.
+/// the one before (`None` for its first frame), when it was to have `wanted`. A frame of a
+/// window that is still or draws slowly is shown with the buffers it has: the other buffer is
+/// already free, and taking the third back means resizing the swapchain. A frame on the heels
+/// of another says the window keeps pace with the display again, and the third buffer comes
+/// back.
 pub fn buffers_after_frame(wanted: u32, since_last: Option<std::time::Duration>) -> u32 {
-    match since_last {
-        Some(gap) if gap >= IDLE_SWAPCHAIN_DELAY => wanted,
-        _ => swapchain_buffers(),
+    if frame_keeps_pace(since_last) {
+        swapchain_buffers()
+    } else {
+        wanted
     }
 }
 
@@ -294,6 +317,41 @@ mod tests {
         // A frame after a still spell keeps the two buffers the window has.
         assert_eq!(buffers_after_frame(2, Some(IDLE_SWAPCHAIN_DELAY)), 2);
         assert_eq!(buffers_after_frame(3, Some(Duration::from_secs(10))), 3);
+    }
+
+    #[test]
+    fn nfr1_a_window_that_draws_a_frame_every_so_often_keeps_two_buffers() {
+        use std::time::Duration;
+        // A clock or a progress bar: a frame every half second never keeps pace, so once the
+        // first frames are two seconds old the third buffer goes, and the frames that follow
+        // keep the two.
+        assert!(!frame_keeps_pace(Some(Duration::from_millis(500))));
+        assert!(!frame_keeps_pace(Some(PACED_FRAME_GAP)));
+        assert_eq!(wanted_swapchain_buffers(IDLE_SWAPCHAIN_DELAY), 2);
+        assert_eq!(buffers_after_frame(2, Some(Duration::from_millis(500))), 2);
+        assert_eq!(buffers_after_frame(2, Some(PACED_FRAME_GAP)), 2);
+    }
+
+    #[test]
+    fn fr5_frames_at_the_displays_pace_have_three_buffers() {
+        use std::time::Duration;
+        // 60 Hz, 30 Hz and a frame late by a few milliseconds all keep pace: with two buffers
+        // each would wait in its copy for the desktop to let go of the one it shows.
+        for gap in [16, 17, 33, 34, 49] {
+            assert!(
+                frame_keeps_pace(Some(Duration::from_millis(gap))),
+                "{gap} ms"
+            );
+            assert_eq!(buffers_after_frame(2, Some(Duration::from_millis(gap))), 3);
+        }
+        // The first frame of a window keeps pace, so it starts with three.
+        assert!(frame_keeps_pace(None));
+        assert_eq!(buffers_after_frame(2, None), 3);
+        // Within two seconds of keeping pace the third stays.
+        assert_eq!(wanted_swapchain_buffers(Duration::from_millis(1999)), 3);
+        // A refresh at 30 Hz fits under the gap, so a window that draws at the pace of a
+        // desktop of 30 Hz or more is never cut down to two buffers.
+        assert!(PACED_FRAME_GAP > Duration::from_micros(33_334));
     }
 
     #[test]

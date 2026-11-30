@@ -361,20 +361,32 @@ impl GuestLauncher for MacVmLauncher {
 
     /// A start that returned an error never ran the guest: the Virtualization framework
     /// refused to create or start the VM. A VM that ended during boot failed on the host when
-    /// the guest printed nothing on its console.
+    /// the guest printed nothing on its console, and when it had no console log, since then
+    /// nothing shows the guest ran.
     fn failure_side(&mut self) -> FailureSide {
         if self.slot.get().is_none() {
             return FailureSide::Host;
         }
-        FailureSide::from_guest_output(
+        FailureSide::from_console(
             self.console_log
                 .as_ref()
-                .is_none_or(|log| std::fs::metadata(log).is_ok_and(|meta| meta.len() > 0)),
+                .map(|log| std::fs::metadata(log).is_ok_and(|meta| meta.len() > 0)),
         )
     }
 
     fn diagnostics(&mut self) -> Option<String> {
         self.console_tail()
+    }
+
+    /// A Mac runs the VM through Apple's Virtualization framework, which has no firmware
+    /// switch, feature or boot setting to read (its support is checked before each start), so
+    /// nothing is read here and the surfaces name all three causes.
+    fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
+        eprintln!(
+            "virtualization: not read on macOS (the Virtualization framework's support is \
+             checked before each start); the user is told every cause"
+        );
+        dsa_host_core::host_virtualization::HostVirtualization::unknown()
     }
 
     fn vm_id(&self) -> Option<String> {

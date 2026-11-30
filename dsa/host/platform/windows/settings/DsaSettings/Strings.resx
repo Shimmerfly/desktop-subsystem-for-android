@@ -76,7 +76,22 @@ Its app windows close. Open the apps again once it has started.</value>
     <value>DSA is being updated. Start Android again when the update finishes.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Virtualization is off or Hyper-V is missing. Turn on Virtual Machine Platform, then restart the PC.</value>
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Check these three, then restart the computer: 1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU. 2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off). 3. The hypervisor must not be turned off in the boot configuration: if bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. {0} Then restart the computer.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Fix these, then restart the computer: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there; when it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>The Windows feature "Virtual Machine Platform" is off: turn it on (Turn Windows features on or off).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"): run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows refused the settings for Android's virtual machine. Update or reinstall DSA.</value>
@@ -119,7 +134,7 @@ Its app windows close. Open the apps again once it has started.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
-Android {0} is tried again once a newer build of it or a new DSA version is out.</value>
+Android {0} is tried again once a newer build of it or a new DSA version is out, or when you choose its version again or select Check now.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} did not start ({1}), so Android {2} is in use again.
@@ -127,10 +142,20 @@ Android {2} has not finished starting yet ({3}). Start Android again to boot it.
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} did not start ({1}), and no other image is installed.
-DSA downloads another image if there is one. The next DSA version tries this one again.</value>
+DSA downloads another image if there is one. To try this one again, choose its version or select Check now. The next DSA version also tries it again.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} is kept on trial and is not to blame: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>No Android image is installed, because the images available for this computer failed to start on it: {0}
+To try again, choose a version or select Check now (or run dsa android use {1}). If it fails again, collect the logs with dsa logs collect -o dsa-logs.zip and attach the file to your report.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>No Android image is installed, and no image to install is available yet (supported: Android {0}). DSA keeps checking.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} did not start on this computer before and is tried again. DSA downloads it now, and it is used the next time Android starts; DSA goes back if it fails again.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA was updated to {0}.</value>
@@ -1093,6 +1118,15 @@ It is not affiliated with, endorsed by or sponsored by Microsoft or Google.</val
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} was removed from your desktop.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} widgets</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 widget</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>Show {0} more</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK Installer</value>
@@ -2142,6 +2176,9 @@ This cannot be undone.</value>
   <data name="Android_Unknown" xml:space="preserve">
     <value>Unknown</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>No Android image is installed</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Supported versions: Android {0}</value>
   </data>
@@ -2664,5 +2701,39 @@ Get the app's x86_64 or arm64-v8a build.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Open</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Games</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Games</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>Settings that make games play better in DSA.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>The game settings could not be read or changed</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Game convenience</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Keep game focus</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Apps turned on below keep running when you click another window, so a game that pauses without focus plays on.
+Keys and typing still go only to the window you are using.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Select all</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>No app is installed in Android yet.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Game · {0}</value>
   </data>
 </root>

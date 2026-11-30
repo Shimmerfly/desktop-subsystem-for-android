@@ -88,6 +88,43 @@ impl GuestArch {
     pub fn boots_from_a_folder(self) -> bool {
         self == GuestArch::Arm64
     }
+
+    /// When the VM reads its boot's files: x86_64's direct kernel boot reads them while HCS
+    /// starts the VM, and ARM64's firmware reads the folder from inside the guest once it runs.
+    pub fn boot_file_reads(self) -> dsa_host_core::boot_files::BootFileReads {
+        use dsa_host_core::boot_files::BootFileReads;
+        match self {
+            GuestArch::X86_64 => BootFileReads::AtStart,
+            GuestArch::Arm64 => BootFileReads::WhileRunning,
+        }
+    }
+
+    /// The same architecture as the host core names it.
+    pub fn core(self) -> dsa_host_core::image_files::GuestArch {
+        match self {
+            GuestArch::X86_64 => dsa_host_core::image_files::GuestArch::X86_64,
+            GuestArch::Arm64 => dsa_host_core::image_files::GuestArch::Arm64,
+        }
+    }
+}
+
+/// The ARM64 kernel's view of its memory, for a VM HCS starts with `memory_mb` MiB.
+///
+/// HCS places the shared memory regions (decoded pictures, graphics memory and its grants
+/// table) right after the VM's RAM. On x86_64 the guest's memory map marks them reserved. The
+/// ARM64 guest's kernel took them for usable RAM: it allocated its first page tables at the top
+/// of them, and its first write to the grants table, which the guest may not write, ended the
+/// boot with an asynchronous SError in `paging_init` before the console was up.
+///
+/// `mem=` tells the kernel how much RAM it has, which is all of it: the kernel keeps the first
+/// `memory_mb` MiB of what the firmware described and leaves everything above, so the regions
+/// stay outside its RAM, as on x86_64 and as the guest's shared memory driver requires. Nothing
+/// is lost: ARM64's balloon driver has no memory hot-add, so the VM's RAM never grows past it.
+///
+/// `efi=debug` prints the firmware's memory map on the console at each boot. It is the only
+/// record of how the firmware describes the regions, which the console shows when a boot fails.
+pub fn arm64_ram_cmdline(memory_mb: u32) -> String {
+    format!("mem={memory_mb}M efi=debug")
 }
 
 const PIPE_PREFIX: &str = r"\\.\pipe\";
@@ -124,6 +161,10 @@ pub struct AndroidVmConfig {
     /// The user's add-on disk (a fixed VHD holding the images of the add-ons they installed),
     /// attached read only after the pstore disk. With none the guest has no add-ons.
     pub addon_disk: Option<PathBuf>,
+    /// The disk the guest's zram writes its coldest pages to (a dynamic VHD the host makes new
+    /// at each start, `dsa_host_core::disk::zram_backing`), attached writable after every other
+    /// disk. With none zram keeps all it holds in memory.
+    pub zram_disk: Option<PathBuf>,
     /// SIDs, besides SYSTEM, allowed to bind and connect Hyper-V sockets to this VM: the user
     /// the VM runs for.
     pub socket_sids: Vec<String>,
@@ -253,10 +294,6 @@ impl NetworkAdapter {
     }
 }
 
-/// Keeps what the guest kernel sets aside at boot small, as on every host
-/// ([`dsa_host_core::memory::GUEST_BOOT_MEMORY_CMDLINE`] says what each setting saves).
-pub const BOOT_MEMORY_CMDLINE: &str = dsa_host_core::memory::GUEST_BOOT_MEMORY_CMDLINE;
-
 /// The fault cluster for fine-grained memory, as a power of two of 4 KiB pages: 64 KiB. Free
 /// page reporting may report pieces smaller than it (order 0 reports every free 4 KiB page);
 /// the guest is told the cluster (`page_reporting.fault_cluster_order`), so free pages the
@@ -309,6 +346,75 @@ pub fn sparse_files_setting_supported(build: u32) -> bool {
 /// without them, and what they would carry goes through the sockets.
 pub fn shared_memory_regions_supported(build: u32) -> bool {
     build >= IRON_BUILD
+}
+
+/// One attempt at creating and starting the VM, by what it leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAttempt {
+    /// The VM as configured.
+    AsConfigured,
+    /// Without the memory shared for graphics.
+    WithoutGraphicsMemory,
+    /// Without the memory shared for decoded video pictures as well.
+    WithoutPictureMemory,
+}
+
+/// Creates and starts the VM named `vm` through `attempt`. A Windows build whose HCS does not
+/// take the shared memory regions refuses the whole VM: Android then starts without the
+/// graphics region first (when `graphics` is configured), then without the pictures region
+/// (when `pictures` is), and what they would carry goes through the sockets.
+///
+/// Every refusal goes to `log` with its reason, the last one too. When every attempt was
+/// refused, the error is the last attempt's reason together with the first one's, so the
+/// reason the session reports keeps both: the first says what the VM as configured met, the
+/// last what was left once nothing more could be left out.
+pub fn start_dropping_shared_memory(
+    vm: &str,
+    graphics: bool,
+    pictures: bool,
+    attempt: &mut dyn FnMut(StartAttempt) -> Result<(), String>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let mut reasons = Vec::new();
+    let mut started = attempt(StartAttempt::AsConfigured);
+    if let (Err(why), true) = (&started, graphics) {
+        log(&format!(
+            "{vm}: Android did not start with memory shared for graphics ({why}); it starts \
+             without it"
+        ));
+        reasons.push(why.clone());
+        started = attempt(StartAttempt::WithoutGraphicsMemory);
+    }
+    if let (Err(why), true) = (&started, pictures) {
+        log(&format!(
+            "{vm}: Android did not start with memory shared for decoded video pictures ({why}); \
+             it starts without it"
+        ));
+        reasons.push(why.clone());
+        started = attempt(StartAttempt::WithoutPictureMemory);
+    }
+    let Err(last) = started else {
+        return Ok(());
+    };
+    log(&format!("{vm}: Android did not start ({last})"));
+    reasons.push(last);
+    Err(refused_start(&reasons))
+}
+
+/// The reason of a start every attempt of which was refused, from each attempt's reason in
+/// order.
+fn refused_start(reasons: &[String]) -> String {
+    match reasons {
+        [] => String::new(),
+        [only] => only.clone(),
+        [.., last] if reasons.iter().all(|why| why == last) => format!(
+            "{last} (on all {} attempts, with and without shared memory)",
+            reasons.len()
+        ),
+        [first, .., last] => {
+            format!("{last} (the first attempt, with shared memory, failed with: {first})")
+        }
+    }
 }
 
 /// The suffix DSA gives its memory process, which Task Manager then shows as `VmmemDSA`.
@@ -374,6 +480,9 @@ impl AndroidVmConfig {
         if let Some(pstore) = &self.pstore_disk {
             paths.push(("pstore disk", pstore));
         }
+        if let Some(zram) = &self.zram_disk {
+            paths.push(("zram backing disk", zram));
+        }
         if let Some(initrd) = &self.initrd {
             paths.push(("initrd", initrd));
         }
@@ -420,7 +529,7 @@ impl AndroidVmConfig {
                 }
             }
         }
-        let memory_mb = self.memory_mb - self.memory_mb % MEMORY_GRANULARITY_MB;
+        let memory_mb = self.hcs_memory_mb();
         if memory_mb < 512 {
             return Err(ConfigError(format!(
                 "{} MiB of memory is too little for Android (at least 512)",
@@ -451,6 +560,12 @@ impl AndroidVmConfig {
         Ok(memory_mb)
     }
 
+    /// The memory HCS gives the VM at start, in MiB: the configured size rounded down to HCS's
+    /// granularity.
+    fn hcs_memory_mb(&self) -> u32 {
+        self.memory_mb - self.memory_mb % MEMORY_GRANULARITY_MB
+    }
+
     /// The SDDL string that lets SYSTEM and [`socket_sids`](Self::socket_sids) use the VM's
     /// Hyper-V sockets, and nobody else.
     pub fn socket_security_descriptor(&self) -> String {
@@ -479,8 +594,16 @@ impl AndroidVmConfig {
             arch.console_cmdline(),
             dsa_host_core::memory::page_reporting_cmdline(self.page_reporting_order, fault_cluster)
         );
+        // What the guest kernel sets aside at boot, kept small as on every host
+        // (`guest_boot_memory_cmdline` says what each setting saves).
         cmdline.push(' ');
-        cmdline.push_str(BOOT_MEMORY_CMDLINE);
+        cmdline.push_str(&dsa_host_core::memory::guest_boot_memory_cmdline(
+            arch.core(),
+        ));
+        if arch == GuestArch::Arm64 {
+            cmdline.push(' ');
+            cmdline.push_str(&arm64_ram_cmdline(self.hcs_memory_mb()));
+        }
         if self.pstore_disk.is_some() {
             cmdline.push(' ');
             cmdline.push_str(dsa_host_core::disk::pstore::KERNEL_CMDLINE);
@@ -664,6 +787,16 @@ impl AndroidVmConfig {
                 "Type": "VirtualDisk",
                 "Path": path_string(addons),
                 "ReadOnly": true,
+            });
+        }
+        // Last, so the disks before it keep the places they had. The guest finds it by its
+        // partition's name, on the same controller as the others (one boot device).
+        if let Some(zram) = &self.zram_disk {
+            let lun = attachments.as_object().map_or(0, |a| a.len()).to_string();
+            attachments[lun] = json!({
+                "Type": "VirtualDisk",
+                "Path": path_string(zram),
+                "ReadOnly": false,
             });
         }
         devices["Scsi"]["0"]["Attachments"] = attachments;

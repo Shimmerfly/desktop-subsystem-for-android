@@ -13,23 +13,28 @@
 //! [`shown_windows`] says whether any window is shown, which lets the guest sleep, and
 //! [`visible_change`] when a press first visibly changes a window, and [`frame_stall`] when
 //! the guest has drawn nothing since a GPU reset, so Android is restarted;
-//! [`caption`] lays out and draws the title bar a window draws over its app;
+//! [`caption`] lays out and draws the title bar a window draws over its app, and
+//! [`caption_resize`] when it is drawn while the window takes a new size;
 //! [`early_frames`] keeps a task's first frames until its window host connects, and
-//! [`splash`] draws what a window shows before its first frame, and [`boot_splash`] what the
-//! window shown while Android starts shows;
+//! [`splash`] draws what a window shows before its first frame, [`boot_splash`] how the
+//! window shown while Android starts is sized and fades, and [`boot_animation`] what it shows;
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture;
 //! the platform only carries it out.
 
 pub mod blank_windows;
+pub mod boot_animation;
 pub mod boot_splash;
 pub mod caption;
 pub mod caption_icon;
+pub mod caption_resize;
 pub mod early_frames;
 pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_requests;
 pub mod frame_stall;
 pub mod gpu_reset;
+pub mod grown_window;
+pub mod idle_device;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
@@ -42,9 +47,11 @@ pub mod surface_calls;
 pub mod task_watch;
 pub mod task_windows;
 pub mod visible_change;
+pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_menu;
 pub mod window_mode;
+pub mod window_monitor;
 pub mod window_reconnect;
 pub mod window_sizing;
 pub mod window_tasks;

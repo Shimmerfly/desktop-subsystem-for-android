@@ -1,7 +1,9 @@
 //! Who gets which frame: the daemon's routing between the host and the guest's own users of
 //! the channel.
 //!
-//! - A frame from the host goes to every live listener.
+//! - A frame from the host goes to every live listener. The host's last `DisplaySize` is also
+//!   told to a listener that subscribes later, such as a restarted hwcomposer, which starts
+//!   at the size Android booted with.
 //! - A frame a guest client sends goes to the host. A task's bounds or its end
 //!   (`TaskUpdated`, `TaskRemoved`) also go to every listener in the other guest processes,
 //!   because the hwcomposer groups layers by the task bounds the agent reports.
@@ -63,8 +65,8 @@ use std::time::Duration;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestSharedMemory, HostCertificates,
-    LocationRequest, PowerHintKind, RootElevationConfig,
+    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
+    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
 use crate::arm_translation::ArmTranslation;
@@ -190,6 +192,9 @@ struct State {
     /// The host's last `CaptionCompat`, for a client that subscribes after it: the host sends
     /// it as soon as it connects, which is before the agent has started.
     caption_compat_frame: Option<Vec<u8>>,
+    /// The host's last `DisplaySize`, for a hwcomposer that restarts: it starts at the size
+    /// Android booted with, and grows to this one again.
+    display_size_frame: Option<Vec<u8>>,
     /// The host said it is short of memory.
     host_memory_low: bool,
     next_id: u64,
@@ -289,6 +294,9 @@ pub struct Router {
     gapps: Option<Arc<Gapps>>,
     /// Reads the Android ID where Google Play services keep it, for when the agent has none.
     google_device_id: Option<GoogleDeviceIdSource>,
+    /// Reads how much of a process's PSS is the system disk mapped in place, for the agent's
+    /// memory report.
+    dax_share: Option<DaxShareSource>,
     /// The gamepad devices of the host's controllers.
     gamepads: Option<Arc<GamepadDevices>>,
     /// Drives the kernel's su guard for the host's root elevation config.
@@ -324,6 +332,10 @@ type RootElevationSwitch = Box<dyn Fn(&RootElevationConfig) + Send + Sync>;
 /// The Google Services Framework Android ID, read from Google Play services' own files.
 type GoogleDeviceIdSource = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// How much of one process's PSS, in KiB, is files on a disk the guest maps in place; `None`
+/// when its mappings could not be read.
+type DaxShareSource = Box<dyn Fn(i32) -> Option<u64> + Send + Sync>;
+
 /// Says whether the caller of the current call is the agent. It runs on the caller's thread.
 type AgentCheck = Box<dyn Fn(Peer) -> Result<(), String> + Send + Sync>;
 
@@ -346,6 +358,7 @@ impl Router {
             arm_translation: None,
             gapps: None,
             google_device_id: None,
+            dax_share: None,
             gamepads: None,
             root_elevation: None,
             su_relay: None,
@@ -456,6 +469,18 @@ impl Router {
         read: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Router {
         self.google_device_id = Some(Box::new(read));
+        self
+    }
+
+    /// Fills in, from `read`, how much of each process the agent's memory report lists is the
+    /// system disk mapped in place (DAX): the agent may not read another process's mappings,
+    /// the daemon may. Those pages are the host's file cache, so without this the host showed
+    /// them as the VM's memory (system_server's 145 MiB held about 80 of them).
+    pub fn on_dax_share(
+        mut self,
+        read: impl Fn(i32) -> Option<u64> + Send + Sync + 'static,
+    ) -> Router {
+        self.dax_share = Some(Box::new(read));
         self
     }
 
@@ -602,6 +627,12 @@ impl Router {
         }
         // Before the agent reads its tasks, so each task starts with the insets its app is set to.
         if let Some(frame) = &state.caption_compat_frame {
+            if listener.deliver(frame) == Delivery::Gone {
+                return id;
+            }
+        }
+        // Before the tasks, so a restarted hwcomposer lays them out on the display they are on.
+        if let Some(frame) = &state.display_size_frame {
             if listener.deliver(frame) == Delivery::Gone {
                 return id;
             }
@@ -790,6 +821,8 @@ impl Router {
             // The agent settles a task's insets when the task starts, and it starts after the
             // host has said this: a client that subscribes later is told the last word.
             Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
+            // The display only grows, so the last size is the largest.
+            Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => state.screen_off = !screen.on,
             Some(Body::HostMemory(memory)) => state.host_memory_low = memory.low,
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
@@ -840,8 +873,17 @@ impl Router {
     pub fn from_guest(&self, sender: Peer, mut frame: Vec<u8>) -> Result<(), SendError> {
         dsa_transport::check_frame_len(frame.len())
             .map_err(|error| SendError::Malformed(error.to_string()))?;
-        let envelope = dsa_protocol::decode(&frame)
+        let mut envelope = dsa_protocol::decode(&frame)
             .map_err(|error| SendError::Malformed(error.to_string()))?;
+        // Read before the state is locked: reading a process's mappings takes a moment, and
+        // other frames need not wait for it.
+        if let (Some(Body::GuestMemory(memory)), Some(read)) =
+            (envelope.body.as_mut(), self.dax_share.as_ref())
+        {
+            if fill_dax_shares(memory, read.as_ref()) {
+                frame = dsa_protocol::encode(&envelope);
+            }
+        }
         let mut state = self.lock();
         match envelope.body {
             None => {
@@ -1032,4 +1074,21 @@ impl Router {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Sets each listed process's share of the disks the guest maps in place from `read`, never
+/// more than its PSS. True when any share changed, so the frame is encoded again.
+fn fill_dax_shares(memory: &mut GuestMemory, read: &dyn Fn(i32) -> Option<u64>) -> bool {
+    let mut changed = false;
+    for process in &mut memory.top_processes {
+        let Some(kib) = read(process.pid) else {
+            continue;
+        };
+        let kib = kib.min(process.pss_kb);
+        if kib != process.dax_pss_kb {
+            process.dax_pss_kb = kib;
+            changed = true;
+        }
+    }
+    changed
 }

@@ -119,7 +119,7 @@ mod system {
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
     use windows::Win32::System::Variant::{
-        VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL,
+        VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
     };
 
     /// The largest picture offered for each format: 4096 by 2304, what H.264's highest
@@ -393,9 +393,14 @@ mod system {
     ///   buffers (Firefox about 15) and waits for pictures before it sends more, so the stream
     ///   stalled with 15 packets in and 0 or 1 pictures out: black video, and an app that
     ///   hangs waiting for its decoder.
-    const SETTINGS_ON: [&GUID; 2] = [
-        &CODECAPI_AVDecVideoDropPicWithMissingRef,
-        &CODECAPI_AVLowLatencyMode,
+    ///
+    /// Each is named for the stream's log line, which says how the decoder took it.
+    const SETTINGS_ON: [(&GUID, &str); 2] = [
+        (
+            &CODECAPI_AVDecVideoDropPicWithMissingRef,
+            "dropping pictures with a missing reference",
+        ),
+        (&CODECAPI_AVLowLatencyMode, "low latency"),
     ];
 
     #[cfg(test)]
@@ -406,36 +411,87 @@ mod system {
         fn pr4_every_stream_asks_for_its_pictures_without_the_decoders_delay() {
             assert!(SETTINGS_ON
                 .iter()
-                .any(|setting| **setting == CODECAPI_AVLowLatencyMode));
+                .any(|(setting, _)| **setting == CODECAPI_AVLowLatencyMode));
             assert!(SETTINGS_ON
                 .iter()
-                .any(|setting| **setting == CODECAPI_AVDecVideoDropPicWithMissingRef));
+                .any(|(setting, _)| **setting == CODECAPI_AVDecVideoDropPicWithMissingRef));
+        }
+
+        #[test]
+        fn pr4_settings_go_to_the_decoder_as_the_unsigned_integer_its_h264_decoder_takes() {
+            // Media Foundation's H.264 decoder takes these settings as a VT_UI4; a VT_BOOL,
+            // which other decoders take, was refused without a word, so low latency never
+            // reached the decoder that needed it most.
+            let on = variant_on(VT_UI4);
+            // SAFETY: reading the union member the tag says is there.
+            unsafe {
+                assert_eq!(on.Anonymous.Anonymous.vt, VT_UI4);
+                assert_eq!(on.Anonymous.Anonymous.Anonymous.ulVal, 1);
+            }
+            let on = variant_on(VT_BOOL);
+            // SAFETY: as above.
+            unsafe {
+                assert_eq!(on.Anonymous.Anonymous.vt, VT_BOOL);
+                assert_eq!(on.Anonymous.Anonymous.Anonymous.boolVal, VARIANT_TRUE);
+            }
         }
     }
 
-    /// Turns `setting` on. A decoder that does not have the setting (not every one does)
-    /// decodes as before.
-    fn turn_on(decoder: &IMFTransform, setting: &GUID) {
-        let Ok(api) = decoder.cast::<ICodecAPI>() else {
-            return;
+    /// A VARIANT that turns a setting on, as a VT_UI4 holding 1 or a VT_BOOL holding
+    /// VARIANT_TRUE. Neither holds anything to free.
+    fn variant_on(vt: VARENUM) -> VARIANT {
+        let value = if vt == VT_BOOL {
+            VARIANT_0_0_0 {
+                boolVal: VARIANT_TRUE,
+            }
+        } else {
+            VARIANT_0_0_0 { ulVal: 1 }
         };
-        // A VT_BOOL holding VARIANT_TRUE, as the setting takes it.
-        let on = VARIANT {
+        VARIANT {
             Anonymous: VARIANT_0 {
                 Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
-                    vt: VT_BOOL,
+                    vt,
                     wReserved1: 0,
                     wReserved2: 0,
                     wReserved3: 0,
-                    Anonymous: VARIANT_0_0_0 {
-                        boolVal: VARIANT_TRUE,
-                    },
+                    Anonymous: value,
                 }),
             },
+        }
+    }
+
+    /// Turns `setting` on, and says how the decoder took it, for the log. A decoder that does
+    /// not have the setting (not every one does) decodes as before.
+    ///
+    /// Media Foundation's H.264 decoder reads its settings from its attributes, as a UINT32,
+    /// and its codec API takes them as a VT_UI4: given a VT_BOOL, the type every other
+    /// decoder takes, it refused, and the refusal went unseen. Each way is tried, the
+    /// attribute first, then the codec API with a VT_UI4 and, if that is refused, a VT_BOOL.
+    fn turn_on(decoder: &IMFTransform, setting: &GUID) -> &'static str {
+        // SAFETY: plain Media Foundation calls.
+        let attribute = unsafe { decoder.GetAttributes() }
+            .and_then(|attributes| unsafe { attributes.SetUINT32(setting, 1) })
+            .is_ok();
+        let Ok(api) = decoder.cast::<ICodecAPI>() else {
+            return if attribute {
+                "set as an attribute (the decoder has no codec API)"
+            } else {
+                "not taken"
+            };
         };
-        // SAFETY: a plain call with a VARIANT that lives for it; a VT_BOOL holds nothing to
-        // free.
-        let _ = unsafe { api.SetValue(setting, &on) };
+        // SAFETY: plain calls with VARIANTs that live for them and hold nothing to free.
+        if unsafe { api.SetValue(setting, &variant_on(VT_UI4)) }.is_ok() {
+            return "on";
+        }
+        // SAFETY: as above.
+        if unsafe { api.SetValue(setting, &variant_on(VT_BOOL)) }.is_ok() {
+            return "on";
+        }
+        if attribute {
+            "set as an attribute only (the codec API refused it)"
+        } else {
+            "not taken"
+        }
     }
 
     fn video_type(subtype: &GUID, width: u32, height: u32) -> Result<IMFMediaType, String> {
@@ -632,6 +688,11 @@ mod system {
         /// The slots of the memory shared with the guest, when the stream's pictures go there:
         /// a picture read back is written straight into one.
         slots: Option<Arc<StreamSlots>>,
+        /// How the decoder took the settings every stream turns on ([`SETTINGS_ON`]), for the
+        /// stream's log line: a low latency the decoder never took is what stalls a stream.
+        settings: String,
+        /// A picture's surface has been described in a report.
+        described: bool,
     }
 
     // SAFETY: the transform and the device are free threaded (the device is made
@@ -668,9 +729,11 @@ mod system {
                 )
             }
             .map_err(|e| format!("the {} decoder did not take the GPU: {e}", codec.name()))?;
-            for setting in SETTINGS_ON {
-                turn_on(&decoder, setting);
-            }
+            let settings = SETTINGS_ON
+                .iter()
+                .map(|(setting, name)| format!("{name} {}", turn_on(&decoder, setting)))
+                .collect::<Vec<_>>()
+                .join(", ");
             let input = video_type(&subtype(codec), width, height)?;
             // SAFETY: plain Media Foundation calls.
             unsafe { decoder.SetInputType(0, &input, 0) }.map_err(|e| {
@@ -698,6 +761,8 @@ mod system {
                 staging: None,
                 report: DecoderReport::default(),
                 slots: None,
+                settings,
+                described: false,
             })
         }
 
@@ -1103,27 +1168,36 @@ mod system {
         }
 
         fn take_report(&mut self) -> DecoderReport {
-            std::mem::take(&mut self.report)
+            let mut report = std::mem::take(&mut self.report);
+            // With the surface, so every line of the stream says how its decoder was set up.
+            // A stream that has given no picture yet says it too: that is the stream a setting
+            // the decoder did not take leaves stalled.
+            match report.surface.as_mut() {
+                Some(surface) => {
+                    self.described = true;
+                    surface.push_str(&format!("; decoder settings: {}", self.settings));
+                }
+                None if !self.described => {
+                    report.surface = Some(format!(
+                        "none read yet; decoder settings: {}",
+                        self.settings
+                    ));
+                }
+                None => {}
+            }
+            report
         }
 
         fn use_slots(&mut self, slots: Arc<StreamSlots>) {
             self.slots = Some(slots);
         }
 
-        /// A paused stream lets go of its staging texture (the next picture makes it again,
-        /// once, which costs well under a millisecond) and the driver's spare memory. The
-        /// transform keeps its surfaces: they hold the pictures the next packets refer to, and
-        /// a stream made again would wait for a key frame.
-        fn idle(&mut self) -> Option<String> {
-            let staging = self.drop_staging()?;
-            self.platform.trim();
-            (self.let_go)();
-            Some(format!("{staging} and the GPU driver's spare memory"))
-        }
-
         /// Shuts the transform down (its surfaces and sample pool go with it), lets go of the
         /// staging texture, then trims the device the decoders share, so what this stream's
-        /// pictures took goes back now rather than when the last video closes.
+        /// pictures took goes back now rather than when the last video closes. The core calls
+        /// it when the stream ends and when it has had no packet for a while (a paused video, a
+        /// feed's preview that is never fed again); in the second case it opens a decoder again
+        /// with the next packet and gives it what it needs to go on.
         fn release(&mut self) -> Option<String> {
             let staging = self.drop_staging();
             let transform = self.decoder.take()?;
@@ -1166,7 +1240,7 @@ mod system {
     /// and Media Foundation that the open decoders share go with the last of them.
     pub struct MediaFoundationDecoders {
         supported: OnceLock<Vec<CodecSupport>>,
-        log: Box<dyn Fn(&str) + Send + Sync>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
         /// What the open decoders share, while any is open.
         platform: Mutex<Weak<Platform>>,
         /// A decoder was opened since the last time every one closed.
@@ -1177,6 +1251,50 @@ mod system {
         /// The memory shared with the guest for decoded pictures, while a stream uses it: the
         /// streams of one view share its slots, and the view goes with the last of them.
         picture_slots: Mutex<Weak<PictureSlots>>,
+    }
+
+    /// Unloads the decoder libraries nothing uses any more, once the last decoder has closed,
+    /// and logs which went.
+    ///
+    /// Each decoder is a COM object (Windows' own or the GPU vendor's hardware decoder, such
+    /// as Intel's), and COM keeps a library it loaded for an object until the process asks it
+    /// to free the unused ones: closing the decoder, its device and Media Foundation left the
+    /// libraries and their writable data in the window manager. `CoFreeUnusedLibrariesEx`
+    /// frees those whose `DllCanUnloadNow` says nothing of theirs is alive, which is the only
+    /// safe way: a library the driver loaded for itself is never unloaded here. A free-threaded
+    /// library goes at the second call after its delay, so it is called twice, on a thread of
+    /// its own so the video service does not wait.
+    ///
+    /// The graphics renderer does not decode video: Intel's video acceleration libraries in
+    /// it are loaded by the driver while gfxstream starts its Vulkan device (its log says so),
+    /// and they stay as long as that device does.
+    fn unload_decoder_libraries(log: Arc<dyn Fn(&str) + Send + Sync>) {
+        use windows::Win32::System::Com::{CoFreeUnusedLibrariesEx, CoUninitialize};
+        let _ = std::thread::Builder::new()
+            .name("dsa-wm-video-unload".into())
+            .spawn(move || {
+                let before = crate::renderer::process::loaded_modules();
+                // SAFETY: joins the process's multithreaded apartment, where the decoders'
+                // libraries were loaded; balanced below.
+                let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                for _ in 0..2 {
+                    // SAFETY: frees only the libraries COM loaded that say they may go.
+                    unsafe { CoFreeUnusedLibrariesEx(0, None) };
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                if joined {
+                    // SAFETY: pairs the successful CoInitializeEx above.
+                    unsafe { CoUninitialize() };
+                }
+                let after = crate::renderer::process::loaded_modules();
+                if let Some(line) = dsa_host_core::loaded_modules::unloaded_line(
+                    "the last video decoder closed",
+                    before,
+                    after,
+                ) {
+                    log(&format!("video: {line}"));
+                }
+            });
     }
 
     /// How long the probe may take before it is given up, and no format is offered.
@@ -1213,7 +1331,7 @@ mod system {
         ) -> MediaFoundationDecoders {
             MediaFoundationDecoders {
                 supported: OnceLock::new(),
-                log,
+                log: Arc::from(log),
                 platform: Mutex::new(Weak::new()),
                 opened: AtomicBool::new(false),
                 let_go: Arc::from(let_go),
@@ -1289,6 +1407,7 @@ mod system {
             (self.log)(
                 "video: the last decoder closed; its GPU device and Media Foundation were let go",
             );
+            unload_decoder_libraries(Arc::clone(&self.log));
             (self.let_go)();
         }
 

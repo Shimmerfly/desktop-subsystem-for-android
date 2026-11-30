@@ -19,6 +19,9 @@
 //!                                    the one the next start puts in its place, and
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
+//!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
+//!                                    new at each start, encrypted by the guest with a key
+//!                                    that lasts one boot
 //!
 //! %LOCALAPPDATA%\DSA                 each user's (the user, SYSTEM and Administrators)
 //!   android.vhdx                     the user's Android disk, which uninstalling keeps
@@ -93,6 +96,44 @@ impl MachineRoot {
         MachineRoot(join(&program_data, &[DSA]))
     }
 
+    /// The data folder the installer recorded in the registry
+    /// (`HKLM\SOFTWARE\thisisthepy\DSA`, `DataFolder`), or [`MachineRoot::default_location`]
+    /// when it recorded none.
+    #[cfg(windows)]
+    pub fn installed() -> MachineRoot {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = wide(r"SOFTWARE\thisisthepy\DSA");
+        let value = wide("DataFolder");
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: NUL-terminated names and a buffer of the size given.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            return MachineRoot::default_location();
+        }
+        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+        let text = String::from_utf16_lossy(&buffer[..end]);
+        let text = text.trim().trim_end_matches(['\\', '/']);
+        if text.is_empty() {
+            MachineRoot::default_location()
+        } else {
+            MachineRoot(PathBuf::from(text))
+        }
+    }
+
     /// The machine root of a configuration file: the folder it is in.
     pub fn of_config_file(config: &Path) -> MachineRoot {
         let text = config.to_string_lossy();
@@ -152,6 +193,10 @@ impl MachineRoot {
     /// The disk the guest kernel of the user's Android keeps its last log on.
     pub fn user_pstore_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "pstore.vhd"])
+    }
+    /// The disk the guest's zram of the user's Android writes its coldest pages to.
+    pub fn user_zram_disk(&self, sid: &str) -> PathBuf {
+        join(&self.0, &["users", sid, "zram-backing.vhd"])
     }
     /// The empty files that turned traces on before they were settings.
     pub fn old_trace_markers(&self) -> [PathBuf; 2] {
@@ -298,6 +343,17 @@ pub fn pstore_disk_beside(android_disk: &Path) -> PathBuf {
     match text.rfind(['\\', '/']) {
         Some(end) => join(Path::new(&text[..end]), &["pstore.vhd"]),
         None => PathBuf::from("pstore.vhd"),
+    }
+}
+
+/// The zram backing disk of the VM whose Android disk is `android_disk`: `zram-backing.vhd`
+/// in the same folder, as [`pstore_disk_beside`] places the pstore disk. The service deletes
+/// and writes it at every start, so it is kept only where the service alone writes.
+pub fn zram_disk_beside(android_disk: &Path) -> PathBuf {
+    let text = android_disk.to_string_lossy();
+    match text.rfind(['\\', '/']) {
+        Some(end) => join(Path::new(&text[..end]), &["zram-backing.vhd"]),
+        None => PathBuf::from("zram-backing.vhd"),
     }
 }
 

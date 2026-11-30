@@ -32,8 +32,9 @@ class PatchError(RuntimeError):
 def git_apply(project_dir, patch, reverse=False):
     # The project folder is no repository of its own (fetch-source.py drops each .git). Git must
     # not find one around it either: inside another repository, git apply would skip every
-    # path outside the folder it runs in and report success.
-    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(project_dir.parent))
+    # path outside the folder it runs in and report success. The ceiling is absolute and has
+    # forward slashes: Git for Windows ignores one written with backslashes.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=Path(project_dir).parent.resolve().as_posix())
     args = ["git", "apply", "--verbose"] + (["--reverse"] if reverse else []) + [str(patch)]
     result = subprocess.run(args, cwd=project_dir, env=env, capture_output=True, text=True)
     if result.returncode != 0:

@@ -76,7 +76,22 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
     <value>DSA wird aktualisiert. Starten Sie Android wieder, wenn das Update fertig ist.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Die Virtualisierung ist aus oder Hyper-V fehlt. Aktivieren Sie die VM-Plattform und starten Sie den PC neu.</value>
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Prüfen Sie diese drei Punkte und starten Sie den Computer dann neu: 1. Schalten Sie die Virtualisierung (Intel VT-x oder AMD-V) in den UEFI/BIOS-Einstellungen des Computers ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“. 2. Schalten Sie das Windows-Feature „VM-Plattform“ ein (Windows-Features aktivieren oder deaktivieren). 3. Der Hypervisor darf in der Startkonfiguration nicht ausgeschaltet sein: Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. {0} Starten Sie den Computer danach neu.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Dieser Computer kann Android nicht ausführen, weil die Virtualisierung ausgeschaltet ist. Die verwendete Android-Version bleibt erhalten. Beheben Sie diese Punkte und starten Sie den Computer dann neu: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Die Virtualisierung (Intel VT-x oder AMD-V) ist in den UEFI/BIOS-Einstellungen des Computers ausgeschaltet: Schalten Sie sie dort ein; ist sie an, zeigt der Task-Manager unter Leistung, CPU „Virtualisierung: Aktiviert“.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Das Windows-Feature „VM-Plattform“ ist ausgeschaltet: Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Die Startkonfiguration verhindert, dass der Hypervisor startet („hypervisorlaunchtype Off“): Führen Sie „bcdedit /set hypervisorlaunchtype auto“ als Administrator aus.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows hat die Einstellungen für die VM von Android abgelehnt. Aktualisieren Sie DSA oder installieren Sie es neu.</value>
@@ -119,7 +134,7 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), daher wird wieder Android {2} verwendet.
-Android {0} wird erneut versucht, sobald ein neuerer Build davon oder eine neue DSA-Version erscheint.</value>
+Android {0} wird erneut versucht, sobald ein neuerer Build davon oder eine neue DSA-Version erscheint, oder wenn Sie seine Version erneut auswählen oder „Jetzt suchen“ wählen.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), daher wird wieder Android {2} verwendet.
@@ -127,10 +142,20 @@ Android {2} ist noch nicht fertig gestartet ({3}). Starten Sie Android erneut.</
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} ist nicht gestartet ({1}), und kein anderes Abbild ist installiert.
-DSA lädt ein anderes Abbild herunter, falls es eines gibt. Die nächste DSA-Version versucht dieses erneut.</value>
+DSA lädt ein anderes Abbild herunter, falls es eines gibt. Um dieses erneut zu versuchen, wählen Sie seine Version aus oder wählen Sie „Jetzt suchen“. Die nächste DSA-Version versucht es ebenfalls erneut.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} bleibt in der Testphase und ist nicht die Ursache: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>Kein Android-Abbild ist installiert, weil die für diesen Computer verfügbaren Abbilder darauf nicht gestartet sind: {0}
+Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetzt suchen“ (oder führen Sie dsa android use {1} aus). Wenn es erneut fehlschlägt, sammeln Sie die Protokolle mit dsa logs collect -o dsa-logs.zip und hängen Sie die Datei an Ihre Meldung an.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>Kein Android-Abbild ist installiert, und noch ist keines zum Installieren verfügbar (unterstützt: Android {0}). DSA sucht weiter.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} ist auf diesem Computer zuvor nicht gestartet und wird erneut versucht. DSA lädt es jetzt herunter, und es wird beim nächsten Start von Android verwendet; schlägt es wieder fehl, kehrt DSA zurück.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA wurde auf {0} aktualisiert.</value>
@@ -1093,6 +1118,15 @@ Es steht in keiner Verbindung zu Microsoft oder Google und wird von ihnen weder 
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} wurde von Ihrem Desktop entfernt.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} Widgets</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 Widget</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>{0} weitere anzeigen</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK Installer</value>
@@ -2142,6 +2176,9 @@ Dies kann nicht rückgängig gemacht werden.</value>
   <data name="Android_Unknown" xml:space="preserve">
     <value>Unbekannt</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>Kein Android-Abbild ist installiert</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Unterstützte Versionen: Android {0}</value>
   </data>
@@ -2663,5 +2700,39 @@ Laden Sie den x86_64- oder arm64-v8a-Build der App herunter.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Öffnen</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Spiele</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Spiele</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Aktualisieren</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>Einstellungen, mit denen Spiele in DSA besser laufen.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>Die Spieleinstellungen konnten nicht gelesen oder geändert werden</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Spielkomfort</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Spielfokus behalten</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Unten eingeschaltete Apps laufen weiter, wenn Sie ein anderes Fenster anklicken, auch Spiele, die ohne Fokus pausieren.
+Tasten und Texteingaben gehen weiterhin nur an das Fenster, das Sie gerade benutzen.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Alle auswählen</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>In Android ist noch keine App installiert.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Spiel · {0}</value>
   </data>
 </root>

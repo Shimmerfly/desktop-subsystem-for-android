@@ -17,7 +17,9 @@
 //! [`gamepad`] makes the host's game controllers gamepad devices of the guest.
 //! [`reclaim`] decides when the guest drops its caches so the host gets the memory back,
 //! [`pageout`] pages an idle app out to zram again soon after something woke it, and
-//! [`writeback`] writes what stays cold in zram on to its backing file on the data disk.
+//! [`writeback`] decides when what stays cold in zram goes on to zram's backing device, and
+//! [`zram_backing`] sets that device up (the host's disk for it, encrypted for the boot) and runs
+//! each writeback.
 //! [`pressure`] tells the host how much memory the guest has, so the VM grows and shrinks.
 //! [`host_memory`] names the apps that see the computer's memory as the device's (Google Play).
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
@@ -25,7 +27,9 @@
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
 //! [`dns_stub`] answers the guest's DNS queries with the host's resolver, and
 //! [`dns_redirect`] sets the packet filter rules that send those queries to it.
-//! [`memory_report`] says what the guest kernel's own memory is made of, when the shell asks.
+//! [`memory_report`] says what the guest kernel's own memory is made of, when the shell asks,
+//! and [`page_cache_files`] which files the page cache holds, file by file; [`loop_devices`]
+//! says which file backs each loop device and whether it is read with direct I/O.
 //!
 //! The daemon answers the host's clock probes itself ([`clock_answer`]), from the thread that
 //! reads the connection, so the answer carries the guest's clock as close to the probe's
@@ -48,13 +52,16 @@ pub mod image_store;
 pub mod keymint_key;
 pub mod logbridge;
 pub mod logd;
+pub mod loop_devices;
 pub mod memory_report;
+pub mod page_cache_files;
 pub mod pageout;
 pub mod pressure;
 pub mod reclaim;
 pub mod router;
 pub mod share_mount;
 pub mod shared_memory;
+pub mod smaps;
 pub mod su_args;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod su_helper;
@@ -66,6 +73,7 @@ pub mod su_relay;
 pub mod su_wire;
 pub mod webdav;
 pub mod writeback;
+pub mod zram_backing;
 pub mod zram_grow;
 
 use std::sync::atomic::{AtomicBool, Ordering};

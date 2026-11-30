@@ -53,10 +53,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use dsa_host_core::compositor::caption::BandSample;
+use dsa_host_core::compositor::caption_resize::caption_goes_with_content;
+use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
     caption_revealed, picture_in_picture_place, ModeState, WindowMode,
+};
+use dsa_host_core::compositor::window_monitor::{
+    placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
 };
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
@@ -72,8 +77,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -285,8 +290,8 @@ pub struct UiSetup {
     pub drags: Option<DragStarter>,
     /// The app's package, which the place of its overlay windows is remembered under.
     pub package: String,
-    /// The folder the places of apps' overlay windows are remembered in. `None` remembers
-    /// none.
+    /// The folder the places of apps' overlay windows are remembered in, and the monitor each
+    /// app's last window closed on. `None` remembers none.
     pub overlay_places: Option<std::path::PathBuf>,
 }
 
@@ -346,6 +351,9 @@ struct WindowData {
     drag_edges: Cell<(bool, bool)>,
     /// The rectangle the pointer last asked for in an edge drag (WM_SIZING); `None` outside one.
     drag_pointer: Cell<Option<(i32, i32, i32, i32)>>,
+    /// Where the client area was on the screen after the window last changed place or size,
+    /// while it is not minimized: a window that grows shows its last frame there.
+    client_on_screen: Cell<Option<ScreenRect>>,
     /// Whether the move loop has moved the window or dragged an edge yet: only then is the
     /// user dragging it.
     move_loop: Cell<MoveLoop>,
@@ -798,21 +806,34 @@ unsafe extern "system" fn task_window_proc(
                 let height = ((lparam >> 16) & 0xffff) as u32;
                 if let Some(data) = window_data(hwnd) {
                     if let Some(presenter) = data.presenter.borrow().clone() {
+                        // The title bar of this size is drawn first, so the commit below shows
+                        // its buttons at the new right edge with the content: drawn after it,
+                        // they stood where the old edge was for a frame and then jumped. The
+                        // buttons stay at the right end, and a maximized window's middle
+                        // button restores it. A window taking the rectangle of a new monitor
+                        // scale has its title bar drawn once its SetWindowPos returns
+                        // (WM_DPICHANGED): drawn here as well, the title at the new scale and
+                        // the call to the window manager held up the desktop's move of the
+                        // window.
+                        if titled(data) && caption_goes_with_content(data.rescaling.get()) {
+                            data.caption
+                                .paint_with_content(hwnd, Some(presenter.as_ref()));
+                        }
                         // The frame of this size goes up with it, in the same commit. The size
-                        // was reported when it was proposed (WM_WINDOWPOSCHANGING).
-                        presenter.view_resized((width, height));
+                        // was reported when it was proposed (WM_WINDOWPOSCHANGING). A window
+                        // that grew shows its last frame where it was on the screen until
+                        // then, and one that shrank shows it from its top left, cropped; one
+                        // taking a new monitor scale has no place to keep it in.
+                        let now = client_on_screen(hwnd, (width, height));
+                        let before = data
+                            .client_on_screen
+                            .get()
+                            .filter(|_| !data.rescaling.get());
+                        presenter.view_resized_on_screen(before, now);
                     }
                     // A window that holds its size shows its frame in its new middle.
                     if data.held.get() {
                         place_ime_cursor(hwnd, data);
-                    }
-                    // The buttons stay at the right end, and a maximized window's middle
-                    // button restores it. A window taking the rectangle of a new monitor scale
-                    // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
-                    // drawn here as well, the title at the new scale and the call to the window
-                    // manager held up the desktop's move of the window.
-                    if titled(data) && !data.rescaling.get() {
-                        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
                     }
                     // The buttons move with the right edge, the middle one is Restore while
                     // the window is maximized, and a narrow window has no icon's cell.
@@ -1077,6 +1098,18 @@ unsafe extern "system" fn task_window_proc(
                 window_data(hwnd).and_then(|data| data.presenter.borrow().clone())
             {
                 presenter.release_claim();
+            }
+            // Where the client area is now, for the next change of size (WM_SIZE above ran
+            // with the place before). A minimized window is off every screen and keeps the
+            // place it had.
+            if let Some(data) = window_data(hwnd) {
+                if IsIconic(hwnd) == 0 {
+                    let mut client: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
+                    let (_, size) = rect_parts(&client);
+                    data.client_on_screen
+                        .set(Some(client_on_screen(hwnd, size)));
+                }
             }
             result
         }
@@ -1850,6 +1883,16 @@ unsafe fn window_work_area(hwnd: HWND) -> Option<RECT> {
 const SWP_STATECHANGED: u32 = 0x8000;
 
 /// `hwnd`'s window rectangle as position and size.
+/// The client area of `hwnd`, `size` pixels, on the screen.
+unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
+    let mut origin = POINT { x: 0, y: 0 };
+    ClientToScreen(hwnd, &mut origin);
+    ScreenRect {
+        origin: (origin.x, origin.y),
+        size,
+    }
+}
+
 unsafe fn window_rect(hwnd: HWND) -> ((i32, i32), (u32, u32)) {
     let mut rect: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut rect);
@@ -2559,6 +2602,17 @@ impl Ui {
     }
 
     fn close(&mut self, task_id: i32) {
+        // The app's next window opens on the monitor this one closes on.
+        if let (Some(hwnd), Some(dir)) = (
+            self.open.get(&task_id).copied(),
+            self.setup.overlay_places.as_deref(),
+        ) {
+            if let Some(monitor) = crate::window_monitors::monitor_of_window(hwnd as isize) {
+                if let Err(why) = remember_monitor(dir, &self.setup.package, &monitor.id) {
+                    self.log(&format!("the monitor of task {task_id}'s window: {why}"));
+                }
+            }
+        }
         let presenter = self
             .setup
             .presenters
@@ -2607,6 +2661,7 @@ impl Ui {
             ),
             drag_edges: Cell::new((false, false)),
             drag_pointer: Cell::new(None),
+            client_on_screen: Cell::new(None),
             move_loop: Cell::new(MoveLoop::default()),
             in_move_loop: Cell::new(false),
             loop_kind: Cell::new(LoopKind::None),
@@ -2675,7 +2730,22 @@ impl Ui {
                 self.log(&why);
             }
         }
+        // The window goes onto the monitor the window manager sized it for, before it takes
+        // its size there and before anything is shown.
+        // That is the monitor the app's last window closed on, while it is connected.
+        let last = self
+            .setup
+            .overlay_places
+            .as_deref()
+            .and_then(|dir| remembered_monitor(dir, &self.setup.package));
+        let target = crate::window_monitors::opening_monitor_now(last.as_deref());
+        if let Some(target) = &target {
+            put_on_monitor(hwnd, target);
+        }
         let client = apply_size(hwnd, size);
+        if let Some(target) = &target {
+            keep_inside(hwnd, target.work);
+        }
         let presenter = match WindowPresenter::new(
             task_id,
             Arc::clone(&self.setup.surfaces),
@@ -2760,6 +2830,48 @@ impl Ui {
             );
         }
         self.open.insert(task_id, hwnd);
+    }
+}
+
+/// Moves the window `hwnd`, which the desktop has just placed and not shown, onto `target`
+/// when the desktop put it on another monitor: as far in from `target`'s work area as the
+/// desktop put it in its own. A window the desktop put on `target` stays where it is, as in 1.0.
+/// Crossing to a monitor of another scale, the window hears the new DPI before it is sized.
+unsafe fn put_on_monitor(hwnd: HWND, target: &DesktopMonitor) {
+    let Some(current) = crate::window_monitors::monitor_of_window(hwnd as isize) else {
+        return;
+    };
+    if current.id == target.id {
+        return;
+    }
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let (x, y) = placed_on(
+        (x, y),
+        (width as i32, height as i32),
+        current.work,
+        target.work,
+    );
+    place_self(
+        hwnd,
+        std::ptr::null_mut(),
+        (x, y, 0, 0),
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        "opening_monitor",
+    );
+}
+
+/// Moves the window `hwnd` back inside the work area `work` where its size took it past an edge.
+unsafe fn keep_inside(hwnd: HWND, work: Area) {
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let inside = placed_on((x, y), (width as i32, height as i32), work, work);
+    if inside != (x, y) {
+        place_self(
+            hwnd,
+            std::ptr::null_mut(),
+            (inside.0, inside.1, 0, 0),
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            "opening_monitor",
+        );
     }
 }
 

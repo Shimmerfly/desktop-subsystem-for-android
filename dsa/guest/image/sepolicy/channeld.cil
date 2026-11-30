@@ -95,8 +95,9 @@
 (allow dsa_channeld dsa_memory_prop (file (read open getattr map)))
 ;
 ; The zram writeback reads zram's backing device and statistics (backing_dev, mm_stat,
-; bd_stat), to skip a guest whose zram has no backing file and to log and count what each run
-; wrote against the day's budget. It writes nothing there: init does.
+; bd_stat), to skip a guest whose zram has no backing device and to log and count what each run
+; wrote against the day's budget. It writes nothing there: the writeback helper does
+; (dsa_zram_backing, memory.cil).
 (allow dsa_channeld sysfs_zram (dir (search)))
 (allow dsa_channeld sysfs_zram (file (read open getattr)))
 
@@ -106,6 +107,18 @@
 ; rule the daemon read nothing and logged the reporting as unknown.
 (allow dsa_channeld sysfs (dir (search)))
 (allow dsa_channeld dsa_sysfs_page_reporting_stats (file (read open getattr)))
+
+; Once Android has booted, the daemon logs which file backs each loop device and whether the
+; kernel reads it with direct I/O (/sys/devices/virtual/block/loop*/loop/backing_file and dio),
+; since a backing file read without it is cached twice. It lists the folder and reads; it writes
+; nothing there. The folder itself is plain sysfs: Android labels "/devices/virtual/block/" with
+; its slash, which only the folder's entries begin with. With the rule for sysfs_devices_block
+; alone the listing was refused ("avc: denied { read } ... name="block" ...
+; tcontext=u:object_r:sysfs:s0", 1.0.1-dev.45) and the log said no loop device was in use.
+(allow dsa_channeld sysfs (dir (read open getattr)))
+(allow dsa_channeld sysfs_devices_block (dir (search read open getattr)))
+(allow dsa_channeld sysfs_loop (dir (search getattr)))
+(allow dsa_channeld sysfs_loop (file (read open getattr)))
 
 ; Which memory apps see as the device's: the daemon names the Play Store's and Play services'
 ; uids, from the package manager's list, in vendor.dsa.host_memory.uids, and DSA's agent's in
@@ -154,6 +167,14 @@
 ; asks for: sys_nice for advising another process, sys_ptrace for reading the address space of
 ; a process of another user. init gives the daemon both (dsa-channeld.rc).
 (allow dsa_channeld self (capability (sys_nice sys_ptrace)))
+;
+; The agent's memory report lists the processes with the largest PSS, and the daemon fills in
+; how much of each is the system disk mapped in place (DAX), from /proc/<pid>/smaps and its own
+; /proc/self/mountinfo: those pages are the host's file cache, not the VM's memory. The list is
+; apps (appdomain, above) and system_server, whose smaps the kernel checks as a read of its
+; address space (the file read here, and sys_ptrace above). Reads only.
+(allow dsa_channeld system_server (dir (search getattr)))
+(allow dsa_channeld system_server (file (read open getattr)))
 
 (dontaudit dsa_channeld domain (dir (search getattr)))
 (dontaudit dsa_channeld domain (file (read open getattr)))
@@ -271,7 +292,8 @@
 (dontaudit dsa_dns_redirect self (capability (sys_module)))
 (dontaudit dsa_dns_redirect kernel (system (module_request)))
 ; The memory report: dsa-channeld --memory-report, which init runs as root while developer
-; mode is on and the shell asks (dsa-channeld.rc). It reads what the guest kernel's memory is
+; mode is on and the shell asks, or when the daemon asks for the host's diagnostics
+; (vendor.dsa.memory.report, dsa-channeld.rc). It reads what the guest kernel's memory is
 ; made of and writes it to the kernel log; nothing it may touch can be written. root and these
 ; reads are what /proc/slabinfo and /proc/vmallocinfo need. Every process's status and command
 ; line under /proc (each labelled with the process's own domain, at the app's own MLS level for
@@ -298,6 +320,39 @@
 (allow dsa_memory_report cgroup_v2 (file (read open getattr)))
 (allow dsa_memory_report sysfs (dir (search)))
 (allow dsa_memory_report sysfs (file (read open getattr)))
+; Each slab cache's reclaim_account under /sys/kernel/slab, so the report can say which caches
+; make up SUnreclaim. A merged cache's name there is a link to the directory its group shares.
+(allow dsa_memory_report sysfs (lnk_file (read getattr)))
+; /proc/<pid>/io of every process, for what the processes that read and wrote the most did. The
+; file is its owner's alone (0400), so root reads another user's with dac_read_search, and the
+; kernel checks the read as a ptrace read of the process (sys_ptrace, then the file read on the
+; process's domain allowed above). Both are read checks: the domain still writes nothing.
+; /proc/<pid>/smaps, for which files the mapped page cache holds, is checked the same way, and
+; /proc/self/mountinfo is the domain's own.
+(allow dsa_memory_report self (capability (dac_read_search sys_ptrace)))
+; The page cache walk: dsa-channeld --page-cache-files, which the report starts and reads. It
+; opens every file of the file systems whose pages are the guest's and asks the kernel what of
+; each is cached (cachestat), so the report can say which files the page cache holds beyond
+; what the processes map. That is every app's private files too, which the platform's policy
+; forbids every domain but a few of its own to open (neverallow on app_data_file and
+; privapp_data_file), so no rule here could allow it: the walk runs in a domain of its own that
+; is permissive, as the Google device ID helper's is, and nothing is allowed to it beyond being
+; started. What it does is fixed by the binary: it reads, and writes its records to the pipe the
+; report gave it. Only the report starts it, and only by running the daemon's own binary.
+(type dsa_page_cache_files)
+(roletype object_r dsa_page_cache_files)
+(typeattributeset domain (dsa_page_cache_files))
+(typeattributeset mlstrustedsubject (dsa_page_cache_files))
+(typepermissive dsa_page_cache_files)
+(typetransition dsa_memory_report dsa_channeld_exec process dsa_page_cache_files)
+(allow dsa_memory_report self (process (fork)))
+(allow dsa_memory_report self (fifo_file (read getattr)))
+(allow dsa_memory_report dsa_page_cache_files (process (transition)))
+(dontaudit dsa_memory_report dsa_page_cache_files (process (noatsecure siginh rlimitinh)))
+(allow dsa_page_cache_files dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_page_cache_files dsa_memory_report (fd (use)))
+(allow dsa_page_cache_files dsa_memory_report (fifo_file (write getattr)))
+(allow dsa_page_cache_files dsa_memory_report (process (sigchld)))
 
 ; The Google Services Framework Android ID, which Google's page for uncertified devices asks for.
 ; Google Play services refuse their provider to the agent, and keep the ID in their check-in
@@ -336,5 +391,7 @@
 (allow dsa_google_id dsa_google_id_prop (file (read open getattr map)))
 
 ; The second zram device's helper (dsa_zram_extra, memory.cil) runs the daemon's binary, so its
-; entrypoint rule is here, with the type: an image without the daemon has neither.
+; entrypoint rule is here, with the type: an image without the daemon has neither. So does the
+; helper of zram's backing device and its writeback runs (dsa_zram_backing, memory.cil).
 (allow dsa_zram_extra dsa_channeld_exec (file (entrypoint read getattr map execute open)))
+(allow dsa_zram_backing dsa_channeld_exec (file (entrypoint read getattr map execute open)))

@@ -10,8 +10,8 @@ use dsa_guest_channeld::router::{
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AgentConnected, AppInfo, AuthProof, CaptionCompat, CloseTask, Envelope, GuestBoot, Hello,
-    LaunchApp, LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames,
+    AgentConnected, AppInfo, AuthProof, CaptionCompat, CloseTask, DisplaySize, Envelope, GuestBoot,
+    Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames,
     TaskRemoved, TaskUpdated, TasksShown,
 };
 
@@ -122,6 +122,7 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
     let compat = |packages: &[&str]| {
         frame(Body::CaptionCompat(CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
+            keep_focus: Vec::new(),
         }))
     };
     // The host says it as soon as it connects, before the agent has started.
@@ -137,6 +138,28 @@ fn fr22_an_agent_that_starts_after_the_host_spoke_hears_which_apps_start_below_t
     let again = Arc::new(Recorder::default());
     router.subscribe(AGENT, again.clone());
     assert_eq!(again.frames(), vec![second]);
+}
+
+#[test]
+fn fr4_a_hwcomposer_that_restarts_hears_the_display_size_the_host_last_asked_for() {
+    let (router, _host) = router();
+    let size = |side: u32| {
+        frame(Body::DisplaySize(DisplaySize {
+            width: side,
+            height: side,
+        }))
+    };
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, composer.clone());
+    // The host asks for a larger display as a window opens: the hwcomposer hears it at once.
+    router.from_host(&size(4096));
+    assert_eq!(composer.frames(), vec![size(4096)]);
+    // A hwcomposer that restarts begins at the boot size, and is told the last size first.
+    router.from_guest(AGENT, task_updated(7)).unwrap();
+    composer.die();
+    let again = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, again.clone());
+    assert_eq!(again.frames(), vec![size(4096), task_updated(7)]);
 }
 
 #[test]
@@ -904,4 +927,74 @@ fn fr36_only_the_agent_sends_backups_and_passkey_requests() {
     let keymint = frame(Body::KeymintRootKeyRequest(KeyMintRootKeyRequest {}));
     assert!(router.from_guest(AGENT, keymint).is_err());
     assert!(host.try_recv().is_err());
+}
+
+#[test]
+fn nfr1_the_daemon_fills_in_each_listed_process_share_of_the_system_disk() {
+    use dsa_protocol::control::{GuestMemory, ProcessMemory};
+    let (to_host, host) = mpsc::channel();
+    let router = Router::new(to_host, |_| Ok(())).on_dax_share(|pid| match pid {
+        655 => Some(80 * 1024),
+        3433 => Some(12 * 1024),
+        // A process that ended before the daemon read it.
+        _ => None,
+    });
+    let process = |pid: i32, name: &str| ProcessMemory {
+        pid,
+        name: name.into(),
+        pss_kb: 100 * 1024,
+        ..ProcessMemory::default()
+    };
+    let report = frame(Body::GuestMemory(GuestMemory {
+        top_processes: vec![
+            process(655, "system"),
+            process(3433, "com.android.settings"),
+            process(9999, "gone"),
+        ],
+        ..GuestMemory::default()
+    }));
+    router.from_guest(AGENT, report).unwrap();
+    let sent = dsa_protocol::decode(&host.try_recv().unwrap()).unwrap();
+    let Some(Body::GuestMemory(memory)) = sent.body else {
+        panic!("expected GuestMemory, got {sent:?}");
+    };
+    let shares: Vec<(i32, u64)> = memory
+        .top_processes
+        .iter()
+        .map(|p| (p.pid, p.dax_pss_kb))
+        .collect();
+    assert_eq!(shares, [(655, 80 * 1024), (3433, 12 * 1024), (9999, 0)]);
+    // Never more than the process's PSS, which it is part of.
+    let (to_host, host) = mpsc::channel();
+    let router = Router::new(to_host, |_| Ok(())).on_dax_share(|_| Some(500 * 1024));
+    router
+        .from_guest(
+            AGENT,
+            frame(Body::GuestMemory(GuestMemory {
+                top_processes: vec![process(655, "system")],
+                ..GuestMemory::default()
+            })),
+        )
+        .unwrap();
+    let sent = dsa_protocol::decode(&host.try_recv().unwrap()).unwrap();
+    let Some(Body::GuestMemory(memory)) = sent.body else {
+        panic!("expected GuestMemory");
+    };
+    assert_eq!(memory.top_processes[0].dax_pss_kb, 100 * 1024);
+}
+
+#[test]
+fn nfr1_without_a_dax_source_the_memory_report_passes_unchanged() {
+    use dsa_protocol::control::{GuestMemory, ProcessMemory};
+    let (router, host) = router();
+    let report = frame(Body::GuestMemory(GuestMemory {
+        top_processes: vec![ProcessMemory {
+            pid: 655,
+            pss_kb: 1024,
+            ..ProcessMemory::default()
+        }],
+        ..GuestMemory::default()
+    }));
+    router.from_guest(AGENT, report.clone()).unwrap();
+    assert_eq!(host.try_recv().unwrap(), report);
 }

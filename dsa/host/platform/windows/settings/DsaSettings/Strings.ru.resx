@@ -76,7 +76,22 @@
     <value>DSA обновляется. Запустите Android снова, когда обновление завершится.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Виртуализация выключена или нет Hyper-V. Включите «Платформу виртуальной машины» и перезагрузите компьютер.</value>
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Проверьте три пункта и перезагрузите компьютер: 1. Включите виртуализацию (Intel VT-x или AMD-V) в настройках UEFI/BIOS компьютера; когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП». 2. Включите компонент Windows «Платформа виртуальной машины» (Включение или отключение компонентов Windows). 3. Гипервизор не должен быть отключён в конфигурации загрузки: если bcdedit показывает «hypervisorlaunchtype Off», выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. {0} Затем перезагрузите компьютер.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Исправьте эти пункты и перезагрузите компьютер: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Виртуализация (Intel VT-x или AMD-V) выключена в настройках UEFI/BIOS компьютера: включите её там; когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП».</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Компонент Windows «Платформа виртуальной машины» выключен: включите его (Включение или отключение компонентов Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Конфигурация загрузки не даёт запуститься гипервизору («hypervisorlaunchtype Off»): выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows отклонила параметры виртуальной машины Android. Обновите или переустановите DSA.</value>
@@ -119,7 +134,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} не запустился ({1}), поэтому снова используется Android {2}.
-Android {0} будет испробован снова, когда выйдет его новая сборка или новая версия DSA.</value>
+Android {0} будет испробован снова, когда выйдет его новая сборка или новая версия DSA, либо когда вы снова выберете его версию или нажмёте «Проверить сейчас».</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} не запустился ({1}), поэтому снова используется Android {2}.
@@ -127,10 +142,20 @@ Android {2} ещё не завершил запуск ({3}). Запустите 
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} не запустился ({1}), а другой образ не установлен.
-DSA скачает другой образ, если он есть. Следующая версия DSA попробует этот образ снова.</value>
+DSA скачает другой образ, если он есть. Чтобы попробовать этот образ снова, выберите его версию или нажмите «Проверить сейчас». Следующая версия DSA тоже попробует его снова.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} остаётся на испытании и не является причиной: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>Образ Android не установлен: доступные для этого компьютера образы на нём не запустились: {0}
+Чтобы попробовать снова, выберите версию или нажмите «Проверить сейчас» (или выполните dsa android use {1}). Если снова не получится, соберите журналы командой dsa logs collect -o dsa-logs.zip и приложите файл к сообщению.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>Образ Android не установлен, и образа для установки пока нет (поддерживаются: Android {0}). DSA продолжает проверять.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} раньше не запустился на этом компьютере и будет испробован снова. DSA сейчас скачивает его, он будет использоваться при следующем запуске Android; если он снова не запустится, DSA вернётся к прежнему.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA обновлена до версии {0}.</value>
@@ -1093,6 +1118,15 @@ ID это десятичное число, формат, который прин
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} удалён с рабочего стола.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>Виджетов: {0}</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 виджет</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>Показать ещё {0}</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>Установщик APK</value>
@@ -2142,6 +2176,9 @@ Android сейчас остановится, а при следующем зап
   <data name="Android_Unknown" xml:space="preserve">
     <value>Неизвестно</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>Образ Android не установлен</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Поддерживаемые версии: Android {0}</value>
   </data>
@@ -2663,5 +2700,39 @@ Android его отклонит.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Открыть</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Игры</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Игры</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Обновить</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>Настройки для удобной игры в DSA.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>Не удалось прочитать или изменить настройки игр</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Удобство в играх</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Сохранять фокус игры</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Включённые ниже приложения продолжают работать, когда вы щёлкаете другое окно, даже игры, которые без фокуса встают на паузу.
+Нажатия клавиш и ввод текста по-прежнему идут только в окно, с которым вы работаете.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Выбрать все</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>В Android ещё не установлено ни одного приложения.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Игра · {0}</value>
   </data>
 </root>

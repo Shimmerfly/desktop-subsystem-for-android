@@ -23,7 +23,7 @@
 //! (`settings_dir`). Turning either kind of update off there stops the checks while the
 //! service runs; the render GPU is for each user's window manager, which asks for it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -117,12 +117,25 @@ fn follow_monitors(vm: &mut AndroidVmConfig, sid: &str) {
 /// session. Never another user's.
 pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
     let mut files = Vec::new();
+    // Each host log with the older copy it moved aside to when it grew too large
+    // (dsa_host_core::log_file).
+    let with_old_copy = |name: &str, path: PathBuf| {
+        [
+            (name.to_string(), path.clone()),
+            (
+                dsa_host_core::log_file::old_copy_name(name),
+                dsa_host_core::console_log::old_copy_path(&path),
+            ),
+        ]
+    };
     if let Some(log) = &config.log_file {
-        files.push(HostFile {
-            name: "host/dsa-hostd.log".into(),
-            path: log.clone(),
-            only_user: Some(sid.to_string()),
-        });
+        for (name, path) in with_old_copy("host/dsa-hostd.log", log.clone()) {
+            files.push(HostFile {
+                name,
+                path,
+                only_user: Some(sid.to_string()),
+            });
+        }
     }
     let user_root = local_app_data(sid)
         .ok()
@@ -164,17 +177,20 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
         }
     }
     if let Some(root) = &user_root {
-        for (name, path) in [
-            ("host/dsa-wm.log", root.window_manager_log()),
-            ("host/dsa-app-window.log", root.app_window_log()),
-            (
-                "host/renderer-color-buffers.txt",
+        let logs = with_old_copy("host/dsa-wm.log", root.window_manager_log())
+            .into_iter()
+            .chain(with_old_copy(
+                "host/dsa-app-window.log",
+                root.app_window_log(),
+            ))
+            .chain([(
+                "host/renderer-color-buffers.txt".to_string(),
                 root.renderer_color_buffers(),
-            ),
-        ] {
+            )]);
+        for (name, path) in logs {
             if plain_in_user_root(&path) {
                 files.push(HostFile {
-                    name: name.into(),
+                    name,
                     path,
                     only_user: None,
                 });
@@ -610,6 +626,16 @@ pub fn create_user_android(
         Arc::new(crate::dns_resolver::WindowsResolver),
         build,
     );
+    // A computer that runs no hypervisor cannot start Android at all: the status says so, and
+    // how to turn virtualization on, before the user's first start is refused for it. Once the
+    // service has read what keeps the hypervisor off, it names only that.
+    if hypervisor_present() == Some(false) {
+        let why = dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING;
+        session.report_host_unready(&match crate::host_virtualization::reading_at_start() {
+            Some(reading) => dsa_host_core::host_virtualization::with_reading(why, &reading),
+            None => why.to_string(),
+        });
+    }
     let session = Arc::new(session);
     {
         let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
@@ -658,6 +684,14 @@ pub fn create_user_android(
     {
         eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
     }
+    // Each time a task's window opens, the session reads the monitors the user's session
+    // recorded, and the guest's display grows when they need more of it.
+    let owner = sid.to_string();
+    session.set_monitor_source(Arc::new(move || {
+        local_app_data(&owner)
+            .ok()
+            .and_then(|dir| crate::monitors::recorded_monitors(&dir))
+    }));
     // The guest's power HAL: its hints set how hard Windows runs the guest's processors.
     let hints = session.watch_power_hints();
     let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
@@ -940,6 +974,29 @@ fn give_back_mapped_pages(
     }
 }
 
+/// Whether a hypervisor runs on this computer, as the processor tells Windows: once Hyper-V is
+/// up, Windows itself runs on it, and CPUID leaf 1 sets bit 31 of ECX (what
+/// `Win32_ComputerSystem.HypervisorPresent` reports too). It reads no service and takes no
+/// time, so the service asks it at its start and for each user's Android. `None` where the
+/// processor has no such bit to read (ARM64); HCS's own answer at the first start says it there.
+///
+/// A computer inside another hypervisor sees that one and reads as having one; HCS then refuses
+/// the VM at the start, and that refusal is read the same way.
+pub fn hypervisor_present() -> Option<bool> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: every x86_64 processor has CPUID leaf 1. Newer toolchains take the call as
+        // safe, hence the allowance.
+        #[allow(unused_unsafe)]
+        let leaf = unsafe { std::arch::x86_64::__cpuid(1) };
+        Some(leaf.ecx & (1 << 31) != 0)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
+}
+
 /// Serves the local API until `stop` is set, then stops every user's VM.
 pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(), String> {
     // A service, yet every pointer event passes through this process.
@@ -995,6 +1052,30 @@ where
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // Whether this computer can run a VM at all, read once: a hypervisor does not come or go
+    // without a restart of the computer.
+    let hypervisor = hypervisor_present();
+    if hypervisor == Some(false) {
+        eprintln!(
+            "{build}: {}; Android cannot start until virtualization is turned on in the \
+             computer's firmware, the Windows feature Virtual Machine Platform is on, and the \
+             boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
+             reading which of them it is",
+            dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING
+        );
+        // Without waiting: WMI can take seconds, and the service answers meanwhile.
+        crate::host_virtualization::read_in_background();
+    }
+    // Images an older build blamed for this computer's fault are tried again once it can run
+    // VMs.
+    if let Some(line) = updates.as_ref().and_then(|updates| {
+        dsa_host_core::update::service::retry_host_failures(
+            &updates.store,
+            hypervisor != Some(false),
+        )
+    }) {
+        eprintln!("{build}: {line}");
+    }
     let image_updates_available = updates.is_some() && config.image_updates_available();
     let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
@@ -1043,7 +1124,7 @@ where
     let android_version: Option<dsa_host_core::host_api::AndroidVersionSource> =
         updates.as_ref().map(|updates| {
             let store = Arc::clone(&updates.store);
-            Arc::new(move || store.state().ok().map(|state| state.current.version))
+            Arc::new(move || store.installed_version())
                 as dsa_host_core::host_api::AndroidVersionSource
         });
     let program_status = Arc::new(ProgramStatus::default());
@@ -1221,6 +1302,21 @@ where
             .spawn(move || log_memory(&*androids, &*host_memory, &worker_build, &stop))
         {
             eprintln!("{build}: starting the memory log failed: {error}");
+        }
+    }
+    // While a user's Android has no app window open, its VM's working set is emptied every
+    // minute.
+    {
+        let androids = androids.clone();
+        let (worker_build, stop) = (build.to_string(), Arc::clone(&stop));
+        if let Err(error) = thread::Builder::new()
+            .name("dsa-idle-vm-trim".into())
+            .spawn(move || {
+                let vm = crate::vm_working_set::WindowsVmWorkingSet::new();
+                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+            })
+        {
+            eprintln!("{build}: starting the idle VM trim failed: {error}");
         }
     }
     if config.direct_mapped_images {

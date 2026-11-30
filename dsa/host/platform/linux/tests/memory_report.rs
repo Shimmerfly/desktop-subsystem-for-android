@@ -298,20 +298,37 @@ fn nfr1_the_zram_writebacks_are_read_from_the_guests_log() {
                backing file in 640 ms; zram store 163840 -> 153600 KiB (holding 491520 -> \
                458752 KiB, 512 -> 0 incompressible pages), 32000 KiB on the disk; 480 of \
                today's 512 MiB left\n\
-               [  900.0] dsa-channeld: zram writeback: wrote garbled\n";
+               [  900.0] dsa-channeld: zram writeback: wrote garbled\n\
+               [  930.2] dsa-channeld: zram writeback: wrote 65536 KiB of cold pages to the \
+               backing device in 1840 ms; zram store 70656 -> 54272 KiB (holding 314572 -> \
+               249036 KiB, 10 -> 0 incompressible pages), 65536 KiB on the disk, 0 KiB read back \
+               from it since the last run; pages unused for 240 s; 2016 of this boot's 2048 MiB \
+               and 4032 of today's 4096 MiB left\n";
     assert_eq!(
         writeback_runs(log),
-        vec![WritebackRun {
-            written_kb: 32768,
-            took_ms: 640,
-            store_before_kb: 163840,
-            store_after_kb: 153600,
-            on_disk_kb: 32000,
-        }]
+        vec![
+            WritebackRun {
+                written_kb: 32768,
+                took_ms: 640,
+                store_before_kb: 163840,
+                store_after_kb: 153600,
+                on_disk_kb: 32000,
+            },
+            WritebackRun {
+                written_kb: 65536,
+                took_ms: 1840,
+                store_before_kb: 70656,
+                store_after_kb: 54272,
+                on_disk_kb: 65536,
+            }
+        ]
     );
     assert!(!no_backing_file(log));
     assert!(no_backing_file(
         "dsa-channeld: zram has no backing file, so what stays cold in it stays in memory"
+    ));
+    assert!(no_backing_file(
+        "dsa-channeld: zram has no backing device, so what stays cold in it stays in memory"
     ));
 }
 

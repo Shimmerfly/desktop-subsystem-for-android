@@ -76,7 +76,22 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
     <value>DSA sedang diperbarui. Mulai Android lagi setelah pembaruan selesai.</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>Virtualisasi nonaktif atau Hyper-V tidak ada. Aktifkan Platform Mesin Virtual, lalu mulai ulang PC.</value>
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Periksa tiga hal ini, lalu mulai ulang komputer: 1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU. 2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows). 3. Hypervisor tidak boleh dimatikan di konfigurasi boot: jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. {0} Lalu mulai ulang komputer.</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Perbaiki hal-hal ini, lalu mulai ulang komputer: 1. {0} 2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana; jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Fitur Windows "Platform Mesin Virtual" mati: aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"): jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows menolak pengaturan untuk mesin virtual Android. Perbarui atau instal ulang DSA.</value>
@@ -119,7 +134,7 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
-Android {0} dicoba lagi setelah build yang lebih baru darinya atau versi DSA baru tersedia.</value>
+Android {0} dicoba lagi setelah build yang lebih baru darinya atau versi DSA baru tersedia, atau saat Anda memilih versinya lagi atau memilih Periksa sekarang.</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), jadi Android {2} digunakan lagi.
@@ -127,10 +142,20 @@ Android {2} belum selesai dimulai ({3}). Mulai Android lagi untuk mem-boot-nya.<
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} tidak dapat dimulai ({1}), dan tidak ada image lain yang terinstal.
-DSA mengunduh image lain jika ada. Versi DSA berikutnya mencoba image ini lagi.</value>
+DSA mengunduh image lain jika ada. Untuk mencoba image ini lagi, pilih versinya atau pilih Periksa sekarang. Versi DSA berikutnya juga mencobanya lagi.</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} tetap dalam masa uji dan bukan penyebabnya: {1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>Tidak ada image Android yang terinstal, karena image yang tersedia untuk komputer ini tidak dapat dimulai di sini: {0}
+Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa android use {1}). Jika gagal lagi, kumpulkan log dengan dsa logs collect -o dsa-logs.zip dan lampirkan filenya ke laporan Anda.</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>Tidak ada image Android yang terinstal, dan belum ada image yang tersedia untuk diinstal (didukung: Android {0}). DSA terus memeriksa.</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} sebelumnya tidak dapat dimulai di komputer ini dan dicoba lagi. DSA mengunduhnya sekarang, dan versi ini digunakan saat Android dimulai berikutnya; jika gagal lagi, DSA kembali ke sebelumnya.</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA telah diperbarui ke {0}.</value>
@@ -1093,6 +1118,15 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} telah dihapus dari desktop Anda.</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} widget</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 widget</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>Tampilkan {0} lagi</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK Installer</value>
@@ -2142,6 +2176,9 @@ Tindakan ini tidak dapat dibatalkan.</value>
   <data name="Android_Unknown" xml:space="preserve">
     <value>Tidak diketahui</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>Tidak ada image Android yang terinstal</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>Versi yang didukung: Android {0}</value>
   </data>
@@ -2663,5 +2700,39 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Buka</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>Game</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>Game</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>Pengaturan agar game lebih nyaman dimainkan di DSA.</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>Pengaturan game tidak dapat dibaca atau diubah</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>Kenyamanan game</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>Pertahankan fokus game</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
+Tombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan.</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>Pilih semua</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>Belum ada aplikasi yang terpasang di Android.</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>Game · {0}</value>
   </data>
 </root>

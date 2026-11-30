@@ -37,6 +37,26 @@ public partial class GeneralPage : Page
 
     private async void OnStop(object sender, RoutedEventArgs e) => await ViewModel.StopAsync();
 
+    /// <summary>[Fix and restart]: the view model shows what changes, runs the change through
+    /// Windows' administrator prompt, and asks whether to restart.</summary>
+    private async void OnFixVirtualization(object sender, RoutedEventArgs e) =>
+        await ViewModel.FixVirtualizationAsync(new VirtualizationFixUi());
+
+    /// <summary>[Fix and restart]'s dialogs, administrator prompt and restart.</summary>
+    private sealed class VirtualizationFixUi : IVirtualizationFixUi
+    {
+        public Task<bool> ConfirmAsync(string title, string text, string action) => Shell.Confirm(title, text, action);
+
+        public Task<ElevatedRun> RunElevatedAsync(IReadOnlyList<string> args) => Shell.RunDsaElevatedForExitCode(args);
+
+        public Task TellAsync(string title, string text) => Shell.Tell(title, text);
+
+        public Task<bool> AskRestartAsync(string title, string text, string now, string later) =>
+            Shell.Ask(title, text, now, later);
+
+        public string? RestartComputer() => Shell.RestartComputer();
+    }
+
     /// <summary>Copies what the service reported. The clipboard can be held by another program,
     /// and then nothing is copied.</summary>
     private void OnCopyLastReason(object sender, RoutedEventArgs e)

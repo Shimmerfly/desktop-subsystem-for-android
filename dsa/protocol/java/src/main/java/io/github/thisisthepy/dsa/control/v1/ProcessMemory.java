@@ -240,6 +240,53 @@ public  final class ProcessMemory extends
     googlePlay_ = false;
   }
 
+  public static final int DAX_PSS_KB_FIELD_NUMBER = 6;
+  private long daxPssKb_;
+  /**
+   * <pre>
+   * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+   * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+   * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+   * when the daemon could not read it.
+   * </pre>
+   *
+   * <code>uint64 dax_pss_kb = 6;</code>
+   * @return The daxPssKb.
+   */
+  @java.lang.Override
+  public long getDaxPssKb() {
+    return daxPssKb_;
+  }
+  /**
+   * <pre>
+   * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+   * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+   * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+   * when the daemon could not read it.
+   * </pre>
+   *
+   * <code>uint64 dax_pss_kb = 6;</code>
+   * @param value The daxPssKb to set.
+   */
+  private void setDaxPssKb(long value) {
+    
+    daxPssKb_ = value;
+  }
+  /**
+   * <pre>
+   * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+   * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+   * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+   * when the daemon could not read it.
+   * </pre>
+   *
+   * <code>uint64 dax_pss_kb = 6;</code>
+   */
+  private void clearDaxPssKb() {
+    
+    daxPssKb_ = 0L;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.ProcessMemory parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -571,6 +618,55 @@ public  final class ProcessMemory extends
       return this;
     }
 
+    /**
+     * <pre>
+     * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+     * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+     * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+     * when the daemon could not read it.
+     * </pre>
+     *
+     * <code>uint64 dax_pss_kb = 6;</code>
+     * @return The daxPssKb.
+     */
+    @java.lang.Override
+    public long getDaxPssKb() {
+      return instance.getDaxPssKb();
+    }
+    /**
+     * <pre>
+     * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+     * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+     * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+     * when the daemon could not read it.
+     * </pre>
+     *
+     * <code>uint64 dax_pss_kb = 6;</code>
+     * @param value The daxPssKb to set.
+     * @return This builder for chaining.
+     */
+    public Builder setDaxPssKb(long value) {
+      copyOnWrite();
+      instance.setDaxPssKb(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+     * KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+     * control daemon fills it in from the process's /proc/&lt;pid&gt;/smaps as the report passes. 0
+     * when the daemon could not read it.
+     * </pre>
+     *
+     * <code>uint64 dax_pss_kb = 6;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearDaxPssKb() {
+      copyOnWrite();
+      instance.clearDaxPssKb();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.ProcessMemory)
   }
   @java.lang.Override
@@ -592,10 +688,11 @@ public  final class ProcessMemory extends
             "pssKb_",
             "swapPssKb_",
             "googlePlay_",
+            "daxPssKb_",
           };
           java.lang.String info =
-              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0000\u0000\u0001\u0004\u0002\u0208" +
-              "\u0003\u0003\u0004\u0003\u0005\u0007";
+              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0000\u0000\u0001\u0004\u0002\u0208" +
+              "\u0003\u0003\u0004\u0003\u0005\u0007\u0006\u0003";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

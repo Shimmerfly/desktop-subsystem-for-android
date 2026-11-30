@@ -76,7 +76,22 @@
     <value>正在更新 DSA。更新完成后，请再次启动 Android。</value>
   </data>
   <data name="LastReason_Virtualization" xml:space="preserve">
-    <value>虚拟化已关闭或缺少 Hyper-V。请开启“虚拟机平台”，然后重启电脑。</value>
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。请检查以下三项，然后重新启动电脑：1. 在电脑的 UEFI/BIOS 设置中开启虚拟化（Intel VT-x 或 AMD-V）。开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。2. 开启 Windows 功能“虚拟机平台”（启用或关闭 Windows 功能）。3. 启动配置中不能关闭虚拟机监控程序：如果 bcdedit 显示“hypervisorlaunchtype Off”，请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
+  </data>
+  <data name="LastReason_VirtualizationOne" xml:space="preserve">
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。{0}然后重新启动电脑。</value>
+  </data>
+  <data name="LastReason_VirtualizationTwo" xml:space="preserve">
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。请修复以下各项，然后重新启动电脑：1. {0}2. {1}</value>
+  </data>
+  <data name="LastReason_VirtualizationFirmware" xml:space="preserve">
+    <value>电脑的 UEFI/BIOS 设置中关闭了虚拟化（Intel VT-x 或 AMD-V）：请在那里开启。开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。</value>
+  </data>
+  <data name="LastReason_VirtualizationFeature" xml:space="preserve">
+    <value>Windows 功能“虚拟机平台”已关闭：请开启它（启用或关闭 Windows 功能）。</value>
+  </data>
+  <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
+    <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）：请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Windows 拒绝了 Android 虚拟机的设置。请更新或重新安装 DSA。</value>
@@ -119,7 +134,7 @@
   </data>
   <data name="UpdateNotice_AndroidRolledBack" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
-等 Android {0} 有更新的构建或 DSA 发布新版本后，会再次尝试它。</value>
+等 Android {0} 有更新的构建或 DSA 发布新版本后，或者你再次选择它的版本或选择“立即检查”时，会再次尝试它。</value>
   </data>
   <data name="UpdateNotice_AndroidRolledBackNotReady" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），因此重新使用 Android {2}。
@@ -127,10 +142,20 @@ Android {2} 尚未完成启动（{3}）。请再次启动 Android 以引导它�
   </data>
   <data name="UpdateNotice_AndroidGaveUp" xml:space="preserve">
     <value>Android {0} 未能启动（{1}），并且没有安装其他映像。
-如果有其他映像，DSA 会下载它。下一个 DSA 版本会再次尝试此映像。</value>
+如果有其他映像，DSA 会下载它。要再次尝试此映像，请选择它的版本或选择“立即检查”。下一个 DSA 版本也会再次尝试它。</value>
   </data>
   <data name="UpdateNotice_AndroidOnTrial" xml:space="preserve">
     <value>Android {0} 仍处于试用阶段，问题并非由它引起：{1}</value>
+  </data>
+  <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
+    <value>未安装 Android 映像，因为此电脑可用的映像都无法在其上启动：{0}
+要重试，请选择一个版本或选择“立即检查”（或运行 dsa android use {1}）。如果再次失败，请用 dsa logs collect -o dsa-logs.zip 收集日志，并将该文件附加到你的报告中。</value>
+  </data>
+  <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
+    <value>未安装 Android 映像，目前也没有可安装的映像（支持：Android {0}）。DSA 会继续检查。</value>
+  </data>
+  <data name="UpdateNotice_AndroidRetried" xml:space="preserve">
+    <value>Android {0} 之前未能在此电脑上启动，现在会再次尝试。DSA 现在开始下载，下次启动 Android 时使用它；如果再次失败，DSA 会退回。</value>
   </data>
   <data name="UpdateNotice_DsaUpdated" xml:space="preserve">
     <value>DSA 已更新到 {0}。</value>
@@ -1093,6 +1118,15 @@ DSA 不分发它们。只有在你要求时，DSA 才会下载公开的 LiteGapp
   </data>
   <data name="Widgets_Removed" xml:space="preserve">
     <value>已从桌面删除 {0}。</value>
+  </data>
+  <data name="Widgets_Count" xml:space="preserve">
+    <value>{0} 个小部件</value>
+  </data>
+  <data name="Widgets_CountOne" xml:space="preserve">
+    <value>1 个小部件</value>
+  </data>
+  <data name="Widgets_ShowMore" xml:space="preserve">
+    <value>再显示 {0} 个</value>
   </data>
   <data name="ApkWindow_Caption" xml:space="preserve">
     <value>APK 安装程序</value>
@@ -2142,6 +2176,9 @@ Android 会立即停止，下次启动时将恢复为初次安装时的状态。
   <data name="Android_Unknown" xml:space="preserve">
     <value>未知</value>
   </data>
+  <data name="Android_NoImage" xml:space="preserve">
+    <value>未安装 Android 映像</value>
+  </data>
   <data name="Android_Supported" xml:space="preserve">
     <value>支持的版本：Android {0}</value>
   </data>
@@ -2663,5 +2700,39 @@ Android 会拒绝安装它。</value>
   </data>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>打开</value>
+  </data>
+  <data name="NavGames.Content" xml:space="preserve">
+    <value>游戏</value>
+  </data>
+  <data name="GamesTitle.Text" xml:space="preserve">
+    <value>游戏</value>
+  </data>
+  <data name="GamesRefreshButton.Content" xml:space="preserve">
+    <value>刷新</value>
+  </data>
+  <data name="GamesIntro.Text" xml:space="preserve">
+    <value>让游戏在 DSA 中玩得更顺手的设置。</value>
+  </data>
+  <data name="GamesErrorBar.Title" xml:space="preserve">
+    <value>无法读取或更改游戏设置</value>
+  </data>
+  <data name="GamesConvenienceHeader.Text" xml:space="preserve">
+    <value>游戏便利</value>
+  </data>
+  <data name="GamesKeepFocusCard.Header" xml:space="preserve">
+    <value>保持游戏焦点</value>
+  </data>
+  <data name="GamesKeepFocusCard.Description" xml:space="preserve">
+    <value>下方打开的应用在你点击其他窗口时仍会继续运行，失去焦点就会暂停的游戏也会继续。
+按键和文字输入仍只发送到你正在使用的窗口。</value>
+  </data>
+  <data name="GamesSelectAllButton.Content" xml:space="preserve">
+    <value>全选</value>
+  </data>
+  <data name="GamesNone.Text" xml:space="preserve">
+    <value>Android 中还没有安装任何应用。</value>
+  </data>
+  <data name="Games_GameDetail" xml:space="preserve">
+    <value>游戏 · {0}</value>
   </data>
 </root>

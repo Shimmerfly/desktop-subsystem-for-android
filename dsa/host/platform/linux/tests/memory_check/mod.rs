@@ -248,9 +248,11 @@ pub fn writeback_runs(log: &str) -> Vec<WritebackRun> {
         .collect()
 }
 
-/// Whether the guest's daemon said zram has no backing file, so no writeback can run.
+/// Whether the guest's daemon said zram has no backing device, so no writeback can run.
 pub fn no_backing_file(log: &str) -> bool {
-    log.contains("zram has no backing file") || log.contains("cannot read zram's backing device")
+    log.contains("zram has no backing device")
+        || log.contains("zram has no backing file")
+        || log.contains("cannot read zram's backing device")
 }
 
 /// The second part of the report: the memory with the window open (`open`) and after it closed

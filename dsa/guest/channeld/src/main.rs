@@ -5,6 +5,7 @@
 //!     dsa-channeld --cacerts-setup
 //!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
+//!     dsa-channeld --page-cache-files
 //!
 //! It reads the boot's secret from the kernel's bootconfig, connects to the host over
 //! vsock, and keeps the connection, connecting again whenever it is lost. While the host
@@ -17,7 +18,9 @@
 //! `--dns-redirect` (as root) it only makes the packet filter rules that send the guest's DNS
 //! queries to its DNS stub match `vendor.dsa.dns`, and exits.
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
-//! when the shell asks) and exits.
+//! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
+//! only writes to standard output what the page cache holds of each file and loop device, and
+//! exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -101,14 +104,48 @@ mod daemon {
 
     impl DiagnosticFiles for Pstore {
         /// With pstore, the guest's `/proc/meminfo` as the archive is made, so the memory
-        /// snapshot has the kernel's own counts of the same moment.
+        /// snapshot has the kernel's own counts of the same moment, and `/proc/vmstat` twice,
+        /// ten seconds apart, so the page cache's churn between them can be read.
         fn files(&self) -> Vec<(String, Result<Vec<u8>, String>)> {
+            use dsa_guest_channeld::memory_report::vmstat_files;
             let mut files = files_in(std::path::Path::new(PSTORE), "android/pstore");
             files.push((
                 "android/proc-meminfo.txt".to_string(),
                 std::fs::read("/proc/meminfo").map_err(|e| format!("/proc/meminfo: {e}")),
             ));
+            files.extend(vmstat_files(
+                &|| std::fs::read("/proc/vmstat").map_err(|e| format!("/proc/vmstat: {e}")),
+                &thread::sleep,
+            ));
             files
+        }
+
+        /// Asks init for the kernel memory report (slab, vmalloc by caller, threads, page
+        /// tables, what the processes read and wrote), which root writes to the kernel's log.
+        /// Developer mode is not needed for this one: only this daemon may set the property.
+        fn prepare(&self) -> bool {
+            use dsa_guest_channeld::memory_report::SNAPSHOT_PROPERTY;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            match set_property(SNAPSHOT_PROPERTY, &now.to_string()) {
+                Ok(()) => true,
+                Err(why) => {
+                    say!("could not ask for the kernel memory report: {why}");
+                    false
+                }
+            }
+        }
+
+        /// The last whole kernel memory report in the kernel's log.
+        fn kernel_log_files(&self, log: &[String]) -> Vec<(String, Result<Vec<u8>, String>)> {
+            use dsa_guest_channeld::memory_report::{last_report, REPORT_FILE};
+            let report = last_report(log).map(String::into_bytes).ok_or_else(|| {
+                "no whole report in the kernel's log (init did not run it, or the log does \
+                 not keep the kernel's messages)"
+                    .to_string()
+            });
+            vec![(REPORT_FILE.to_string(), report)]
         }
 
         /// Unlinking a pstore file erases its record from the pstore disk. Android's init
@@ -462,10 +499,11 @@ mod daemon {
     #[cfg(target_os = "android")]
     fn reclaim_idle_memory(router: Arc<Router>) {
         use dsa_guest_channeld::reclaim::{
-            file_refaults_kb, memory_pressure, package_running, reclaim_outcome_line, MemInfo,
-            ReadFailures, Reason, ReclaimPolicy, Reclaimer, CHECK_INTERVAL, EXIT_POLL,
-            EXIT_WAIT_LIMIT, OUTCOME_WAIT_LIMIT, RECLAIM_PROPERTY, RECLAIM_STEP_PROPERTY,
-            TRIM_PROPERTY, TRIM_SIZE_PROPERTY,
+            file_refaults_kb, memory_pressure, package_running, reclaim_outcome_line,
+            trim_counters_line, MemInfo, ReadFailures, Reason, ReclaimPolicy, Reclaimer,
+            VmCounters, CHECK_INTERVAL, EXIT_POLL, EXIT_WAIT_LIMIT, OUTCOME_WAIT_LIMIT,
+            RECLAIM_PROPERTY, RECLAIM_STEP_PROPERTY, TRIM_PROPERTY, TRIM_SIZE_PROPERTY,
+            TRIM_SWAPPINESS_PROPERTY,
         };
         // The command lines of the guest's processes, for whether a closed app's are gone.
         fn command_lines(failures: &mut ReadFailures) -> Vec<String> {
@@ -499,7 +537,14 @@ mod daemon {
         let mut failures = ReadFailures::default();
         let mut closed = router.apps_closed();
         // The second zram device's size last asked for, so init is asked only on a change.
-        let mut zram_extra_asked: Option<u64> = None;
+        let mut zram_extra = ZramExtra::default();
+        // What /proc/vmstat counted at the last trim, so each trim's line says what was read
+        // back and swapped since.
+        let mut last_trim_counters: Option<VmCounters> = None;
+        // Whether the loop devices have been logged since Android booted, and whether the last
+        // look let a due trim wait (logged once a stretch).
+        let mut loops_logged = false;
+        let mut trim_waiting = false;
         loop {
             let now_closed = router.wait_for_closed_app(closed, CHECK_INTERVAL);
             let app_closed = now_closed != closed;
@@ -532,7 +577,7 @@ mod daemon {
                     return;
                 }
             };
-            ask_for_zram_extra(&memory, &mut zram_extra_asked);
+            ask_for_zram_extra(&memory, &mut zram_extra);
             let tasks = router.tasks_in_use();
             reclaimer.host_short(router.host_memory_low());
             // Pressure stall information is optional in the kernel: unreadable counts as busy.
@@ -555,7 +600,22 @@ mod daemon {
                 say!("{line}");
             }
             // What Android reads back while it boots and settles is not an app's working set.
-            reclaimer.booted(read_property("vendor.dsa.boot_completed") == "1");
+            let booted = read_property("vendor.dsa.boot_completed") == "1";
+            reclaimer.booted(booted);
+            // Once Android has booted, every loop device it uses is set up (the APEX images):
+            // say which read their backing file with direct I/O, since a backing file read
+            // without it is cached a second time.
+            if booted && !loops_logged {
+                loops_logged = true;
+                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                say!(
+                    "{}",
+                    dsa_guest_channeld::loop_devices::summary_line(
+                        &dsa_guest_channeld::loop_devices::read(),
+                        &mountinfo
+                    )
+                );
+            }
             let learnt_before = reclaimer.learns_working_set();
             // Nor is what an app reads while it starts; a minimized task keeps less cache.
             let launching_before = reclaimer.launching();
@@ -564,19 +624,39 @@ mod daemon {
                 say!(
                     "{}",
                     if reclaimer.launching() {
-                        "an app is starting: what it reads back for the next minute does not \
-                         raise the working set target"
+                        "an app is starting: the trim waits until it has started, and what it \
+                         reads back for the next minute does not raise the working set target"
                     } else {
                         "the app has started: evicted page cache read back raises the working \
                          set target again"
                     }
                 );
             }
+            let vmstat = vmstat.ok();
+            let backoff_before = reclaimer.trim_backoff();
             if let Some(refaults) = vmstat
-                .ok()
-                .and_then(|text| file_refaults_kb(&text, page_kb))
+                .as_deref()
+                .and_then(|text| file_refaults_kb(text, page_kb))
             {
                 reclaimer.refaults(refaults);
+            }
+            if reclaimer.trim_backoff() > backoff_before {
+                say!(
+                    "the last trim is being read back ({tasks} tasks in use): the next trim waits \
+                     {} s after it, working set target {} MiB",
+                    reclaimer.trim_backoff().as_secs(),
+                    reclaimer.working_set_target_kb() / 1024
+                );
+            }
+            if let Some(learnt) = reclaimer.take_read_back_learnt() {
+                say!(
+                    "most of the last trim came back within a minute ({} of its {} MiB, {tasks} \
+                     tasks in use): the apps use {} MiB of page cache, working set target {} MiB",
+                    learnt.back_kb / 1024,
+                    learnt.took_kb / 1024,
+                    learnt.need_kb / 1024,
+                    reclaimer.working_set_target_kb() / 1024
+                );
             }
             if reclaimer.learns_working_set() != learnt_before {
                 say!(
@@ -590,15 +670,60 @@ mod daemon {
             } else {
                 reclaimer.decide_under(start.elapsed(), tasks, &memory, pressure)
             };
+            // A due trim that waits because its cache is being read back: said once a stretch,
+            // with what was read from the disks since the last trim, so the log shows the trim
+            // that did not run as well as those that did.
+            match reclaimer.trim_skipped() {
+                Some(skip) if !trim_waiting => {
+                    trim_waiting = true;
+                    let since = vmstat
+                        .as_deref()
+                        .map(|text| {
+                            trim_counters_line(
+                                last_trim_counters.as_ref(),
+                                &VmCounters::parse(text, page_kb),
+                            )
+                        })
+                        .unwrap_or_else(|| "nothing read back is known".to_string());
+                    say!(
+                        "the trim waits ({tasks} tasks in use): {} MiB of evicted page cache was \
+                         read back in the last minute, at least half of the {} MiB it would take \
+                         down to the working set target of {} MiB; {since}",
+                        skip.read_back_kb / 1024,
+                        skip.would_take_kb / 1024,
+                        skip.target_kb / 1024
+                    );
+                }
+                Some(_) => {}
+                None => trim_waiting = false,
+            }
             if let Some(reason) = reason {
                 let property = if reason == Reason::Gradual {
                     let size = reclaimer.trim_mib().to_string();
+                    let swappiness = reclaimer.trim_swappiness();
+                    let counters = vmstat
+                        .as_deref()
+                        .map(|text| VmCounters::parse(text, page_kb));
+                    let since = counters
+                        .map(|now| trim_counters_line(last_trim_counters.as_ref(), &now))
+                        .unwrap_or_else(|| "nothing read back is known".to_string());
+                    if counters.is_some() {
+                        last_trim_counters = counters;
+                    }
                     say!(
-                        "trimming {size} MiB of cold page cache (working set target {} MiB)",
-                        reclaimer.working_set_target_kb() / 1024
+                        "trimming {size} MiB of cold page cache (working set target {} MiB, \
+                         swappiness {swappiness}, wait between trims {} s); {since}",
+                        reclaimer.working_set_target_kb() / 1024,
+                        reclaimer.trim_backoff().as_secs()
                     );
                     if let Err(why) = set_property(TRIM_SIZE_PROPERTY, &size) {
                         say!("could not size the trim: {why}");
+                        continue;
+                    }
+                    if let Err(why) =
+                        set_property(TRIM_SWAPPINESS_PROPERTY, &swappiness.to_string())
+                    {
+                        say!("could not set the trim's swappiness: {why}");
                         continue;
                     }
                     TRIM_PROPERTY
@@ -617,9 +742,25 @@ mod daemon {
                     }
                     RECLAIM_PROPERTY
                 };
+                // A repeat in an idle stretch says what low it grew from, so the log shows how
+                // often the idle reclaim runs again and what each run costs.
+                let repeat = match (reason, reclaimer.idle_grew_from_kb()) {
+                    (Reason::Idle, Some(floor)) => format!(
+                        "; again in this idle stretch, {} MiB reclaimable grown from a low of {} \
+                         MiB, first found grown back {} s after the last reclaim; the next repeat \
+                         waits at least {} s",
+                        memory.reclaimable_kb() / 1024,
+                        floor / 1024,
+                        reclaimer
+                            .idle_regrown_after()
+                            .map_or(0, |after| after.as_secs()),
+                        reclaimer.idle_repeat_wait().as_secs()
+                    ),
+                    _ => String::new(),
+                };
                 say!(
                     "reclaiming the guest's memory ({reason:?}, {tasks} tasks in use): {} MiB \
-                     droppable and {} MiB anonymous of {} MiB in use",
+                     droppable and {} MiB anonymous of {} MiB in use{repeat}",
                     memory.droppable_kb() / 1024,
                     memory.anon_pages_kb / 1024,
                     memory.used_kb() / 1024
@@ -652,12 +793,27 @@ mod daemon {
         }
     }
 
-    /// Asks init for a second zram device when the guest has more memory than zram0 was sized
-    /// for at boot, and for none when it is back (see `zram_grow`). zram0 not yet on asks
-    /// nothing.
+    /// What the daemon has asked of the second zram device and said of the first.
     #[cfg(target_os = "android")]
-    fn ask_for_zram_extra(memory: &dsa_guest_channeld::reclaim::MemInfo, asked: &mut Option<u64>) {
-        use dsa_guest_channeld::zram_grow::{extra_mib, ZRAM_EXTRA_PROPERTY};
+    #[derive(Default)]
+    struct ZramExtra {
+        /// The second device's size last asked for, so init is asked only on a change.
+        asked: Option<u64>,
+        /// zram0's size has been logged.
+        told_zram0: bool,
+        /// When the daemon last looked whether zram1 is larger than needed and empty.
+        looked_at_zram1: Option<std::time::Instant>,
+    }
+
+    /// Asks init for a second zram device when the guest has more memory than zram0 was sized
+    /// for at boot, and for none when it is back (see `zram_grow`), and again, once a minute at
+    /// most, while zram1 is larger than needed and has emptied. zram0 not yet on asks nothing.
+    #[cfg(target_os = "android")]
+    fn ask_for_zram_extra(memory: &dsa_guest_channeld::reclaim::MemInfo, state: &mut ZramExtra) {
+        use dsa_guest_channeld::zram_grow::{
+            ask_again, extra_mib, stored_bytes, REASK_INTERVAL, ZRAM_EXTRA_PROPERTY, ZRAM_PERCENT,
+        };
+        const ZRAM1: &str = "/sys/devices/virtual/block/zram1";
         let zram0 = std::fs::read_to_string("/sys/devices/virtual/block/zram0/disksize")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -665,8 +821,51 @@ mod daemon {
         if zram0 == 0 {
             return;
         }
+        if !state.told_zram0 {
+            state.told_zram0 = true;
+            say!(
+                "zram0 swaps {} MiB, {ZRAM_PERCENT}% of the memory it was sized for; the guest has {} MiB",
+                zram0 / (1024 * 1024),
+                memory.mem_total_kb / 1024
+            );
+        }
         let target = extra_mib(memory.mem_total_kb, zram0);
+        let asked = &mut state.asked;
         if *asked == Some(target) || (asked.is_none() && target == 0) {
+            // Nothing new to ask. The helper leaves a zram1 larger than the target while it holds
+            // pages; once it is empty it is asked again, and a daemon started again finds a zram1
+            // its last run asked for the same way.
+            if state
+                .looked_at_zram1
+                .is_some_and(|at| at.elapsed() < REASK_INTERVAL)
+            {
+                return;
+            }
+            state.looked_at_zram1 = Some(std::time::Instant::now());
+            let zram1_mib = std::fs::read_to_string(format!("{ZRAM1}/disksize"))
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                / (1024 * 1024);
+            if zram1_mib == 0 {
+                return;
+            }
+            let stored = std::fs::read_to_string(format!("{ZRAM1}/mm_stat"))
+                .map(|text| stored_bytes(&text))
+                .unwrap_or(u64::MAX);
+            if !ask_again(target, zram1_mib, stored) {
+                return;
+            }
+            say!(
+                "zram1 swaps {zram1_mib} MiB and holds {} KiB, where {target} MiB is needed: asking \
+                 init again to cut it back",
+                stored / 1024
+            );
+            if let Err(why) = set_property(ZRAM_EXTRA_PROPERTY, &target.to_string()) {
+                say!("could not ask init for zram1: {why}");
+            } else {
+                *asked = Some(target);
+            }
             return;
         }
         say!(
@@ -713,7 +912,9 @@ mod daemon {
     #[cfg(target_os = "android")]
     fn page_out_after_wakes(router: Arc<Router>) {
         use dsa_guest_channeld::pageout::system::{page_out, samples, Refused};
-        use dsa_guest_channeld::pageout::{Pageout, PageoutPolicy, SAMPLE_INTERVAL};
+        use dsa_guest_channeld::pageout::{
+            is_resident_service, Pageout, PageoutPolicy, SAMPLE_INTERVAL,
+        };
         // The daemon runs ahead of apps so pointer events never wait; a pageout is work that
         // may wait for them, so this thread runs behind them.
         // SAFETY: setpriority on this thread's own id has no other effect.
@@ -743,17 +944,25 @@ mod daemon {
             };
             let windows = router.task_packages();
             for target in pageout.look(start.elapsed(), &looked, &windows) {
+                let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
                         pageout.paged(target.pid, done.after.rss_anon_kb);
+                        // The wait grows while each wake reads back all a pageout took.
+                        let wait = pageout
+                            .interval(target.pid)
+                            .map_or(0, |wait| wait.as_secs());
                         say!(
                             "paged out {} (pid {}, oom_score_adj {}{}) after it woke: resident \
                              anonymous {} -> {} MiB, swapped out {} -> {} MiB, {} MiB asked for, \
-                             {} ranges refused, {} ms",
+                             {} ranges refused, {} ms; the next pageout of it waits at least \
+                             {wait} s",
                             target.name,
                             target.pid,
                             target.oom_score_adj,
-                            if target.google_play {
+                            if resident {
+                                ", resident service"
+                            } else if target.google_play {
                                 ", Google Play services"
                             } else {
                                 ""
@@ -768,6 +977,15 @@ mod daemon {
                         );
                     }
                     Err(Refused::Skipped(_)) => {}
+                    Err(Refused::NotAllowed(why)) if resident => {
+                        // The resident services run under other users and SELinux domains than
+                        // the apps: a refusal for one says nothing about the apps.
+                        say!(
+                            "WARNING: {why}. The resident services stay resident after they wake \
+                             until the next idle reclaim; apps are still paged out."
+                        );
+                        pageout.stop_resident_services();
+                    }
                     Err(Refused::NotAllowed(why)) => {
                         say!(
                             "WARNING: {why}. Apps woken in the background stay resident until \
@@ -785,17 +1003,18 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn page_out_after_wakes(_router: Arc<Router>) {}
 
-    /// Writes what stays cold in zram on to its backing file while no app is in use (see
-    /// `writeback`): every so often decides whether a run is due, gives init the run's budget,
-    /// has init run it, and logs and counts what it wrote. Only init may write zram's files;
-    /// the daemon only asks and reads. Stops for good when zram has no backing file.
+    /// Writes what stays cold in zram on to its backing device while no app is in use (see
+    /// `writeback`): every so often decides whether a run is due, gives the run its budget and
+    /// age, has init start the helper that runs it (`zram_backing`), and logs and counts what it
+    /// wrote. Only the helper writes zram's files; the daemon only asks and reads. Stops for good
+    /// when zram has no backing device.
     #[cfg(target_os = "android")]
     fn write_back_cold_zram(router: Arc<Router>) {
         use dsa_guest_channeld::writeback::{
-            day_of, has_backing_device, BackingStat, Day, Run, Writeback, WritebackPolicy,
-            ZramStat, CHECK_INTERVAL, RUN_WAIT_LIMIT, WRITEBACK_AFTER_PROPERTY,
-            WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY, WRITEBACK_PAGES_PROPERTY,
-            WRITEBACK_PROPERTY, ZRAM,
+            day_of, describe_backing, has_backing_device, BackingStat, Day, Run, Writeback,
+            WritebackPolicy, ZramStat, CHECK_INTERVAL, PAGE_KB, RUN_WAIT_LIMIT,
+            WRITEBACK_AFTER_PROPERTY, WRITEBACK_AGE_PROPERTY, WRITEBACK_DAY_PROPERTY,
+            WRITEBACK_PAGES_PROPERTY, WRITEBACK_PROPERTY, WRITEBACK_RUN_AGE_PROPERTY, ZRAM,
         };
         fn today() -> u64 {
             day_of(
@@ -814,19 +1033,19 @@ mod daemon {
             thread::sleep(CHECK_INTERVAL);
         }
         match std::fs::read_to_string(format!("{ZRAM}/backing_dev")) {
-            Ok(name) if has_backing_device(&name) => {}
-            Ok(_) => {
+            Ok(name) if has_backing_device(&name) => say!("{}", describe_backing(&name)),
+            Ok(name) => {
                 say!(
-                    "zram has no backing file, so what stays cold in it stays in memory: fs_mgr \
-                     could not make /data/per_boot/zram_swap (look for \"zram backing device\" \
-                     in the log of init)"
+                    "{}: the host attached no disk for it, or the helper could not set it up \
+                     (look for \"zram has no backing device this boot\" in the kernel's log)",
+                    describe_backing(&name)
                 );
                 return;
             }
             Err(error) => {
                 say!(
-                    "cannot read zram's backing device ({error}), so what stays cold in zram \
-                     stays in memory"
+                    "cannot read zram's backing device (reading {ZRAM}/backing_dev: {error}), so \
+                     what stays cold in zram stays in memory"
                 );
                 return;
             }
@@ -836,32 +1055,59 @@ mod daemon {
             &read_property(WRITEBACK_AGE_PROPERTY),
         );
         let start = std::time::Instant::now();
+        // What zram's backing device took this boot counts against the boot's budget, so a
+        // daemon started again within the boot does not get the budget twice. Earlier boots'
+        // files went with them, and what they wrote counts only against the day's cap.
+        let boot_written = backing_stat().map_or(0, |stat| stat.written_kb / PAGE_KB);
         let mut writeback = Writeback::new(
             policy,
             today(),
             Day::parse(&read_property(WRITEBACK_DAY_PROPERTY)),
-        );
+        )
+        .with_boot_written(boot_written);
         say!(
-            "zram writes what no one has used for {} s to its backing file once no app has been \
-             in use for {} s, at most {} MiB a run and {} MiB a day ({} MiB left today)",
+            "zram writes what no one has used for {} s (up to {} s while what it wrote comes \
+             back) to its backing device once no app has been in use for {} s, every {} s until \
+             its store is down to {} MiB and every {} s after that, at most {} MiB a run, {} MiB \
+             a boot and {} MiB a day ({} MiB left this boot, {} MiB left today)",
             policy.age.as_secs(),
+            policy.max_age.as_secs(),
             policy.idle_after.as_secs(),
-            policy.run_pages * 4 / 1024,
-            policy.daily_pages * 4 / 1024,
-            writeback.left_pages() * 4 / 1024
+            policy.drain_gap.as_secs(),
+            policy.target_store_kb / 1024,
+            policy.gap.as_secs(),
+            policy.run_pages * PAGE_KB / 1024,
+            policy.boot_pages * PAGE_KB / 1024,
+            policy.daily_pages * PAGE_KB / 1024,
+            writeback.boot_left_pages() * PAGE_KB / 1024,
+            writeback.day_left_pages() * PAGE_KB / 1024
         );
+        // What the backing device had read back when the last run ended.
+        let mut last_reads = backing_stat().map_or(0, |stat| stat.read_kb);
         loop {
             thread::sleep(CHECK_INTERVAL);
             let Some(before) = zram_stat() else {
                 continue;
             };
-            let Some(pages) =
-                writeback.decide(start.elapsed(), today(), router.tasks_in_use(), &before)
-            else {
+            let backing_before = backing_stat().unwrap_or_default();
+            let plan = writeback.decide(
+                start.elapsed(),
+                today(),
+                router.tasks_in_use(),
+                &before,
+                &backing_before,
+            );
+            if let Some(change) = writeback.take_age_change() {
+                say!("{}", change.line());
+            }
+            let Some(plan) = plan else {
                 continue;
             };
-            let backing_before = backing_stat().unwrap_or_default();
-            if let Err(why) = set_property(WRITEBACK_PAGES_PROPERTY, &pages.to_string()) {
+            if let Err(why) = set_property(WRITEBACK_PAGES_PROPERTY, &plan.pages.to_string())
+                .and_then(|()| {
+                    set_property(WRITEBACK_RUN_AGE_PROPERTY, &plan.age.as_secs().to_string())
+                })
+            {
                 say!("could not give the zram writeback its budget: {why}");
                 continue;
             }
@@ -873,23 +1119,39 @@ mod daemon {
             while read_property(WRITEBACK_PROPERTY) == "1" && began.elapsed() < RUN_WAIT_LIMIT {
                 thread::sleep(std::time::Duration::from_millis(100));
             }
+            // A helper that never said it was done leaves the property set, and setting it to
+            // 1 again would start nothing: it goes back to 0 here.
+            if read_property(WRITEBACK_PROPERTY) == "1" {
+                say!(
+                    "the zram writeback did not finish within {} s",
+                    RUN_WAIT_LIMIT.as_secs()
+                );
+                let _ = set_property(WRITEBACK_PROPERTY, "0");
+            }
+            let backing_after = backing_stat().unwrap_or(backing_before);
             let run = Run {
                 before,
                 after: zram_stat().unwrap_or(before),
                 backing_before,
-                backing_after: backing_stat().unwrap_or(backing_before),
+                backing_after,
                 took: began.elapsed(),
+                read_back_kb: backing_before.read_kb.saturating_sub(last_reads),
+                age: plan.age,
+                boot_left_pages: 0,
+                boot_pages: policy.boot_pages,
                 left_pages: 0,
                 daily_pages: policy.daily_pages,
             };
-            let day = writeback.wrote(run.written_pages());
+            last_reads = backing_after.read_kb;
+            let day = writeback.wrote(run.written_pages(), &backing_after);
             if let Err(why) = set_property(WRITEBACK_DAY_PROPERTY, &day.to_property()) {
                 say!("could not keep what the zram writeback wrote today: {why}");
             }
             say!(
                 "{}",
                 Run {
-                    left_pages: writeback.left_pages(),
+                    boot_left_pages: writeback.boot_left_pages(),
+                    left_pages: writeback.day_left_pages(),
                     ..run
                 }
                 .line()
@@ -1121,8 +1383,31 @@ mod daemon {
                 .unwrap_or(0);
             return zram_grow::run(target, &say_line);
         }
+        if std::env::args().nth(1).as_deref() == Some("--zram-backing") {
+            return dsa_guest_channeld::zram_backing::setup(&say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some("--zram-writeback") {
+            use dsa_guest_channeld::writeback::{
+                WritebackPolicy, WRITEBACK_PAGES_PROPERTY, WRITEBACK_PROPERTY,
+                WRITEBACK_RUN_AGE_PROPERTY,
+            };
+            // No budget writes nothing; no age takes only the oldest pages.
+            let pages = read_property(WRITEBACK_PAGES_PROPERTY).parse().unwrap_or(0);
+            let age = read_property(WRITEBACK_RUN_AGE_PROPERTY)
+                .parse()
+                .unwrap_or_else(|_| WritebackPolicy::default().max_age.as_secs());
+            let status = dsa_guest_channeld::zram_backing::run(pages, age, &say_line);
+            // The daemon waits for this to say the run is over.
+            if let Err(why) = set_property(WRITEBACK_PROPERTY, "0") {
+                say!("could not say the zram writeback is over: {why}");
+            }
+            return status;
+        }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);
+        }
+        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::page_cache_files::MODE) {
+            return dsa_guest_channeld::page_cache_files::run();
         }
         let options = match options() {
             Ok(options) => options,
@@ -1194,6 +1479,14 @@ mod daemon {
                 .on_google_device_id({
                     let source = google_device_id_source();
                     move || source.read()
+                })
+                // The mounts are read each time: an image mounted in place later (the Google
+                // apps' or the ARM translator's) counts too.
+                .on_dax_share(|pid| {
+                    let pid = u32::try_from(pid).ok()?;
+                    let mappings = dsa_guest_channeld::smaps::read_mappings(pid)?;
+                    let mounts = dsa_guest_channeld::smaps::read_mounts();
+                    Some(dsa_guest_channeld::smaps::process_shares(&mappings, &mounts).dax_kib)
                 })
                 .on_gamepads(gamepads)
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {

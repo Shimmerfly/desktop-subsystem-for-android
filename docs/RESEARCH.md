@@ -4112,3 +4112,258 @@ Virtualization 문서의 "Memory" 묶음에는 풍선 장치만 있고, "Custom 
 - https://developer.apple.com/videos/play/wwdc2026/224/
 
 **결정.** PR-7의 macOS 최소 판(27)은 그대로 두고, 수단과 이 근거를 PR-7에 적었다. macOS 26 이하는 복사 경로다.
+
+## R59. 다른 안드로이드 앱 창으로 포커스가 넘어갈 때 게임이 멈추는 신호와 그것을 막는 곳 (FR-44)
+
+2026-11-27. FR-44의 "게임 포커스 유지"는 켠 앱이 다른 안드로이드 앱 창으로 포커스가 넘어가도 멈추지 않는 것이다. #1022의 방식(호스트가 `setFocusedTask`로 게스트 포커스를 옮긴다)은 이 경우에 효과가 없었다. 안드로이드에는 포커스를 가진 창이 하나뿐이고, 키가 그 창으로 가야 하므로 게임은 어차피 포커스를 잃는다.
+
+### 확인한 것과 방법
+- 소스: `frameworks/base`를 framework-lock.json이 고정한 리비전(Android 16 `45034f06`, Android 17 `94b4c163`)으로 `android.googlesource.com`에서 파일 단위로 받아 0001~0010을 적용한 사본에서 읽었다. 빌드하지 않았다.
+- 앱이 포커스를 잃었다고 듣는 길은 둘이다.
+  1. `onTopResumedActivityChanged(false)`: 다른 태스크가 맨 위 재개 활동이 되면 `ActivityRecord.scheduleTopResumedActivityChanged`가 `TopResumedActivityChangeItem`을 보내고, 앱 프로세스의 `ActivityThread.handleTopResumedActivityChanged`가 활동이 재개 상태일 때 `reportTopResumedActivityChanged`로 알린다. 항목의 `postExecute`는 처리 결과(`activityTopResumedStateLost`)를 윈도 매니저에 돌려준다. 윈도 매니저는 다음 활동에 맨 위를 주기 전에 이것을 기다리므로, 서버에서 항목을 보내지 않으면 다음 앱이 시간 초과까지 기다린다.
+  2. `onWindowFocusChanged(false)`: 입력 디스패처가 포커스 창을 옮기면 `ViewRootImpl.windowFocusChanged`, `handleWindowFocusChanged`, `dispatchFocusEvent`를 거쳐 `mView.dispatchWindowFocusChanged`가 뷰와 `DecorView`를 통해 활동에 알린다. 같은 곳에서 `mAttachInfo.mHasWindowFocus`, `ImeFocusController`, 입력 단계, 포인터 캡처가 포커스를 따른다. 키가 가는 곳은 이 창 포커스다.
+- Unity가 반응하는 신호: `ViewRootImpl.dispatchCompatFakeFocus`의 주석과 로그("unity bug workaround")가 Unity 같은 엔진이 창 포커스를 기다린다고 적는다. Unity의 `UnityPlayerActivity`는 `onWindowFocusChanged`를 엔진에 넘긴다. 2026-11-23 소유자 PC의 로그(`.scratch/mv-click/logcat.txt`)에서 다른 창을 누를 때마다 `input_focus: ViewRootImpl focus=false for com.ustwo.monumentvalley/...`가 남는다.
+
+### 결정
+- 패치 0011(`frameworks/base`, android16과 android17)이 두 신호를 모두 앱 프로세스에서 막는다. 윈도 매니저의 셸 명령 `dsa-keep-focus set [PACKAGE...]`가 패키지 목록을 정하고, 모든 `TopResumedActivityChangeItem`이 그 활동의 패키지가 목록에 있는지 싣는다.
+- `ActivityThread`는 표시된 활동이 재개 상태인 동안 맨 위 잃음을 알리지 않는다. 상태 기록과 `activityTopResumedStateLost`는 그대로라 다음 활동이 기다리지 않는다. 멈출 때(`performPauseActivityIfNeeded`)는 안드로이드가 원래 하듯 `onPause` 전에 알린다.
+- `ViewRootImpl`은 다른 앱의 태스크가 맨 위이고 창이 보이는 동안 창 포커스 잃음을 뷰에 알리지 않는다. 창 포커스 자체(`mHasWindowFocus`, IME, 입력 단계)는 그대로 따르므로 키와 IME 입력은 포커스를 가진 창에만 간다. 맨 위 잃음 소식보다 창 포커스 잃음이 먼저 오면 300 ms 기다리고, 그 안에 오지 않으면(같은 앱의 다른 창으로 간 경우) 알린다. 창이 숨으면 그때 알린다.
+- 목록은 기존 앱별 목록 메시지 `CaptionCompat`(`keep_focus`)로 호스트에서 에이전트로 가고, 에이전트가 셸 명령으로 넘긴다. #1022의 `FocusTask`와 호스트의 `FocusKeeper`는 지웠다.
+
+### 확인하지 못한 것
+- 빌드와 실행 전부. 실제 PC에서 Monument Valley를 켠 채 다른 앱 창을 눌러 계속 도는지, 끈 채로는 지금처럼 멈추는지, 키가 포커스 창에만 가는지는 프레임워크 빌드 뒤 손으로 확인해야 한다.
+- Monument Valley가 `onTopResumedActivityChanged`에도 반응하는지는 앱 코드를 보지 않아 모른다. 두 신호를 모두 막으므로 결과는 같다.
+
+## R60. 시스템 강제 배율에서 FLO의 플레이어 바와 탭 바 사이가 벌어지는 까닭 (FR-4)
+
+2026-11-27. 1.0.1-dev.31(#1034 포함)에서 FLO(`skplanet.musicmate`)를 시스템 강제로 두면 다른 크기는 맞는데 플레이어 바와 아래 탭 바 사이 여백만 이상했다(주, 보조 모니터 모두). 기기에는 손대지 않고, 이미 받아 둔 뷰 덤프와 FLO APK만 읽었다.
+
+### 확인한 것과 방법
+
+- 뷰 덤프(`dumpsys activity top`, 소유자 PC, 2026-11-25). 주 모니터에서 새로 연 FLO(262 dpi, 창 높이 1423 px): `mainPlayerLayout` 위끝 1240, 미니 플레이어 92 px(1240..1332), `mainTab` 1331..1423(92 px). 보조 모니터의 FLO(164 dpi, 창 높이 937 px, 태스크 40으로 새로 시작한 것): 위끝 822, 미니 플레이어 57 px(822..879), `mainTab` 880..937. 패널이 접혀 보이는 높이는 183 px(262 dpi)와 115 px(164 dpi)로 둘 다 112 dp이고, 플레이어 바와 탭 바의 틈은 -1 px와 1 px로 반올림 차이다. 두 덤프 모두 처음 연 밀도의 것이라, 옮긴 뒤의 덤프는 없다.
+- APK(`.scratch/flo-apk/base.apk`)의 dex를 `.scratch/flo-blur/dis.py`로 읽었다. 패널은 FLO가 가져다 쓴 `com.skplanet.musicmate.ui.view.sliding.SlidingUpPanelLayout`(umano AndroidSlidingUpPanel)이다. 생성자가 `umanoPanelHeight`를 `TypedArray.getDimensionPixelSize`로 읽어 필드 `g`에 한 번 넣고, `getPanelHeight()`가 `g`(와 목록 메뉴가 열렸을 때 `umanoOptionHeight`)를 돌려주며, `onMeasure`와 `onLayout`이 매번 이 값으로 패널을 놓는다. `setPanelHeight`를 부르는 곳은 앱 안에 없다. `main_activity.xml`의 `umanoPanelHeight`는 `@dimen/main_control_height` = 112 dp, 탭 바 높이는 `@dimen/main_tab_height` = 56 dp이다.
+
+### 결론
+
+0010은 프레임워크가 가진 크기(레이아웃 매개변수, 패딩, 글자 크기, 드로어블)만 바꾸고, 앱 클래스의 필드에 든 크기는 그대로 두었다. 그래서 262 dpi에서 연 FLO를 164 dpi로 옮기면 `g`가 183 px로 남아(새로 열면 115 px) 패널이 68 px 높이 서고, 미니 플레이어(57 px)와 탭 바(57 px) 사이가 1 px 대신 69 px가 된다. 반대로 164에서 262로 옮기면 `g`가 115 px로 남아 플레이어 바가 탭 바 뒤로 69 px 들어간다. #1034의 다시 배치는 같은 `g`로 다시 놓으므로 바꾸지 못했다.
+
+**결정.** 0010을 넓혔다. 앱 클래스의 뷰를 처음 변환할 때, 뷰가 기록해 둔 원본 레이아웃(`View.getSourceLayoutResId()`)에서 그 뷰가 만들어진 요소(클래스와 id로 찾는다)를 다시 읽고, 요소에 적힌 속성과 그 style의 속성 가운데 치수인 것을 옛 밀도로 계산한다. 앱 클래스(프레임워크 클래스에 닿기 전까지)의 인스턴스 `int`와 `float` 필드 가운데 그 값을 그대로(또는 자르거나 반올림해) 가진 것을 찾아 다른 크기와 같은 비율로 바꾸고, 다음 변환부터는 같은 필드를 바꾼다. 0과 ±1은 찾지 않는다. 이 일은 뷰를 변환할 때만 일어나므로, 강제 밀도 변경을 받지 않는 프로세스는 아무것도 더 하지 않고 아무것도 더 들고 있지 않다. 처음 안은 뷰 생성자와 `TypedArray`에서 읽는 크기를 모든 앱에서 적어 두는 것이었으나, 강제가 아닌 앱까지 비용을 치르므로 버렸다. 같은 모양(속성의 크기를 필드에 두고 배치하는 사용자 정의 뷰)의 다른 앱도 같이 맞는다.
+
+### 확인하지 못한 것
+
+- 실기. 프레임워크 빌드 뒤 PC에서 FLO를 시스템 강제로 두고, 주와 보조 모니터에서 새로 연 것과 옮긴 것의 플레이어 바와 탭 바 사이를 dp로 견줘야 한다. 옮긴 뒤의 뷰 덤프는 아직 없다.
+- 앱이 코드에서 화면 밀도로 계산한 크기(`density * 68` 같은 기본값)와 뷰 밖의 객체에 둔 크기는 여전히 바뀌지 않는다.
+- 우연히 레이아웃의 치수와 같은 값을 가진, 크기가 아닌 필드도 바뀐다. 0과 ±1을 빼고, 그 뷰가 만들어진 요소의 치수와 같은 것만 보므로 드물다고 보지만, 실제 앱에서 세어 보지는 않았다. 기본 style(`defStyleAttr`)에서만 오는 치수는 보지 않는다.
+
+## R61. 쉬는 게스트 커널의 영구 메모리 페이지 구조와 회수할 수 없는 slab (NFR-1)
+
+2026-11-28. 1.0.1-dev.39(#1058부터 #1062까지 포함)를 앱 없이 켜 두면 VM이 여전히 약 540 MiB였다. 부팅 10분 뒤 `dsa memory snapshot`에서 "page structures of the mapped disks and of added memory"가 68 MiB, 회수할 수 없는 slab이 81 MiB였다. 이 둘 가운데 커널 몫을 나눴다. 기기와 바탕 화면은 건드리지 않았고, 빌드도 실행도 하지 않았다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| 스냅숏 `android/kernel-memory-report.txt`, `android/proc-meminfo.txt`, `host/memory.txt`, `host/cur.log`(그 부팅의 콘솔) | 1.0.1-dev.39, 이미지 `17.0.0-16373615-15.1-dev.39`, 커널 `6.18.54.1-dsa` |
+| 커널 원본 `mm/slub.c`, `mm/memremap.c`, `mm/mm_init.c`, `fs/dax.c`, `drivers/nvdimm/pmem.c`, `fs/debugfs/inode.c`, `kernel/trace/trace.c`, `drivers/android/binder.c`, `drivers/block/loop.c`, `block/blk-mq.c`, `block/blk-sysfs.c`, `lib/Kconfig.debug`, `Microsoft/config-wsl{,-arm64}` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`, sparse) |
+| AOSP `system/sepolicy/private/genfs_contexts`, `system/apex/apexd/apexd_loop.cpp` | `main`, 2026-11-28 |
+
+### 영구 메모리의 페이지 구조
+
+- 콘솔(`cur.log` 251-256): `namespace0.0: maps 2420 MiB of its 2420 MiB region`(시스템 디스크), `namespace1.0: maps 370 MiB of its 2420 MiB region`(추가 기능 디스크). 페이지 구조는 4 KiB마다 64바이트이므로 시스템 디스크 37.8 MiB, 추가 기능 디스크 5.8 MiB다(계산). #1061의 GPT 크기 패치는 시스템 디스크에서는 줄일 것이 없지만, 추가 기능 디스크에서는 2050 MiB 몫인 32 MiB를 줄이고 있다. 죽은 코드가 아니므로 둔다.
+- 장치에 두기(`map=dev`, altmap). pfn 정보 블록과 그 뒤의 페이지 구조 자리를 이름 공간 안에 두고, 커널이 부팅 때 모든 페이지 구조를 그 자리에 쓴다(`memmap_init_zone_device`). 영역은 호스트가 읽기 전용으로 매핑한 이미지이고(`ReadOnly`, `ND_REGION_READONLY`) 모든 사용자의 VM이 같은 사본을 연다. `nd_pfn_init`도 읽기 전용 영역에는 정보 블록을 쓰지 않는다. HCS의 `ReadOnly`는 장치 단위라, 쓸 수 있는 조각을 같은 장치에 겹칠(`Mappings`) 수도 없다. 쓸 수 없다.
+- 페이지 구조 없는 DAX. 6.18의 fsdax는 매핑할 때마다 페이지 구조에 폴리오를 만든다(`fs/dax.c`의 `dax_folio_init`이 `prep_compound_page`를 부른다). pmem은 페이지를 매핑할 때만 블록 장치에 DAX를 준다(`pmem.c` 509). 그래서 구조 없이 매핑하려면 mm과 fs의 깊은 곳을 바꿔야 한다.
+- 꼬리 페이지 구조 공유(`vmemmap_shift`, `ARCH_WANT_OPTIMIZE_DAX_VMEMMAP`). device-dax만 쓰고, fsdax는 위처럼 꼬리 구조에 쓰므로 읽기 전용으로 공유할 수 없다.
+- 쓰는 부분만 매핑하기. DAX로 마운트하는 것은 super 안의 논리 파티션뿐이고, 그 앞의 GPT, vbmeta, boot, init_boot, vendor_boot는 141 MiB(2.2 MiB의 페이지 구조)다. super는 2 MiB에 맞지 않는 자리(141 MiB)에서 시작하고, 페이지 구조가 없는 앞쪽을 DAX로 마운트하면 커널이 없는 구조를 읽는다. 블록 I/O에는 이어진 커널 매핑이 하나 있어야 하는데, 앞은 `memremap`, 뒤는 `devm_memremap_pages`로 나누면 이어지지 않는다. 2 MiB를 위해 이 위험을 지지 않는다.
+- 결론: 시스템 디스크의 37.8 MiB는 이 커널에서 DAX를 쓰는 값이다. 줄이려면 DAX를 쓸지(게스트 페이지 캐시를 덜 쓰는 것과 맞바꾼다)를 소유자가 다시 정해야 한다.
+
+### 회수할 수 없는 slab
+
+- `meminfo`: Slab 106 MiB, SReclaimable 23 MiB, SUnreclaim 81 MiB. `slab-total 199 98396 28305`: 캐시 199개, 96 MiB, 그 가운데 28 MiB는 쓰는 객체가 없는 자리다. 보고는 가장 큰 40개(89 MiB)만 적었고, 회수 가능 여부는 적지 않았다. 아래 분류는 캐시 이름으로 한 것이다(회수 가능으로 센 7개의 합 21.3 MiB가 SReclaimable 23 MiB와 맞는다).
+- 프로세스 수를 따르는 것(약 27 MiB): `vm_area_struct` 11.5, `task_struct` 5.3, `maple_node` 3.1, `anon_vma` 1.9, `anon_vma_chain` 1.8, `filp` 1.8, `sighand_cache`, `pid`. 스레드 846개, system_server 238개. 커널 설정으로는 줄지 않고 프로세스를 줄여야 한다.
+- 범용 kmalloc(약 25 MiB): 4k 5.2, 1k 3.6, 2k 3.1, 8k 3.0, 512 2.1, 192 1.8, cg-4k 1.2, cg-2k 1.0 등. 누가 잡았는지는 `/proc/allocinfo`(`build.sh --memory-profile`)로만 나뉜다.
+- sysfs와 cgroup의 `kernfs_node_cache` 4.3 MiB(32330개). slab마다의 sysfs 항목(캐시마다 약 30개), cgroup 134개의 파일, 루프 장치 64개의 블록 장치 파일이 큰 몫으로 보이지만 세지 않았다.
+- 설정과 정책으로 정해진 것: `ftrace_event_field` 1.2 MiB(커널에 들어 있는 추적점의 필드, Android 추적이 쓴다), `avtab_node`와 `ebitmap_node` 1.8 MiB(SELinux 정책). 해시 표는 slab이 아니고 이미 명령줄로 줄였다.
+- 부분적으로 쓰이는 slab. `task_struct`(4032바이트)와 `kmalloc-4k`는 32 KiB slab에 8개씩 들고, slab은 8개가 다 풀려야 돌아간다. 각각 2.0, 2.5 MiB가 빈 자리다. SLUB는 slab 크기를 최소 객체 수(4코어에서 16)로 정한다. `slab_min_objects=1`이면 낭비가 16분의 1을 넘지 않는 가장 작은 크기를 고르므로(`calculate_order`), 이 둘은 한 페이지에 하나가 되어 빈 자리가 없다(합 4.6 MiB, `kmalloc-cg-4k`, `biovec-max` 포함, 계산). 잘 맞지 않는 크기(`sighand_cache` 2112바이트 등)는 지금처럼 큰 slab에 남는다. 2k, 1k, 512 캐시도 slab당 객체가 줄어 빈 자리가 줄 것이지만 얼마인지는 객체가 풀리는 순서에 달려 계산하지 않았다.
+- debugfs. `debugfs_inode_cache` 1.9 MiB(2961개)와 그 dentry(약 0.5 MiB, 계산)는 VM이 사는 동안 고정된다. blk-mq가 루프 장치마다, binder가 프로세스마다 파일을 만든다. 사용자 빌드는 부팅 동안만 마운트하고(`init-debug.rc`) 읽지 않는다. `CONFIG_DEBUG_FS_ALLOW_NONE`이면 `debugfs_create_*`가 아무것도 만들지 않는다(`DISALLOW_MOUNT`는 파일을 그대로 만든다). binder, hv_balloon, zram, drm, blk-mq는 오류 값을 그대로 넘기고, 추적은 tracefs(`/sys/kernel/tracing`)만 쓴다.
+- 루프 장치(slab 밖, "unaccounted"). 루프 장치는 만들 때 요청 128개의 풀을 한 번에 잡는다(`blk_mq_alloc_rqs`, 64 KiB 블록 하나). apexd가 64개를 둔다. `loop.hw_queue_depth=32`면 16 KiB씩, 합 약 3 MiB가 준다(계산). apexd는 받침 장치의 깊이로 `nr_requests`를 올리려다 실패하면 경고만 하고(`apexd_loop.cpp`의 `ConfigureQueueDepth`, 줄일 때만 실패를 알린다), 직접 매핑 모드에서는 pmem에 `mq`가 없어 처음부터 읽지 못한다.
+
+### 결정
+
+- 커널 설정: `CONFIG_DEBUG_FS_ALLOW_NONE`(디버그 커널은 `page_owner` 때문에 되돌린다).
+- 게스트 명령줄(모든 호스트 공통, `guest_boot_memory_cmdline`): `slab_min_objects=1`, `loop.hw_queue_depth=32`.
+- 메모리 보고: 모든 slab 캐시를 slab당 객체 수, slab당 페이지 수, `/sys/kernel/slab/<cache>/reclaim_account`의 회수 가능 여부와 함께 적고, `slab-unreclaimable` 합계 줄을 둔다. 그 경로는 `sysfs` 레이블이고 합쳐진 캐시는 링크라서, 보고 도메인에 `sysfs` `lnk_file` 읽기를 더했다.
+- `CONFIG_SLAB_MERGE_DEFAULT`와 per-CPU partial 끄기는 이미 들어가 있다.
+
+### 확인하지 못한 것
+
+- 모두 PC에서 확인해야 한다: 콘솔의 `SLUB: ... MinObjects=1`, 보고의 `slab task_struct ... 1 1`과 `slab-unreclaimable`, `debugfs_inode_cache` 줄이 없어진 것, `/sys/module/loop/parameters/hw_queue_depth`가 32인 것, 그리고 SUnreclaim과 "unaccounted"가 dev.39보다 준 양.
+- `slab_min_objects=1`의 CPU 비용. 큰 객체는 할당과 해제마다 페이지 할당기를 거친다(8 KiB를 넘는 kmalloc은 원래 그렇다). 재지 않았다.
+- `kernfs_node_cache`와 범용 kmalloc의 주인. `--memory-profile` 커널의 `allocinfo` 줄이 있어야 나뉜다.
+
+## R62. 설정 앱 하나를 연 DSA의 967 MiB: 1분 측정이 잡는 것 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.40(이미지 `17.0.0-16373615-15.1-dev.40`)에서 설정 앱 하나를 열고 1분 뒤 `dsa memory`가 private 작업 집합 합 967 MiB를 보였다(dev.37은 950 MiB). 같은 시점의 `dsa memory snapshot`과 앱 없이 10분의 스냅숏, dev.39의 스냅숏을 읽어 몫을 나눴다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| `dsa memory` 출력, 스냅숏의 `android/{proc-meminfo,proc-vmstat-*,kernel-memory-report,meminfo-detail,dumpsys,logcat,getprop}.txt`, `host/{memory.json,renderer-color-buffers.txt,dsa-wm.log,dsa-hostd.log}` | 1.0.1-dev.40, Windows 11, Intel Arc 내장 GPU. 입력 추적과 크기 조절 추적이 켜진 상태 |
+| 비교: 앱 없이 10분 스냅숏, dev.39 스냅숏 | 1.0.1-dev.40, 1.0.1-dev.39 |
+| 코드 | develop 6eb17383c, `.scratch/gfxstream`(`VkEmulatedPhysicalDeviceMemory.cpp`) |
+
+### 결과
+
+- 프로세스별(확인): VM 838, 창 관리자 58, 렌더러 47, 앱 창 8, 서비스 16. 앱 없이 10분은 VM 459, 창 관리자 11, 렌더러 23, 서비스 15다. 그래픽과 영상 섹션 80 MiB와 VM이 매핑한 디스크 파일 27 MiB는 VM의 공유 작업 집합이라 967에 없다(945 resident = 838 + 80 + 27).
+- VM 838(확인): 쓰는 메모리 773(페이지 캐시 229, 앱 익명 216, 커널 307, 버퍼와 회수 가능한 slab 21) + 부팅 예약 62 + 돌려주지 않은 빈 메모리 3. 커널 307은 zram 저장소 66(압축 전 243), 페이지 구조 62, 회수할 수 없는 slab 77, vmalloc 44(커널 스택 17, BPF 맵 8.6, zram 슬롯 표 6.2, netvsc 5.0), 페이지 표 32, 스왑 캐시 31, per-CPU 6이고, 스왑 캐시 가운데 약 11 MiB는 앱 익명 메모리와 겹친다(합 318).
+- 페이지 캐시(확인): 측정 15초 전의 트림이 491에서 144 MiB로 줄였고, 측정 때 229였다. 그 1분 동안 블록 장치에서 750 MiB를 읽었다. `Mapped`(343 MiB)가 파일 LRU(233 MiB)보다 커서, 적어도 109 MiB의 매핑은 DAX 시스템 디스크 페이지(호스트 파일 캐시)다. 그래서 프로세스별 PSS는 VM 몫보다 크고 서로 더할 수 없다. 남은 페이지 캐시가 어느 파일인지는 커널 보고에 없어 나누지 못했다(추정: `/data`의 Play 서비스와 Play 스토어 코드, APEX, 압축 erofs).
+- Play 스토어(확인): 창이 보이자 에이전트가 강제 Doze를 풀고 화면을 켰고(15:47:31.6), 미뤄진 MX Player의 작업(15:47:34.6)이 Play 서비스를 거쳐 Play 스토어의 `DeveloperGroupIdInfoService`를 묶어 `com.android.vending`(15:47:35.2)과 `:background`(15:47:45.6)가 떴다. 둘은 `oom_score_adj 100`으로 약 55초 머물렀고, 스냅숏 때 캐시가 된 지 2.8초였다. 에이전트는 캐시로 30초 쉰 뒤 끝낸다(부팅 때 같은 둘이 그렇게 끝났다). 1분 측정에 둘의 약 146 MiB(PSS에서 SwapPss를 뺀 값, 익명은 약 27)가 들어간다.
+- 창 관리자(확인): 창 하나가 창 크기 버퍼 33.4 MiB(텍스처 1536x1536 9.0, 스왑체인 2 x 1536x1536 18.0, 입력 추적의 마지막 프레임 사본 6.4)를 쥐고, 커밋이 30에서 89 MiB로 는다(기본 힙 22 → 42 중 DSA 자신 8 → 11, GPU-mapped 0 → 22, 직접 3 → 11). 1208x1383 창의 버퍼가 hwcomposer의 512 px 올림을 따라 1536x1536이다.
+- 렌더러(확인): 커밋 186 → 217 MiB, GPU-mapped 12 → 34. 설정 앱 장치의 GPU-only 할당이 20.2 MiB다(10.2 MiB 이미지, 8 MiB, 1 MiB 둘). 모듈 데이터 36 MiB(Intel DXVA 드라이버 DLL 포함)는 앱 없이도 같다.
+- 섹션(확인): SurfaceFlinger의 장치가 공유 그래픽 메모리에서 64 MiB 허가(캐시 가능한 호스트 가시 형식)를 부팅부터 쥔다. dev.39에는 이 허가가 없고 1 MiB 허가 둘뿐이다. 섹션이 17에서 80 MiB가 된 것은 영상 그림 영역이 아니라 이 허가다. 무엇이 부르는지는 증명하지 못했다(추정: SurfaceFlinger의 Skia GL이 쓰는 ANGLE의 읽기 버퍼 블록). gfxstream은 게스트에 보이는 힙을 2 GiB로 자르므로 VMA의 작은 힙 규칙(힙의 8분의 1)은 아니다.
+- 로그(확인): 로거는 줄마다 덧붙이고 비울 뿐 메모리를 쥐지 않는다. 64 MiB는 진단 묶음이 파일마다 끝 64 MiB만 넣은 값이다. 창 관리자, 앱 창, 서비스 로그는 돌려 쓰지 않아 디스크가 계속 는다. 마지막 2만 줄 가운데 63%가 입력 추적, 21%가 30초마다 다시 보내는 시스템 설정 줄이다.
+- 부팅(확인): Play가 있는 부팅마다 1536에서 2048, 2560, 때로 3072 MiB까지 PSI 10-16%로 커졌다가 2048로 줄었다. 더한 메모리의 페이지 구조는 VM이 끝날 때까지 남는다.
+
+### 결정
+
+- 코드는 바꾸지 않았다. 증명된 원인은 모두 SPEC이 정한 동작(NFR-2의 30초, NFR-1의 1분 측정, NFR-2의 1.5 GiB 시작), 창 동작 규칙에 걸리는 버퍼 크기, 또는 원인이 증명되지 않은 것(SurfaceFlinger의 64 MiB, 페이지 캐시의 파일)이다. 각각의 제안과 비용은 소유자에게 따로 올린다.
+- 1분 측정은 트림 시각에 따라 페이지 캐시만 144-491 MiB로 흔들리고, 화면이 켜질 때 몰리는 다른 앱의 일을 함께 잰다. 비교는 같은 방법으로, 가능하면 1분과 3분을 함께 적는다.
+
+### 확인하지 못한 것
+
+- Play 스토어 두 프로세스가 실제로 30-45초 뒤 끝났는지(스냅숏 뒤의 로그가 없다).
+- 창 관리자의 GPU-mapped 22 MiB가 스왑체인인지, 두 번째 창의 증가가 첫 창과 같은지.
+- SurfaceFlinger의 64 MiB 허가를 부르는 호출과, 그것이 dev.40의 이미지 변경인지 호스트 변경인지.
+- 페이지 캐시 229 MiB의 파일별 몫.
+
+## R63. FLO 하나를 연 게스트의 페이지 캐시: 아무도 매핑하지 않은 254 MiB와 트림의 되읽기 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.42에서 FLO만 열었을 때 DSA가 883 MiB였고, 게스트 페이지 캐시(272 MiB)가 가장 큰 몫이었다. 그 캐시가 무엇인지, 루프 장치가 같은 바이트를 두 번 캐시하는지, 트림이 왜 읽힐 캐시를 버리는지를 나눴다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| 스냅숏 `.scratch/check-flo/flo-now/`의 `android/{proc-meminfo,proc-vmstat-*,kernel-memory-report,logcat}.txt`, `host/{android-console.log,memory.txt}` | 1.0.1-dev.42, 커널 `6.18.54.1-dsa`, 직접 매핑 모드 |
+| 커널 원본 `drivers/block/loop.c`, `fs/erofs/data.c`, `fs/erofs/fileio.c`, `mm/filemap.c` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`) |
+| AOSP `system/apex/apexd/apexd_loop.cpp`, `system/core/fs_mgr/fs_mgr.cpp` | `main`(R61에서 받은 것), `.scratch/branch-cleanup-2026-10-31/.../zram/fs_mgr.cpp` |
+| 이미지 `fstab.dsa`, `dsa-zram-backing.rc`, `dsa-gapps.rc`, `dsa-addons.rc`, 커널 설정 `dsa/kernel/android.config` | develop d88809a1f |
+
+### 본 것
+
+1. 스냅숏의 때(확인). 보고는 콘솔 2450 s에 만들어졌고, FLO는 2440.7 s에 닫혔다("skplanet.musicmate closed"). 창은 2377.6 s부터 열려 있었다. 그 전 2368.8 s의 첫 실행은 4.8 s 뒤 호스트가 작업을 끝냈고(logcat 04:01:54.904 `remove-by-pid#952`, "ended task 33"), 그 AppClosed 회수의 `drop_caches`가 691에서 394 MiB로 버린 것을 3초 뒤 다시 연 FLO가 다시 읽었다. 그러므로 이 스냅숏의 페이지 캐시는 "FLO를 3분 연 상태"가 아니라 닫은 직후, AppClosed가 버린 뒤 5초 만에 다시 찬 446 MiB(2446.6 s)가 트림된 뒤의 값이다. 비교는 `measure-flo.ps1`처럼 같은 순서로 다시 재야 한다.
+2. 트림의 되읽기(확인). 2410.0 s의 트림은 두 번째 실행 32초 뒤, 앱이 시작하는 중(`launch_settle` 60초 안)에 276 MiB를 가져갔고(417에서 168 MiB), 10초 안에 그 4분의 1 넘게 되읽혀 다음 트림이 60초 기다렸다. 그 전 177초 동안 블록 장치에서 1124 MiB를 읽었고 그중 239 MiB는 zram 스왑 인이다. 실행 중의 트림은 `trim_mark`를 두지 않으므로(되읽기가 실행의 한 번 읽기로 여겨진다) 목표는 160 MiB에 머물렀다. 스냅숏의 10초 vmstat 사이에도 `pgpgin` 205 MiB, `workingset_refault_file` 113 MiB(28900쪽)가 늘었다.
+3. 매핑된 것(확인). `mapped-files 76 93939`: 프로세스 76개가 매핑한 페이지 캐시 92 MiB. `/data/app`의 Play 스토어, FLO, Play 서비스 apk와 odex가 약 56 MiB, `/apex`의 라이브러리와 jar가 약 25 MiB, `system_ext`의 DsaAgent와 설정이 약 11 MiB다. 같은 때 트림의 바닥은 앱이 있으면 160 MiB였으므로, 매핑된 것보다 많은 캐시를 늘 남겼다.
+4. 매핑되지 않은 254 MiB(확인할 수 없었다). 커널은 매핑되지 않은 페이지 캐시에 파일 이름을 주지 않는다. `/proc/kpageflags`와 `/proc/kpagecgroup`은 페이지의 플래그와 cgroup만 준다. 파일마다 물을 수 있는 것은 `cachestat`(6.5부터, 캐시된 쪽, 더러운 쪽, 최근에 쫓겨난 쪽)와 `mincore`뿐이고, 둘 다 파일을 열어야 하며 소유자이거나 `CAP_FOWNER`가 있어야 답한다(`mm/filemap.c` 4625 `can_do_cachestat`). 이 커널 설정은 `CACHESTAT_SYSCALL`을 끄지 않는다.
+5. APEX 루프 장치(확인, 두 번 캐시하지 않는다). apexd는 이미지를 `O_DIRECT`로 열고(`apexd_loop.cpp` 397), `loop.c` 516이 그 파일에 `LO_FLAGS_DIRECT_IO`를 켠다. `LOOP_CONFIGURE` 경로는 `config.info = li` 뒤에 `li.lo_flags |= LO_FLAGS_DIRECT_IO`를 해서(428-432) 플래그 자체는 넘기지 않지만, `O_DIRECT` 열기만으로 켜진다. 직접 매핑 모드의 `/system/apex`는 `dax=always` erofs이고, erofs의 `aops`에 `direct_IO`가 있어(`data.c` 413) 열기가 성공하며, 읽기는 `IS_DAX` 경로(`data.c` 399)로 호스트 페이지를 복사한다. 콘솔의 APEX 내용은 ext4다("EXT4-fs (loop2): mounted ... ro without journal"). 그러므로 APEX 파일은 루프에 마운트된 ext4 쪽에서 한 번만 캐시된다.
+6. 추가 기능 이미지(확인, 해당 없음). 직접 매핑 모드에서 Google 앱은 `dax=always` 파티션으로 마운트되고(`dsa-gapps.rc`), 아니면 erofs가 파일을 `directio`로 직접 읽는다. 루프 장치를 쓰지 않는다.
+7. zram의 백킹 파일(확인, 두 번 캐시한다). fs_mgr는 루프 장치에 직접 I/O를 켠다(`fs_mgr.cpp` 2019 `EnableDirectIo`). 그러나 `/data`는 `fileencryption=aes-256-xts:aes-256-hctr2`이고 `inlinecrypt` 없이 마운트된다(`fstab.dsa` 33). 커널 설정에도 `BLK_INLINE_ENCRYPTION`과 `FS_ENCRYPTION_INLINE_CRYPT`가 없다. ext4는 그런 암호화 파일의 직접 I/O를 버퍼 I/O로 돌린다(`dsa-addons.rc`가 같은 까닭으로 이미지를 `/data`에서 옮겼다). `loop.c`의 `loop_query_min_dio_size`는 직접 I/O를 못 하는 파일에서 0을 받아 `lo_can_use_dio`를 통과시키므로 sysfs의 `dio`는 1로 보인다. 숫자(추정 포함): 2103.8 s의 writeback 한 번이 32768 KiB를 썼고 zram 저장소는 71852에서 56724 KiB로 15 MiB 줄었다. 쓴 32 MiB는 그 파일의 페이지 캐시로 남아(추정) 다음 트림까지 순증 약 17 MiB다. 앱이 없는 동안(10분 뒤)에만 돌므로 FLO를 연 상태와는 상관없다. 파일은 부팅이 끝날 때 지워지고 루프 장치만 쥐므로(`dsa-zram-backing.rc` 주석) 경로로 열어 `POSIX_FADV_DONTNEED`를 할 수도 없다.
+8. APEX를 직접 매핑하기(검토). 루프 장치에는 DAX가 없다. 평탄화된 APEX는 최근 Android에서 빌드 옵션이 없어졌고 블록 APEX는 microdroid용이다(둘 다 추정, 소스를 읽지 않았다). 하려면 apexd를 소스에서 고쳐 각 APEX의 내용을 직접 매핑되는 파티션에서 마운트해야 한다. 걸린 것은 매핑된 25 MiB와 매핑되지 않은 몫(4의 보고로 알게 된다)이다.
+9. `/data/app`의 코드를 직접 매핑하기(검토). 쓰기 가능한 암호화 `/data`에 있고, 설치와 갱신이 실행 중에 일어난다. 호스트가 만든 읽기 전용 이미지로 옮기려면 패키지 관리자의 설치 경로를 바꿔야 한다. 걸린 것은 매핑된 56 MiB다.
+
+### 바꾼 것
+
+1. 메모리 보고(`dsa-channeld --page-cache-files`). 보고가 같은 바이너리를 이 모드로 띄우고, 그것이 ext4, f2fs, erofs, FAT 파일 시스템(직접 매핑, tmpfs, FUSE 제외)의 모든 정규 파일을 장치와 inode마다 한 번 열어 `cachestat`(없으면 `mincore`)으로 묻는다. 앱의 비공개 파일을 여는 것은 플랫폼 neverallow가 금하므로 이 모드만 permissive 도메인 `dsa_page_cache_files`에서 돌고(Google 기기 ID 도우미와 같은 방식), 보고만 그것을 띄운다. 보고에 `page-cache-walk`, `page-cache-not-walked`(열 수 있는 어떤 파일에도 없는 것: erofs 압축 캐시, 지워진 채 열린 파일, FUSE의 사본, 블록 장치), 마운트와 주인(패키지, APEX, 로그, system_server, zram 백킹 파일 등)별 `page-cache-group`, 파일별 `page-cache-unmapped-file`, 최근에 쫓겨난 것이 많은 `page-cache-evicted-file`, 루프 장치마다 `loop`와 `loop-backing-cached` 줄이 붙는다. DAX 파일은 `cachestat`이 DAX 항목을 그림자로 읽으므로(`mm/filemap.c` 4565, DAX를 거르지 않는다) 묻지 않는다.
+2. 부팅 뒤 한 번 루프 장치 줄: "loop devices: N in use; <폴더>: X with direct I/O, Y without (...)". 백킹 파일이 `inlinecrypt` 없는 ext4/f2fs 위에 있으면 "an encrypted backing file there is read and written through the page cache whatever the flag says"를 붙인다.
+3. 트림(`reclaim.rs`).
+   - 앱이 있을 때의 바닥을 160에서 64 MiB로 내렸다(앱이 없을 때와 같다). 한 앱의 몫(96 MiB)까지는 매 확인의 되읽기가, 그 위는 트림의 되읽기가 목표를 올린다.
+   - 트림 뒤 1분(`readback_window`) 동안 16 MiB 넘게 되읽힌 확인을 모두 센다. 트림의 절반이 돌아오면 목표는 트림이 남긴 것과 돌아온 것의 합이 된다. 4분의 1 규칙은 그대로 두었다(대기 60초에서 10분, 4분의 1이 돌아온 순간의 학습).
+   - 지난 1분(또는 마지막 트림이나 실행 끝 뒤) 되읽힌 것이 트림할 양의 절반 이상이고 목표가 아직 상한 밑이면 트림하지 않고 기다린다. 로그: "the trim waits (...): N MiB of evicted page cache was read back in the last minute, at least half of the M MiB it would take ...".
+   - 앱이 시작하는 1분 동안은 캐시가 1 GiB 상한을 넘지 않는 한 트림하지 않는다. 실행 뒤 첫 트림이 한 번 읽힌 것을 가져간다.
+   - 창이 보이는 동안 swappiness 0, 되읽히는 트림의 대기, 앱이 닫힐 때의 회수는 그대로다.
+
+### 기대하는 것(추정, 재지 않았다)
+
+FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였으므로, 바닥 64 MiB에서 1분 안에 되읽히는 것만 더해 FLO를 3분 연 뒤 페이지 캐시는 90에서 130 MiB로 본다. 스냅숏의 272 MiB보다 140에서 180 MiB 적고, 빈 페이지 보고가 돌려주므로 VM의 private 작업 집합도 그만큼 준다(883에서 약 700-740 MiB). 실행 중의 트림이 없어지고 되읽히는 트림이 다시 돌지 않으므로 트림 사이의 블록 읽기는 실행 뒤 첫 트림 다음부터 100 MiB 밑으로 본다. 매핑되지 않은 254 MiB가 FLO의 스트리밍 캐시처럼 한 번 쓰고 읽는 것이면 트림이 가져가고 돌아오지 않는다. 다시 읽히는 것이면 목표가 그것을 지킨다. 어느 쪽인지는 1의 보고가 보인다.
+
+### 확인하지 못한 것
+
+- 모두 PC에서: `measure-flo.ps1`의 3분 스냅숏에서 `dsa memory`의 페이지 캐시, 트림 줄의 "read from block devices", 커널 보고의 `page-cache-group`과 `page-cache-not-walked`, 부팅 뒤 "loop devices:" 줄.
+- 걷기가 앱 데이터까지 여는지(permissive 도메인의 거부 기록이 `permissive=1`로 한 번씩 남는지), 몇 초 걸리는지(`page-cache-walk`의 ms).
+- 바닥을 64 MiB로 내린 뒤 앱을 쓰는 동안의 끊김(되읽힘이 목표를 올리기 전 첫 트림의 비용).
+- zram 백킹 파일의 이중 캐시를 없애는 `inlinecrypt`(커널 설정 셋과 fstab 마운트 옵션). fscrypt 문서는 디스크의 형식이 같다고 하지만 사용자 데이터의 암호화 경로를 바꾸는 일이라 소유자의 결정으로 남긴다.
+
+## R64. 쉬는 게스트의 zram 저장소를 줄이는 writeback 장치: 호스트의 디스크와 부팅마다의 키 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.42에서 FLO를 닫고 3분 뒤 앱 없이 잰 `dsa memory`에서 게스트의 "kernel and everything else" 285 MiB 가운데 가장 큰, 움직일 수 있는 몫이 zram 저장소였다(`swap 319 of 993 MiB used; zram holds 307 MiB in 69 MiB`). writeback은 이미 있었지만 그 백킹 파일은 R63이 본 대로 `/data`에 있어 쓴 것이 게스트 페이지 캐시에 한 번 더 남았다. 백킹 장치를 바꾸고 writeback을 넓히는 방법을 골랐다. 빌드도 실행도 하지 않았고, 기기와 바탕 화면은 건드리지 않았다. **확인**은 파일과 줄로 증명된 값, **추정**은 그렇지 않은 값이다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| `.scratch/flo-memory/dev42-base/`의 `closed-3min.txt`, `closed-3min/android/{logcat,meminfo-detail,proc-meminfo}.txt` | 1.0.1-dev.42, 커널 `6.18.54.1-dsa` |
+| 커널 원본 `drivers/block/zram/zram_drv.c` | `linux-msft-wsl-6.18.54.1`(`.scratch/kernel-memmap-slab/src`) |
+| 커널 설정 `dsa/kernel/android.config` | develop 86fb6b9af |
+| 호스트 디스크 코드 `dsa/host/core/src/disk/`, `dsa/host/platform/{windows,linux,macos}/` | develop 86fb6b9af |
+
+### 본 것
+
+1. 저장소의 주인(확인). 같은 측정의 프로세스 줄: 목록에 든 프로세스가 압축 전 179 MiB를 스왑했고, 그중 Google Play 서비스(pid 1211, `com.google.android.gms`, 프로세스 하나)가 압축 전 55 MiB, zram 안 12 MiB, DSA 에이전트가 zram 안 5 MiB다. logcat의 `GCM: Message from`(13073줄)은 pid 1211이 찍었다. 이 빌드에서 푸시는 `.persistent`가 아니라 Play 서비스의 주 프로세스가 받는다.
+2. zram이 백킹 장치에 쓰는 방식(확인). `backing_dev_store`는 블록 장치만 받는다(`zram_drv.c` 661 `S_ISBLK`). writeback은 페이지마다 bio를 만들어 `submit_bio_wait`로 하나씩 기다리고(786-795), 되읽기도 bio다(`read_from_bdev_async` 735, `zram_sync_read` 1069). 페이지 캐시를 지나지 않는다. 그러므로 백킹 장치가 파일 위 루프 장치가 아니라 블록 장치 자체이면, 쓴 것이 게스트 메모리에 남지 않는다.
+3. 쓰기 예산(확인). `writeback_limit`는 4 KiB마다 1씩 줄고 0이면 `-EIO`로 멈춘다(759-762, 828-829). 디스크가 쓰기를 거부해도 `-EIO`가 올 수 있으므로(797-807), 남은 예산이 0인지로 둘을 가른다.
+4. 프로세스별로 빼는 방법(확인). writeback의 `type=`은 장치 전체를 훑고 나머지 인자를 읽지 않으며(1009-1018), `page_indexes=`는 그때까지 정한 형식으로 그 범위를 훑는다(1031-1039). 형식을 먼저 정하면 범위가 읽히지 않으므로, 이 커널에서는 "idle이면서 이 범위" 같은 조합이 없다. 대신 zram 장치에서 슬롯을 읽으면 `zram_accessed`가 `ZRAM_IDLE`을 지우고 시각을 새로 한다(226-233, 2354-2356). `/proc/<pid>/pagemap`은 스왑된 페이지의 스왑 종류와 오프셋을 `CAP_SYS_ADMIN`에게만 보이고, zram0은 부팅의 첫 스왑이라 종류가 0이며 오프셋이 곧 zram 슬롯 번호다. 그래서 idle 표시 뒤에 지킬 프로세스의 슬롯을 `O_DIRECT`로 읽어 표시를 지우고 writeback한다.
+5. 암호화(확인). 커널에 `CONFIG_DM_CRYPT=y`가 있다(`android.config` 182). 스왑된 페이지는 앱 메모리를 복호화한 것이다. 예전 백킹 파일은 부팅마다의 fscrypt 키(`per_boot_ref`)로 암호화된 폴더에 있었으므로, 암호화 없는 디스크로 옮기면 그 보호를 잃는다.
+6. 호스트의 디스크 형식(확인). Windows 10(19041-19045)의 HCS는 `AlwaysAllowSparseFiles`를 모른다(`vm.rs` 304-308). 그래서 sparse 파일을 붙일 수 없고, 고정 VHD는 디스크 크기만큼 자리를 바로 잡는다. pstore 디스크는 4 MiB라 고정 VHD로 충분했다.
+
+### 고른 것과 까닭
+
+- 백킹 장치는 호스트가 붙이는 디스크 하나다. 파티션 하나(`dsa_zram_backing`)를 두고, 게스트는 sysfs의 `PARTNAME`으로 찾는다. 사용자 디스크에 파티션을 더하는 길은 기존 사용자의 파티션 표를 고쳐야 하고, 부팅마다 지울 수 없다.
+- 크기는 zram0의 크기다. zram0은 부팅 때 메모리의 50%이고(`fstab.dsa`의 `zramsize=50%`), 쓴 페이지는 압축과 상관없이 4 KiB를 차지하므로 zram0 전체를 받을 수 있게 한다. 2 MiB 블록으로 올리고, 앞뒤 1 MiB는 파티션 표다. 정책은 `dsa_host_core::disk::zram_backing`에 있고, 호스트는 형식만 고른다: Windows는 동적 VHD(쓴 블록만 파일에 생긴다), Linux와 macOS는 sparse raw 파일. 호스트가 시작마다 새로 만든다. 새 파일은 파티션 표의 두 블록만 차지한다(동적 VHD 약 4.2 MiB).
+- 게스트는 dm-crypt(`aes-xts-plain64`, 4 KiB 섹터, `no_read_workqueue no_write_workqueue`)를 부팅마다 `getrandom`으로 만든 64바이트 키로 깔고, 그것을 zram의 백킹 장치로 준다. 키는 커널 메모리에만 있고 부팅과 함께 사라지므로, 호스트 파일에 무엇이 남든 지난 부팅의 페이지는 읽을 수 없다. 이전의 부팅마다 키와 같은 보호다. 비용은 4 KiB마다 AES 수 마이크로초와 dm-crypt의 풀(페이지 풀 256쪽, 약 1 MiB)이다(추정).
+- writeback 실행은 init이 아니라 root 도우미(`dsa-channeld --zram-writeback`, 도메인 `dsa_zram_backing`)가 한다. 디스크로 64 MiB를 쓰는 데 초 단위가 걸리므로(추정, 페이지마다 약 100 µs) init을 그동안 막지 않는다.
+- 정책(`writeback.rs`): 앱이 4분 동안 없으면, 4분 동안 아무도 쓰지 않은 페이지를, 저장소가 16 MiB 위인 동안 30초마다, 그 뒤 10분마다, 한 번에 64 MiB까지 쓴다. 한 번에 1 MiB도 못 쓴 실행 뒤에는 기다림을 두 배로 늘린다(10분까지). 직전 실행이 쓴 것의 절반(최소 4 MiB)이 되읽히면 나이를 두 배로(30분까지), 10분 동안 되읽힘이 4 MiB 밑이면 반으로 줄인다. 예산은 부팅 2 GiB, 하루 4 GiB다. 앱 작업이 하나라도 있으면(시작 중이거나 보이는 창) 쓰지 않는다.
+- 지키는 프로세스는 Google Play 서비스다(`com.google.android.gms`와 그 `.`·`:` 하위 이름). 푸시 하나가 한 시간 쉰 Play 서비스를 깨울 때 그 페이지가 디스크에 있으면 페이지마다 약 100-150 µs(가상 디스크 왕복과 복호화, 추정), zram이면 약 3-5 µs(LZ4 풀기, 추정)다. 푸시 처리가 2,000쪽을 건드리면 0.2-0.3초 늦는다(추정). zram의 표시는 나이 하나뿐이라 "Play 서비스가 한 시간에 한 번 쓰는 페이지"를 따로 고를 수 없으므로 Play 서비스 전체를 남긴다. DSA 에이전트는 30초마다 일하므로 쓰는 페이지가 4분 나이에 이르지 않아 남기지 않았다(zram 5 MiB를 아낀다).
+
+### 기대하는 것(추정, 재지 않았다)
+
+- 저장소: 69 MiB 가운데 Play 서비스 12 MiB가 남고, 나머지 57 MiB(압축 전 252 MiB) 가운데 4분 안에 쓰인 것만 남는다. 앱 없이 10분이면 14-20 MiB로 본다. 저장소의 줄어듦 약 50-55 MiB에서 dm-crypt 풀 약 1 MiB와 zram 비트맵 32 KiB(1 GiB에 1비트/4 KiB)를 빼면 DSA 전체가 약 49-54 MiB 준다. 빈 페이지 보고가 그만큼 돌려준다.
+- 페이지 캐시: writeback이 쓴 것이 남지 않는다(R63의 32 MiB 쓰기에 15 MiB만 준 일이 없다).
+- 쓰기 양: 앱을 닫은 뒤 첫 몇 분에 약 230 MiB(57 MiB에서 4 MiB 남기기, 압축 전 252 MiB의 약 93%), 그 뒤 쉬는 한 시간마다 새로 식은 것만(수에서 수십 MiB). 정책상 상한은 쉬는 한 시간 384 MiB(10분마다 64 MiB), 하루 4 GiB(1년 최대 1.4 TiB, 1 TB 소비자 SSD 정격 600 TBW의 약 0.2%/년).
+
+### 확인하지 못한 것
+
+- 모두 PC와 CI에서: dm-crypt를 쓰는 SELinux 규칙이 플랫폼의 neverallow에 걸리지 않는지(secilc가 이미지 빌드에서 본다), Hyper-V가 이 동적 VHD를 붙이는지, ueventd가 `dm-N`을 `dm_device`로 만드는지, 실제 되읽기 시간(도우미 줄의 "µs each on average"), 저장소와 DSA 전체의 숫자.
+
+## R65. 기본 번역기에서 SQLCipher 데이터베이스가 "file is not a database"로 열리지 않던 까닭 (FR-25)
+
+2026-11-30. 이슈 #1076의 두 번째 보고. Endless Nightmare(`endless.nightmare.horror.scary.free.android` 1.1.9, arm64-v8a만, Unity 2021.3, il2cpp)가 기본 번역기 Digitalis 17-abefbe2b1600에서 스플래시 뒤 검은 화면에 머문다. 소유자 PC의 1.0.1-dev.50/51에서 재현했다. 이 절의 분석은 그 logcat과 번역기 원본만 읽었다. 빌드도 실행도 하지 않았다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| logcat `logcat_game_clean.txt`, `en-logcat.txt`(소유자 PC) | 1.0.1-dev.50/51, Android 17 x86_64 이미지 |
+| Digitalis `platform_frameworks_libs_binary_translation` | android17 `abefbe2b1600`, android16 `8ab8e93225ce`(둘 다 잠금 파일의 고정 커밋), 2026-11-30의 각 브랜치 끝 `5d66dd11`, `246557a3` |
+| 비교 기준 | ARM ARM의 SHA512H, SHA512H2, SHA512SU0, SHA512SU1 의사코드, QEMU `target/arm/tcg/crypto_helper.c`의 같은 도우미, Linux `arch/arm64/crypto/sha512-ce-core.S`, FIPS 180-4 |
+
+### 로그가 말한 것
+
+- 게임은 `Config_Lock.db`를 SQLCipher 비밀번호와 함께 연다(`GetSqlConnection` 여섯 번). 약 10초 뒤 `SQLiteException: file is not a database`(`SqlCipher4Unity3D.SQLite3.Prepare2`). 10초는 SQLCipher 4의 PBKDF2-HMAC-SHA512 256000회를 번역해서 돌린 시간에 맞는다. 키 유도는 끝까지 돌고, 결과가 틀렸다는 뜻이다.
+- `libsqlcipher.so`를 여는 동안(`DlOpen ENTER`부터 `EXIT 84ms`까지) 두 명령이 번역 대신 인터프리터로 갔다: `JIT break #8 insn=0xcec08000`(`sha512su0 v0.2d, v0.2d`), `JIT break #9 insn=0xd53be040`(`mrs x0, cntvct_el0`). 라이브러리에 든 OpenSSL의 CPU 기능 조사가 바로 이 둘을 실행한다. OpenSSL은 SHA-512 명령을 `AT_HWCAP`으로 묻지 않고 하나를 실행해 보고(`_armv8_sha512_probe`), SIGILL이 나지 않으면 쓴다. 번역기는 `HWCAP_SHA512`를 알리지 않지만 명령은 실행하므로, OpenSSL은 SHA-512를 이 명령으로 계산한다.
+- 그래서 2026-11-30의 두 실험(SHA1, SHA2 hwcap을 숨긴 번역기, 암호 hwcap을 모두 숨긴 번역기)에서 결과가 같았다. 숨긴 비트는 SHA-512 경로와 무관하다.
+
+### 인터프리터의 SHA-512
+
+- 이 명령은 인터프리터만 실행한다. lite 번역기는 디코더에 없어 인터프리터로 넘기고(`JIT break`), heavy optimizer의 `Sha512`는 `UndefinedReturningVoid()`다.
+- `cpu_emulation/interpreter/arm64/interpreter.h`(android16 트리는 `interpreter/arm64/interpreter.h`) 2554행부터:
+  - SHA512H: `e = m[0]`이어야 할 자리에서 Vm의 낮은 레인을 쓰고(의사코드는 높은 레인 `Y<127:64>`), 두 번째 라운드를 계산하지 않고 `out[1] = d[0] + tmp`, `out[0] = tmp`를 쓴다.
+  - SHA512H2: Σ0의 인자가 `n[0]`이고(의사코드는 `Y<63:0>` = `m[0]`), Maj의 인자도 레인이 다르다.
+  - SHA512SU0, SHA512SU1은 의사코드와 같다. 디코더의 레지스터 번호도 맞다.
+- 두 브랜치의 끝(`5d66dd11`, `246557a3`)도 같은 코드다. 업스트림은 아직 고치지 않았다.
+- 같은 파일의 SHA-1(SHA1C/P/M, SHA1H, SHA1SU0/1)과 SHA-256(SHA256H/H2, SU0/1)은 의사코드와 대조해 맞았다.
+
+### 확인한 방법
+
+- 모델(`.scratch/sqlcipher/kat/sha512_ce_model.py`): 네 명령을 두 가지로(고정 커밋의 식, 의사코드의 식) 만들고, 커널의 `sha512-ce-core.S` 순서(EXT, ADD와 네 명령, 라운드 둘씩 40번)로 SHA-512를 계산해 `hashlib`과 비교했다. 길이 0, 3, 111, 112, 380바이트에서 의사코드 식은 모두 맞고 고정 커밋의 식은 모두 틀렸다.
+- 그러므로 OpenSSL의 SHA-512, HMAC-SHA512, PBKDF2-HMAC-SHA512가 모두 틀리고, SQLCipher 4의 키가 틀려 첫 페이지의 HMAC이 맞지 않는다. 그 결과가 "file is not a database"다. 데이터베이스 파일 자체나 관리 코드가 넘긴 키를 의심할 근거는 로그에 없다(경로와 비밀번호는 Unity 로그에 그대로 나온다).
+
+### 결정과 한 것
+
+- 번역기에 DSA의 패치를 적용하는 길을 만들었다(`dsa/guest/arm-translation/patches/<project>/<android>/`, `apply-patches.py`). 패키지 버전은 패치의 해시를 붙여 `17-abefbe2b1600-dsa<8자리>`가 되고, 릴리스는 그 이름의 Translator build 아티팩트만 가져간다.
+- 패치 0001은 SHA512H, SHA512H2를 의사코드(QEMU와 같은 식)로 바꾸고, 인터프리터 호스트 테스트에 명령마다의 골든 값과 SHA-512("abc") 한 블록을 네 명령으로 계산하는 테스트를 더한다.
+- 패치 0002는 Digitalis의 디버그 줄 `BAD proxy PRE-EXTRACT`에 호스트 함수의 심볼과 라이브러리를 붙인다. 이 줄은 예외 0.02초 뒤부터 두 함수에서 수천 번 나왔다(첫 인자가 포인터로 선언된 프록시 함수에 x0 = 0x1). 주소만으로는 어떤 함수인지 알 수 없었다. 예외 뒤의 오류 처리 경로에서 나오는 것으로 보이며, 키가 맞으면 사라지는지는 PC에서 본다.
+- ARM probe가 SHA-1, SHA-256, SHA-512(명령과 정수 코드), HMAC-SHA512, PBKDF2-HMAC-SHA512(4096회), AES-256-CBC 암복호화를 알려진 답과 비교하고, 부팅 검사가 틀린 답을 실패로 센다. 기대값은 x86_64의 `hashlib`, `hmac`, FIPS 180-4와 FIPS 197의 예, NIST SP 800-38A의 CBC-AES256 벡터다. probe의 명령 순서는 `.scratch/sqlcipher/kat/probe_model.py`로 그 값들과 맞춰 보았다.
+
+### 확인하지 못한 것
+
+- 모두 CI와 PC에서: 두 버전의 Translator build(패치 적용, 빌드, `berberis_arm64_host_tests`), probe의 컴파일(`.arch_extension`이 든 인라인 asm)과 부팅 검사, 게임이 메뉴까지 가는지, `BAD proxy` 줄이 사라지는지, 다른 ARM 앱과 게임.

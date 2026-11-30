@@ -289,12 +289,25 @@ bool leavesLastFrame(bool layerMissing, bool hasFrame) { return layerMissing && 
 
 bool reportAsksForFrame(bool boundsChanged) { return boundsChanged; }
 
-uint32_t lastPostedTarget(bool posted, bool onHost, const uint32_t targets[2], int next) {
-    if (!posted || !onHost) {
+uint32_t lastPostedTarget(bool posted, bool onHost, const uint32_t targets[2], int lastPosted) {
+    if (!posted || !onHost || lastPosted < 0 || lastPosted > 1) {
         return 0;
     }
-    // Each post flips `next`, so the last one composed is the other target.
-    return targets[(next ^ 1) & 1];
+    return targets[lastPosted];
+}
+
+int composeTargetSlot(bool hostGuards, int lastPosted, int64_t secondUntilMs, int64_t nowMs) {
+    if (hostGuards && nowMs >= secondUntilMs) {
+        return lastPosted == 1 ? 1 : 0;
+    }
+    return lastPosted == 0 ? 1 : 0;
+}
+
+int idleTargetSlot(bool hostGuards, int lastPosted, int64_t secondUntilMs, int64_t nowMs) {
+    if (!hostGuards || nowMs < secondUntilMs || lastPosted < 0 || lastPosted > 1) {
+        return -1;
+    }
+    return lastPosted ^ 1;
 }
 
 bool leavesLastFrameUndrawn(const std::vector<LayerFill>& layers, bool hasFrame) {
@@ -443,8 +456,12 @@ std::optional<TaskDisplays::Pairing> TaskDisplays::acquire(int32_t task) {
 namespace {
 
 // A drag remakes the buffers each time it crosses a multiple of this. Remaking takes tens of
-// milliseconds; each buffer's overshoot past the task costs up to this much of a side.
-constexpr int64_t kBufferStep = 512;
+// milliseconds; each buffer's overshoot past the task costs up to this much of a side, in the
+// task's ColorBuffers here and in the window manager's texture and swapchain, which take their
+// size. At 512 a 717x1239 window had 1024x1536 buffers (6.0 MiB each, 72% over the task); at
+// 256 it has 768x1280 (3.75 MiB, 11% over). A drag across a 2880-pixel monitor crosses at most
+// 12 steps a side instead of 6, each one frame that waits for the buffers to be made.
+constexpr int64_t kBufferStep = 256;
 
 // `task` rounded up to a step, no longer than the display unless the task itself is.
 int64_t bufferLength(int64_t task, int64_t display) {
@@ -465,6 +482,13 @@ BufferSize taskBufferSize(BufferSize current, const Rect& display, int64_t taskW
         return current;
     }
     return fitting;
+}
+
+BufferSize grownDisplaySize(BufferSize current, int64_t width, int64_t height) {
+    const auto grown = [](int64_t now, int64_t asked) {
+        return std::max(now, std::min(asked, kMaxDisplaySide));
+    };
+    return BufferSize{grown(current.width, width), grown(current.height, height)};
 }
 
 std::optional<uint32_t> TaskDisplays::release(int32_t task) {

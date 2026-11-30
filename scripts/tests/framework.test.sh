@@ -11,6 +11,15 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 uv run dsa/guest/framework/test_framework_lock.py
+uv run dsa/guest/framework/test_forced_density_patches.py
+uv run dsa/guest/framework/test_forced_density_views_patches.py
+uv run dsa/guest/framework/test_keep_focus_patches.py
+uv run dsa/guest/framework/test_overlay_density_patches.py
+uv run dsa/guest/framework/test_hidden_trim_patches.py
+uv run dsa/guest/framework/test_idle_window_patches.py
+uv run dsa/guest/framework/test_idle_renderengine_patches.py
+uv run dsa/guest/framework/test_idle_virtual_display_patches.py
+uv run dsa/guest/framework/test_webview_zygote_patches.py
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

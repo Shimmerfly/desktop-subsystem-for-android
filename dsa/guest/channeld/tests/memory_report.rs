@@ -1,9 +1,13 @@
 //! `dsa-channeld --memory-report`: what it reads from the kernel's files and the lines it
 //! writes, against text in the kernel's own formats.
 
+use std::cell::RefCell;
+use std::time::Duration;
+
 use dsa_guest_channeld::memory_report::{
-    allocation_sites, kernel_thread_kind, process, report, slab_caches, thread_groups,
-    vmalloc_users, Sources,
+    allocation_sites, io_lines, kernel_thread_kind, last_report, process, process_io, report,
+    slab_caches, thread_groups, vmalloc_users, vmstat_files, Sources, MARK, REPORT_FILE,
+    SNAPSHOT_PROPERTY, VMSTAT_FILES, VMSTAT_INTERVAL,
 };
 
 const SLABINFO: &str = "slabinfo - version: 2.1\n\
@@ -128,13 +132,20 @@ fn nfr1_the_report_has_every_part_between_begin_and_end_and_says_what_it_could_n
         cgroup_stat: Some("nr_descendants 212\nnr_dying_descendants 37\n".into()),
         bufio_bytes: Some("41943040\n".into()),
         allocinfo: None,
+        slab_reclaim: Vec::new(),
+        file_mappings: Vec::new(),
+        mounts: None,
+        page_cache_walk: None,
     });
     assert_eq!(lines.first().map(String::as_str), Some("begin"));
     assert_eq!(lines.last().map(String::as_str), Some("end"));
     assert!(lines.contains(&"meminfo SUnreclaim 102400".to_string()));
     assert!(lines.contains(&"meminfo KernelStack 21552".to_string()));
     assert!(lines.iter().any(|l| l.starts_with("slab-total 3 ")));
-    assert!(lines.contains(&"slab task_struct 14944 1350 1400 9984".to_string()));
+    // Objects per slab and pages per slab follow; whether the cache is reclaimable is unknown
+    // when /sys/kernel/slab could not be read, and the report says so once.
+    assert!(lines.contains(&"slab task_struct 14944 1350 1400 9984 3 8 unknown".to_string()));
+    assert!(lines.iter().any(|l| l.starts_with("missing slab-reclaim ")));
     assert!(lines.contains(&"cgroups 212 37".to_string()));
     assert!(lines.contains(&"bufio 41943040".to_string()));
     assert!(lines.iter().any(|l| l.starts_with("missing vmalloc ")));
@@ -148,6 +159,69 @@ fn nfr1_the_report_has_every_part_between_begin_and_end_and_says_what_it_could_n
     assert!(without.iter().any(|l| l.starts_with("missing slab ")));
     // Every line is one record of the kernel log.
     assert!(lines.iter().all(|l| !l.contains('\n') && l.len() < 900));
+}
+
+/// Three caches of the dev.39 snapshot taken 10 minutes after a boot with no app open
+/// (`android/kernel-memory-report.txt`), in `/proc/slabinfo`'s own format: task_struct and
+/// kmalloc-4k in order 3 slabs of 8 objects, radix_tree_node in order 2 slabs of 28.
+const DEV39_SLABINFO: &str = "slabinfo - version: 2.1\n\
+# name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab> : tunables <limit> <batchcount> <sharedfactor> : slabdata <active_slabs> <num_slabs> <sharedavail>\n\
+radix_tree_node     6591  11592    584   28    4 : tunables    0    0    0 : slabdata    414    414      0\n\
+task_struct          867   1360   4032    8    8 : tunables    0    0    0 : slabdata    170    170      0\n\
+kmalloc-4k           685   1320   4096    8    8 : tunables    0    0    0 : slabdata    165    165      0\n";
+
+#[test]
+fn nfr1_the_report_splits_the_slab_into_reclaimable_and_unreclaimable_caches() {
+    // The dev.39 report listed only the 40 largest caches and could not say which of them made
+    // up SUnreclaim (81 MiB with no app open): /proc/slabinfo has no reclaim flag. The flag is
+    // each cache's /sys/kernel/slab/<cache>/reclaim_account.
+    let caches = slab_caches(DEV39_SLABINFO);
+    let task = caches.iter().find(|c| c.name == "task_struct").unwrap();
+    assert_eq!(task.kib, 5440);
+    assert_eq!((task.objects_per_slab, task.pages_per_slab), (8, 8));
+    let lines = report(&Sources {
+        slabinfo: Some(DEV39_SLABINFO.into()),
+        slab_reclaim: vec![
+            ("radix_tree_node".into(), true),
+            ("task_struct".into(), false),
+            ("kmalloc-4k".into(), false),
+        ],
+        ..Sources::default()
+    });
+    assert!(
+        lines.contains(&"slab radix_tree_node 6624 6591 11592 584 28 4 reclaimable".to_string()),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"slab task_struct 5440 867 1360 4032 8 8 unreclaimable".to_string()));
+    assert!(lines.contains(&"slab kmalloc-4k 5280 685 1320 4096 8 8 unreclaimable".to_string()));
+    // The unreclaimable caches' sum, and what their slabs hold beyond the objects in use:
+    // 5440 - 867 * 4032 / 1024 and 5280 - 685 * 4096 / 1024.
+    assert!(
+        lines.contains(&"slab-unreclaimable 2 10720 4567".to_string()),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.starts_with("missing slab-reclaim ")));
+}
+
+#[test]
+fn nfr1_the_report_lists_every_slab_cache_not_only_the_largest() {
+    // dev.39 had 199 caches and the report named 40 of them; the other 159 held 9 MiB that no
+    // line explained. Every cache now has its line, largest first.
+    let mut slabinfo = String::from("slabinfo - version: 2.1\n");
+    for i in 0..60 {
+        slabinfo.push_str(&format!(
+            "cache-{i:02}   10   16   256   16    1 : tunables    0    0    0 : slabdata    {n}    {n}      0\n",
+            n = i + 1
+        ));
+    }
+    let lines = report(&Sources {
+        slabinfo: Some(slabinfo),
+        ..Sources::default()
+    });
+    let slabs: Vec<&String> = lines.iter().filter(|l| l.starts_with("slab ")).collect();
+    assert_eq!(slabs.len(), 60);
+    assert!(slabs[0].starts_with("slab cache-59 240 "), "{slabs:?}");
+    assert!(lines.iter().any(|l| l.starts_with("slab-total 60 ")));
 }
 
 const ALLOCINFO: &str = "allocinfo - version: 2.0\n\
@@ -185,4 +259,159 @@ fn nfr1_allocation_sites_say_where_the_unaccounted_kernel_memory_was_allocated()
             .to_string()
     ));
     assert!(!lines.iter().any(|l| l.starts_with("missing allocinfo ")));
+}
+
+const IO: &str = "rchar: 912345678\nwchar: 2048\nsyscr: 40\nsyscw: 2\nread_bytes: 314572800\n\
+write_bytes: 4096\ncancelled_write_bytes: 0\n";
+
+#[test]
+fn nfr1_the_report_lists_the_processes_that_read_the_most_from_devices() {
+    // Who fills the page cache: /proc/<pid>/io of every process, the ones that read the most
+    // from a device first (read_bytes is what the page cache did not already hold).
+    let io = process_io(IO).unwrap();
+    assert_eq!(io.read_chars, 912_345_678);
+    assert_eq!(io.read_bytes, 314_572_800);
+    assert_eq!(io.write_bytes, 4096);
+    assert_eq!(process_io("no counts here\n"), None);
+
+    let mut gms = process(
+        1141,
+        &status("droid.gms", 600, 90, Some(900)),
+        b"com.google.android.gms\0",
+    )
+    .unwrap();
+    gms.io = Some(io);
+    let mut artd = process(2200, &status("artd", 1, 8, Some(300)), b"/apex/bin/artd\0").unwrap();
+    artd.io = process_io("rchar: 50\nwchar: 9\nread_bytes: 900000000\nwrite_bytes: 70\n");
+    let quiet = process(3000, &status("logd", 1, 4, Some(50)), b"/system/bin/logd\0").unwrap();
+    let lines = io_lines(&[gms.clone(), artd.clone(), quiet.clone()]);
+    assert_eq!(
+        lines,
+        [
+            "io-total 2 1214572800 4166",
+            "io artd 2200 50 9 900000000 70 0",
+            "io com.google.android.gms 1141 912345678 2048 314572800 4096 0",
+        ]
+    );
+    // In the report, after the threads and page tables.
+    let report = report(&Sources {
+        processes: vec![gms, artd, quiet.clone()],
+        ..Sources::default()
+    });
+    let at = |prefix: &str| report.iter().position(|l| l.starts_with(prefix)).unwrap();
+    assert!(at("page-tables ") < at("io-total "), "{report:?}");
+    // Without root's capabilities no counts are read, and the report says so.
+    assert_eq!(
+        io_lines(&[quiet]),
+        ["missing io /proc/<pid>/io could not be read for any process"]
+    );
+}
+
+#[test]
+fn nfr1_the_diagnostics_carry_vmstat_twice_ten_seconds_apart() {
+    let reads = RefCell::new(0);
+    let waited = RefCell::new(Vec::new());
+    let files = vmstat_files(
+        &|| {
+            *reads.borrow_mut() += 1;
+            Ok(format!("pgpgin {}\n", *reads.borrow()).into_bytes())
+        },
+        &|wait| waited.borrow_mut().push(wait),
+    );
+    assert_eq!(VMSTAT_INTERVAL, Duration::from_secs(10));
+    assert_eq!(*waited.borrow(), [Duration::from_secs(10)]);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, VMSTAT_FILES);
+    assert_eq!(files[0].1.as_deref(), Ok(&b"pgpgin 1\n"[..]));
+    assert_eq!(files[1].1.as_deref(), Ok(&b"pgpgin 2\n"[..]));
+    // A file that cannot be read says why, in its place.
+    let refused = vmstat_files(&|| Err("/proc/vmstat: denied".into()), &|_| {});
+    assert_eq!(refused[1].1, Err("/proc/vmstat: denied".to_string()));
+}
+
+#[test]
+fn nfr1_the_diagnostics_take_the_last_whole_kernel_memory_report_from_the_log() {
+    // The kernel log's records as the diagnostics read them: the daemon's prefix, the mark,
+    // and between two reports a line of something else.
+    let record =
+        |text: &str| format!("11-28 10:00:00.000     0     0 I dsa-channeld: {MARK}{text}\n");
+    let log = vec![
+        record("begin"),
+        record("slab-total 1 10 1"),
+        record("end"),
+        "11-28 10:00:01.000     0     0 I init: something else\n".to_string(),
+        record("begin"),
+        record("slab-total 2 20 2"),
+        record("io-total 1 4096 0"),
+        record("end"),
+        // A report still being written when the log was read is not taken.
+        record("begin"),
+        record("slab-total 3 30 3"),
+    ];
+    assert_eq!(
+        last_report(&log).as_deref(),
+        Some("begin\nslab-total 2 20 2\nio-total 1 4096 0\nend\n")
+    );
+    assert_eq!(last_report(&log[..1]), None);
+    assert_eq!(last_report(&[]), None);
+    assert_eq!(REPORT_FILE, "android/kernel-memory-report.txt");
+    // The property only the daemon may set, which init's trigger for the diagnostics reads.
+    assert_eq!(SNAPSHOT_PROPERTY, "vendor.dsa.memory.report");
+}
+
+#[test]
+fn nfr1_the_report_names_the_files_the_mapped_page_cache_holds() {
+    use dsa_guest_channeld::smaps::mappings;
+    let mounts = "\
+20 1 253:0 / / ro,relatime - erofs /dev/block/dm-0 ro,dax=always\n\
+22 20 253:5 / /data rw,nosuid - ext4 /dev/block/dm-5 rw,seclabel\n";
+    let system_server = mappings(
+        "7f0000000000-7f0000100000 r--p 00000000 fd:00 11   /system/framework/framework.jar\n\
+         Pss:                 3000 kB\n\
+         Anonymous:              0 kB\n\
+         7f0000100000-7f0000200000 r--p 00000000 fd:05 21   /data/app/~~a/com.google.android.gms-1/base.apk\n\
+         Pss:                 2000 kB\n\
+         Anonymous:              0 kB\n",
+    );
+    let gms = mappings(
+        "7f1000000000-7f1000100000 r--p 00000000 fd:05 21   /data/app/~~a/com.google.android.gms-1/base.apk\n\
+         Pss:                 6000 kB\n\
+         Anonymous:              0 kB\n\
+         7f1000100000-7f1000200000 r--p 00000000 fd:05 22   /data/app/~~a/com.google.android.gms-1/oat/x86_64/base.odex\n\
+         Pss:                 1500 kB\n\
+         Anonymous:              0 kB\n",
+    );
+    let lines = report(&Sources {
+        meminfo: Some("Cached:  235560 kB\nShmem:  2048 kB\n".into()),
+        file_mappings: vec![system_server, gms, Vec::new()],
+        mounts: Some(mounts.into()),
+        ..Sources::default()
+    });
+    // Two processes read, 9500 KiB of page cache mapped, 3000 KiB of the system disk.
+    assert!(
+        lines.contains(&"mapped-files 2 9500 3000".to_string()),
+        "{lines:?}"
+    );
+    // What Cached holds beyond shared memory and the mapped files: read, not mapped.
+    assert!(
+        lines.contains(&"page-cache-unmapped 224012".to_string()),
+        "{lines:?}"
+    );
+    let files: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("page-cache-file "))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "page-cache-file 8000 /data/app/~~a/com.google.android.gms-1/base.apk",
+            "page-cache-file 1500 /data/app/~~a/com.google.android.gms-1/oat/x86_64/base.odex",
+        ]
+    );
+    assert!(lines.contains(&"dax-file 3000 /system/framework/framework.jar".to_string()));
+    // Without smaps the report says so.
+    let without = report(&Sources::default());
+    assert!(without
+        .iter()
+        .any(|l| l.starts_with("missing mapped-files ")));
 }

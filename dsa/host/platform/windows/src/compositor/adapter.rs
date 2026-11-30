@@ -132,6 +132,41 @@ impl Default for GuestDeviceRaw {
 
 type GetGuestDevicesFn = unsafe extern "C" fn(*mut GuestDeviceRaw, u32, *mut u32) -> c_int;
 type DescribeColorBuffersFn = unsafe extern "C" fn(*mut c_char, usize) -> usize;
+/// `dsa_gfx_give_back_spare`.
+type GiveBackSpareFn = unsafe extern "C" fn(*mut u64, *mut u64) -> c_int;
+
+/// The text one of the backend's `dsa_gfx_describe_*` calls writes, or `None` when the
+/// renderer is not running.
+fn describe_text(describe: DescribeColorBuffersFn) -> Option<String> {
+    // SAFETY: a null buffer of no bytes only asks for the size.
+    let mut needed = unsafe { describe(std::ptr::null_mut(), 0) };
+    // What it lists may grow between the two calls: room for a few more lines.
+    for _ in 0..3 {
+        if needed == 0 {
+            return None;
+        }
+        let mut text = vec![0u8; needed + 4096];
+        // SAFETY: `text` has the length the call is given.
+        needed = unsafe { describe(text.as_mut_ptr().cast(), text.len()) };
+        if needed <= text.len() {
+            text.truncate(needed.saturating_sub(1));
+            return Some(String::from_utf8_lossy(&text).into_owned());
+        }
+    }
+    None
+}
+
+/// The renderer's list of ColorBuffers, followed by each allocation on the guests' devices
+/// and why it is not shared, when the backend lists them: the memory snapshot takes the one
+/// file.
+fn color_buffers_with_allocations(colors: String, allocations: Option<String>) -> String {
+    match allocations {
+        Some(allocations) => {
+            format!("{colors}\n# The guest devices' Vulkan allocations.\n{allocations}")
+        }
+        None => colors,
+    }
+}
 
 fn guest_device(raw: &GuestDeviceRaw) -> GuestDevice {
     let end = raw
@@ -389,6 +424,19 @@ pub trait GfxBackend: Send + Sync {
         None
     }
 
+    /// What each guest process's Vulkan device cost the renderer beside its allocations, as
+    /// tab-separated text (`dsa_host_core::renderer::parse_device_costs`). `None` from a backend
+    /// that cannot say.
+    fn device_costs(&self) -> Option<String> {
+        None
+    }
+
+    /// Trims the renderer's command pool and gives back the free memory of every heap, and
+    /// returns its private bytes before and after. `None` from a backend that cannot.
+    fn give_back_spare(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Makes every Vulkan device of the renderer act lost, as a GPU reset leaves them, for a
     /// test. Returns whether the backend could.
     fn simulate_device_loss(&self) -> bool {
@@ -454,6 +502,13 @@ pub struct NativeBackend {
     fn_get_memory_owners: Option<GetMemoryOwnersFn>,
     fn_get_guest_devices: Option<GetGuestDevicesFn>,
     fn_describe_color_buffers: Option<DescribeColorBuffersFn>,
+    /// Absent from a backend built before it listed each guest allocation and why it was not
+    /// shared: the color buffer list then comes alone.
+    fn_describe_guest_allocations: Option<DescribeColorBuffersFn>,
+    /// Absent from a backend built before it said what each guest device cost beside its
+    /// allocations, and before it gave back its command pool and every heap on request.
+    fn_describe_device_costs: Option<DescribeColorBuffersFn>,
+    fn_give_back_spare: Option<GiveBackSpareFn>,
     /// Absent from a backend built before it survived a GPU reset.
     fn_simulate_device_loss: Option<unsafe extern "C" fn() -> c_int>,
     fn_device_generation: Option<unsafe extern "C" fn() -> u64>,
@@ -543,6 +598,12 @@ impl NativeBackend {
                 Self::get_symbol(handle, b"dsa_gfx_get_guest_devices\0").ok();
             let fn_describe_color_buffers: Option<DescribeColorBuffersFn> =
                 Self::get_symbol(handle, b"dsa_gfx_describe_color_buffers\0").ok();
+            let fn_describe_guest_allocations: Option<DescribeColorBuffersFn> =
+                Self::get_symbol(handle, b"dsa_gfx_describe_guest_allocations\0").ok();
+            let fn_describe_device_costs: Option<DescribeColorBuffersFn> =
+                Self::get_symbol(handle, b"dsa_gfx_describe_device_costs\0").ok();
+            let fn_give_back_spare: Option<GiveBackSpareFn> =
+                Self::get_symbol(handle, b"dsa_gfx_give_back_spare\0").ok();
             let fn_simulate_device_loss =
                 Self::get_symbol(handle, b"dsa_gfx_simulate_device_loss\0").ok();
             let fn_device_generation =
@@ -599,6 +660,9 @@ impl NativeBackend {
                 fn_get_memory_owners,
                 fn_get_guest_devices,
                 fn_describe_color_buffers,
+                fn_describe_guest_allocations,
+                fn_describe_device_costs,
+                fn_give_back_spare,
                 fn_simulate_device_loss,
                 fn_device_generation,
                 fn_device_losses,
@@ -872,23 +936,21 @@ impl GfxBackend for NativeBackend {
     }
 
     fn color_buffers(&self) -> Option<String> {
-        let describe = self.fn_describe_color_buffers?;
-        // SAFETY: a null buffer of no bytes only asks for the size.
-        let mut needed = unsafe { describe(std::ptr::null_mut(), 0) };
-        // ColorBuffers may come between the two calls: room for a few more lines.
-        for _ in 0..3 {
-            if needed == 0 {
-                return None;
-            }
-            let mut text = vec![0u8; needed + 4096];
-            // SAFETY: `text` has the length the call is given.
-            needed = unsafe { describe(text.as_mut_ptr().cast(), text.len()) };
-            if needed <= text.len() {
-                text.truncate(needed.saturating_sub(1));
-                return Some(String::from_utf8_lossy(&text).into_owned());
-            }
-        }
-        None
+        let colors = describe_text(self.fn_describe_color_buffers?)?;
+        let allocations = self.fn_describe_guest_allocations.and_then(describe_text);
+        Some(color_buffers_with_allocations(colors, allocations))
+    }
+
+    fn device_costs(&self) -> Option<String> {
+        describe_text(self.fn_describe_device_costs?)
+    }
+
+    fn give_back_spare(&self) -> Option<(u64, u64)> {
+        let give_back = self.fn_give_back_spare?;
+        let (mut before, mut after) = (0u64, 0u64);
+        // SAFETY: two integers the call writes; the renderer is running while the backend is
+        // loaded.
+        (unsafe { give_back(&mut before, &mut after) } == 0).then_some((before, after))
     }
 
     fn simulate_device_loss(&self) -> bool {
@@ -1150,6 +1212,22 @@ impl GfxstreamAdapter {
             .and_then(|backend| backend.color_buffers())
     }
 
+    /// What each guest process's Vulkan device cost beside its allocations, as the backend
+    /// lists it; `None` when it cannot say.
+    pub fn device_costs(&self) -> Option<String> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.device_costs())
+    }
+
+    /// Trims the renderer's command pool and gives back the free memory of every heap; its
+    /// private bytes before and after, or `None` when the backend cannot.
+    pub fn give_back_spare(&self) -> Option<(u64, u64)> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.give_back_spare())
+    }
+
     /// Whether the graphics backend is available and ready to serve streams.
     pub fn is_available(&self) -> bool {
         self.backend.is_some()
@@ -1323,6 +1401,41 @@ mod tests {
     use dsa_transport::memory;
     use dsa_transport::{Connector, Listener};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    /// A backend's `dsa_gfx_describe_*` that writes one allocation line, as the C side does:
+    /// at most `capacity` bytes ended with a 0, and the bytes the whole text needs.
+    unsafe extern "C" fn fake_describe_allocations(out: *mut c_char, capacity: usize) -> usize {
+        let text = b"device\tprocess\tkind\tbytes\n0x1\tcom.android.settings (pid 981)\t\
+                     CPU-mapped\t6684672\n";
+        if !out.is_null() && capacity > 0 {
+            let n = text.len().min(capacity - 1);
+            // SAFETY: `out` holds `capacity` bytes, and at most `capacity` are written.
+            unsafe {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), out.cast::<u8>(), n);
+                *out.add(n) = 0;
+            }
+        }
+        text.len() + 1
+    }
+
+    unsafe extern "C" fn fake_describe_nothing(_out: *mut c_char, _capacity: usize) -> usize {
+        0
+    }
+
+    #[test]
+    fn nfr1_the_guest_allocations_follow_the_color_buffers_in_the_snapshot_file() {
+        let allocations = describe_text(fake_describe_allocations).expect("a list");
+        assert!(allocations.ends_with("CPU-mapped\t6684672\n"));
+        assert_eq!(describe_text(fake_describe_nothing), None);
+        let file = color_buffers_with_allocations("# 3 ColorBuffers\n".into(), Some(allocations));
+        assert!(file.starts_with("# 3 ColorBuffers\n\n# The guest devices' Vulkan allocations.\n"));
+        assert!(file.contains("com.android.settings (pid 981)"));
+        // A backend that does not list them leaves the ColorBuffers as they were.
+        assert_eq!(
+            color_buffers_with_allocations("# 3 ColorBuffers\n".into(), None),
+            "# 3 ColorBuffers\n"
+        );
+    }
 
     struct TestFakeBackend {
         process_created: AtomicU64,

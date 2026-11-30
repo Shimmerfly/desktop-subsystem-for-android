@@ -24,11 +24,12 @@ fn memory(free: u64, cached: u64) -> MemInfo {
 }
 
 /// The policy the trim's behaviour is tested with: the defaults, with the page cache sizes these
-/// tests were written for (a 256 MiB floor, 192 MiB for a shown task, 64 for a minimized one).
-/// The default sizes have tests of their own.
+/// tests were written for (a 256 MiB floor with tasks in use and without, 192 MiB for a shown
+/// task, 64 for a minimized one). The default sizes have tests of their own.
 fn sized() -> ReclaimPolicy {
     ReclaimPolicy {
         keep_cache_kb: 256 * MIB,
+        idle_keep_cache_kb: 256 * MIB,
         task_cache_kb: 192 * MIB,
         minimized_task_cache_kb: 64 * MIB,
         ..ReclaimPolicy::default()
@@ -362,12 +363,19 @@ fn nfr2_with_no_task_in_use_the_page_cache_trims_to_the_floor() {
         Some(Reason::Gradual)
     );
     assert_eq!(reclaimer.trim_mib(), 700 - 256);
-    // What that trim took comes back: with no app in use, still the floor.
+    // What that trim took comes back. The target stays at the floor (no idle guest keeps more
+    // than this policy's 256 MiB), but the next trim waits a minute rather than taking the same
+    // files again on the next look.
     refaults += 300 * MIB;
     reclaimer.refaults(refaults);
     assert_eq!(reclaimer.working_set_target_kb(), 256 * MIB);
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
     assert_eq!(
         reclaimer.decide_under(secs(205), 0, &memory(3000, 600), false),
+        None
+    );
+    assert_eq!(
+        reclaimer.decide_under(secs(260), 0, &memory(3000, 600), false),
         Some(Reason::Gradual)
     );
     assert_eq!(reclaimer.trim_mib(), 600 - 256);
@@ -669,7 +677,7 @@ fn nfr1_anonymous_memory_alone_is_worth_an_idle_reclaim_but_not_a_busy_one() {
 }
 
 #[test]
-fn nfr2_an_idle_guest_reclaims_again_on_the_next_look_that_finds_memory_grown_back() {
+fn nfr2_an_idle_guest_reclaims_again_once_memory_has_grown_back_and_three_minutes_have_passed() {
     let mut reclaimer = Reclaimer::new(sized());
     assert_eq!(
         reclaimer.decide(secs(0), 0, &anon_only(900)),
@@ -679,12 +687,67 @@ fn nfr2_an_idle_guest_reclaims_again_on_the_next_look_that_finds_memory_grown_ba
     assert_eq!(reclaimer.decide(secs(5), 0, &anon_only(300)), None);
     // It stayed small.
     assert_eq!(reclaimer.decide(secs(10), 0, &anon_only(350)), None);
-    // Grown back: reclaimed at once, which is also how a reclaim made during boot gets its
-    // second go.
+    // Grown back, but only seconds after the last reclaim: reclaiming again now would only make
+    // the processes still running read their pages straight back.
+    assert_eq!(reclaimer.decide(secs(15), 0, &anon_only(500)), None);
+    assert_eq!(reclaimer.decide(secs(175), 0, &anon_only(500)), None);
+    // Three minutes after the last: again, which is also how a reclaim made during boot gets
+    // its second go.
     assert_eq!(
-        reclaimer.decide(secs(15), 0, &anon_only(500)),
+        reclaimer.decide(secs(180), 0, &anon_only(500)),
         Some(Reason::Idle)
     );
+}
+
+#[test]
+fn nfr1_the_idle_reclaim_repeats_after_the_last_app_closes_once_memory_grows_back() {
+    // The owner's PC, 1.0.1-dev.37: FLO, the last app, closed. The first look after the close's
+    // reclaim found Play Store, the permission controller and contacts starting, 671 MiB
+    // reclaimable, and took that as the idle floor. Background work then grew the guest from
+    // 270 to 340 MiB reclaimable, and no idle reclaim ran again for the 16 minutes until the
+    // snapshot: it waited for 671 + 64 MiB.
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    let with = |free: u64, cached: u64, anon: u64| MemInfo {
+        anon_pages_kb: anon * MIB,
+        ..memory(free, cached)
+    };
+    assert_eq!(
+        reclaimer.decide_under(secs(0), 1, &with(2000, 200, 300), false),
+        None
+    );
+    assert_eq!(
+        reclaimer.app_closed(secs(100), 0, &with(2000, 451, 280)),
+        Some(Reason::AppClosed)
+    );
+    // Right after the close: processes starting behind it read their files.
+    assert_eq!(
+        reclaimer.decide_under(secs(105), 0, &with(2600, 443, 228), false),
+        Some(Reason::Gradual)
+    );
+    // They have finished and been trimmed: this is how small the idle guest is.
+    assert_eq!(
+        reclaimer.decide_under(secs(110), 0, &with(3000, 100, 120), false),
+        None
+    );
+    assert_eq!(
+        reclaimer.decide_under(secs(115), 0, &with(3000, 110, 130), false),
+        None
+    );
+    // Memory grows back by more than 64 MiB over that low: the idle reclaim runs again.
+    assert_eq!(
+        reclaimer.decide_under(secs(400), 0, &with(3000, 120, 170), false),
+        Some(Reason::Idle)
+    );
+    assert_eq!(reclaimer.idle_floor_kb(), Some(220 * MIB));
+    // The log says it repeated, and from what.
+    assert_eq!(reclaimer.idle_grew_from_kb(), Some(220 * MIB));
+    // The first idle reclaim of a stretch is no repeat.
+    let mut first = Reclaimer::new(ReclaimPolicy::default());
+    assert_eq!(
+        first.decide_under(secs(0), 0, &with(3000, 400, 300), false),
+        Some(Reason::Idle)
+    );
+    assert_eq!(first.idle_grew_from_kb(), None);
 }
 
 #[test]
@@ -1063,8 +1126,9 @@ fn target_after_refaults_with(
 ) -> u64 {
     let mut reclaimer = Reclaimer::new(policy);
     reclaimer.tasks_seen(secs(0), in_use, shown);
+    // Less page cache than any floor plus a trim's worth, so nothing is trimmed.
     assert_eq!(
-        reclaimer.decide_under(secs(0), in_use, &memory(3000, 200), false),
+        reclaimer.decide_under(secs(0), in_use, &memory(3000, 100), false),
         None
     );
     for step in 0..=looks {
@@ -1150,34 +1214,83 @@ fn nfr2_the_router_counts_the_shown_tasks() {
 }
 
 #[test]
-fn nfr1_one_shown_app_keeps_at_most_256_mib_of_page_cache() {
-    // A 160 MiB floor, 96 MiB for each shown task and 32 for each minimized one: with one app
-    // shown the page cache stays at 256 MiB, where it stayed at 448 MiB before.
+fn nfr1_one_shown_app_keeps_at_most_160_mib_of_page_cache_unless_its_trims_are_read_back() {
+    // The owner's PC, 1.0.1-dev.42, FLO open: the trim left a 160 MiB floor and the page cache
+    // stood at 272 MiB, while every file page the processes mapped came to 92 MiB. A 64 MiB
+    // floor, as with no app open, 96 MiB for each shown task and 32 for each minimized one: what
+    // an app reads back look by look keeps at most 160 MiB for one shown app.
     let policy = ReclaimPolicy::default();
-    assert_eq!(policy.keep_cache_kb, 160 * MIB);
+    assert_eq!(policy.keep_cache_kb, 64 * MIB);
+    assert_eq!(policy.keep_cache_kb, policy.idle_keep_cache_kb);
     assert_eq!(policy.task_cache_kb, 96 * MIB);
     assert_eq!(policy.minimized_task_cache_kb, 32 * MIB);
-    assert_eq!(target_after_refaults_with(policy, 1, 1, 20), 160 + 96);
-    assert_eq!(target_after_refaults_with(policy, 1, 0, 20), 160 + 32);
-    assert_eq!(target_after_refaults_with(policy, 2, 2, 20), 160 + 2 * 96);
-    assert_eq!(target_after_refaults_with(policy, 2, 1, 20), 160 + 96 + 32);
-    // The cap still holds: six shown tasks reach it, more add nothing.
-    assert_eq!(target_after_refaults_with(policy, 7, 7, 40), 768);
+    assert_eq!(target_after_refaults_with(policy, 1, 1, 20), 64 + 96);
+    assert_eq!(target_after_refaults_with(policy, 1, 0, 20), 64 + 32);
+    assert_eq!(target_after_refaults_with(policy, 2, 2, 20), 64 + 2 * 96);
+    assert_eq!(target_after_refaults_with(policy, 2, 1, 20), 64 + 96 + 32);
+    // The cap still holds: eight shown tasks reach it, more add nothing.
+    assert_eq!(target_after_refaults_with(policy, 7, 7, 40), 64 + 7 * 96);
+    assert_eq!(target_after_refaults_with(policy, 8, 8, 40), 768);
+    assert_eq!(target_after_refaults_with(policy, 9, 9, 40), 768);
 }
 
 #[test]
-fn nfr1_with_one_app_shown_a_trim_brings_the_cache_down_to_256_mib() {
+fn nfr1_with_no_task_in_use_the_page_cache_floor_is_64_mib() {
+    // The owner's PC, 1.0.1-dev.37, no app open: the trim kept 160 to 224 MiB of page cache
+    // between idle reclaims, a floor set from a memory audit of 1.0.1-dev.7, before the system
+    // partitions were mapped straight from the host. With no app there is no working set to keep
+    // it for; with an app the floor is the same, and what it reads back raises the target.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.idle_keep_cache_kb, 64 * MIB);
+    assert_eq!(policy.keep_cache_kb, 64 * MIB);
+    let with = |cached: u64, anon: u64| MemInfo {
+        anon_pages_kb: anon * MIB,
+        ..memory(3000, cached)
+    };
+    let mut reclaimer = Reclaimer::new(policy);
+    assert_eq!(
+        reclaimer.decide_under(secs(0), 0, &with(400, 300), false),
+        Some(Reason::Idle)
+    );
+    assert_eq!(reclaimer.working_set_target_kb(), 64 * MIB);
+    // Under the floor and a trim's worth above it: kept.
+    assert_eq!(
+        reclaimer.decide_under(secs(5), 0, &with(100, 200), false),
+        None
+    );
+    // Background work reads files back: the trim takes the cache back down to 64 MiB.
+    assert_eq!(
+        reclaimer.decide_under(secs(10), 0, &with(200, 140), false),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 200 - 64);
+    // An app opens: its working set starts from the floor, and the trim waits for it to settle.
+    reclaimer.tasks_seen(secs(20), 1, 1);
+    assert_eq!(
+        reclaimer.decide_under(secs(20), 1, &with(200, 300), false),
+        None
+    );
+    assert_eq!(reclaimer.working_set_target_kb(), 64 * MIB);
+    assert_eq!(
+        reclaimer.decide_under(secs(60), 1, &with(250, 300), false),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 250 - 64);
+}
+
+#[test]
+fn nfr1_with_one_app_shown_a_trim_brings_the_cache_down_to_160_mib() {
     let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
     reclaimer.tasks_seen(secs(0), 1, 1);
     assert_eq!(
-        reclaimer.decide_under(secs(0), 1, &memory(3000, 200), false),
+        reclaimer.decide_under(secs(0), 1, &memory(3000, 100), false),
         None
     );
     for step in 0..=10 {
         reclaimer.tasks_seen(secs(5 * step), 1, 1);
         reclaimer.refaults(step * 20 * MIB);
     }
-    assert_eq!(reclaimer.working_set_target_kb(), 256 * MIB);
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
     // Settled, nothing read back: the cache above the allowance goes back at once.
     reclaimer.tasks_seen(secs(120), 1, 1);
     reclaimer.refaults(200 * MIB);
@@ -1185,5 +1298,589 @@ fn nfr1_with_one_app_shown_a_trim_brings_the_cache_down_to_256_mib() {
         reclaimer.decide_under(secs(120), 1, &memory(2600, 448), false),
         Some(Reason::Gradual)
     );
-    assert_eq!(reclaimer.trim_mib(), 448 - 256);
+    assert_eq!(reclaimer.trim_mib(), 448 - 160);
+}
+
+#[test]
+fn nfr1_trim_keeps_the_shown_apps_anonymous_memory() {
+    use dsa_guest_channeld::reclaim::{
+        HIDDEN_TRIM_SWAPPINESS, SHOWN_TRIM_SWAPPINESS, TRIM_SWAPPINESS_PROPERTY,
+    };
+    assert!(TRIM_SWAPPINESS_PROPERTY.starts_with("vendor."));
+    // The owner's PC, YouTube and FLO shown, YouTube playing: one trim at swappiness 30 took the
+    // apps' memory from 315 to 133 MiB, and it was back at 315 within 20 s. While a window is
+    // shown the trim takes page cache only; with none shown, a little cold anonymous memory too.
+    assert_eq!(SHOWN_TRIM_SWAPPINESS, 0);
+    assert_eq!(HIDDEN_TRIM_SWAPPINESS, 30);
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    assert_eq!(reclaimer.trim_swappiness(), HIDDEN_TRIM_SWAPPINESS);
+    let cache = memory(1400, 800);
+    for (t, shown) in [(0, 2), (5, 1)] {
+        assert_eq!(
+            look(&mut reclaimer, t, 2, shown, 0, &cache),
+            Some(Reason::Gradual)
+        );
+        assert_eq!(
+            reclaimer.trim_swappiness(),
+            SHOWN_TRIM_SWAPPINESS,
+            "{shown} shown"
+        );
+    }
+    // Both minimized: no app on screen reads its memory back at once.
+    assert_eq!(
+        look(&mut reclaimer, 10, 2, 0, 0, &cache),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_swappiness(), HIDDEN_TRIM_SWAPPINESS);
+    // Until the host says which windows it shows, every task in use counts as shown.
+    let mut untold = Reclaimer::new(ReclaimPolicy::default());
+    assert_eq!(
+        untold.decide_under(secs(0), 1, &cache, false),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(untold.trim_swappiness(), SHOWN_TRIM_SWAPPINESS);
+    // An app closing while another opens trims page cache only, for the opening app's sake.
+    let mut opening = Reclaimer::new(ReclaimPolicy::default());
+    opening.tasks_seen(secs(0), 1, 1);
+    opening.decide_under(secs(0), 1, &memory(3000, 200), false);
+    opening.tasks_seen(secs(10), 2, 2);
+    opening.decide_under(secs(10), 2, &memory(2500, 200), false);
+    opening.tasks_seen(secs(15), 1, 1);
+    assert_eq!(
+        opening.app_closed(secs(15), 1, &memory(2400, 900)),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(opening.trim_swappiness(), SHOWN_TRIM_SWAPPINESS);
+}
+
+/// The owner's PC with YouTube and FLO shown, under the default policy: the target has risen to
+/// what two shown windows may keep (256 MiB), and a trim at 20 s takes the 544 MiB above it.
+/// Every look after reads back 8 MiB, too little to raise the target or to let it fall. Returns
+/// the refault count, in MiB.
+fn two_windows_trimmed(reclaimer: &mut Reclaimer) -> u64 {
+    assert_eq!(look(reclaimer, 0, 2, 2, 0, &memory(2000, 100)), None);
+    for (t, refaults) in [(5, 20), (10, 40), (15, 60)] {
+        look(reclaimer, t, 2, 2, refaults, &memory(2000, 100));
+    }
+    assert_eq!(reclaimer.working_set_target_kb(), (64 + 2 * 96) * MIB);
+    assert_eq!(
+        look(reclaimer, 20, 2, 2, 68, &memory(1400, 800)),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 800 - 256);
+    68
+}
+
+#[test]
+fn nfr1_trim_backs_off_while_trimmed_cache_refaults() {
+    // The owner's PC: a trim every 19 s, each taking some 450 MiB that was read straight back,
+    // so the cache went from 600 to 1050 MiB down to 190 to 430 and back above 600 within 20 s.
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    let mut refaults = two_windows_trimmed(&mut reclaimer);
+    assert_eq!(reclaimer.trim_backoff(), Duration::ZERO);
+    // 300 MiB of it comes back on the next look: the two apps use it. The target rises to what
+    // the trim left plus what came back, past the allowance of two windows, and stays there.
+    refaults += 300;
+    assert_eq!(
+        look(&mut reclaimer, 25, 2, 2, refaults, &memory(1600, 500)),
+        None
+    );
+    assert_eq!(reclaimer.working_set_target_kb(), (256 + 300) * MIB);
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    // The cache fills up again, but the next trim waits a minute after the last one, and the
+    // target does not fall back while the apps keep reading.
+    let full = memory(1400, 800);
+    for t in (30..80).step_by(5) {
+        refaults += 8;
+        assert_eq!(
+            look(&mut reclaimer, t, 2, 2, refaults, &full),
+            None,
+            "{t} s"
+        );
+        assert_eq!(reclaimer.working_set_target_kb(), 556 * MIB, "{t} s");
+    }
+    refaults += 8;
+    assert_eq!(
+        look(&mut reclaimer, 80, 2, 2, refaults, &full),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 800 - 556);
+    // That one comes back too: the target rises to the most any working set keeps, and the
+    // wait doubles.
+    refaults += 244;
+    assert_eq!(
+        look(&mut reclaimer, 85, 2, 2, refaults, &memory(1400, 700)),
+        None
+    );
+    assert_eq!(reclaimer.working_set_target_kb(), 768 * MIB);
+    assert_eq!(reclaimer.trim_backoff(), secs(120));
+    let fuller = memory(1300, 900);
+    for t in (90..200).step_by(5) {
+        refaults += 8;
+        assert_eq!(
+            look(&mut reclaimer, t, 2, 2, refaults, &fuller),
+            None,
+            "{t} s"
+        );
+    }
+    refaults += 8;
+    assert_eq!(
+        look(&mut reclaimer, 200, 2, 2, refaults, &fuller),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 900 - 768);
+    // However often trims come back, the wait stops at ten minutes.
+    let mut last = 200;
+    for _ in 0..8 {
+        refaults += 200;
+        reclaimer.refaults(refaults * MIB);
+        let t = last + reclaimer.trim_backoff().as_secs();
+        refaults += 8;
+        assert_eq!(
+            look(&mut reclaimer, t, 2, 2, refaults, &fuller),
+            Some(Reason::Gradual),
+            "{t} s"
+        );
+        last = t;
+    }
+    assert_eq!(reclaimer.trim_backoff(), secs(600));
+}
+
+#[test]
+fn nfr1_trim_waits_for_one_shown_app_to_start_and_backs_off_while_its_cache_comes_back() {
+    // The owner's PC, direct-mapped boot, only Settings open: a trim every 10 s in its first
+    // minute (365 -> 173 MiB, then 75 MiB more), the app's memory going to zram each time, and
+    // free page reporting at 1489 MiB a minute. And 1.0.1-dev.42, FLO: a trim of 276 MiB 41 s
+    // after it opened, read back within 10 s.
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    assert_eq!(look(&mut reclaimer, 0, 0, 0, 0, &memory(3000, 100)), None);
+    let opened = memory(2600, 365);
+    // No trim while it launches, though it has settled for 30 s.
+    for t in (5..65).step_by(5) {
+        assert_eq!(look(&mut reclaimer, t, 1, 1, 0, &opened), None, "{t} s");
+        assert!(reclaimer.launching(), "{t} s");
+    }
+    // The first look after the launch takes what it read once.
+    assert_eq!(
+        look(&mut reclaimer, 65, 1, 1, 0, &opened),
+        Some(Reason::Gradual)
+    );
+    assert!(!reclaimer.launching());
+    assert_eq!(reclaimer.trim_mib(), 365 - 64);
+    assert_eq!(reclaimer.trim_swappiness(), 0);
+    // It reads back a quarter of that: the target rises with what came back, and the next trim
+    // waits a minute rather than taking the same files again.
+    let mut refaults = 80;
+    assert_eq!(
+        look(&mut reclaimer, 70, 1, 1, refaults, &memory(2700, 211)),
+        None
+    );
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    let refilled = memory(2600, 300);
+    for t in (75..125).step_by(5) {
+        refaults += 8;
+        assert_eq!(
+            look(&mut reclaimer, t, 1, 1, refaults, &refilled),
+            None,
+            "{t} s"
+        );
+    }
+    refaults += 8;
+    assert_eq!(
+        look(&mut reclaimer, 125, 1, 1, refaults, &refilled),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 300 - 160);
+}
+
+#[test]
+fn nfr1_a_launch_past_the_ceiling_is_trimmed_anyway() {
+    // However long the launch, the page cache does not pile up past the ceiling for it.
+    let policy = ReclaimPolicy::default();
+    let mut reclaimer = Reclaimer::new(policy);
+    assert_eq!(look(&mut reclaimer, 0, 0, 0, 0, &memory(3000, 100)), None);
+    let ceiling = policy.backoff_ceiling_kb / MIB;
+    for t in (5..35).step_by(5) {
+        look(&mut reclaimer, t, 1, 1, 0, &memory(1000, ceiling - 1));
+    }
+    assert!(reclaimer.launching());
+    assert_eq!(
+        look(&mut reclaimer, 35, 1, 1, 0, &memory(1000, ceiling - 1)),
+        None
+    );
+    assert_eq!(
+        look(&mut reclaimer, 40, 1, 1, 0, &memory(1000, ceiling)),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), ceiling - 64);
+}
+
+#[test]
+fn nfr1_a_backed_off_trim_still_takes_cache_nobody_reads_back() {
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    let mut refaults = two_windows_trimmed(&mut reclaimer);
+    refaults += 300;
+    look(&mut reclaimer, 25, 2, 2, refaults, &memory(1600, 500));
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    // A minute later the cache is back at 800 MiB, this time with files read once.
+    let full = memory(1400, 800);
+    assert_eq!(
+        look(&mut reclaimer, 80, 2, 2, refaults, &full),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 800 - 556);
+    for t in (85..140).step_by(5) {
+        look(&mut reclaimer, t, 2, 2, refaults, &memory(1400, 700));
+    }
+    // The next trim finds that nothing of the last came back: the wait ends, and the target
+    // starts back down, so cold cache goes back on every look again.
+    assert_eq!(
+        look(&mut reclaimer, 140, 2, 2, refaults, &full),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_backoff(), Duration::ZERO);
+    assert_eq!(
+        look(&mut reclaimer, 145, 2, 2, refaults, &full),
+        Some(Reason::Gradual)
+    );
+    assert!(reclaimer.working_set_target_kb() < 556 * MIB);
+    // A window minimized: what its reads proved is no longer kept for it.
+    let mut minimized = Reclaimer::new(ReclaimPolicy::default());
+    let refaults = two_windows_trimmed(&mut minimized) + 300;
+    look(&mut minimized, 25, 2, 2, refaults, &memory(1600, 500));
+    assert_eq!(minimized.working_set_target_kb(), 556 * MIB);
+    minimized.tasks_seen(secs(30), 2, 1);
+    assert_eq!(minimized.working_set_target_kb(), (64 + 96 + 32) * MIB);
+    assert_eq!(minimized.trim_backoff(), Duration::ZERO);
+}
+
+#[test]
+fn nfr1_a_backed_off_trim_does_not_let_the_cache_grow_without_bound() {
+    let policy = ReclaimPolicy::default();
+    let mut reclaimer = Reclaimer::new(policy);
+    let mut refaults = two_windows_trimmed(&mut reclaimer);
+    refaults += 300;
+    look(&mut reclaimer, 25, 2, 2, refaults, &memory(1600, 500));
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    // Inside the wait the cache passes the ceiling: the trim runs anyway, down to the target.
+    let ceiling = policy.backoff_ceiling_kb / MIB;
+    assert_eq!(ceiling, 1024);
+    refaults += 8;
+    assert_eq!(
+        look(
+            &mut reclaimer,
+            30,
+            2,
+            2,
+            refaults,
+            &memory(1000, ceiling - 1)
+        ),
+        None
+    );
+    refaults += 8;
+    assert_eq!(
+        look(
+            &mut reclaimer,
+            35,
+            2,
+            2,
+            refaults,
+            &memory(1000, ceiling + 76)
+        ),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), ceiling + 76 - 556);
+    // All of it comes back: still no more than the most any working set keeps.
+    refaults += 448;
+    look(&mut reclaimer, 40, 2, 2, refaults, &memory(1000, 600));
+    assert_eq!(reclaimer.working_set_target_kb(), policy.keep_cache_max_kb);
+    assert!(policy.backoff_ceiling_kb >= policy.keep_cache_max_kb + policy.min_trim_kb);
+}
+
+#[test]
+fn nfr1_the_trim_log_says_what_was_read_back_since_the_last_trim() {
+    use dsa_guest_channeld::reclaim::{trim_counters_line, VmCounters};
+    let first = VmCounters::parse(
+        "workingset_refault_anon 9\nworkingset_refault_file 25600\npgpgin 409600\n\
+         pgpgout 7\npswpin 256\npswpout 2560\n",
+        4,
+    );
+    assert_eq!(first.refault_file_kb, 100 * MIB);
+    assert_eq!(first.read_kb, 400 * MIB);
+    assert_eq!(first.swap_in_kb, MIB);
+    assert_eq!(first.swap_out_kb, 10 * MIB);
+    let second = VmCounters::parse(
+        "workingset_refault_file 140800\npgpgin 1024000\npswpin 1280\npswpout 48640\n",
+        4,
+    );
+    let line = trim_counters_line(Some(&first), &second);
+    assert!(line.starts_with("since the last trim:"), "{line}");
+    assert!(
+        line.contains("450 MiB of evicted page cache read back"),
+        "{line}"
+    );
+    assert!(line.contains("600 MiB read from block devices"), "{line}");
+    assert!(line.contains("4 MiB swapped in"), "{line}");
+    assert!(line.contains("180 MiB swapped out"), "{line}");
+    // The first trim counts from the boot.
+    let line = trim_counters_line(None, &first);
+    assert!(line.starts_with("since the boot:"), "{line}");
+    assert!(
+        line.contains("100 MiB of evicted page cache read back"),
+        "{line}"
+    );
+    // A line the kernel lacks counts as nothing.
+    assert_eq!(
+        VmCounters::parse("nr_free_pages 1\n", 4),
+        VmCounters::default()
+    );
+}
+
+#[test]
+fn nfr2_with_no_app_open_a_trim_whose_cache_comes_back_backs_off_from_the_first_trim() {
+    // The owner's PC, 1.0.1-dev.39, no app open: from 38 s to 123 s after the boot a trim ran on
+    // every look ("wait between trims 0 s", working set target 64 MiB), and each time 56 to 594
+    // MiB of what it took was read back before the next one: some 2.2 GB in 90 s, while the
+    // page cache stayed where it was. With no task in use the trim never waited, and Android
+    // had not settled after its boot, so nothing it read back counted. Here the guest reads 70
+    // MiB of what each trim took back on the look after it and fills the cache back to 214 MiB.
+    let policy = ReclaimPolicy::default();
+    let mut reclaimer = Reclaimer::new(policy);
+    reclaimer.booted(false);
+    reclaimer.refaults(0);
+    let guest = MemInfo {
+        anon_pages_kb: 120 * MIB,
+        ..memory(1500, 214)
+    };
+    let mut trims = Vec::new();
+    let mut refaults = 0;
+    let mut trimmed_last_look = false;
+    let mut highest_target = 0;
+    for t in (32..632).step_by(5) {
+        if trimmed_last_look {
+            refaults += 70;
+        }
+        reclaimer.booted(true);
+        reclaimer.tasks_seen(secs(t), 0, 0);
+        reclaimer.refaults(refaults * MIB);
+        let reason = reclaimer.decide_under(secs(t), 0, &guest, false);
+        if t == 32 {
+            assert_eq!(reason, Some(Reason::Idle));
+        }
+        trimmed_last_look = reason == Some(Reason::Gradual);
+        if trimmed_last_look {
+            trims.push(t);
+        }
+        if t == 42 {
+            // The first trim came back on the look after it: the next waits a minute, though
+            // Android is still settling after its boot and no app is open.
+            assert_eq!(reclaimer.trim_backoff(), secs(60));
+        }
+        highest_target = highest_target.max(reclaimer.working_set_target_kb());
+    }
+    assert_eq!(trims.first(), Some(&37));
+    // A trim every look would be 120 in these ten minutes.
+    assert!(trims.len() <= 6, "{trims:?}");
+    for pair in trims.windows(2) {
+        assert!(pair[1] - pair[0] >= 60, "{trims:?}");
+    }
+    // Once Android has settled, what comes back raises the floor with no app open too, but never
+    // past what an idle guest may keep.
+    assert!(
+        highest_target > policy.idle_keep_cache_kb,
+        "{highest_target}"
+    );
+    assert!(
+        highest_target <= policy.idle_keep_cache_max_kb,
+        "{highest_target}"
+    );
+}
+
+#[test]
+fn nfr2_an_idle_guest_keeps_at_most_160_mib_of_page_cache_for_what_it_reads_back() {
+    // With no app the floor is 64 MiB; what trims read back may raise it to 160 MiB, what one
+    // shown app may keep, and no further: a guest with no app does not keep more cache than one
+    // with an app.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.idle_keep_cache_kb, 64 * MIB);
+    assert_eq!(policy.idle_keep_cache_max_kb, 160 * MIB);
+    assert_eq!(
+        policy.idle_keep_cache_max_kb,
+        policy.keep_cache_kb + policy.task_cache_kb
+    );
+    let mut reclaimer = Reclaimer::new(policy);
+    reclaimer.refaults(0);
+    let guest = |cached: u64| MemInfo {
+        anon_pages_kb: 100 * MIB,
+        ..memory(3000, cached)
+    };
+    assert_eq!(
+        reclaimer.decide_under(secs(0), 0, &guest(400), false),
+        Some(Reason::Idle)
+    );
+    // Past the full reclaim's own settling: the cache grows back with files read once.
+    for t in (5..40).step_by(5) {
+        reclaimer.refaults(0);
+        reclaimer.decide_under(secs(t), 0, &guest(100), false);
+    }
+    assert_eq!(
+        reclaimer.decide_under(secs(40), 0, &guest(400), false),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 400 - 64);
+    // 300 MiB of it comes back: the floor rises to the most an idle guest keeps.
+    reclaimer.refaults(300 * MIB);
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    // An app opens: its floor and allowance as before, nothing of the idle guest's carried over.
+    reclaimer.tasks_seen(secs(45), 1, 1);
+    reclaimer.refaults(300 * MIB);
+    reclaimer.decide_under(secs(45), 1, &guest(200), false);
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
+}
+
+#[test]
+fn nfr2_the_idle_reclaim_repeats_at_most_every_three_minutes_and_waits_longer_while_memory_comes_straight_back(
+) {
+    // The owner's PC, 1.0.1-dev.39, no app open: ten idle reclaims in ten minutes, the last six
+    // 10 to 90 s apart. Each left some 80 MiB reclaimable, and 40 s later it was back near
+    // 195 MiB: the processes still running read their pages back from zram and their files
+    // from the disk, so what each reclaim returned did not last.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.idle_repeat, secs(180));
+    assert_eq!(policy.idle_repeat_max, secs(24 * 60));
+    let mut reclaimer = Reclaimer::new(policy);
+    let mut idle = Vec::new();
+    let mut last: Option<u64> = None;
+    for t in (0..3600).step_by(5) {
+        let grown_back = last.is_none_or(|last| t - last >= 40);
+        let memory = anon_only(if grown_back { 195 } else { 80 });
+        if reclaimer.decide_under(secs(t), 0, &memory, false) == Some(Reason::Idle) {
+            idle.push(t);
+            last = Some(t);
+        }
+    }
+    // Three minutes after the first, then twice as long each time the memory was back before the
+    // wait ended, up to 24 minutes: 5 in the hour, where the dev.39 rule ran 90.
+    assert_eq!(idle, [0, 180, 540, 1260, 2700]);
+    assert_eq!(reclaimer.idle_regrown_after(), Some(secs(40)));
+    assert_eq!(reclaimer.idle_repeat_wait(), secs(24 * 60));
+
+    // A reclaim whose saving outlasts the wait keeps the wait at three minutes.
+    let mut lasting = Reclaimer::new(policy);
+    assert_eq!(
+        lasting.decide_under(secs(0), 0, &anon_only(195), false),
+        Some(Reason::Idle)
+    );
+    for t in (5..300).step_by(5) {
+        assert_eq!(
+            lasting.decide_under(secs(t), 0, &anon_only(80), false),
+            None,
+            "{t} s"
+        );
+    }
+    assert_eq!(
+        lasting.decide_under(secs(300), 0, &anon_only(195), false),
+        Some(Reason::Idle)
+    );
+    assert_eq!(lasting.idle_regrown_after(), Some(secs(300)));
+    assert_eq!(lasting.idle_repeat_wait(), secs(180));
+    // An app opening starts a new idle stretch, and its wait starts at three minutes again.
+    assert_eq!(
+        lasting.decide_under(secs(305), 1, &anon_only(80), false),
+        None
+    );
+    assert_eq!(lasting.idle_repeat_wait(), secs(180));
+}
+
+#[test]
+fn nfr1_a_trim_read_back_within_a_minute_raises_the_target_by_all_that_came_back() {
+    // The owner's PC, 1.0.1-dev.42, FLO open: a trim's cache came back over several looks, and
+    // the target held what the first quarter showed, so the next trim took the rest again.
+    // Here one shown app reads back 40 MiB of a 236 MiB trim on each look for 25 s.
+    let policy = ReclaimPolicy::default();
+    assert_eq!(policy.readback_window, secs(60));
+    let mut reclaimer = Reclaimer::new(policy);
+    assert_eq!(look(&mut reclaimer, 0, 1, 1, 0, &memory(3000, 100)), None);
+    assert_eq!(
+        look(&mut reclaimer, 5, 1, 1, 0, &memory(2600, 300)),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_mib(), 300 - 64);
+    let mut refaults = 0;
+    for t in [10, 15] {
+        refaults += 40;
+        look(&mut reclaimer, t, 1, 1, refaults, &memory(2600, 150));
+        assert_eq!(reclaimer.take_read_back_learnt(), None, "{t} s");
+    }
+    // A quarter is back: the next trim waits, and the target holds the allowance of one app.
+    assert_eq!(reclaimer.trim_backoff(), secs(60));
+    assert_eq!(reclaimer.working_set_target_kb(), 160 * MIB);
+    // Half is back: the target is what the trim left plus all that came back, past the
+    // allowance, and it follows what keeps coming back within the minute.
+    refaults += 40;
+    look(&mut reclaimer, 20, 1, 1, refaults, &memory(2600, 190));
+    let learnt = reclaimer.take_read_back_learnt().expect("learnt at 20 s");
+    assert_eq!(learnt.took_kb, 236 * MIB);
+    assert_eq!(learnt.back_kb, 120 * MIB);
+    assert_eq!(learnt.need_kb, (64 + 120) * MIB);
+    assert_eq!(reclaimer.working_set_target_kb(), (64 + 120) * MIB);
+    for t in [25, 30] {
+        refaults += 40;
+        look(&mut reclaimer, t, 1, 1, refaults, &memory(2600, 250));
+    }
+    assert_eq!(reclaimer.working_set_target_kb(), (64 + 200) * MIB);
+    assert_eq!(
+        reclaimer.take_read_back_learnt().map(|l| l.back_kb),
+        Some(200 * MIB)
+    );
+    // A look past the minute does not count toward that trim.
+    for t in (35..70).step_by(5) {
+        look(&mut reclaimer, t, 1, 1, refaults, &memory(2600, 264));
+    }
+    refaults += 40;
+    look(&mut reclaimer, 70, 1, 1, refaults, &memory(2600, 300));
+    assert_eq!(reclaimer.take_read_back_learnt(), None);
+    assert_eq!(reclaimer.working_set_target_kb(), (64 + 200) * MIB);
+    // Once the wait is over, the cache refilled with what came back is not trimmed again.
+    assert_eq!(
+        look(&mut reclaimer, 75, 1, 1, refaults, &memory(2600, 300)),
+        None
+    );
+}
+
+#[test]
+fn nfr1_a_trim_that_would_mostly_be_read_back_waits() {
+    // One shown app reads back 10 MiB of evicted page cache on every look: too little for a
+    // look to raise the target, but 120 MiB a minute. A trim of 136 MiB would mostly come back.
+    let mut reclaimer = Reclaimer::new(ReclaimPolicy::default());
+    assert_eq!(look(&mut reclaimer, 0, 1, 1, 0, &memory(3000, 100)), None);
+    let mut refaults = 0;
+    for t in (5..65).step_by(5) {
+        refaults += 10;
+        assert_eq!(
+            look(&mut reclaimer, t, 1, 1, refaults, &memory(3000, 100)),
+            None
+        );
+        assert_eq!(reclaimer.trim_skipped(), None, "{t} s");
+    }
+    assert_eq!(reclaimer.working_set_target_kb(), 64 * MIB);
+    refaults += 10;
+    assert_eq!(
+        look(&mut reclaimer, 65, 1, 1, refaults, &memory(2600, 200)),
+        None
+    );
+    let skipped = reclaimer.trim_skipped().expect("the trim waited");
+    assert_eq!(skipped.read_back_kb, 120 * MIB);
+    assert_eq!(skipped.would_take_kb, 136 * MIB);
+    assert_eq!(skipped.target_kb, 64 * MIB);
+    // Cache past twice what came back in the last minute is mostly cache nobody reads: it goes.
+    refaults += 10;
+    assert_eq!(
+        look(&mut reclaimer, 70, 1, 1, refaults, &memory(2600, 400)),
+        Some(Reason::Gradual)
+    );
+    assert_eq!(reclaimer.trim_skipped(), None);
+    assert_eq!(reclaimer.trim_mib(), 400 - 64);
 }

@@ -1,12 +1,12 @@
 //! Logging to the user's LocalAppData DSA directory.
 
-use std::fs::{create_dir_all, File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use dsa_host_core::input_trace as input_trace_line;
+use dsa_host_core::log_file::RotatingLog;
 use dsa_host_core::resize_trace::{self, ResizeTrace};
 
 /// Returns the default log folder for the current user: `%LOCALAPPDATA%\DSA\logs`.
@@ -30,27 +30,22 @@ pub fn default_app_window_log_file() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("logs").join("dsa-app-window.log"))
 }
 
-/// A thread-safe file logger.
+/// A thread-safe file logger. The file is bounded as every host log is
+/// (`dsa_host_core::log_file`): over 32 MiB it moves to `<name>.1` and a new file starts.
 pub struct CompositorLogger {
-    file: Mutex<Option<File>>,
+    file: Mutex<RotatingLog>,
     path: PathBuf,
 }
 
 impl CompositorLogger {
-    /// Opens or creates the log file at `path`.
+    /// Opens or creates the log file at `path`, making its folder, and moves it aside first
+    /// when it is over the limit.
     pub fn open(path: impl AsRef<Path>) -> Result<CompositorLogger, String> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent)
-                .map_err(|e| format!("could not create log directory {}: {e}", parent.display()))?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
+        let file = RotatingLog::open(&path)
             .map_err(|e| format!("could not open log file {}: {e}", path.display()))?;
         Ok(CompositorLogger {
-            file: Mutex::new(Some(file)),
+            file: Mutex::new(file),
             path,
         })
     }
@@ -59,11 +54,8 @@ impl CompositorLogger {
     pub fn log(&self, message: &str) {
         let timestamp = humantime_now();
         let formatted = format!("[{timestamp}] {message}\n");
-        if let Ok(mut lock) = self.file.lock() {
-            if let Some(file) = lock.as_mut() {
-                let _ = file.write_all(formatted.as_bytes());
-                let _ = file.flush();
-            }
+        if let Ok(mut file) = self.file.lock() {
+            let _ = file.write(formatted.as_bytes());
         }
     }
 
@@ -121,7 +113,9 @@ pub fn renderer_log_to(logger: Option<Arc<CompositorLogger>>) {
 }
 
 /// How one of the graphics renderer's lines reads in the log: `severity` is the renderer's
-/// `W`, `E` or `F`. Other severities are not written.
+/// `W`, `E` or `F`, or `N` for a note the backend writes itself (what a trim gave back, what
+/// the GPU offers), which comes rarely. Other severities, gfxstream's informational and
+/// verbose lines among them, are not written: it writes some for every resource.
 pub fn renderer_line(severity: u8, message: &str) -> Option<String> {
     let message = message.trim_end();
     match severity {
@@ -130,6 +124,7 @@ pub fn renderer_line(severity: u8, message: &str) -> Option<String> {
         )),
         b'E' => Some(format!("graphics renderer error: {message}")),
         b'W' => Some(format!("graphics renderer warning: {message}")),
+        b'N' => Some(format!("graphics renderer: {message}")),
         _ => None,
     }
 }
@@ -148,7 +143,7 @@ pub fn renderer_log_through(forward: RendererLines) {
 /// Writes one of the graphics renderer's lines, from any of its threads.
 pub fn renderer_log(severity: u8, message: &str) {
     if let Some(forward) = RENDERER_LINES.get() {
-        if matches!(severity, b'W' | b'E' | b'F') {
+        if matches!(severity, b'W' | b'E' | b'F' | b'N') {
             forward(severity, message);
         }
         return;
@@ -478,15 +473,43 @@ pub fn read_trace_settings(pipe_name: &str, build: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the input trace is on: 0 before anything asked, 1 off, 2 on.
+static INPUT_TRACE: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the input trace is on, given the `input_trace` setting.
+fn input_trace_wanted(setting: bool) -> bool {
+    let env = std::env::var(input_trace_line::DETAIL_ENV).ok();
+    resize_trace::detail_requested(env.as_deref(), setting)
+}
+
 /// Whether this process writes the input trace: the environment variable `DSA_INPUT_TRACE` is
-/// set, or the `input_trace` setting was on when the process started.
+/// set, or the `input_trace` setting is on: as it was when the process started, or as the
+/// service last said it ([`follow_input_trace_setting`]).
 pub fn input_trace_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let setting = TRACE_SETTINGS.get().is_some_and(|(input, _)| *input);
-        let env = std::env::var(input_trace_line::DETAIL_ENV).ok();
-        resize_trace::detail_requested(env.as_deref(), setting)
-    })
+    match INPUT_TRACE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let setting = TRACE_SETTINGS.get().is_some_and(|(input, _)| *input);
+            let on = input_trace_wanted(setting);
+            let _ = INPUT_TRACE.compare_exchange(
+                0,
+                if on { 2 } else { 1 },
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            INPUT_TRACE.load(Ordering::Relaxed) == 2
+        }
+    }
+}
+
+/// Takes the `input_trace` setting as the service says it now, while the process runs. The
+/// trace, and what it keeps (the window manager's copy of each window's last frame, as large as
+/// the window), stop as soon as the setting is off, rather than at the next start; the
+/// environment variable keeps the trace on.
+pub fn follow_input_trace_setting(setting: bool) {
+    let on = input_trace_wanted(setting);
+    INPUT_TRACE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
 }
 
 /// The host's monotonic clock: the performance counter, which every process on the computer
@@ -761,6 +784,25 @@ mod tests {
         );
         assert_eq!(renderer_line(b'I', "Destroyed VkDevice"), None);
         assert_eq!(renderer_line(b'V', "verbose"), None);
+    }
+
+    #[test]
+    fn nfr1_the_backends_own_notes_reach_the_log_and_gfxstreams_info_does_not() {
+        assert_eq!(
+            renderer_line(
+                b'N',
+                "1 guest Vulkan device(s) went away: the renderer trimmed its command pool and \
+                 compacted its heaps in 3.2 ms; private memory 307.0 -> 290.0 MiB (17.0 MiB \
+                 given back)\n"
+            )
+            .as_deref(),
+            Some(
+                "graphics renderer: 1 guest Vulkan device(s) went away: the renderer trimmed \
+                 its command pool and compacted its heaps in 3.2 ms; private memory 307.0 -> \
+                 290.0 MiB (17.0 MiB given back)"
+            )
+        );
+        assert_eq!(renderer_line(b'I', "Destroyed VkDevice"), None);
     }
 
     #[test]

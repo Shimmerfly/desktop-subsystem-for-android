@@ -178,7 +178,7 @@ unsafe fn system_color(index: SYS_COLOR_INDEX) -> u32 {
 
 /// The colors the buttons are drawn in: the theme's under high contrast, otherwise those of
 /// Windows' own caption buttons for glyphs of `tone`.
-unsafe fn palette(tone: CaptionTone) -> CaptionPalette {
+pub(super) unsafe fn palette(tone: CaptionTone) -> CaptionPalette {
     if !high_contrast() {
         return CaptionPalette::of(tone);
     }
@@ -251,7 +251,7 @@ fn hit_code(layout: &CaptionLayout, x: i32, y: i32, mode: &TitleBarMode) -> u32 
 /// what `WM_GETTITLEBARINFOEX` answers. Windows works them out from a standard caption, which
 /// this window's client area has taken over, and so reported buttons one pixel high at the
 /// window's top edge to UI Automation and a title bar below the real one.
-fn title_bar_rects(layout: &CaptionLayout, x: i32, y: i32) -> (RECT, [RECT; 3]) {
+pub(super) fn title_bar_rects(layout: &CaptionLayout, x: i32, y: i32) -> (RECT, [RECT; 3]) {
     let rect = |(left, top, width, height): (i32, i32, u32, u32)| RECT {
         left: x + left,
         top: y + top,
@@ -463,7 +463,7 @@ unsafe fn smooth_title(dc: HDC, text: &[u16], size: (u32, u32), px: u32) -> bool
 /// `title` laid out in the caption font at `dpi` in a box of `size` pixels, vertically
 /// centred and cut with an ellipsis where it would run past the box, as one coverage byte
 /// per pixel. `None` when there is nothing to draw or GDI cannot draw it.
-unsafe fn title_mask(title: &str, size: (u32, u32), dpi: u32) -> Option<Vec<u8>> {
+pub(super) unsafe fn title_mask(title: &str, size: (u32, u32), dpi: u32) -> Option<Vec<u8>> {
     if title.trim().is_empty() || size.0 == 0 || size.1 == 0 {
         return None;
     }
@@ -555,6 +555,27 @@ type Drawn = (
     Option<BackButton>,
     Option<IconLook>,
 );
+
+/// The app's logo and whole icon `side` pixels square, as a title bar draws them: the ones
+/// the window manager sent since the program started, else the adaptive icon's foreground the
+/// program carries and the program's own icon `icon_id`.
+pub(super) fn title_icon(icon_id: usize, side: u32) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if let Some(live) = super::live_icon::current() {
+        let whole = super::live_icon::premultiplied(&live.icon_png, side);
+        let logo = (!live.caption_icon_png.is_empty())
+            .then(|| super::live_icon::caption_logo(&live.caption_icon_png, side))
+            .flatten();
+        if logo.is_some() || whole.is_some() {
+            return (logo, whole);
+        }
+    }
+    (
+        super::splash::caption_icon_pixels(side),
+        super::splash::icon_pixels(icon_id, side)
+            .filter(|(_, size)| *size == (side, side))
+            .map(|(pixels, _)| pixels),
+    )
+}
 
 /// The title bar's icon at one side, read once for each side: the adaptive icon's logo alone
 /// (`None` for an app without one), and the whole icon with its background.
@@ -988,22 +1009,8 @@ impl CaptionWindow {
     /// since the program started, else the adaptive icon's foreground the program carries and
     /// the program's own icon.
     fn read_icon(&self, side: u32) -> IconPixels {
-        if let Some(live) = super::live_icon::current() {
-            let whole = super::live_icon::premultiplied(&live.icon_png, side);
-            let logo = (!live.caption_icon_png.is_empty())
-                .then(|| super::live_icon::caption_logo(&live.caption_icon_png, side))
-                .flatten();
-            if logo.is_some() || whole.is_some() {
-                return IconPixels { side, logo, whole };
-            }
-        }
-        IconPixels {
-            side,
-            logo: super::splash::caption_icon_pixels(side),
-            whole: super::splash::icon_pixels(self.icon_id, side)
-                .filter(|(_, size)| *size == (side, side))
-                .map(|(pixels, _)| pixels),
-        }
+        let (logo, whole) = title_icon(self.icon_id, side);
+        IconPixels { side, logo, whole }
     }
 
     /// The app's name laid out for a box of `size` at `dpi`, laid out again only when one of
@@ -1062,12 +1069,29 @@ impl CaptionWindow {
         self.report_band(CaptionBand::default(), report);
     }
 
-    /// Draws the title bar as it is now, unless that is what was drawn last.
+    /// Draws the title bar as it is now, unless that is what was drawn last, and shows it at
+    /// once.
     ///
     /// # Safety
     ///
     /// `hwnd` is this window, a live window of the calling thread.
     pub unsafe fn paint(&self, hwnd: HWND, presenter: Option<&WindowPresenter>) {
+        self.draw(hwnd, presenter, false);
+    }
+
+    /// Draws the title bar for the size the window has just taken, unless that is what was
+    /// drawn last, to go up in the commit of the window's content of that size
+    /// ([`WindowPresenter::stage_caption`]). Called in the window's change of size before the
+    /// content is committed, so the buttons move with the right edge on every frame.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, a live window of the calling thread.
+    pub unsafe fn paint_with_content(&self, hwnd: HWND, presenter: Option<&WindowPresenter>) {
+        self.draw(hwnd, presenter, true);
+    }
+
+    unsafe fn draw(&self, hwnd: HWND, presenter: Option<&WindowPresenter>, with_content: bool) {
         let Some(presenter) = presenter else {
             return;
         };
@@ -1080,6 +1104,11 @@ impl CaptionWindow {
             active: self.active.get(),
         };
         let palette = palette(self.shown());
+        // The colour the band shows for the app: its own top colour, or the theme's opaque
+        // band (high contrast). A grown window fills around its last frame with it while the
+        // app's own colour is not known yet.
+        let opaque_rest = (palette.rest >> 24 != 0).then_some(palette.rest);
+        presenter.set_title_bar_colour(self.fill().or(opaque_rest));
         // The icon is chosen again each time the band may have changed under it.
         let icon = self.icon_pixels(layout.icon, &palette);
         let now = Some((
@@ -1107,10 +1136,13 @@ impl CaptionWindow {
             back: self.back_button(),
         };
         let pixels = paint_title_bar(&layout, dpi, &palette, &state, &content);
-        if presenter
-            .show_caption(0, (layout.width, layout.height), &pixels)
-            .is_ok()
-        {
+        let size = (layout.width, layout.height);
+        let shown = if with_content {
+            presenter.stage_caption(0, size, &pixels)
+        } else {
+            presenter.show_caption(0, size, &pixels)
+        };
+        if shown.is_ok() {
             *self.drawn.borrow_mut() = now;
         }
     }
