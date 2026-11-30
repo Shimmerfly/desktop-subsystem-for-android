@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 import digitalis_lock  # noqa: E402
 
 SHA512_PATCH = "0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch"
+PROXY_LOG_PATCH = "0002-name-the-host-function-in-bad-proxy-lines.patch"
 
 # The lines of the SHA512H and SHA512H2 cases, as the patch writes them and as the pinned
 # translator had them.
@@ -224,6 +225,14 @@ class TranslatorPatchTests(unittest.TestCase):
         h, h2 = instruction(PINNED_H), instruction(PINNED_H2)
         for message in MESSAGES:
             self.assertNotEqual(sha512(message, h, h2), hashlib.sha512(message).digest(), message[:16])
+
+    def test_fr25_the_bad_proxy_line_names_the_host_function(self):
+        for version in self.lock["versions"]:
+            patches = dict((p.name, p) for _, p in digitalis_lock.patch_files(version["android"]))
+            self.assertIn(PROXY_LOG_PATCH, patches, version["android"])
+            added = "\n".join(patch_lines(patches[PROXY_LOG_PATCH], "+"))
+            self.assertIn("BAD proxy PRE-EXTRACT", added)
+            self.assertIn("sym=%s lib=%s", added)
 
     def test_fr25_each_patch_says_what_it_changes_before_its_diff(self):
         for version in self.lock["versions"]:

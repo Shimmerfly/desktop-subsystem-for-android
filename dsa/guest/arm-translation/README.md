@@ -82,6 +82,7 @@ before the patches changed. Each patch begins with what it changes and why.
 | Patch | Why |
 |---|---|
 | `0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch` | The interpreter computed SHA512H and SHA512H2 wrongly. OpenSSL runs one to decide whether to use them, so every SHA-512 an ARM app's bundled OpenSSL made was wrong, and SQLCipher databases failed to open ("file is not a database") |
+| `0002-name-the-host-function-in-bad-proxy-lines.patch` | Digitalis' `BAD proxy PRE-EXTRACT` debug line gave only an address; it now names the host function and its library |
 
 | File | What it is |
 |---|---|
