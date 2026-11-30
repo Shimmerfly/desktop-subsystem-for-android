@@ -4898,6 +4898,25 @@ class BootLogTests(unittest.TestCase):
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
 
 
+class FilesystemConfigTests(unittest.TestCase):
+    def test_fr42_a_file_in_a_folder_the_partition_lacks_gets_the_folder_in_its_filesystem_config(self):
+        # The first 1.0.1 release run: Android 16's system has no etc/default-permissions, so the
+        # default apps' permissions file had no line for its folder and mkfs.erofs stopped
+        # ("failed to find system/etc/default-permissions in canned fs_config").
+        android_16 = "system 0 0 755 capabilities=0x0\nsystem/etc 0 0 755 capabilities=0x0\n"
+        rule = f"{make_image.fs_config_path(make_image.DEFAULT_APPS_PERMISSIONS)} 0 0 644 capabilities=0x0"
+        lines = make_image.add_filesystem_config(android_16, [rule]).splitlines()
+        self.assertIn("system/etc/default-permissions 0 0 755 capabilities=0x0", lines)
+        self.assertIn(rule, lines)
+        self.assertEqual(len(lines), 4, lines)
+        # Folders the partition has keep their own lines, and nothing is added twice.
+        android_17 = android_16 + "system/etc/default-permissions 0 0 750 capabilities=0x0\n"
+        lines = make_image.add_filesystem_config(android_17, [rule, rule]).splitlines()
+        self.assertIn("system/etc/default-permissions 0 0 750 capabilities=0x0", lines)
+        self.assertNotIn("system/etc/default-permissions 0 0 755 capabilities=0x0", lines)
+        self.assertEqual(lines.count(rule), 1)
+
+
 class DeveloperModeTests(unittest.TestCase):
     def test_fr20_the_image_stays_a_user_build_whose_adbd_needs_no_authorisation(self):
         props = make_image.edit_props("ro.debuggable=1\nro.adb.secure=1\nro.build.type=userdebug\n").splitlines()
