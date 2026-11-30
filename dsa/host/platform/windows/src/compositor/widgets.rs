@@ -2916,8 +2916,9 @@ mod win {
             }
             None if editing => {
                 // Closed by a press: the menu took it, so a press on a handle goes on as that
-                // press, a resize; one beside the widget or on another window ends the edit;
-                // closed with Esc or by a press on the widget, the edit goes on.
+                // press, a resize; one beside the widget or on another window ends the edit,
+                // and so does Esc, which closes the card and the frame together; closed by a
+                // press on the widget, the edit goes on.
                 let mut cursor = POINT { x: 0, y: 0 };
                 // SAFETY: plain reads of the cursor, the buttons and the foreground window.
                 let (left, right, foreground) = unsafe {
@@ -2926,7 +2927,8 @@ mod win {
                     (down(VK_LBUTTON), down(VK_RBUTTON), GetForegroundWindow())
                 };
                 let hit = hit_at(hwnd, cursor.x, cursor.y);
-                match menu_closed_by(hit, left, right, foreground == hwnd) {
+                let by_key = crate::compositor::fluent_menu::closed_by_key();
+                match menu_closed_by(hit, left, right, foreground == hwnd, by_key) {
                     MenuClosed::KeepEditing => {}
                     MenuClosed::EndEdit { give_back } => leave_edit(hwnd, give_back),
                     MenuClosed::GoOnPressing => press(hwnd, (cursor.x, cursor.y), 0),
@@ -4034,25 +4036,30 @@ mod tests {
         // A press that closed the card of the edited widget on that bracket goes on as the
         // press, so the bracket drags at once; one beside it ends the edit.
         assert_eq!(
-            menu_closed_by(hit, true, false, true),
+            menu_closed_by(hit, true, false, true, false),
             MenuClosed::GoOnPressing
         );
         assert_eq!(
-            menu_closed_by(Hit::Client, true, false, true),
+            menu_closed_by(Hit::Client, true, false, true, false),
             MenuClosed::KeepEditing,
             "a press on the widget only closes the menu"
         );
         assert_eq!(
-            menu_closed_by(Hit::Outside, true, false, true),
+            menu_closed_by(Hit::Outside, true, false, true, false),
             MenuClosed::EndEdit { give_back: true }
         );
         assert_eq!(
-            menu_closed_by(Hit::Right, false, false, true),
+            menu_closed_by(Hit::Right, false, false, true, false),
             MenuClosed::KeepEditing,
-            "closed with Esc"
+            "closed by a click that is over"
         );
         assert_eq!(
-            menu_closed_by(Hit::Right, true, false, false),
+            menu_closed_by(Hit::Right, false, false, true, true),
+            MenuClosed::EndEdit { give_back: true },
+            "closed with Esc, which ends the edit too"
+        );
+        assert_eq!(
+            menu_closed_by(Hit::Right, true, false, false, false),
             MenuClosed::EndEdit { give_back: false },
             "another window took the press"
         );
