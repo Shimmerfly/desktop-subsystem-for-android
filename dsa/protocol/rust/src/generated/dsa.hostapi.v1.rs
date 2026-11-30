@@ -2344,13 +2344,6 @@ pub struct Settings {
     /// change it.
     #[prost(string, tag = "46")]
     pub graphics_detail: ::prost::alloc::string::String,
-    /// Whether a window that fills its monitor shows its title bar when the pointer reaches the
-    /// top edge, for every app without its own choice (AppWindowSettings.top_edge_reveal). Off
-    /// by default, because in a game the pointer reaches the top all the time. Alt pressed and
-    /// released shows the title bar whatever this says, and Esc hides it. A client sends back
-    /// the value it read. It applies at once, to the windows open already.
-    #[prost(bool, tag = "47")]
-    pub app_top_edge_reveal: bool,
 }
 /// One root certificate the service found added to the computer's trust stores.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3420,11 +3413,6 @@ pub struct AppWindowSettings {
     /// window. Keys and text still go only to the window that has the focus. Off by default.
     #[prost(bool, tag = "9")]
     pub keep_focus: bool,
-    /// Whether the app's windows, in full screen, show their title bar when the pointer reaches
-    /// the top edge. DEFAULT, the default, follows the user's choice for every app
-    /// (Settings.app_top_edge_reveal, off unless the user turned it on).
-    #[prost(enumeration = "TopEdgeReveal", tag = "10")]
-    pub top_edge_reveal: i32,
 }
 /// The user's full screen choices for every app, which an app's own choice overrides. Never
 /// DEFAULT in an answer from the service.
@@ -3434,10 +3422,6 @@ pub struct FullScreenDefaults {
     pub fullscreen: i32,
     #[prost(enumeration = "FullScreenPlace", tag = "2")]
     pub immersive: i32,
-    /// Whether a full screen window shows its title bar when the pointer reaches the top edge
-    /// (Settings.app_top_edge_reveal).
-    #[prost(bool, tag = "3")]
-    pub top_edge_reveal: bool,
 }
 /// Lists the caller's window settings for every app that has any. The service answers
 /// AppWindowSettingsList.
@@ -5220,40 +5204,6 @@ impl ErrorCode {
         }
     }
 }
-/// Whether an app's full screen windows show their title bar when the pointer reaches the top
-/// edge of the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum TopEdgeReveal {
-    /// As the user's choice for every app says (Settings.app_top_edge_reveal).
-    Default = 0,
-    /// The title bar comes out at the top edge.
-    On = 1,
-    /// The pointer never brings the title bar out; Alt pressed and released still does.
-    Off = 2,
-}
-impl TopEdgeReveal {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Default => "TOP_EDGE_REVEAL_DEFAULT",
-            Self::On => "TOP_EDGE_REVEAL_ON",
-            Self::Off => "TOP_EDGE_REVEAL_OFF",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "TOP_EDGE_REVEAL_DEFAULT" => Some(Self::Default),
-            "TOP_EDGE_REVEAL_ON" => Some(Self::On),
-            "TOP_EDGE_REVEAL_OFF" => Some(Self::Off),
-            _ => None,
-        }
-    }
-}
 /// Where a window shows an app that asks to fill the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -5261,8 +5211,8 @@ pub enum FullScreenPlace {
     /// As the default says: for one app, the user's choice for every app; for every app, what
     /// DSA does without a choice (SCREEN for a clear request, WINDOW for bars hidden alone).
     Default = 0,
-    /// On the whole screen: the window fills its monitor with no title bar. Alt pressed and
-    /// released shows it, and so does the pointer at the top edge where top_edge_reveal is on.
+    /// On the whole screen: the window fills its monitor, and its title bar shows while the
+    /// pointer is at the top edge.
     Screen = 1,
     /// Inside the window: it keeps its size and title bar, and the app fills it with no title
     /// band of its own.

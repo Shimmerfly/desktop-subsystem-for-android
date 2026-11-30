@@ -1860,7 +1860,7 @@ Ainda não disponível: exige uma alteração no framework do Android que esta c
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Onde aparece o pedido de tela inteira de um app, como o botão de um vídeo.
-Na tela inteira, Alt mostra a barra de título.
+Na tela inteira, a barra de título surge na borda superior.
 A escolha feita para um app na página Apps prevalece.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,32 +1868,6 @@ A escolha feita para um app na página Apps prevalece.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Onde um app aparece quando só oculta as barras, como faz um feed de vídeos curtos.</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
-    <value>Barra de título na borda superior</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
-    <value>Em tela cheia, mostrar a barra de título quando o ponteiro chega à borda superior da tela.
-Desativado por padrão para não cobrir jogos. Alt sempre mostra a barra de título, e Esc a oculta.
-A escolha feita para um app na página Apps prevalece.</value>
-  </data>
-  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
-    <value>Barra de título na borda superior</value>
-  </data>
-  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Se a tela cheia deste app mostra a barra de título quando o ponteiro chega à borda superior da tela. Alt sempre a mostra, e Esc a oculta.</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Seguir o padrão (Ativado)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Seguir o padrão (Desativado)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
-    <value>Ativado</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
-    <value>Desativado</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Na tela inteira</value>

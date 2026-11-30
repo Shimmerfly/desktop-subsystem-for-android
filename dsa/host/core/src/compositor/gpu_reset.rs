@@ -361,12 +361,10 @@ impl GpuResetWindows {
                 task_id,
                 mode,
                 resizable,
-                top_edge_reveal,
             } => WindowChange::Mode {
                 task_id: window(task_id),
                 mode,
                 resizable,
-                top_edge_reveal,
             },
             WindowChange::CaptionMode {
                 task_id,

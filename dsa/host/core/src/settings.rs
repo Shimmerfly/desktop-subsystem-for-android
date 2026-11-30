@@ -34,8 +34,7 @@
 //!                              "host_certificates": true,
 //!                              "vulkan_driver": "auto",
 //!                              "app_full_screen": {"fullscreen": "screen",
-//!                                                    "immersive": "window",
-//!                                                    "top_edge_reveal": false}}
+//!                                                    "immersive": "window"}}
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
 //! <dir>/users/<user>.arm-translation.json
@@ -1679,7 +1678,6 @@ mod tests {
         let chosen = FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
             immersive: FullScreenPlace::Screen,
-            top_edge_reveal: true,
         };
         let saved = store
             .set(
@@ -1706,7 +1704,6 @@ mod tests {
                     app_full_screen: FullScreenDefaults {
                         fullscreen: FullScreenPlace::Default,
                         immersive: FullScreenPlace::Default,
-                        ..FullScreenDefaults::default()
                     },
                     ..Settings::default()
                 },

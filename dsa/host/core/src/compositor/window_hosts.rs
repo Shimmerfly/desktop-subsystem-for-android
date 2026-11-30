@@ -133,13 +133,11 @@ pub enum ToHost {
         task_id: i32,
         tone: Option<CaptionTone>,
     },
-    /// How the window is shown, whether the user may resize it, and whether the pointer at
-    /// the top edge brings out its title bar while it fills its monitor.
+    /// How the window is shown, and whether the user may resize it.
     Mode {
         task_id: i32,
         mode: WindowMode,
         resizable: bool,
-        top_edge_reveal: bool,
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// client pixels; or (`below`) that the app starts below the title bar, so the window
@@ -711,12 +709,10 @@ impl WindowHosts {
                 task_id,
                 mode,
                 resizable,
-                top_edge_reveal,
             } => self.forward(ToHost::Mode {
                 task_id: *task_id,
                 mode: *mode,
                 resizable: *resizable,
-                top_edge_reveal: *top_edge_reveal,
             }),
             WindowChange::CaptionMode {
                 task_id,
@@ -1163,7 +1159,6 @@ pub fn to_wire(message: &ToHost) -> Body {
             task_id,
             mode,
             resizable,
-            top_edge_reveal,
         } => {
             use dsa_protocol::window_host::types::{SetWindowMode, WindowMode as WireMode};
             let mode = match mode {
@@ -1176,7 +1171,6 @@ pub fn to_wire(message: &ToHost) -> Body {
                 task_id,
                 mode: mode as i32,
                 resizable,
-                top_edge_reveal,
             })
         }
         ToHost::CaptionMode {
@@ -1334,7 +1328,6 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
                     WireMode::Normal => WindowMode::Normal,
                 },
                 resizable: set.resizable,
-                top_edge_reveal: set.top_edge_reveal,
             }
         }
         Body::SetCaptionMode(set) => ToHost::CaptionMode {
@@ -2093,13 +2086,6 @@ mod tests {
                 task_id: 0x4000_0001,
                 mode: WindowMode::Overlay,
                 resizable: false,
-                top_edge_reveal: false,
-            },
-            ToHost::Mode {
-                task_id: 5,
-                mode: WindowMode::Fullscreen,
-                resizable: true,
-                top_edge_reveal: true,
             },
             ToHost::Overlay {
                 task_id: 0x4000_0001,

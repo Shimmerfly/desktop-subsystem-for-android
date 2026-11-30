@@ -3869,7 +3869,6 @@ fn fr30_dsa_app_window_is_parsed() {
             immersive: None,
             below_title_bar: None,
             keep_focus: None,
-            top_edge_reveal: None,
         })
     );
     assert_eq!(
@@ -3885,7 +3884,6 @@ fn fr30_dsa_app_window_is_parsed() {
             immersive: None,
             below_title_bar: None,
             keep_focus: None,
-            top_edge_reveal: None,
         })
     );
     assert_eq!(
@@ -3968,7 +3966,6 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
                 immersive: None,
                 below_title_bar: None,
                 keep_focus: None,
-                top_edge_reveal: None,
             })
         );
     }
@@ -3988,7 +3985,6 @@ fn fr4_dsa_app_window_dpi_scaling_is_parsed() {
             immersive: None,
             below_title_bar: None,
             keep_focus: None,
-            top_edge_reveal: None,
         })
     );
     assert!(parse(&args("app-window com.example.notes --dpi-scaling enhanced")).is_err());
@@ -4056,7 +4052,6 @@ fn fr30_app_window_sets_and_shows_the_below_title_bar_switch() {
             immersive: None,
             below_title_bar: Some(true),
             keep_focus: None,
-            top_edge_reveal: None,
         })
     );
     assert!(parse(&args(
@@ -4115,7 +4110,6 @@ fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
             immersive: None,
             below_title_bar: None,
             keep_focus: Some(true),
-            top_edge_reveal: None,
         })
     );
     assert!(parse(&args("app-window com.example.chess --keep-focus maybe")).is_err());
@@ -4261,7 +4255,6 @@ fn fr30_an_apps_full_screen_choice_wins_over_the_default() {
             immersive: Some(FullScreenPlace::Screen),
             below_title_bar: None,
             keep_focus: None,
-            top_edge_reveal: None,
         })
     );
     assert!(parse(&args("app-window com.example.video --fullscreen monitor")).is_err());
@@ -4299,83 +4292,6 @@ fn fr30_an_apps_full_screen_choice_wins_over_the_default() {
         "app-window com.example.video --fullscreen default --json",
     ));
     assert_eq!(back["apps"][0]["fullscreen"], "default");
-    let none = json_of(&dsa(&endpoint, "app-window --json"));
-    assert_eq!(none["apps"], serde_json::json!([]));
-}
-
-#[test]
-fn fr30_the_top_edge_reveal_is_off_by_default_and_each_app_can_override_it() {
-    use dsa_cli::AppWindowAction;
-    assert_eq!(
-        parse(&args("app-window com.example.game --top-edge-reveal ON"))
-            .unwrap()
-            .app_window,
-        Some(AppWindowAction::Set {
-            package: "com.example.game".into(),
-            fixed_size: None,
-            start_size: None,
-            dpi_scaling: None,
-            fullscreen: None,
-            immersive: None,
-            below_title_bar: None,
-            keep_focus: None,
-            top_edge_reveal: Some(Some(true)),
-        })
-    );
-    let parsed = |line: &str| match parse(&args(line)).unwrap().app_window {
-        Some(AppWindowAction::Set {
-            top_edge_reveal, ..
-        }) => top_edge_reveal,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        parsed("app-window com.example.game --top-edge-reveal off"),
-        Some(Some(false))
-    );
-    assert_eq!(
-        parsed("app-window com.example.game --top-edge-reveal default"),
-        Some(None)
-    );
-    assert!(parse(&args(
-        "app-window com.example.game --top-edge-reveal always"
-    ))
-    .is_err());
-    assert!(parse(&args("app-window --top-edge-reveal on")).is_err());
-    let ((listener, _, _), endpoint) = local_pair();
-    let _service = settings_service(listener);
-    // Off for every app until the user turns it on.
-    let none = json_of(&dsa(&endpoint, "app-window --json"));
-    assert_eq!(none["defaults"]["top_edge_reveal"], false);
-    // An app's own choice is stored and read back.
-    let on = json_of(&dsa(
-        &endpoint,
-        "app-window com.example.game --top-edge-reveal on --json",
-    ));
-    assert_eq!(on["apps"][0]["top_edge_reveal"], "on");
-    let output = dsa(&endpoint, "app-window com.example.game");
-    assert!(
-        stdout(&output).contains("full screen title bar at the top edge"),
-        "{}",
-        stdout(&output)
-    );
-    // The choice for every app is a setting of its own, which leaves the app's choice alone.
-    let changed = json_of(&dsa(
-        &endpoint,
-        "settings set app-top-edge-reveal on --json",
-    ));
-    assert_eq!(changed["app_top_edge_reveal"], true);
-    let listed = json_of(&dsa(&endpoint, "app-window --json"));
-    assert_eq!(listed["defaults"]["top_edge_reveal"], true);
-    assert_eq!(listed["apps"][0]["top_edge_reveal"], "on");
-    assert!(!dsa(&endpoint, "settings set app-top-edge-reveal maybe")
-        .status
-        .success());
-    // Following the default again is the defaults: the entry goes.
-    let back = json_of(&dsa(
-        &endpoint,
-        "app-window com.example.game --top-edge-reveal default --json",
-    ));
-    assert_eq!(back["apps"][0]["top_edge_reveal"], "default");
     let none = json_of(&dsa(&endpoint, "app-window --json"));
     assert_eq!(none["apps"], serde_json::json!([]));
 }

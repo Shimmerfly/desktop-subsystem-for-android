@@ -1860,7 +1860,7 @@ Android запустит его только с пакетом трансляц�
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Где показывается запрос приложения на полный экран, например кнопка в видео.
-Во весь экран строку заголовка показывает Alt.
+Во весь экран строка заголовка появляется у верхнего края.
 Выбор для приложения на странице «Приложения» важнее.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,32 +1868,6 @@ Android запустит его только с пакетом трансляц�
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Где показывается приложение, когда оно только скрывает панели, как лента коротких видео.</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
-    <value>Строка заголовка у верхнего края</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
-    <value>В полноэкранном режиме показывать строку заголовка, когда указатель касается верхнего края экрана.
-По умолчанию выключено, чтобы не закрывать игры. Alt всегда показывает строку заголовка, Esc скрывает её.
-Выбор для приложения на странице «Приложения» важнее.</value>
-  </data>
-  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
-    <value>Строка заголовка у верхнего края</value>
-  </data>
-  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Показывать ли строку заголовка этого приложения в полноэкранном режиме, когда указатель касается верхнего края экрана. Alt всегда показывает её, Esc скрывает.</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Как по умолчанию (Включено)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Как по умолчанию (Выключено)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
-    <value>Включено</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
-    <value>Выключено</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Во весь экран</value>

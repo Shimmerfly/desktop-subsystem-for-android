@@ -1860,7 +1860,7 @@ Not available yet: it needs an Android framework change this build lacks, so for
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Where an app's full screen request shows, such as a video's full screen button.
-On the whole screen, press Alt to show the title bar.
+On the whole screen, the title bar appears at the top edge.
 An app's own choice on the Apps page wins.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,32 +1868,6 @@ An app's own choice on the Apps page wins.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Where an app shows when it only hides its bars, as a feed of short videos does.</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
-    <value>Title bar at the top edge</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
-    <value>In full screen, show the title bar when the pointer reaches the top of the screen.
-Off by default, so it does not cover a game. Alt always shows the title bar, and Esc hides it.
-An app's own choice on the Apps page wins.</value>
-  </data>
-  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
-    <value>Title bar at the top edge</value>
-  </data>
-  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Whether this app's full screen shows the title bar when the pointer reaches the top of the screen. Alt always shows it, and Esc hides it.</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Follow the default (On)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Follow the default (Off)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
-    <value>On</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
-    <value>Off</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>On the whole screen</value>
