@@ -54,7 +54,7 @@ use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
 use dsa_transport::{Connection, FrameSender, Listener, TransportError};
 
-use crate::video_keyframe::{Admit, KeyframeGate, MAX_SKIPPED};
+use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
 use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
@@ -412,6 +412,7 @@ fn send_pictures(
             outgoing.send_small(connection, Body::VideoFrame(none))?;
             continue;
         }
+        outgoing.stats().presented(timestamp_us);
         // A picture the decoder left in memory goes into a slot here, when one is free.
         if let (None, Some(slots)) = (picture.slot, slots) {
             if let Some(slot) = slots.take(picture.nv12.len()) {
@@ -485,6 +486,13 @@ pub struct StreamStats {
     slot_wait: Duration,
     size: Option<(u32, u32)>,
     surface: Option<String>,
+    /// Pictures that went to the guest after one with a later timestamp. A player that keeps
+    /// only pictures later than the last it showed (Firefox) drops each of them, so a decoder
+    /// that gives pictures in decode order rather than presentation order shows few pictures.
+    out_of_order: u32,
+    /// The timestamp of the last picture that went to the guest since the stream began or was
+    /// last flushed or drained; kept across reports.
+    last_presented: Option<i64>,
     /// Over the whole stream, kept across reports: the pictures handed on, and the largest.
     total_handed_on: u64,
     largest: Option<(u32, u32)>,
@@ -560,6 +568,26 @@ impl StreamStats {
         {
             self.largest = Some(size);
         }
+    }
+
+    /// A picture with the guest's `timestamp_us` is going to the guest: counted as out of
+    /// presentation order when it is earlier than the one before it.
+    pub fn presented(&mut self, timestamp_us: i64) {
+        if self.last_presented.is_some_and(|last| timestamp_us < last) {
+            self.out_of_order += 1;
+        }
+        self.last_presented = Some(timestamp_us);
+    }
+
+    /// The stream starts over (a flush, the end of the stream): its next picture may be
+    /// earlier than the last, as a seek back makes it.
+    pub fn order_reset(&mut self) {
+        self.last_presented = None;
+    }
+
+    /// Pictures that went out after one with a later timestamp, since the last report.
+    pub fn out_of_order(&self) -> u32 {
+        self.out_of_order
     }
 
     /// Before a packet, the host waited `took` for the guest to give slots back.
@@ -647,11 +675,19 @@ impl StreamStats {
         } else {
             String::new()
         };
+        let order = if self.out_of_order > 0 {
+            format!(
+                "; {} went out after a later picture (out of presentation order)",
+                self.out_of_order
+            )
+        } else {
+            String::new()
+        };
         let line = format!(
             "video: {}{size} over {seconds:.1} s: {} packets, {} pictures decoded ({:.1}/s), {} \
              handed on ({:.1}/s), {} dropped ({} flushed, {} malformed, {} before a key \
-             frame, {} not written by the decoder); average ms: decode {:.2} (copy out of the \
-             GPU {:.2}){copied}{shared}{surface}",
+             frame, {} not written by the decoder){order}; average ms: decode {:.2} (copy out \
+             of the GPU {:.2}){copied}{shared}{surface}",
             codec.name(),
             self.packets,
             self.decoded,
@@ -672,6 +708,7 @@ impl StreamStats {
             surface: self.surface.take(),
             total_handed_on: self.total_handed_on,
             largest: self.largest,
+            last_presented: self.last_presented,
             ..StreamStats::default()
         };
         Some(line)
@@ -1380,6 +1417,20 @@ fn run_stream(
                     if given.codec_config {
                         restore.configuration(&given);
                     } else {
+                        // Parameter sets an app sends only inside its first key frame
+                        // (Firefox) are kept as configuration too, or a decoder opened again
+                        // after an idle spell could never decode the stream's next key frame.
+                        if let Some(sets) = inline_parameter_sets(codec, &given.data) {
+                            restore.inline_configuration(
+                                Packet {
+                                    id: given.id,
+                                    data: sets.data,
+                                    codec_config: true,
+                                    timestamp_us: given.timestamp_us,
+                                },
+                                sets.complete,
+                            );
+                        }
                         restore.decoded(&given, access);
                     }
                     let started = Instant::now();
@@ -1429,6 +1480,7 @@ fn run_stream(
                 }
                 if result.is_ok() && packet.end_of_stream {
                     pending.clear();
+                    outgoing.stats().order_reset();
                     let end = VideoFrame {
                         frame_index: packet.frame_index,
                         timestamp_us: packet.timestamp_us,
@@ -1448,6 +1500,7 @@ fn run_stream(
                 state.pending.clear();
                 state.gate.rearm();
                 state.restore.lost();
+                outgoing.stats().order_reset();
                 outgoing
                     .send(connection, Body::VideoFlushed(VideoFlushed {}))
                     .map(drop)
