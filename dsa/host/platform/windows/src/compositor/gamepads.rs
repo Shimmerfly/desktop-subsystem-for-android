@@ -10,17 +10,22 @@
 //! RawGameController, with its own button layout or a generic one; those have no rumble. Each
 //! becomes a gamepad of its own in Android, with the USB IDs of
 //! an Xbox 360 controller so Android's own key layout for it applies. The buttons, sticks and
-//! triggers reach Android only while one of its windows is in front, and a game's rumble runs
-//! the controller's motors.
+//! triggers reach Android only while one of its windows is in front (or the last one shows an
+//! app that keeps its focus), and a game's rumble runs the controller's motors.
+//!
+//! The Games page also sees each controller's key, interface, link and battery: XInput's
+//! battery information for an Xbox controller, and Windows.Gaming.Input's for the others.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::gamepads::{self, buttons, GamepadInfo, GamepadSource, GamepadState};
+use dsa_host_core::gamepads::{
+    self, buttons, GamepadDetails, GamepadInfo, GamepadLink, GamepadSource, GamepadState,
+};
 use dsa_transport::Connector;
 
-use super::hosts::any_window_focused;
+use super::hosts::controllers_reach_android;
 use super::log::{note, CompositorLogger};
 
 /// The build the window manager names itself by when it carries the controllers.
@@ -108,12 +113,38 @@ pub fn state_from_xinput(
     }
 }
 
+/// How often a controller's battery is read again: it changes slowly, and reading it takes
+/// longer than reading the controller.
+const BATTERY_POLL: Duration = Duration::from_secs(10);
+
+/// The link and battery of an XInput controller from its `XINPUT_BATTERY_INFORMATION`: a wired
+/// one has no battery; a wireless one reports a level of four, not a percentage.
+pub fn xinput_battery(battery_type: u8, level: u8) -> (GamepadLink, Option<u8>) {
+    // BATTERY_TYPE_DISCONNECTED, _WIRED, _ALKALINE, _NIMH and _UNKNOWN.
+    match battery_type {
+        1 => (GamepadLink::Wired, None),
+        2 | 3 => (
+            GamepadLink::Wireless,
+            Some(match level {
+                0 => 0,
+                1 => 25,
+                2 => 60,
+                _ => 100,
+            }),
+        ),
+        255 => (GamepadLink::Wireless, None),
+        _ => (GamepadLink::Unknown, None),
+    }
+}
+
 /// The controllers XInput reports.
 pub struct XInputPads {
     /// Each slot's controller while one is there.
     present: [bool; SLOTS as usize],
     /// When each empty slot was last looked at.
     looked: [Option<Instant>; SLOTS as usize],
+    /// Each slot's link and battery, and when they were read.
+    battery: [Option<(GamepadLink, Option<u8>, Instant)>; SLOTS as usize],
 }
 
 impl Default for XInputPads {
@@ -121,6 +152,39 @@ impl Default for XInputPads {
         XInputPads {
             present: [false; SLOTS as usize],
             looked: [None; SLOTS as usize],
+            battery: [None; SLOTS as usize],
+        }
+    }
+}
+
+impl XInputPads {
+    fn details(&mut self, slot: u32) -> GamepadDetails {
+        use windows_sys::Win32::UI::Input::XboxController::{
+            XInputGetBatteryInformation, BATTERY_DEVTYPE_GAMEPAD, XINPUT_BATTERY_INFORMATION,
+        };
+        let index = slot as usize;
+        let fresh = self.battery[index].is_some_and(|(_, _, read)| read.elapsed() < BATTERY_POLL);
+        if !fresh {
+            // SAFETY: a plain structure XInput fills in.
+            let mut info: XINPUT_BATTERY_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: a slot index, the gamepad's device type and a valid pointer.
+            let result =
+                unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut info) };
+            let (link, percent) = if result == 0 {
+                xinput_battery(info.BatteryType, info.BatteryLevel)
+            } else {
+                (GamepadLink::Unknown, None)
+            };
+            self.battery[index] = Some((link, percent, Instant::now()));
+        }
+        let (link, battery_percent) = self.battery[index]
+            .map(|(link, percent, _)| (link, percent))
+            .unwrap_or_default();
+        GamepadDetails {
+            key: format!("xinput:{slot}"),
+            interface_name: "XInput".into(),
+            link,
+            battery_percent,
         }
     }
 }
@@ -145,6 +209,7 @@ impl GamepadSource for XInputPads {
             let result = unsafe { XInputGetState(slot, &mut state) };
             self.present[index] = result == 0;
             if result != 0 {
+                self.battery[index] = None;
                 continue;
             }
             let pad = state.Gamepad;
@@ -206,7 +271,7 @@ pub fn follow(
         &mut *connector,
         BUILD,
         &mut pads,
-        &any_window_focused,
+        &controllers_reach_android,
         &stop,
         &log,
     );
@@ -373,12 +438,40 @@ pub fn raw_state(
     }
 }
 
+/// How a controller Windows.Gaming.Input reads is linked, from its device identifier and
+/// whether Windows says it is wireless: the HID over Bluetooth (classic or low energy) service
+/// in its identifier names Bluetooth.
+pub fn raw_link(device_id: &str, wireless: bool) -> GamepadLink {
+    let id = device_id.to_ascii_lowercase();
+    // The Human Interface Device service over Bluetooth classic, and over Bluetooth LE.
+    let bluetooth = id.contains("00001124-0000-1000-8000-00805f9b34fb")
+        || id.contains("00001812-0000-1000-8000-00805f9b34fb")
+        || id.contains("bthenum")
+        || id.contains("bthledevice");
+    if bluetooth {
+        GamepadLink::Bluetooth
+    } else if wireless {
+        GamepadLink::Wireless
+    } else {
+        GamepadLink::Wired
+    }
+}
+
+/// A battery's charge in percent from what Windows reports in milliwatt hours.
+pub fn battery_percent(remaining: i32, full: i32) -> Option<u8> {
+    (full > 0 && remaining >= 0)
+        .then(|| ((i64::from(remaining) * 100 / i64::from(full)).min(100)) as u8)
+}
+
 /// The controllers Windows.Gaming.Input sees that are not Xbox controllers (those come through
 /// XInput, with their rumble): each with its layout from its USB IDs.
 #[derive(Default)]
 pub struct RawPads {
     /// The pad ID given to each controller, by its NonRoamableId.
     ids: std::collections::HashMap<String, u32>,
+    /// What the Games page shows of each controller seen, by pad ID, and when its battery
+    /// was read.
+    details: std::collections::HashMap<u32, (GamepadDetails, Instant)>,
     warned: bool,
 }
 
@@ -423,6 +516,37 @@ impl RawPads {
                 .DisplayName()
                 .map(|name| name.to_string())
                 .unwrap_or_default();
+            let stale = self
+                .details
+                .get(&pad_id)
+                .is_none_or(|(_, read)| read.elapsed() >= BATTERY_POLL);
+            if stale {
+                let id = raw
+                    .NonRoamableId()
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
+                let wireless = raw.IsWireless().unwrap_or(false);
+                let battery = raw.TryGetBatteryReport().ok().and_then(|report| {
+                    let remaining = report
+                        .RemainingCapacityInMilliwattHours()
+                        .ok()?
+                        .Value()
+                        .ok()?;
+                    let full = report
+                        .FullChargeCapacityInMilliwattHours()
+                        .ok()?
+                        .Value()
+                        .ok()?;
+                    battery_percent(remaining, full)
+                });
+                let details = GamepadDetails {
+                    key: format!("gameinput:{id}"),
+                    interface_name: "GameInput".into(),
+                    link: raw_link(&id, wireless),
+                    battery_percent: battery,
+                };
+                self.details.insert(pad_id, (details, Instant::now()));
+            }
             pads.push((
                 GamepadInfo {
                     pad_id,
@@ -460,11 +584,43 @@ impl GamepadSource for HostPads {
     fn rumble(&mut self, pad_id: u32, strong: u16, weak: u16) {
         self.xinput.rumble(pad_id, strong, weak);
     }
+
+    fn details(&mut self, info: &GamepadInfo) -> GamepadDetails {
+        if info.pad_id < SLOTS {
+            return self.xinput.details(info.pad_id);
+        }
+        self.raw
+            .details
+            .get(&info.pad_id)
+            .map(|(details, _)| details.clone())
+            .unwrap_or_else(|| GamepadDetails::of(info))
+    }
 }
 
 #[cfg(test)]
 mod raw_tests {
     use super::*;
+
+    #[test]
+    fn fr44_the_games_page_learns_each_controllers_link_and_battery() {
+        assert_eq!(xinput_battery(1, 3), (GamepadLink::Wired, None));
+        assert_eq!(xinput_battery(3, 2), (GamepadLink::Wireless, Some(60)));
+        assert_eq!(xinput_battery(2, 0), (GamepadLink::Wireless, Some(0)));
+        assert_eq!(xinput_battery(0, 0), (GamepadLink::Unknown, None));
+        let bluetooth = r"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#9&1";
+        assert_eq!(raw_link(bluetooth, true), GamepadLink::Bluetooth);
+        assert_eq!(
+            raw_link(r"\\?\HID#VID_054C&PID_0CE6#7&1", false),
+            GamepadLink::Wired
+        );
+        assert_eq!(
+            raw_link(r"\\?\HID#VID_054C&PID_0CE6#7&1", true),
+            GamepadLink::Wireless
+        );
+        assert_eq!(battery_percent(2500, 5000), Some(50));
+        assert_eq!(battery_percent(6000, 5000), Some(100));
+        assert_eq!(battery_percent(10, 0), None);
+    }
 
     #[test]
     fn fr30_a_dualsense_and_a_switch_pro_controller_get_their_own_layouts() {
