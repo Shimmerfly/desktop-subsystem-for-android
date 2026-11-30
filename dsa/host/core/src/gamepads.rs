@@ -529,6 +529,14 @@ pub fn given_to_android(
         .collect()
 }
 
+/// Whether the controllers reach Android: while one of its windows is the active window, as
+/// the keyboard does, and also while no window of Android is but the last one that was shows
+/// an app that keeps its focus (the Games page's "keep game focus"), so a game that keeps
+/// running in the background can still be played with a controller.
+pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focus: bool) -> bool {
+    any_window_active || last_active_keeps_focus
+}
+
 /// How often [`follow`] reads the controllers: a little faster than a game's frames.
 pub const POLL: Duration = Duration::from_millis(8);
 
@@ -838,6 +846,15 @@ mod tests {
                 ..GamepadState::default()
             },
         }
+    }
+
+    #[test]
+    fn fr44_controllers_reach_a_game_that_keeps_focus_after_its_window_loses_it() {
+        assert!(controllers_reach_android(true, false));
+        assert!(controllers_reach_android(false, true));
+        // An app that does not keep its focus gets nothing once no window of Android is
+        // active, as before.
+        assert!(!controllers_reach_android(false, false));
     }
 
     #[test]
