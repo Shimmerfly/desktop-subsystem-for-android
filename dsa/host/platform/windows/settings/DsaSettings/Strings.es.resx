@@ -1860,7 +1860,7 @@ Aún no disponible: requiere un cambio en el framework de Android que esta compi
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Dónde va la pantalla completa que pide una aplicación, como el botón de un vídeo.
-En toda la pantalla, Alt muestra la barra de título.
+En toda la pantalla, la barra de título aparece en el borde superior.
 Prevalece la opción de la página Aplicaciones.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,32 +1868,6 @@ Prevalece la opción de la página Aplicaciones.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Dónde se muestra una aplicación cuando solo oculta sus barras, como hace un feed de vídeos cortos.</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
-    <value>Barra de título en el borde superior</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
-    <value>En pantalla completa, mostrar la barra de título cuando el puntero llega al borde superior de la pantalla.
-Desactivado de forma predeterminada para no tapar los juegos. Alt siempre muestra la barra de título y Esc la oculta.
-Prevalece la opción de la página Aplicaciones.</value>
-  </data>
-  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
-    <value>Barra de título en el borde superior</value>
-  </data>
-  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Si la pantalla completa de esta aplicación muestra la barra de título cuando el puntero llega al borde superior de la pantalla. Alt siempre la muestra y Esc la oculta.</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Seguir la opción predeterminada (Activado)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Seguir la opción predeterminada (Desactivado)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
-    <value>Activado</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
-    <value>Desactivado</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>En toda la pantalla</value>
@@ -2772,86 +2746,5 @@ Las teclas y el texto siguen yendo solo a la ventana que está usando.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Juego · {0}</value>
-  </data>
-  <data name="GamesControllersHeader.Text" xml:space="preserve">
-    <value>Mandos de juego</value>
-  </data>
-  <data name="GamesControllersIntro.Text" xml:space="preserve">
-    <value>Mandos que Windows reconoce. Los conectados a Android llegan a la app de la ventana que estás usando.</value>
-  </data>
-  <data name="GamesControllersNone.Text" xml:space="preserve">
-    <value>No hay ningún mando conectado.</value>
-  </data>
-  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
-    <value>Los mandos se leen cuando inicias sesión en el escritorio.</value>
-  </data>
-  <data name="GamesController_Detail" xml:space="preserve">
-    <value>{0} · {1}</value>
-  </data>
-  <data name="GamesController_Battery" xml:space="preserve">
-    <value>Batería: aprox. {0} %</value>
-  </data>
-  <data name="GamesControllerLink_Wired" xml:space="preserve">
-    <value>Con cable</value>
-  </data>
-  <data name="GamesControllerLink_Wireless" xml:space="preserve">
-    <value>Inalámbrico</value>
-  </data>
-  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
-    <value>Bluetooth</value>
-  </data>
-  <data name="GamesControllerLink_Unknown" xml:space="preserve">
-    <value>Conexión desconocida</value>
-  </data>
-  <data name="GamesControllerAndroid.Text" xml:space="preserve">
-    <value>Conectar a Android</value>
-  </data>
-  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
-    <value>Prueba de entrada</value>
-  </data>
-  <data name="GamesControllerTest_Values" xml:space="preserve">
-    <value>Botones: {0}
-Stick izquierdo {1}, {2} · Stick derecho {3}, {4}
-Gatillos {5}, {6}</value>
-  </data>
-  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
-    <value>ninguno</value>
-  </data>
-  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
-    <value>Vibrar</value>
-  </data>
-  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
-    <value>Asignación de teclado a toques</value>
-  </data>
-  <data name="GamesKeyMapCard.Header" xml:space="preserve">
-    <value>Asignaciones de teclas</value>
-  </data>
-  <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
-en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.</value>
-  </data>
-  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
-    <value>Importar</value>
-  </data>
-  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
-    <value>Exportar</value>
-  </data>
-  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
-    <value>Eliminar</value>
-  </data>
-  <data name="GamesKeyMapNone.Text" xml:space="preserve">
-    <value>Ningún juego tiene aún una asignación de teclas.</value>
-  </data>
-  <data name="GamesKeyMap_Detail" xml:space="preserve">
-    <value>{0} controles: {1}</value>
-  </data>
-  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
-    <value>Exportar la asignación de teclas</value>
-  </data>
-  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
-    <value>Importar una asignación de teclas</value>
-  </data>
-  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
-    <value>Asignaciones de teclas de DSA (*.json)</value>
   </data>
 </root>

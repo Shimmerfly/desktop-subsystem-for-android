@@ -531,9 +531,6 @@ fn handle(message: ToHost) {
             task_id,
             mode,
             resizable,
-            // The window uses the system's own full screen, whose title bar macOS itself
-            // shows at the top edge, so the top edge reveal setting has nothing to turn off.
-            ..
         } => STATE.with(|state| {
             if let Some(window) = state.borrow_mut().windows.get_mut(&task_id) {
                 if mode == WindowMode::Overlay {

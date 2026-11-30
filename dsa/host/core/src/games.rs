@@ -6,51 +6,9 @@
 //! sent with the others. The guest hears the apps switched on with the other per-app lists
 //! (`TaskRequest::CaptionCompat`), and its framework then does not tell such an app that it
 //! lost the focus while its task stays visible.
-//!
-//! The page's other two parts, the game controllers and the keyboard to touch maps, keep what
-//! the user chose in [`GameSettings`], which the service stores beside the user's other
-//! settings.
-
-use serde::{Deserialize, Serialize};
 
 use crate::app_windows::AppWindowSettings;
-use crate::key_map::KeyMap;
 use crate::tasks::AppInfo;
-
-/// What a user chose on the Games page beyond the window settings: the controllers kept away
-/// from Android, and the key map of each app that has one. Everything is the default until the
-/// user changes it: every controller goes to Android, and no app has a map.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GameSettings {
-    /// The keys of the controllers that are not given to Android, sorted, each once.
-    #[serde(default)]
-    pub controllers_not_in_android: Vec<String>,
-    /// The key maps, by package name.
-    #[serde(default)]
-    pub key_maps: Vec<KeyMap>,
-}
-
-/// The most controllers a user keeps away from Android; past it the oldest choice goes.
-pub const MAX_CONTROLLER_CHOICES: usize = 64;
-
-impl GameSettings {
-    /// The settings with the controller of `key` given to Android (`android`) or kept away.
-    pub fn with_controller(&self, key: &str, android: bool) -> GameSettings {
-        let mut settings = self.clone();
-        settings
-            .controllers_not_in_android
-            .retain(|known| known != key);
-        if !android && !key.is_empty() {
-            settings.controllers_not_in_android.push(key.to_string());
-            let extra = settings
-                .controllers_not_in_android
-                .len()
-                .saturating_sub(MAX_CONTROLLER_CHOICES);
-            settings.controllers_not_in_android.drain(..extra);
-        }
-        settings
-    }
-}
 
 /// One app of the Games page's list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,27 +172,5 @@ mod tests {
         assert_eq!(off, resized);
         let fresh = with_keep_focus(&[], "com.example.notes", true);
         assert!(fresh.keep_focus && !fresh.fixed_size);
-    }
-
-    #[test]
-    fn fr44_every_controller_goes_to_android_until_the_user_keeps_one_away() {
-        let settings = GameSettings::default();
-        assert!(settings.controllers_not_in_android.is_empty());
-        assert!(settings.key_maps.is_empty());
-        let away = settings.with_controller("xinput:0", false);
-        assert_eq!(
-            away.controllers_not_in_android,
-            vec!["xinput:0".to_string()]
-        );
-        // Twice is still once, and giving it back removes the choice.
-        let twice = away.with_controller("xinput:0", false);
-        assert_eq!(twice.controllers_not_in_android.len(), 1);
-        assert_eq!(
-            twice.with_controller("xinput:0", true),
-            GameSettings::default()
-        );
-        // Settings saved before the Games page had controllers read as the defaults.
-        let old: GameSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old, GameSettings::default());
     }
 }

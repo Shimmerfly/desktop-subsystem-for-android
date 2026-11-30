@@ -19,8 +19,8 @@ use super::window_sizing::{
     ScalingMode, WindowSizing, BASE_DENSITY, DENSITY_AT_BASE_DPI, SETTLE,
 };
 use crate::app_windows::{
-    below_title_bar_packages, full_screen_place, keep_focus_packages, top_edge_reveals,
-    AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
+    below_title_bar_packages, full_screen_place, keep_focus_packages, AppWindowSettings,
+    DpiScaling, FullScreenDefaults, FullScreenPlace,
 };
 use crate::tasks::{Bounds, Task, TaskEvent, TaskOrientation, TaskRequest};
 
@@ -92,15 +92,12 @@ pub enum WindowChange {
         tone: Option<CaptionTone>,
     },
     /// How the window is shown (as the app asks), and whether the user may resize it (as the
-    /// user's settings for the app say), and whether the pointer at the top edge brings out its
-    /// title bar while it fills its monitor (as the user's settings say,
-    /// [`crate::app_windows::top_edge_reveals`]). Comes with a window that opens unless it is
-    /// an ordinary resizable one without the top edge reveal, and with every change.
+    /// user's settings for the app say). Comes with a window that opens unless it is an
+    /// ordinary resizable one, and with every change.
     Mode {
         task_id: i32,
         mode: WindowMode,
         resizable: bool,
-        top_edge_reveal: bool,
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// the window's client pixels (the task's at the window's scale). Comes with a window that
@@ -283,7 +280,6 @@ impl Overlay {
                 task_id: self.task.task_id,
                 mode: WindowMode::Overlay,
                 resizable: false,
-                top_edge_reveal: false,
             },
             self.place(),
         ];
@@ -496,8 +492,8 @@ pub struct TaskWindows {
     /// Requests made while a window opened, which go with the next
     /// [`TaskWindows::reconfigures`].
     queued: Vec<TaskRequest>,
-    /// The mode, resizability and top edge reveal each window was last told.
-    told_modes: BTreeMap<i32, (WindowMode, bool, bool)>,
+    /// The mode and resizability each window was last told.
+    told_modes: BTreeMap<i32, (WindowMode, bool)>,
     /// Where the guest last said the cursor of each task's focused editor is, in the task's
     /// pixels: shown again at a window's new scale, since the window has it in its own.
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
@@ -766,16 +762,6 @@ impl TaskWindows {
             .map(|task| task.package_name.as_str())
     }
 
-    /// Whether the task has a window and its app keeps its focus while another window has it
-    /// (the Games page's "keep game focus").
-    pub fn keeps_focus(&self, task_id: i32) -> bool {
-        self.windows().contains(&task_id)
-            && self
-                .package_of(task_id)
-                .and_then(|package| self.app_windows.get(package))
-                .is_some_and(|app| app.keep_focus)
-    }
-
     /// The packages of the tasks that have a window, each once, in task ID order of their
     /// first window: the apps to open again once Android has started again.
     pub fn window_packages(&self) -> Vec<String> {
@@ -911,39 +897,38 @@ impl TaskWindows {
     }
 
     /// The mode and resizability `task`'s window has.
-    fn mode_of(&self, task: &Task) -> (WindowMode, bool, bool) {
-        let app = self.app_windows.get(&task.package_name);
-        let fixed = app.is_some_and(|app| app.fixed_size);
+    fn mode_of(&self, task: &Task) -> (WindowMode, bool) {
+        let fixed = self
+            .app_windows
+            .get(&task.package_name)
+            .is_some_and(|app| app.fixed_size);
         (
             WindowMode::of(
                 self.full_screen_place_of(task) == Some(FullScreenPlace::Screen),
                 task.picture_in_picture,
             ),
             !fixed,
-            top_edge_reveals(app, self.fullscreen_defaults),
         )
     }
 
     /// The change that tells the task's window its mode, when it differs from what it was
-    /// last told; a window that has just opened is taken to be an ordinary resizable one
-    /// without the top edge reveal.
+    /// last told; a window that has just opened is taken to be an ordinary resizable one.
     fn mode_change(&mut self, task_id: i32, opened: bool) -> Option<WindowChange> {
         let task = self.tasks.get(&task_id)?;
         let now = self.mode_of(task);
         if opened {
             self.told_modes.remove(&task_id);
         }
-        let told =
-            self.told_modes
-                .get(&task_id)
-                .copied()
-                .unwrap_or((WindowMode::Normal, true, false));
+        let told = self
+            .told_modes
+            .get(&task_id)
+            .copied()
+            .unwrap_or((WindowMode::Normal, true));
         self.told_modes.insert(task_id, now);
         (told != now).then_some(WindowChange::Mode {
             task_id,
             mode: now.0,
             resizable: now.1,
-            top_edge_reveal: now.2,
         })
     }
 
@@ -3648,7 +3633,6 @@ mod tests {
             task_id: 1,
             mode: WindowMode::Normal,
             resizable: false,
-            top_edge_reveal: false,
         }));
         // Resetting the app's settings lets its window be resized again at once.
         assert_eq!(
@@ -3657,52 +3641,8 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
-    }
-
-    #[test]
-    fn fr30_the_top_edge_reveal_setting_reaches_open_windows_and_each_app_can_override_it() {
-        let mode = |top_edge_reveal: bool| WindowChange::Mode {
-            task_id: 1,
-            mode: WindowMode::Normal,
-            resizable: true,
-            top_edge_reveal,
-        };
-        let mut windows = TaskWindows::new();
-        windows.set_app_windows(&[]);
-        // Off by default: a window that opens needs no word of it.
-        let opened = windows.apply(&updated(1, "Game"));
-        assert!(!opened
-            .iter()
-            .any(|change| matches!(change, WindowChange::Mode { .. })));
-        // Turned on for every app, the window open already hears it at once, before any F11,
-        // so it knows what to do once it fills its monitor.
-        let everyone = FullScreenDefaults {
-            top_edge_reveal: true,
-            ..FullScreenDefaults::default()
-        };
-        assert_eq!(windows.set_full_screen_defaults(everyone), vec![mode(true)]);
-        // The same choice again tells it nothing.
-        assert!(windows.set_full_screen_defaults(everyone).is_empty());
-        // The app's own choice wins over the choice for every app.
-        let off = AppWindowSettings {
-            package_name: "com.example.app1".into(),
-            top_edge_reveal: Some(false),
-            ..AppWindowSettings::default()
-        };
-        assert_eq!(windows.set_app_windows(&[off]), vec![mode(false)]);
-        // Back to following the choice for every app.
-        assert_eq!(windows.set_app_windows(&[]), vec![mode(true)]);
-        // An app turned on while every other app stays off.
-        windows.set_full_screen_defaults(FullScreenDefaults::default());
-        let on = AppWindowSettings {
-            package_name: "com.example.app1".into(),
-            top_edge_reveal: Some(true),
-            ..AppWindowSettings::default()
-        };
-        assert_eq!(windows.set_app_windows(&[on]), vec![mode(true)]);
     }
 
     #[test]
@@ -3758,7 +3698,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
     }
@@ -3778,7 +3717,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
-                top_edge_reveal: false,
             }));
         // The app's own choice wins over the default, at once for the window open already.
         let package = windows.package_of(1).unwrap().to_string();
@@ -3792,7 +3730,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
     }
@@ -3830,7 +3767,6 @@ mod tests {
         windows.set_full_screen_defaults(crate::app_windows::FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
             immersive: FullScreenPlace::Window,
-            ..crate::app_windows::FullScreenDefaults::default()
         });
         assert!(windows.reconfigures(now).is_empty());
         windows.set_full_screen_defaults(crate::app_windows::FullScreenDefaults::default());
@@ -3857,7 +3793,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Fullscreen,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
         let pip = Task {
@@ -3870,7 +3805,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::PictureInPicture,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
         assert_eq!(
@@ -3879,7 +3813,6 @@ mod tests {
                 task_id: 1,
                 mode: WindowMode::Normal,
                 resizable: true,
-                top_edge_reveal: false,
             }]
         );
     }
@@ -3943,7 +3876,6 @@ mod tests {
                     task_id: LYRICS,
                     mode: WindowMode::Overlay,
                     resizable: false,
-                    top_edge_reveal: false,
                 },
                 placed(158, 82, false, true),
             ]

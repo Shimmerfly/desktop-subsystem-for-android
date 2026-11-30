@@ -6,7 +6,6 @@
 //! here, so a translation is corrected in one place.
 
 pub mod caption;
-pub mod key_map;
 pub mod pin_shortcut;
 pub mod root_approval;
 pub mod window_menu;

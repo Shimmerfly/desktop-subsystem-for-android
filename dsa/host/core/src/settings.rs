@@ -34,8 +34,7 @@
 //!                              "host_certificates": true,
 //!                              "vulkan_driver": "auto",
 //!                              "app_full_screen": {"fullscreen": "screen",
-//!                                                    "immersive": "window",
-//!                                                    "top_edge_reveal": false}}
+//!                                                    "immersive": "window"}}
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
 //! <dir>/users/<user>.arm-translation.json
@@ -66,7 +65,6 @@ use serde::{Deserialize, Serialize};
 use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
 use crate::arm_translation::{Package, Translator};
 use crate::file_share;
-use crate::games::GameSettings;
 use crate::gapps::GappsPackage;
 use crate::update::program::ReleaseChannel;
 use crate::widevine::WidevinePackage;
@@ -483,17 +481,6 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, apps);
         Err("this service keeps no window settings for apps".into())
     }
-    /// What `user` chose on the Games page for controllers and key maps; the defaults when
-    /// nothing was chosen.
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        let _ = user;
-        Ok(GameSettings::default())
-    }
-    /// Replaces what `user` chose on the Games page for controllers and key maps.
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        let _ = (user, games);
-        Err("this service keeps no game settings".into())
-    }
     /// The build of Google's apps `user` has installed, if any.
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         let _ = user;
@@ -627,13 +614,6 @@ impl FileSettings {
             .dir
             .join("users")
             .join(format!("{}.json", user_file_stem(user)?)))
-    }
-
-    fn games_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.games.json", user_file_stem(user)?)))
     }
 
     fn app_windows_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -879,18 +859,6 @@ impl SettingsStore for FileSettings {
         write_json(&file, &apps)
     }
 
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        let file = self.games_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file).map(Option::unwrap_or_default)
-    }
-
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        let file = self.games_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        write_json(&file, games)
-    }
-
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         let file = self.gapps_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -977,7 +945,6 @@ pub struct MemorySettings {
     arm_translation: Mutex<std::collections::HashMap<String, Package>>,
     arm_translation_boot: Mutex<std::collections::HashMap<String, Translator>>,
     app_windows: Mutex<std::collections::HashMap<String, Vec<AppWindowSettings>>>,
-    games: Mutex<std::collections::HashMap<String, GameSettings>>,
     gapps: Mutex<std::collections::HashMap<String, GappsPackage>>,
     widevine: Mutex<std::collections::HashMap<String, WidevinePackage>>,
     root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
@@ -1084,24 +1051,6 @@ impl SettingsStore for MemorySettings {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(user.to_string(), apps.to_vec());
-        Ok(())
-    }
-
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        Ok(self
-            .games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        self.games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(user.to_string(), games.clone());
         Ok(())
     }
 
@@ -1729,7 +1678,6 @@ mod tests {
         let chosen = FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
             immersive: FullScreenPlace::Screen,
-            top_edge_reveal: true,
         };
         let saved = store
             .set(
@@ -1756,7 +1704,6 @@ mod tests {
                     app_full_screen: FullScreenDefaults {
                         fullscreen: FullScreenPlace::Default,
                         immersive: FullScreenPlace::Default,
-                        ..FullScreenDefaults::default()
                     },
                     ..Settings::default()
                 },

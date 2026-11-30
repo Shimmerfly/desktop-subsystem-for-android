@@ -1860,7 +1860,7 @@ Not available yet: it needs an Android framework change this build lacks, so for
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Where an app's full screen request shows, such as a video's full screen button.
-On the whole screen, press Alt to show the title bar.
+On the whole screen, the title bar appears at the top edge.
 An app's own choice on the Apps page wins.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,32 +1868,6 @@ An app's own choice on the Apps page wins.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Where an app shows when it only hides its bars, as a feed of short videos does.</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
-    <value>Title bar at the top edge</value>
-  </data>
-  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
-    <value>In full screen, show the title bar when the pointer reaches the top of the screen.
-Off by default, so it does not cover a game. Alt always shows the title bar, and Esc hides it.
-An app's own choice on the Apps page wins.</value>
-  </data>
-  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
-    <value>Title bar at the top edge</value>
-  </data>
-  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
-    <value>Whether this app's full screen shows the title bar when the pointer reaches the top of the screen. Alt always shows it, and Esc hides it.</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
-    <value>Follow the default (On)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
-    <value>Follow the default (Off)</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
-    <value>On</value>
-  </data>
-  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
-    <value>Off</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>On the whole screen</value>
@@ -2773,86 +2747,5 @@ Keys and typing still go only to the window you are using.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
-  </data>
-  <data name="GamesControllersHeader.Text" xml:space="preserve">
-    <value>Game controllers</value>
-  </data>
-  <data name="GamesControllersIntro.Text" xml:space="preserve">
-    <value>Controllers Windows sees. Each one connected to Android reaches the app of the window you are using.</value>
-  </data>
-  <data name="GamesControllersNone.Text" xml:space="preserve">
-    <value>No game controller is connected.</value>
-  </data>
-  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
-    <value>Controllers are read once you are signed in to your desktop.</value>
-  </data>
-  <data name="GamesController_Detail" xml:space="preserve">
-    <value>{0} · {1}</value>
-  </data>
-  <data name="GamesController_Battery" xml:space="preserve">
-    <value>Battery about {0}%</value>
-  </data>
-  <data name="GamesControllerLink_Wired" xml:space="preserve">
-    <value>Wired</value>
-  </data>
-  <data name="GamesControllerLink_Wireless" xml:space="preserve">
-    <value>Wireless</value>
-  </data>
-  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
-    <value>Bluetooth</value>
-  </data>
-  <data name="GamesControllerLink_Unknown" xml:space="preserve">
-    <value>Connection unknown</value>
-  </data>
-  <data name="GamesControllerAndroid.Text" xml:space="preserve">
-    <value>Connect to Android</value>
-  </data>
-  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
-    <value>Input test</value>
-  </data>
-  <data name="GamesControllerTest_Values" xml:space="preserve">
-    <value>Buttons: {0}
-Left stick {1}, {2} · Right stick {3}, {4}
-Triggers {5}, {6}</value>
-  </data>
-  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
-    <value>none</value>
-  </data>
-  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
-    <value>Vibrate</value>
-  </data>
-  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
-    <value>Keyboard to touch mapping</value>
-  </data>
-  <data name="GamesKeyMapCard.Header" xml:space="preserve">
-    <value>Key maps</value>
-  </data>
-  <data name="GamesKeyMapCard.Description" xml:space="preserve">
-    <value>Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.
-While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.</value>
-  </data>
-  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
-    <value>Import</value>
-  </data>
-  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
-    <value>Export</value>
-  </data>
-  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
-    <value>Delete</value>
-  </data>
-  <data name="GamesKeyMapNone.Text" xml:space="preserve">
-    <value>No game has a key map yet.</value>
-  </data>
-  <data name="GamesKeyMap_Detail" xml:space="preserve">
-    <value>{0} controls: {1}</value>
-  </data>
-  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
-    <value>Export the key map</value>
-  </data>
-  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
-    <value>Import a key map</value>
-  </data>
-  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
-    <value>DSA key maps (*.json)</value>
   </data>
 </root>
