@@ -126,6 +126,23 @@ fn main() {
         ));
     }
 
+    // Every app's program made from an earlier window host is made again now, before any app
+    // opens: the installer starts this process right after it replaced the window host, and
+    // Android, which would describe the apps again, may not run for a while. It is done before
+    // the window manager answers, so no window host it starts can be one of them half made.
+    if let (Some(template), Some(apps_dir)) = (
+        dsa_host_windows::app_exe::default_template(),
+        dsa_host_windows::app_exe::default_apps_dir(),
+    ) {
+        let line = match dsa_host_windows::app_exe::refresh_all(&template, &apps_dir) {
+            Ok(report) => report.summary(),
+            Err(why) => format!("app window programs at start: none made again: {why}"),
+        };
+        if let Some(log) = &logger {
+            log.log(&line);
+        }
+    }
+
     let stop = Arc::new(AtomicBool::new(false));
     let _signout = SignOutListener::start(Arc::clone(&stop));
     // Whether Android runs: the renderer and the task windows' Direct3D device are kept only

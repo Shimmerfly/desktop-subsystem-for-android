@@ -445,6 +445,14 @@ Never introduce anything that violates these. If a task seems to require it, sto
 
 ## Verification
 
+- **Every supported Android release, not only the newest.** `dsa/android-versions.json`
+  lists them (16 and 17), and a release makes the images of each for x86_64 and arm64. A
+  Development build makes only the newest Android's image for one architecture, so a change
+  to the image, its SELinux policy or its file lists that works there can still break the
+  others: 1.0.1's first release runs failed twice on Android 16 (a type only Android 17
+  declares, a folder only Android 17's system has). Check what a change names against each
+  release, give the image tests each release's case, say so in every brief that touches the
+  image, and run the Image test with `android: all` before a release.
 - A milestone is complete only when its SPEC acceptance criteria pass. Report failures with
   actual output; do not mark items `Done` on assumption.
 - Manual checks (SPEC §6) run on an installed build on real Windows hardware, and the result
