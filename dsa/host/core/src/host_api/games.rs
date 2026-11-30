@@ -1,0 +1,302 @@
+//! The local API of the Games page's controllers and key maps.
+//!
+//! The controllers are read by the window manager in the user's desktop session, which sends
+//! the service every controller it sees on its connection that carries them
+//! ([`HostApiClient::watch_gamepads`]); the service keeps the latest list in its
+//! [`GamepadHub`] for `dsa gamepads` and the settings apps, and hands the window manager the
+//! user's choices and the Games page's rumble test. The key maps are plain settings: the
+//! service keeps them, and the window that shows an app reads its map.
+
+use std::time::Duration;
+
+use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
+use dsa_protocol::host_api::{decode, send};
+use dsa_transport::local::Peer;
+use dsa_transport::TransportError;
+
+use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService};
+use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
+use crate::games::GameSettings;
+use crate::key_map::{self, KeyMap};
+use types::ErrorCode;
+
+/// The controllers the Games page lists, and whether a window manager of the user reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamepadList {
+    pub controllers: Vec<GamepadReport>,
+    pub watched: bool,
+}
+
+impl HostApiService {
+    /// What the caller chose on the Games page, or the answer to give when the service keeps
+    /// no settings or cannot read them.
+    fn games_of(&self, peer: &Peer) -> Result<GameSettings, Box<response::Body>> {
+        let Some((store, _)) = &self.settings else {
+            return Err(Box::new(Self::no_settings()));
+        };
+        store
+            .games(&peer.user)
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))
+    }
+
+    fn save_games(&self, peer: &Peer, games: &GameSettings) -> Result<(), Box<response::Body>> {
+        let Some((store, _)) = &self.settings else {
+            return Err(Box::new(Self::no_settings()));
+        };
+        store
+            .set_games(&peer.user, games)
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))
+    }
+
+    /// The keys of the controllers `user` keeps away from Android, for a window manager that
+    /// starts carrying them.
+    pub(super) fn controllers_not_in_android(&self, user: &str) -> Vec<String> {
+        self.settings
+            .as_ref()
+            .and_then(|(store, _)| store.games(user).ok())
+            .map(|games| games.controllers_not_in_android)
+            .unwrap_or_default()
+    }
+
+    /// Answers ListGamepads, and SetGamepadAndroid after keeping the choice and telling the
+    /// user's window manager.
+    pub(super) fn gamepads(
+        &self,
+        peer: &Peer,
+        set: Option<types::SetGamepadAndroid>,
+    ) -> response::Body {
+        let mut games = match self.games_of(peer) {
+            Ok(games) => games,
+            Err(body) => return *body,
+        };
+        if let Some(set) = set {
+            if set.key.is_empty() || set.key.len() > crate::gamepads::MAX_NAME {
+                return error(
+                    ErrorCode::InvalidSetting,
+                    format!("{:?} does not name a controller", set.key),
+                );
+            }
+            games = games.with_controller(&set.key, set.android);
+            if let Err(body) = self.save_games(peer, &games) {
+                return *body;
+            }
+            eprintln!(
+                "local API: {} {} the controller {} {} Android",
+                peer.user,
+                if set.android { "gave" } else { "took" },
+                set.key,
+                if set.android { "to" } else { "away from" },
+            );
+            self.gamepad_hub.send(
+                &peer.user,
+                HubCommand::Choices(games.controllers_not_in_android.clone()),
+            );
+        }
+        let (controllers, watched) = self
+            .gamepad_hub
+            .list(&peer.user, &games.controllers_not_in_android);
+        response::Body::Gamepads(types::Gamepads {
+            controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
+            watched,
+        })
+    }
+
+    /// Answers TestGamepadRumble: the user's window manager runs the controller's motors.
+    pub(super) fn test_gamepad_rumble(
+        &self,
+        peer: &Peer,
+        test: types::TestGamepadRumble,
+    ) -> response::Body {
+        let command = HubCommand::TestRumble {
+            key: test.key,
+            strong: test.strong.min(u32::from(u16::MAX)) as u16,
+            weak: test.weak.min(u32::from(u16::MAX)) as u16,
+            duration_ms: test.duration_ms.clamp(1, MAX_TEST_RUMBLE_MS),
+        };
+        if self.gamepad_hub.send(&peer.user, command) {
+            response::Body::Done(types::Done {})
+        } else {
+            error(
+                ErrorCode::Unavailable,
+                "no window manager of yours reads the controllers; sign in to your desktop".into(),
+            )
+        }
+    }
+
+    /// Answers ListKeyMaps, and SetKeyMap after checking and keeping the map.
+    pub(super) fn key_maps(&self, peer: &Peer, set: Option<types::KeyMap>) -> response::Body {
+        let mut games = match self.games_of(peer) {
+            Ok(games) => games,
+            Err(body) => return *body,
+        };
+        if let Some(set) = set {
+            let package = set.package_name.clone();
+            let replaced = KeyMap::from_wire(&set)
+                .checked()
+                .and_then(|map| key_map::replace(&games.key_maps, map));
+            games.key_maps = match replaced {
+                Ok(maps) => maps,
+                Err(why) => return error(ErrorCode::InvalidSetting, why),
+            };
+            if let Err(body) = self.save_games(peer, &games) {
+                return *body;
+            }
+            eprintln!("local API: {} changed the key map of {package}", peer.user);
+        }
+        response::Body::KeyMaps(types::KeyMaps {
+            maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
+        })
+    }
+}
+
+impl HostApiClient {
+    /// The controllers the caller's window manager sees, whether Android has them or not.
+    pub fn gamepads(&mut self) -> Result<GamepadList, ClientError> {
+        let body = request::Body::ListGamepads(types::ListGamepads {});
+        gamepad_list(self.exchange(body, self.timeout)?)
+    }
+
+    /// Gives Android the controller of `key`, or keeps it away, and returns the controllers
+    /// as they are then.
+    pub fn set_gamepad_android(
+        &mut self,
+        key: &str,
+        android: bool,
+    ) -> Result<GamepadList, ClientError> {
+        let body = request::Body::SetGamepadAndroid(types::SetGamepadAndroid {
+            key: key.to_string(),
+            android,
+        });
+        gamepad_list(self.exchange(body, self.timeout)?)
+    }
+
+    /// Runs the motors of the controller of `key` for `duration_ms`, for the Games page's test.
+    pub fn test_gamepad_rumble(
+        &mut self,
+        key: &str,
+        strong: u16,
+        weak: u16,
+        duration_ms: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::TestGamepadRumble(types::TestGamepadRumble {
+            key: key.to_string(),
+            strong: u32::from(strong),
+            weak: u32::from(weak),
+            duration_ms,
+        }))
+    }
+
+    /// The caller's key maps, one for each app that has one.
+    pub fn key_maps(&mut self) -> Result<Vec<KeyMap>, ClientError> {
+        let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
+        key_maps_of(self.exchange(body, self.timeout)?)
+    }
+
+    /// Replaces the caller's key map for one app, and returns every map as it is then.
+    pub fn set_key_map(&mut self, map: &KeyMap) -> Result<Vec<KeyMap>, ClientError> {
+        let body = request::Body::SetKeyMap(types::SetKeyMap {
+            map: Some(map.to_wire()),
+        });
+        key_maps_of(self.exchange(body, self.timeout)?)
+    }
+}
+
+fn gamepad_list(body: response::Body) -> Result<GamepadList, ClientError> {
+    match body {
+        response::Body::Gamepads(list) => Ok(GamepadList {
+            controllers: list
+                .controllers
+                .iter()
+                .map(GamepadReport::from_wire)
+                .collect(),
+            watched: list.watched,
+        }),
+        _ => Err(ClientError::Malformed("expected the controllers".into())),
+    }
+}
+
+fn key_maps_of(body: response::Body) -> Result<Vec<KeyMap>, ClientError> {
+    match body {
+        response::Body::KeyMaps(list) => Ok(list.maps.iter().map(KeyMap::from_wire).collect()),
+        _ => Err(ClientError::Malformed("expected the key maps".into())),
+    }
+}
+
+impl GamepadStream {
+    /// Tells the service every controller the window manager sees now. Nothing is awaited.
+    pub fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+        send(
+            &mut *self.connection,
+            Body::GamepadEvent(types::GamepadEvent {
+                event: Some(types::gamepad_event::Event::Inventory(
+                    types::GamepadInventory {
+                        controllers: inventory.iter().map(GamepadReport::to_wire).collect(),
+                    },
+                )),
+            }),
+        )
+        .map_err(ClientError::Transport)
+    }
+
+    /// The next thing the service sends (a rumble effect, the user's choices, the Games page's
+    /// test), waiting at most `timeout`. `Ok(None)` means none came in time; an error means the
+    /// connection has ended.
+    pub fn receive(&mut self, timeout: Duration) -> Result<Option<FromService>, ClientError> {
+        let frame = match self.connection.recv(Some(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::GamepadRumble(rumble)),
+            }) => {
+                let strong = rumble.strong.min(u32::from(u16::MAX)) as u16;
+                let weak = rumble.weak.min(u32::from(u16::MAX)) as u16;
+                if rumble.key.is_empty() {
+                    Ok(Some(FromService::Rumble(GamepadRumble {
+                        pad_id: rumble.pad_id,
+                        strong,
+                        weak,
+                        duration_ms: rumble.duration_ms,
+                    })))
+                } else {
+                    Ok(Some(FromService::TestRumble {
+                        key: rumble.key,
+                        strong,
+                        weak,
+                        duration_ms: rumble.duration_ms,
+                    }))
+                }
+            }
+            Ok(Envelope {
+                body: Some(Body::GamepadChoices(choices)),
+            }) => Ok(Some(FromService::Choices(choices.not_in_android))),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected a rumble effect or the controller choices".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
+/// The frame that hands a window manager's connection a command of the hub.
+pub(super) fn hub_frame(command: HubCommand) -> Body {
+    match command {
+        HubCommand::Choices(keys) => Body::GamepadChoices(types::GamepadChoices {
+            not_in_android: keys,
+        }),
+        HubCommand::TestRumble {
+            key,
+            strong,
+            weak,
+            duration_ms,
+        } => Body::GamepadRumble(types::GamepadRumble {
+            pad_id: 0,
+            strong: u32::from(strong),
+            weak: u32::from(weak),
+            duration_ms,
+            key,
+        }),
+    }
+}

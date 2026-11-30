@@ -9,10 +9,14 @@
 //!
 //! Nothing here names a host operating system API.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
+use dsa_protocol::host_api::types;
 use dsa_transport::Connector;
 
 use crate::host_api::HostApiClient;
@@ -109,6 +113,283 @@ impl GamepadRumble {
             weak: rumble.weak.min(u32::from(u16::MAX)) as u16,
             duration_ms: rumble.duration_ms,
         }
+    }
+}
+
+/// How a controller is linked to the computer, as far as the platform can tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GamepadLink {
+    #[default]
+    Unknown,
+    Wired,
+    Wireless,
+    Bluetooth,
+}
+
+impl GamepadLink {
+    pub fn name(self) -> &'static str {
+        match self {
+            GamepadLink::Unknown => "unknown",
+            GamepadLink::Wired => "wired",
+            GamepadLink::Wireless => "wireless",
+            GamepadLink::Bluetooth => "bluetooth",
+        }
+    }
+
+    pub fn from_wire(link: i32) -> GamepadLink {
+        match types::GamepadLink::try_from(link) {
+            Ok(types::GamepadLink::Wired) => GamepadLink::Wired,
+            Ok(types::GamepadLink::Wireless) => GamepadLink::Wireless,
+            Ok(types::GamepadLink::Bluetooth) => GamepadLink::Bluetooth,
+            _ => GamepadLink::Unknown,
+        }
+    }
+
+    pub fn to_wire(self) -> i32 {
+        (match self {
+            GamepadLink::Unknown => types::GamepadLink::Unknown,
+            GamepadLink::Wired => types::GamepadLink::Wired,
+            GamepadLink::Wireless => types::GamepadLink::Wireless,
+            GamepadLink::Bluetooth => types::GamepadLink::Bluetooth,
+        }) as i32
+    }
+}
+
+/// What the Games page shows of a controller beyond what Android is told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GamepadDetails {
+    /// Names the controller for the user's choice: stable while it stays connected and, where
+    /// the platform can, after it comes back.
+    pub key: String,
+    /// Which of the host's interfaces reads it ("XInput", "GameInput").
+    pub interface_name: String,
+    pub link: GamepadLink,
+    /// The battery's charge in percent; `None` when there is none the host can read.
+    pub battery_percent: Option<u8>,
+}
+
+impl GamepadDetails {
+    /// What a platform that knows no more says of a controller: a key from its pad ID.
+    pub fn of(info: &GamepadInfo) -> GamepadDetails {
+        GamepadDetails {
+            key: format!("pad:{}", info.pad_id),
+            ..GamepadDetails::default()
+        }
+    }
+}
+
+/// A controller as the Games page lists it: what the host sees of it, whether the user gives
+/// it to Android, and its state now, read whether Android has it or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamepadReport {
+    pub info: GamepadInfo,
+    pub details: GamepadDetails,
+    /// Whether the user gives it to Android.
+    pub android: bool,
+    pub state: GamepadState,
+}
+
+impl GamepadReport {
+    pub fn to_wire(&self) -> types::GamepadReport {
+        types::GamepadReport {
+            key: self.details.key.clone(),
+            name: clean_name(&self.info.name),
+            interface_name: self.details.interface_name.clone(),
+            link: self.details.link.to_wire(),
+            battery_percent: self
+                .details
+                .battery_percent
+                .map_or(-1, |percent| i32::from(percent.min(100))),
+            rumble: self.info.rumble,
+            android: self.android,
+            pad_id: self.info.pad_id,
+            state: Some(types::GamepadState {
+                pad_id: self.info.pad_id,
+                buttons: self.state.buttons & buttons::ALL,
+                left_x: i32::from(self.state.left_x),
+                left_y: i32::from(self.state.left_y),
+                right_x: i32::from(self.state.right_x),
+                right_y: i32::from(self.state.right_y),
+                left_trigger: u32::from(self.state.left_trigger),
+                right_trigger: u32::from(self.state.right_trigger),
+            }),
+        }
+    }
+
+    pub fn from_wire(report: &types::GamepadReport) -> GamepadReport {
+        let state = report.state.unwrap_or_default();
+        let stick = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let trigger = |value: u32| value.min(255) as u8;
+        GamepadReport {
+            info: GamepadInfo {
+                pad_id: report.pad_id,
+                name: clean_name(&report.name),
+                vendor_id: 0,
+                product_id: 0,
+                rumble: report.rumble,
+            },
+            details: GamepadDetails {
+                key: report.key.chars().take(MAX_NAME).collect(),
+                interface_name: report.interface_name.chars().take(32).collect(),
+                link: GamepadLink::from_wire(report.link),
+                battery_percent: u8::try_from(report.battery_percent)
+                    .ok()
+                    .map(|percent| percent.min(100)),
+            },
+            android: report.android,
+            state: GamepadState {
+                pad_id: report.pad_id,
+                buttons: state.buttons & buttons::ALL,
+                left_x: stick(state.left_x),
+                left_y: stick(state.left_y),
+                right_x: stick(state.right_x),
+                right_y: stick(state.right_y),
+                left_trigger: trigger(state.left_trigger),
+                right_trigger: trigger(state.right_trigger),
+            },
+        }
+    }
+}
+
+/// What the service sends on a connection that carries the controllers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromService {
+    /// An app in Android plays a rumble effect.
+    Rumble(GamepadRumble),
+    /// The keys of the controllers the user keeps away from Android, now.
+    Choices(Vec<String>),
+    /// The Games page's rumble test on the controller of `key`.
+    TestRumble {
+        key: String,
+        strong: u16,
+        weak: u16,
+        duration_ms: u32,
+    },
+}
+
+/// The longest rumble test.
+pub const MAX_TEST_RUMBLE_MS: u32 = 2000;
+
+/// How often at most the window manager tells the service the controllers' states for the
+/// Games page's input test: about as often as a screen shows them.
+pub const INVENTORY_STATE_EVERY: Duration = Duration::from_millis(33);
+
+/// Whether the window manager tells the service the controllers now: at once when one came or
+/// went or changed anything but its state (its battery, the user's choice), and for a change
+/// of state alone at most every [`INVENTORY_STATE_EVERY`].
+pub fn inventory_due(
+    last: Option<&[GamepadReport]>,
+    now: &[GamepadReport],
+    since_last: Duration,
+) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    let same_but_state = last.len() == now.len()
+        && last
+            .iter()
+            .zip(now)
+            .all(|(a, b)| a.info == b.info && a.details == b.details && a.android == b.android);
+    if !same_but_state {
+        return true;
+    }
+    let states_changed = last.iter().zip(now).any(|(a, b)| a.state != b.state);
+    states_changed && since_last >= INVENTORY_STATE_EVERY
+}
+
+/// What the service hands a window manager's connection that carries the controllers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubCommand {
+    Choices(Vec<String>),
+    TestRumble {
+        key: String,
+        strong: u16,
+        weak: u16,
+        duration_ms: u32,
+    },
+}
+
+#[derive(Default)]
+struct HubUser {
+    inventory: Vec<GamepadReport>,
+    watchers: Vec<(u64, Sender<HubCommand>)>,
+}
+
+/// The service's view of each user's controllers: the latest list the user's window manager
+/// sent, and a way to reach the window manager's connection with the user's choices and the
+/// Games page's rumble test.
+#[derive(Default)]
+pub struct GamepadHub {
+    users: Mutex<HashMap<String, HubUser>>,
+    next_id: AtomicU64,
+}
+
+impl GamepadHub {
+    /// A window manager of `user` carries the controllers from now on: its ID, and what the
+    /// service sends it.
+    pub fn join(&self, user: &str) -> (u64, Receiver<HubCommand>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.lock()
+            .entry(user.to_string())
+            .or_default()
+            .watchers
+            .push((id, sender));
+        (id, receiver)
+    }
+
+    /// The window manager `id` of `user` went away. With the last one, so does the list.
+    pub fn leave(&self, user: &str, id: u64) {
+        let mut users = self.lock();
+        if let Some(entry) = users.get_mut(user) {
+            entry.watchers.retain(|(known, _)| *known != id);
+            if entry.watchers.is_empty() {
+                users.remove(user);
+            }
+        }
+    }
+
+    /// The latest list of `user`'s controllers.
+    pub fn report(&self, user: &str, inventory: Vec<GamepadReport>) {
+        if let Some(entry) = self.lock().get_mut(user) {
+            entry.inventory = inventory;
+        }
+    }
+
+    /// `user`'s controllers, each with its choice as `not_in_android` says, and whether a
+    /// window manager reads them.
+    pub fn list(&self, user: &str, not_in_android: &[String]) -> (Vec<GamepadReport>, bool) {
+        match self.lock().get(user) {
+            Some(entry) => (
+                entry
+                    .inventory
+                    .iter()
+                    .map(|report| GamepadReport {
+                        android: !not_in_android.contains(&report.details.key),
+                        ..report.clone()
+                    })
+                    .collect(),
+                !entry.watchers.is_empty(),
+            ),
+            None => (Vec::new(), false),
+        }
+    }
+
+    /// Hands `command` to every window manager of `user`; false when none carries the
+    /// controllers.
+    pub fn send(&self, user: &str, command: HubCommand) -> bool {
+        let mut users = self.lock();
+        let Some(entry) = users.get_mut(user) else {
+            return false;
+        };
+        entry
+            .watchers
+            .retain(|(_, sender)| sender.send(command.clone()).is_ok());
+        !entry.watchers.is_empty()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, HubUser>> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -229,6 +510,23 @@ pub trait GamepadSource {
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)>;
     /// Runs a controller's motors at these strengths until told otherwise.
     fn rumble(&mut self, pad_id: u32, strong: u16, weak: u16);
+    /// What the Games page shows of a controller [`GamepadSource::read`] returned: its key,
+    /// interface, link and battery. A platform that knows none of them keys it by its pad ID.
+    fn details(&mut self, info: &GamepadInfo) -> GamepadDetails {
+        GamepadDetails::of(info)
+    }
+}
+
+/// The controllers of `now` the user gives to Android: those whose key is not among
+/// `not_in_android`.
+pub fn given_to_android(
+    now: &[(GamepadInfo, GamepadState, GamepadDetails)],
+    not_in_android: &[String],
+) -> Vec<(GamepadInfo, GamepadState)> {
+    now.iter()
+        .filter(|(_, _, details)| !not_in_android.contains(&details.key))
+        .map(|(info, state, _)| (info.clone(), *state))
+        .collect()
 }
 
 /// How often [`follow`] reads the controllers: a little faster than a game's frames.
@@ -305,11 +603,41 @@ pub fn follow(
             }
         };
         warned = false;
-        // A new connection knows no controller.
+        // A new connection knows no controller, and no choice until the service says.
         let mut table = GamepadTable::new();
         let mut rumbling: Vec<(u32, Instant)> = Vec::new();
+        let mut not_in_android: Vec<String> = Vec::new();
+        let mut reported: Option<(Vec<GamepadReport>, Instant)> = None;
         'connected: while !stop.load(Ordering::Relaxed) {
-            let now = source.read();
+            let read: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = source
+                .read()
+                .into_iter()
+                .map(|(info, state)| {
+                    let details = source.details(&info);
+                    (info, state, details)
+                })
+                .collect();
+            let inventory: Vec<GamepadReport> = read
+                .iter()
+                .map(|(info, state, details)| GamepadReport {
+                    info: info.clone(),
+                    details: details.clone(),
+                    android: !not_in_android.contains(&details.key),
+                    state: *state,
+                })
+                .collect();
+            let since = reported
+                .as_ref()
+                .map_or(Duration::MAX, |(_, at)| at.elapsed());
+            let last = reported.as_ref().map(|(list, _)| list.as_slice());
+            if inventory_due(last, &inventory, since) {
+                if let Err(why) = stream.report(&inventory) {
+                    log(&format!("gamepads: the service connection ended: {why}"));
+                    break 'connected;
+                }
+                reported = Some((inventory, Instant::now()));
+            }
+            let now = given_to_android(&read, &not_in_android);
             for event in changes(&table.connected(), &now, active()) {
                 match &event {
                     GamepadEvent::Connected(info) => {
@@ -327,22 +655,53 @@ pub fn follow(
                     }
                 }
             }
-            let effect = match stream.next(POLL) {
-                Ok(effect) => effect,
+            let message = match stream.receive(POLL) {
+                Ok(message) => message,
                 Err(why) => {
                     log(&format!("gamepads: the service connection ended: {why}"));
                     break 'connected;
                 }
             };
-            if let Some(effect) = effect {
-                if table.connected().contains(&effect.pad_id) {
-                    source.rumble(effect.pad_id, effect.strong, effect.weak);
-                    rumbling.retain(|(pad_id, _)| *pad_id != effect.pad_id);
-                    let playing = effect.strong > 0 || effect.weak > 0;
-                    if playing && effect.duration_ms > 0 {
-                        let length = Duration::from_millis(effect.duration_ms.into());
-                        rumbling.push((effect.pad_id, Instant::now() + length));
+            let effect = match message {
+                None => None,
+                Some(FromService::Rumble(effect)) => {
+                    table.connected().contains(&effect.pad_id).then_some(effect)
+                }
+                Some(FromService::Choices(keys)) => {
+                    if keys != not_in_android {
+                        log(&format!(
+                            "gamepads: {} controller(s) kept away from Android",
+                            keys.len()
+                        ));
                     }
+                    not_in_android = keys;
+                    None
+                }
+                // The test runs on the controller the page names, whether Android has it or
+                // not, and never longer than a moment.
+                Some(FromService::TestRumble {
+                    key,
+                    strong,
+                    weak,
+                    duration_ms,
+                }) => read
+                    .iter()
+                    .find(|(_, _, details)| details.key == key)
+                    .filter(|(info, _, _)| info.rumble)
+                    .map(|(info, _, _)| GamepadRumble {
+                        pad_id: info.pad_id,
+                        strong,
+                        weak,
+                        duration_ms: duration_ms.clamp(1, MAX_TEST_RUMBLE_MS),
+                    }),
+            };
+            if let Some(effect) = effect {
+                source.rumble(effect.pad_id, effect.strong, effect.weak);
+                rumbling.retain(|(pad_id, _)| *pad_id != effect.pad_id);
+                let playing = effect.strong > 0 || effect.weak > 0;
+                if playing && effect.duration_ms > 0 {
+                    let length = Duration::from_millis(effect.duration_ms.into());
+                    rumbling.push((effect.pad_id, Instant::now() + length));
                 }
             }
             let instant = Instant::now();
@@ -462,6 +821,120 @@ mod tests {
         assert!(connected.name.starts_with("Padx"));
         assert_eq!(connected.name.len(), MAX_NAME);
         assert_eq!(clean_name("  "), "Gamepad");
+    }
+
+    fn report(pad_id: u32, key: &str) -> GamepadReport {
+        GamepadReport {
+            info: pad(pad_id),
+            details: GamepadDetails {
+                key: key.into(),
+                interface_name: "XInput".into(),
+                link: GamepadLink::Bluetooth,
+                battery_percent: Some(60),
+            },
+            android: true,
+            state: GamepadState {
+                pad_id,
+                ..GamepadState::default()
+            },
+        }
+    }
+
+    #[test]
+    fn fr44_a_controller_kept_away_from_android_is_not_given_to_it() {
+        let read = vec![
+            (pad(0), GamepadState::default(), GamepadDetails::of(&pad(0))),
+            (
+                pad(1),
+                GamepadState {
+                    pad_id: 1,
+                    buttons: buttons::A,
+                    ..GamepadState::default()
+                },
+                GamepadDetails::of(&pad(1)),
+            ),
+        ];
+        assert_eq!(given_to_android(&read, &[]).len(), 2);
+        let given = given_to_android(&read, &["pad:0".to_string()]);
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0].0.pad_id, 1);
+        // Taken away while Android has it: Android hears it disconnect, and connect again
+        // when it is given back.
+        let events = changes(&[0, 1], &given, true);
+        assert!(events.contains(&GamepadEvent::Disconnected { pad_id: 0 }));
+        let back = changes(&[1], &given_to_android(&read, &[]), true);
+        assert!(back.contains(&GamepadEvent::Connected(pad(0))));
+    }
+
+    #[test]
+    fn fr44_the_games_page_hears_of_a_change_at_once_and_of_states_a_few_dozen_times_a_second() {
+        let first = vec![report(0, "xinput:0")];
+        assert!(inventory_due(None, &first, Duration::ZERO));
+        assert!(!inventory_due(Some(&first), &first, Duration::from_secs(1)));
+        let mut pressed = first.clone();
+        pressed[0].state.buttons = buttons::B;
+        assert!(!inventory_due(
+            Some(&first),
+            &pressed,
+            Duration::from_millis(5)
+        ));
+        assert!(inventory_due(Some(&first), &pressed, INVENTORY_STATE_EVERY));
+        let mut drained = first.clone();
+        drained[0].details.battery_percent = Some(20);
+        assert!(inventory_due(Some(&first), &drained, Duration::ZERO));
+        let mut more = first.clone();
+        more.push(report(1, "xinput:1"));
+        assert!(inventory_due(Some(&first), &more, Duration::ZERO));
+    }
+
+    #[test]
+    fn fr44_a_report_reaches_the_games_page_with_the_same_values() {
+        let mut sent = report(3, "gameinput:abc");
+        sent.state = GamepadState {
+            pad_id: 3,
+            buttons: buttons::X | buttons::DPAD_UP,
+            left_x: -32768,
+            left_y: 32767,
+            right_x: 12,
+            right_y: -5,
+            left_trigger: 255,
+            right_trigger: 1,
+        };
+        let back = GamepadReport::from_wire(&sent.to_wire());
+        assert_eq!(back.details, sent.details);
+        assert_eq!(back.state, sent.state);
+        assert_eq!(back.info.name, sent.info.name);
+        assert!(back.android);
+        let mut wired = sent.clone();
+        wired.details.battery_percent = None;
+        assert_eq!(wired.to_wire().battery_percent, -1);
+        assert_eq!(
+            GamepadReport::from_wire(&wired.to_wire())
+                .details
+                .battery_percent,
+            None
+        );
+    }
+
+    #[test]
+    fn fr44_the_hub_lists_a_users_controllers_with_their_choices_and_reaches_the_window_manager() {
+        let hub = GamepadHub::default();
+        assert_eq!(hub.list("alice", &[]), (Vec::new(), false));
+        assert!(!hub.send("alice", HubCommand::Choices(Vec::new())));
+        let (id, commands) = hub.join("alice");
+        hub.report("alice", vec![report(0, "xinput:0"), report(1, "xinput:1")]);
+        let (list, watched) = hub.list("alice", &["xinput:1".to_string()]);
+        assert!(watched);
+        assert!(list[0].android && !list[1].android);
+        // Another user sees none of them.
+        assert_eq!(hub.list("bob", &[]).0.len(), 0);
+        assert!(hub.send("alice", HubCommand::Choices(vec!["xinput:1".into()])));
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            HubCommand::Choices(vec!["xinput:1".into()])
+        );
+        hub.leave("alice", id);
+        assert_eq!(hub.list("alice", &[]), (Vec::new(), false));
     }
 
     #[test]
