@@ -21,7 +21,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 WORK="${1:-$REPO/.scratch/digitalis}"
 
-for tool in repo git docker jq; do
+for tool in repo git docker jq uv; do
     command -v "$tool" >/dev/null || { echo "build-digitalis.sh needs $tool" >&2; exit 1; }
 done
 
@@ -49,7 +49,10 @@ repo sync -c -d --no-tags --force-sync -j"$(nproc)"
 git -C digitalis fetch --depth=1 origin "$DIGITALIS_REVISION"
 git -C digitalis checkout --detach "$DIGITALIS_REVISION"
 git -C frameworks/libs/binary_translation fetch --depth=1 origin "$TRANSLATOR_REVISION"
-git -C frameworks/libs/binary_translation checkout --detach "$TRANSLATOR_REVISION"
+# --force drops the patches an earlier run applied, so they apply again to the pinned source.
+git -C frameworks/libs/binary_translation checkout --force --detach "$TRANSLATOR_REVISION"
+# DSA's own changes (patches/), as the "Translator build" workflow applies them.
+uv run "$HERE/apply-patches.py" --android "$ANDROID_BRANCH" --top "$WORK"
 
 # A full build the first time: the bundle takes the guest libraries from the assembled image.
 if [ -d out/target/product ]; then

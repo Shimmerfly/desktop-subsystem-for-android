@@ -9,7 +9,7 @@
 # against and the arm64 guest libraries that are plain AOSP builds from DSA's pinned images,
 # and builds only the files the package holds.
 #
-# It runs only by hand (workflow_dispatch): start it after the lock changes. Each version's compiler cache is
+# It runs only by hand (workflow_dispatch): start it after the lock or the patches change. Each version's compiler cache is
 # kept between runs, also when a run fails or times out, so a run that stops partway makes
 # the next one shorter.
 
@@ -29,6 +29,7 @@ on:
   #   branches: [develop]
   #   paths:
   #     - dsa/guest/arm-translation/digitalis-lock.json
+  #     - dsa/guest/arm-translation/patches/**
 
 concurrency:
   group: translator-${{ github.ref }}
@@ -134,6 +135,11 @@ jobs:
           du -sh "$DSA_TRANSLATOR_WORK/aosp"
           du -sh "$DSA_TRANSLATOR_WORK"/aosp/prebuilts/* 2>/dev/null | sort -h | tail -5
           df -h / /mnt
+
+      # DSA's own changes to the translator (dsa/guest/arm-translation/patches), applied
+      # exactly or not at all; the package version names them.
+      - name: Apply DSA's patches to the translator
+        run: uv run dsa/guest/arm-translation/apply-patches.py --android "$ANDROID_BRANCH" --top "$DSA_TRANSLATOR_WORK/aosp"
 
       - name: Build the translator and its host tests
         id: build
