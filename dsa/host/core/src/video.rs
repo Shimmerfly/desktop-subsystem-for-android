@@ -54,7 +54,7 @@ use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
 use dsa_transport::{Connection, FrameSender, Listener, TransportError};
 
-use crate::video_keyframe::{Admit, KeyframeGate, MAX_SKIPPED};
+use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
 use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
@@ -1380,6 +1380,20 @@ fn run_stream(
                     if given.codec_config {
                         restore.configuration(&given);
                     } else {
+                        // Parameter sets an app sends only inside its first key frame
+                        // (Firefox) are kept as configuration too, or a decoder opened again
+                        // after an idle spell could never decode the stream's next key frame.
+                        if let Some(sets) = inline_parameter_sets(codec, &given.data) {
+                            restore.inline_configuration(
+                                Packet {
+                                    id: given.id,
+                                    data: sets.data,
+                                    codec_config: true,
+                                    timestamp_us: given.timestamp_us,
+                                },
+                                sets.complete,
+                            );
+                        }
                         restore.decoded(&given, access);
                     }
                     let started = Instant::now();
