@@ -25,6 +25,7 @@ pub mod drag_source;
 pub mod drop_target;
 pub mod host_file;
 pub mod ime;
+pub mod key_mapping;
 pub mod keys;
 pub mod launch;
 pub mod live_icon;
