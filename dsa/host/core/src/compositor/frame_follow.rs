@@ -86,6 +86,12 @@ pub struct FrameFollow {
     /// drawing; the first frame of another size is the guest's answer
     /// ([`FrameFollow::strips_filled`]).
     waiting_from: Option<Option<(u32, u32)>>,
+    /// Whether the wait in `waiting_from` was set when the window began to hold its size
+    /// ([`FrameFollow::set_held`]), before the window took its new client size
+    /// ([`FrameFollow::view_taken`]). The guest is asked for the new size when it is proposed,
+    /// and its frame can come before the window takes that size: a maximise on a monitor whose
+    /// animation holds the window's own resize back for a few hundred milliseconds.
+    waiting_ahead: bool,
     /// The largest client area the guest can draw for the task, in window pixels, when known
     /// ([`FrameFollow::set_limit`]).
     limit: Option<(u32, u32)>,
@@ -207,6 +213,17 @@ impl FrameFollow {
         self.limit
     }
 
+    /// Whether a window that holds its size, about to take the client size `view`, already
+    /// shows the guest's answer to it: a frame of `view` itself, or the frame that ended the
+    /// wait [`set_held`](Self::set_held) began before the window took any new size. Either came
+    /// in the time between the size going to the guest and the window taking it.
+    pub fn answered_before_view(&self, view: (u32, u32)) -> bool {
+        if !self.held || view == self.view {
+            return false;
+        }
+        self.shown == Some(view) || (self.waiting_ahead && self.waiting_from.is_none())
+    }
+
     /// A frame of `size` is on the screen of a window that holds its size.
     fn held_frame_shown(&mut self, size: (u32, u32)) {
         if self.waiting_from.is_some_and(|from| from != Some(size)) {
@@ -282,6 +299,9 @@ impl FrameFollow {
         self.scale_hold = false;
         self.proposals.clear();
         self.waiting_from = held.then_some(self.shown);
+        // Only a wait from a frame on the screen: before any frame, the first one to come is
+        // not told apart from the app's old drawing.
+        self.waiting_ahead = held && self.shown.is_some();
         self.grown = None;
         if !held {
             self.shown = Some(self.view);
@@ -429,12 +449,26 @@ impl FrameFollow {
 
     /// The window's client area is now `view`. Returns whether the kept frame is of that size
     /// and is to be shown with it. Ends any claim.
+    ///
+    /// A window that holds its size waits from here for the guest's answer to its new size,
+    /// unless that answer is already on the screen ([`answered_before_view`]): the frame the
+    /// window shows is of the new size, or it ended the wait that began when the window began
+    /// to hold its size. Waiting again from that frame would take it for the app's old drawing,
+    /// and every later frame of the same size with it, so the window would show its last frame
+    /// at its top left until it changed size again.
+    ///
+    /// [`answered_before_view`]: Self::answered_before_view
     pub fn view_taken(&mut self, view: (u32, u32)) -> bool {
         if self.held && view != self.view {
-            self.waiting_from = Some(self.shown);
+            self.waiting_from = if self.answered_before_view(view) {
+                None
+            } else {
+                Some(self.shown)
+            };
             // Whether it grew is told after this, by `grew`.
             self.grown = None;
         }
+        self.waiting_ahead = false;
         self.view = view;
         self.claimed = false;
         if self.kept == Some(view) {
@@ -743,6 +777,98 @@ mod tests {
         assert_eq!(follow.size_for((2880, 1704)), None);
         assert!(!follow.view_taken((2880, 1704)));
         assert_eq!(follow.view(), (2880, 1704));
+    }
+
+    #[test]
+    fn fr4_a_maximise_whose_frame_comes_before_the_window_takes_its_size_shows_that_frame() {
+        // The Clock app at 2048x1622 is maximised on the 2880x1800 main monitor at 200%. The
+        // window begins to hold its size and the guest is asked for 2880x1704 when Windows
+        // proposes it; Windows' maximise animation holds the window's own resize back for
+        // about 400 ms, and the app's frame of 2880x1704 comes after 231 ms, before it.
+        let mut follow = FrameFollow::new((2048, 1622));
+        follow.set_limit(Some((2880, 2880)));
+        assert_eq!(follow.frame_arrived((2048, 1622)), Arrival::Show);
+        follow.set_held(true);
+        assert!(follow.pending());
+        assert_eq!(follow.size_for((2880, 1704)), None);
+        assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
+        assert!(!follow.pending(), "the frame of the new size is the answer");
+        assert!(follow.answered_before_view((2880, 1704)));
+        // The window takes the size afterwards: the answer stays the answer. Before, the window
+        // began to wait again from that frame, kept its last frame at its top left with the rest
+        // filled, and took every later frame of 2880x1704 for the old drawing until it was
+        // restored.
+        assert!(!follow.view_taken((2880, 1704)));
+        assert!(!follow.pending());
+        let (old, new) = (
+            ScreenRect {
+                origin: (120, 120),
+                size: (2048, 1622),
+            },
+            ScreenRect {
+                origin: (0, 0),
+                size: (2880, 1704),
+            },
+        );
+        let shown = FramePlacement {
+            scale: (1, 1),
+            origin: (0, 0),
+            size: (2048, 1622),
+        };
+        assert_eq!(follow.grew(old, new, shown), None);
+        assert_eq!(follow.in_place(), None);
+        assert!(!filled(&follow));
+        assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
+        assert!(!follow.pending());
+
+        // The answer may be another size than the window when the guest keeps the task
+        // smaller: it ends the wait all the same, and the strips it leaves are filled.
+        let mut follow = FrameFollow::new((2048, 1622));
+        follow.set_limit(Some((2880, 2880)));
+        follow.frame_arrived((2048, 1622));
+        follow.set_held(true);
+        assert_eq!(follow.frame_arrived((2600, 1704)), Arrival::Show);
+        assert!(follow.answered_before_view((2880, 1704)));
+        follow.view_taken((2880, 1704));
+        assert!(!follow.pending());
+        assert!(filled(&follow));
+
+        // A window already held (snapped) and then maximised began no wait ahead: a frame of the
+        // new size that comes first is still the answer.
+        let mut follow = FrameFollow::new((1440, 1704));
+        follow.frame_arrived((1440, 1704));
+        follow.set_held(true);
+        follow.view_taken((1440, 1704));
+        assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
+        assert!(follow.answered_before_view((2880, 1704)));
+        follow.view_taken((2880, 1704));
+        assert!(!follow.pending());
+    }
+
+    #[test]
+    fn fr4_a_maximise_whose_frame_comes_after_the_window_takes_its_size_still_waits_for_it() {
+        // As in 1.1.0: the window takes its size first, then shows its last frame in place
+        // until the frame of the new size comes. Frames of the old size do not end the wait.
+        let mut follow = FrameFollow::new((2048, 1622));
+        follow.set_limit(Some((2880, 2880)));
+        follow.frame_arrived((2048, 1622));
+        follow.set_held(true);
+        assert!(!follow.answered_before_view((2880, 1704)));
+        follow.view_taken((2880, 1704));
+        assert!(follow.pending());
+        assert_eq!(follow.frame_arrived((2048, 1622)), Arrival::Show);
+        assert!(follow.pending());
+        assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
+        assert!(!follow.pending());
+        // Restored by the keyboard while still held (snapped to the left half): a frame of the
+        // old, maximised size does not end the wait for the new one.
+        assert!(!follow.answered_before_view((1440, 1704)));
+        follow.view_taken((1440, 1704));
+        assert!(follow.pending());
+        assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
+        assert!(follow.pending());
+        assert_eq!(follow.frame_arrived((1440, 1704)), Arrival::Show);
+        assert!(!follow.pending());
     }
 
     #[test]
