@@ -79,6 +79,10 @@ The package version then ends in `-dsa` and a hash of every patch (`17-abefbe2b1
 so a build with other patches has another version, and a release never takes a package built
 before the patches changed. Each patch begins with what it changes and why.
 
+| Patch | Why |
+|---|---|
+| `0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch` | The interpreter computed SHA512H and SHA512H2 wrongly. OpenSSL runs one to decide whether to use them, so every SHA-512 an ARM app's bundled OpenSSL made was wrong, and SQLCipher databases failed to open ("file is not a database") |
+
 | File | What it is |
 |---|---|
 | `digitalis-lock.json` | The pins: per version, the Digitalis manifest and AOSP superproject commits, and every project the build fetches |
