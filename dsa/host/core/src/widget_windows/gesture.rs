@@ -355,10 +355,12 @@ pub enum MenuAt {
 /// What becomes of an edit when its widget's menu closed without a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuClosed {
-    /// Closed with Esc, or by a click that is over: the widget stays lifted.
+    /// Closed by a click on the widget that is over: the frame stays.
     KeepEditing,
-    /// Closed by a press beside the widget or on another window: the edit ends, and the
-    /// window that had the keyboard before gets it back when `give_back`.
+    /// Closed with a key (Esc or Alt), by a press beside the widget or on another window:
+    /// the edit ends, and the window that had the keyboard before gets it back when
+    /// `give_back`. Esc that closes the card ends the edit with it, so one Esc leaves
+    /// nothing of the edit on the desktop.
     EndEdit { give_back: bool },
     /// Closed by a press of the left button on a handle or an edge, still held: the menu
     /// took the press, so it goes on as a press of that handle, which resizes the widget.
@@ -370,14 +372,45 @@ pub enum MenuClosed {
 
 /// What a widget being edited does after its menu closed without a choice, the pointer over
 /// `hit` of its window ([`super::geometry::hit_test`]), the left and right buttons `left` and
-/// `right` held or not, and the window still `foreground` or not.
-pub fn menu_closed_by(hit: Hit, left: bool, right: bool, foreground: bool) -> MenuClosed {
+/// `right` held or not, the window still `foreground` or not, and `by_key` when a key closed
+/// the menu.
+pub fn menu_closed_by(
+    hit: Hit,
+    left: bool,
+    right: bool,
+    foreground: bool,
+    by_key: bool,
+) -> MenuClosed {
     if !foreground {
         return MenuClosed::EndEdit { give_back: false };
+    }
+    if by_key {
+        return MenuClosed::EndEdit { give_back: true };
     }
     match hit {
         Hit::Outside if left || right => MenuClosed::EndEdit { give_back: true },
         _ if left && hit.sides().is_some() => MenuClosed::GoOnPressing,
         _ => MenuClosed::KeepEditing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr12_esc_that_closes_the_card_ends_the_edit() {
+        // Esc on the card closes it and the frame with it, wherever the pointer is.
+        for hit in [Hit::Client, Hit::Right, Hit::Outside] {
+            assert_eq!(
+                menu_closed_by(hit, false, false, true, true),
+                MenuClosed::EndEdit { give_back: true }
+            );
+        }
+        // A click on the widget that closed the card keeps the frame.
+        assert_eq!(
+            menu_closed_by(Hit::Client, false, false, true, false),
+            MenuClosed::KeepEditing
+        );
     }
 }
