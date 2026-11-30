@@ -19,8 +19,9 @@ pub const CROSSFADE: Duration = Duration::from_millis(250);
 /// The step of the fade out: 60 a second, as smooth as the animation itself.
 pub const FADE_STEP: Duration = Duration::from_millis(16);
 
-/// The waiting window's client size in DIPs (pixels at 100 %).
-pub const WINDOW_DIP: (u32, u32) = (400, 320);
+/// The waiting window's client size in DIPs (pixels at 100 %): 16:9, landscape, so the boot
+/// animation has the room a screen gives it.
+pub const WINDOW_DIP: (u32, u32) = (640, 360);
 
 /// How much of the waiting window is still seen, `since` the app's window opened: from 1 to
 /// 0 over [`CROSSFADE`], easing out (fast at first, gentle at the end). With animations
@@ -181,9 +182,14 @@ mod tests {
 
     #[test]
     fn fr7_boot_splash_window_is_sized_for_its_dpi() {
-        assert_eq!(window_size(96), (400, 320));
-        assert_eq!(window_size(120), (500, 400));
-        assert_eq!(window_size(192), (800, 640));
-        assert_eq!(window_size(72), (400, 320));
+        assert_eq!(window_size(96), (640, 360));
+        assert_eq!(window_size(120), (800, 450));
+        assert_eq!(window_size(192), (1280, 720));
+        assert_eq!(window_size(72), (640, 360));
+        // 16:9 at every scale.
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            let (w, h) = window_size(dpi);
+            assert_eq!(w * 9, h * 16, "{dpi}");
+        }
     }
 }
