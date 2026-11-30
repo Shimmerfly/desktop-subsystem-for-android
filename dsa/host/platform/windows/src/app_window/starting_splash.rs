@@ -3,7 +3,7 @@
 //! opens; then it fades out over it.
 //!
 //! What each frame shows, and when one is due, is `dsa_host_core::compositor::boot_animation`,
-//! which every host shares; the fade and the window's size are
+//! which every host shares; the fade, the window's size and where its title bar band is are
 //! `dsa_host_core::compositor::boot_splash`. This only draws core's commands: one window of the
 //! app's name and icon (so the taskbar shows the app), whose client area is a child window
 //! named with what the window used to say ("Starting Android..."), so a screen reader still
@@ -12,6 +12,17 @@
 //! never starts when the user turned animations off (the first frame then stands still). The
 //! fade out goes through DWM's window opacity, so no frame is drawn for it at all. Once the
 //! window is gone nothing of it is left: its thread ends and its Direct2D target is released.
+//!
+//! The window has no title bar above the animation. As a task window does
+//! ([`super::caption`]), it keeps its standard frame, so Windows still gives it its taskbar
+//! button, its shadow, its rounded corners, its system menu (Alt+Space) and Alt+F4, and only
+//! the caption is taken away: `WM_NCCALCSIZE` makes the client area reach the window's top
+//! edge, the animation fills it from there, and the band at the top is drawn over the
+//! animation with core's caption code: the app's icon and name at the left, minimize and
+//! close at the right, in the tone the animation's background calls for. `WM_NCHITTEST`
+//! answers the band as Windows' caption (`HTCAPTION`, so dragging it moves the window), the
+//! icon as `HTSYSMENU` and the buttons with their codes; the buttons are pressed here, on the
+//! non-client mouse messages, which Windows also sends for a touch.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -19,24 +30,45 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
-use dsa_host_core::compositor::boot_splash;
-use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+use dsa_host_core::compositor::boot_splash::{self, SplashLayout};
+use dsa_host_core::compositor::caption::{
+    paint_title_bar, title_bar_hit, BandSample, CaptionButton, CaptionHit, CaptionLayout,
+    CaptionPalette, CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
 };
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
+use dsa_host_core::compositor::caption_icon::{self, IconLook};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, EndPaint, InvalidateRect, ScreenToClient, HDC, PAINTSTRUCT,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostQuitMessage,
-    RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE,
-    IDC_APPSTARTING, LWA_ALPHA, MSG, SIZE_MINIMIZED, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE,
+    HTCAPTION, HTCLIENT, HTCLOSE, HTMINBUTTON, HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING,
+    LWA_ALPHA, MSG, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETTITLEBARINFOEX, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
     WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
+use super::caption::{
+    palette, standard_frame, title_bar_height, title_bar_rects, title_icon, title_mask,
+};
 use crate::compositor::log::{note, CompositorLogger};
 
 /// The class of the window shown while the app is being opened.
@@ -54,6 +86,29 @@ const FRAME_TIMER: usize = 1;
 /// The timer that steps the fade out.
 const FADE_TIMER: usize = 2;
 
+/// The window's style: a captioned window that can be minimized but not maximized or
+/// resized. The caption is Windows' only in its behaviour (the taskbar button, the system
+/// menu, Alt+F4, the frame's shadow and corners); the band is drawn over the animation.
+const STYLE: WINDOW_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+/// What the band was painted from, so a frame that changes none of it reuses the pixels.
+type BandKey = (CaptionLayout, CaptionState, CaptionPalette, u32);
+
+/// The band as last painted: what it was painted from, its pixels (premultiplied BGRA rows,
+/// `layout.width` by `layout.height`) and a number that changes whenever they do, so the
+/// painter uploads them again only then.
+struct Band {
+    key: BandKey,
+    pixels: Vec<u8>,
+    generation: u64,
+}
+
+/// The app's logo and whole icon, with the side they were read at.
+type TitleIcon = (u32, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// The app's name laid out as coverage, with the box and DPI it was laid out for.
+type TitleText = ((u32, u32), u32, Option<Vec<u8>>);
+
 /// What the window's thread keeps while it is open.
 struct State {
     started: Instant,
@@ -67,6 +122,29 @@ struct State {
     stats: FrameStats,
     child: HWND,
     logger: Option<Arc<CompositorLogger>>,
+    /// The app's name, which the band shows.
+    title: String,
+    /// The caption button the pointer is over, and the one it presses.
+    hovered: Option<CaptionButton>,
+    pressed: Option<CaptionButton>,
+    /// Whether the window is the active one; the band is fainter while it is not.
+    active: bool,
+    /// Whether Windows will say when the pointer leaves the non-client area.
+    tracking: bool,
+    /// The app's logo and whole icon at the side they were read at.
+    icon: Option<TitleIcon>,
+    /// How the icon was last drawn: bare, or on a plate over a band it would vanish into.
+    icon_look: Option<IconLook>,
+    /// The name as last laid out, with the box and DPI it was laid out for.
+    text: Option<TitleText>,
+    band: Option<Band>,
+}
+
+impl State {
+    /// Where the animation and the band are now.
+    fn layout(&self) -> SplashLayout {
+        boot_splash::layout(self.view, title_bar_height(STYLE, 0, self.dpi), self.dpi)
+    }
 }
 
 thread_local! {
@@ -162,12 +240,38 @@ fn schedule(hwnd: HWND, state: &State) {
     };
 }
 
+/// Lets DWM draw the window's shadow and border around a client area that reaches the
+/// window's top edge, and gives the border the theme's mode.
+///
+/// # Safety
+/// `hwnd` is this thread's window.
+unsafe fn style_frame(hwnd: HWND, dark: bool) {
+    let margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 1,
+        cyBottomHeight: 0,
+    };
+    let dark = i32::from(dark);
+    // SAFETY: as the caller promises; the margins and the flag outlive the calls.
+    unsafe {
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 /// Runs the window, titled `title`, on the calling thread until it is closed; `hwnd` gets
 /// the window once it is open. What it shows and how long its frames took is written to
 /// `logger`.
 pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>>) {
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
+    let app_name = title.to_string();
     let title = wide(title);
     let name = wide(super::launch::starting_text());
     let animation = match boot_animation::embedded() {
@@ -212,15 +316,15 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
         if RegisterClassExW(&child_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return;
         }
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         // Sized for the system DPI first and corrected for the monitor it opens on below.
-        let outer = outer_size(GetDpiForSystem(), style);
+        let outer = outer_size(GetDpiForSystem());
+        let dark = dark();
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
                 started: Instant::now(),
                 fade: None,
                 reduce_motion: reduce_motion(),
-                dark: dark(),
+                dark,
                 animation,
                 painter: None,
                 view: (0, 0),
@@ -228,13 +332,22 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
                 stats: FrameStats::default(),
                 child: std::ptr::null_mut(),
                 logger,
+                title: app_name,
+                hovered: None,
+                pressed: None,
+                active: true,
+                tracking: false,
+                icon: None,
+                icon_look: None,
+                text: None,
+                band: None,
             })
         });
         let window = CreateWindowExW(
             0,
             class.as_ptr(),
             title.as_ptr(),
-            style,
+            STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             outer.0,
@@ -248,8 +361,10 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
             STATE.with(|cell| cell.borrow_mut().take());
             return;
         }
+        style_frame(window, dark);
         let dpi = GetDpiForWindow(window).max(96);
-        let outer = outer_size(dpi, style);
+        let outer = outer_size(dpi);
+        // The frame is worked out again, so the client area reaches the window's top edge.
         SetWindowPos(
             window,
             std::ptr::null_mut(),
@@ -257,7 +372,7 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
             0,
             outer.0,
             outer.1,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_FRAMECHANGED,
         );
         // The client area, named with what the window is waiting for: a screen reader reads
         // the name, and nothing of it is drawn.
@@ -276,25 +391,23 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
             module,
             std::ptr::null(),
         );
-        STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.child = child;
-                rebuild(window, state);
-                schedule(window, state);
-                let interval = state
-                    .animation
-                    .and_then(|animation| animation.frame_interval(state.reduce_motion, true));
-                note(
-                    state.logger.as_deref(),
-                    &FrameStats::shown_line(
-                        state.view,
-                        state.dpi,
-                        state.dark,
-                        state.reduce_motion,
-                        interval,
-                    ),
-                );
-            }
+        with_state(|state| {
+            state.child = child;
+            rebuild(window, state);
+            schedule(window, state);
+            let interval = state
+                .animation
+                .and_then(|animation| animation.frame_interval(state.reduce_motion, true));
+            note(
+                state.logger.as_deref(),
+                &FrameStats::shown_line(
+                    state.view,
+                    state.dpi,
+                    state.dark,
+                    state.reduce_motion,
+                    interval,
+                ),
+            );
         });
         hwnd.store(window as isize, Ordering::SeqCst);
         ShowWindow(window, SW_SHOW);
@@ -315,18 +428,194 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
     }
 }
 
-/// The outer size of a window of `style` whose client area is the splash's size at `dpi`.
-fn outer_size(dpi: u32, style: u32) -> (i32, i32) {
+/// The outer size of the window at `dpi`: its client area, which reaches the window's top
+/// edge, is the waiting window's whole 16:9 size, and the frame adds only the borders Windows
+/// keeps at the sides and the bottom, which it shows as the shadow.
+fn outer_size(dpi: u32) -> (i32, i32) {
     let (width, height) = boot_splash::window_size(dpi);
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: width as i32,
-        bottom: height as i32,
-    };
-    // SAFETY: a rectangle to adjust.
-    unsafe { AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi.max(96)) };
-    (rect.right - rect.left, rect.bottom - rect.top)
+    let (left, _, right, bottom) = standard_frame(STYLE, 0, dpi.max(96));
+    (
+        width as i32 + left.max(0) + right.max(0),
+        height as i32 + bottom.max(0),
+    )
+}
+
+/// The button a hit test code names; the band has no maximize button.
+fn button_of(code: u32) -> Option<CaptionButton> {
+    match code {
+        HTMINBUTTON => Some(CaptionButton::Minimize),
+        HTCLOSE => Some(CaptionButton::Close),
+        _ => None,
+    }
+}
+
+/// The hit test code of the client point (`x`, `y`) of a band laid out as `layout`: the icon
+/// opens the system menu as a caption icon does, the buttons are theirs, the rest of the band
+/// is the caption, and the animation below it is the client area.
+fn hit_code(layout: &CaptionLayout, x: i32, y: i32) -> u32 {
+    match title_bar_hit(layout, x, y, &TitleBarMode::default()) {
+        TitleBarHit::SystemMenu => HTSYSMENU,
+        TitleBarHit::Window(CaptionHit::Caption) => HTCAPTION,
+        TitleBarHit::Window(CaptionHit::Button(CaptionButton::Minimize)) => HTMINBUTTON,
+        TitleBarHit::Window(CaptionHit::Button(CaptionButton::Close)) => HTCLOSE,
+        // The band has no back arrow, no maximize button and no resize edge.
+        _ => HTCLIENT,
+    }
+}
+
+/// Runs `f` on the window's state, when it has one; `None` when it has none, or while it is
+/// borrowed already (a message sent while another one is handled).
+fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    STATE.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// The pointer is over `button` now, or over none: the band is drawn again when that changed.
+fn hover(hwnd: HWND, button: Option<CaptionButton>) {
+    if with_state(|state| std::mem::replace(&mut state.hovered, button) != button) == Some(true) {
+        invalidate(hwnd);
+    }
+}
+
+/// Handles the window's non-client messages: its frame, its hit test and its buttons. `None`
+/// leaves the message to the window's other handlers.
+///
+/// # Safety
+/// `hwnd` is this thread's window, and `wparam` and `lparam` are what Windows sent with
+/// `message`.
+unsafe fn handle_caption(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    // SAFETY: as the caller promises, for every call below.
+    unsafe {
+        match message {
+            WM_NCCALCSIZE => {
+                // The first rectangle is the window's; Windows makes it the client area. Its
+                // top is put back, so the client area reaches the window's top edge. The
+                // window is never maximized.
+                let rect: *mut RECT = if wparam != 0 {
+                    std::ptr::addr_of_mut!((*(lparam as *mut NCCALCSIZE_PARAMS)).rgrc[0])
+                } else {
+                    lparam as *mut RECT
+                };
+                let top = (*rect).top;
+                let result = DefWindowProcW(hwnd, message, wparam, lparam);
+                (*rect).top = top;
+                Some(result)
+            }
+            WM_NCHITTEST => {
+                // The side and bottom borders are Windows' own; the client area holds the band.
+                let standard = DefWindowProcW(hwnd, message, wparam, lparam);
+                if standard as u32 != HTCLIENT {
+                    return Some(standard);
+                }
+                let mut point = POINT {
+                    x: (lparam & 0xffff) as i16 as i32,
+                    y: ((lparam >> 16) & 0xffff) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                let layout = with_state(|state| state.layout().title_bar)?;
+                Some(hit_code(&layout, point.x, point.y) as LRESULT)
+            }
+            WM_NCMOUSEMOVE => {
+                let start = with_state(|state| !std::mem::replace(&mut state.tracking, true));
+                if start == Some(true) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    if TrackMouseEvent(&mut track) == 0 {
+                        with_state(|state| state.tracking = false);
+                    }
+                }
+                let button = button_of(wparam as u32);
+                hover(hwnd, button);
+                // Over the buttons Windows must not hot-track a classic button of its own.
+                if button.is_some() {
+                    Some(0)
+                } else {
+                    Some(DefWindowProcW(hwnd, message, wparam, lparam))
+                }
+            }
+            WM_NCMOUSELEAVE => {
+                let pressed = with_state(|state| {
+                    state.tracking = false;
+                    state.pressed.take().is_some()
+                });
+                hover(hwnd, None);
+                if pressed == Some(true) {
+                    invalidate(hwnd);
+                }
+                Some(DefWindowProcW(hwnd, message, wparam, lparam))
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+                let button = button_of(wparam as u32)?;
+                with_state(|state| state.pressed = Some(button));
+                invalidate(hwnd);
+                Some(0)
+            }
+            WM_NCLBUTTONUP => {
+                let pressed = with_state(|state| state.pressed.take()).flatten();
+                let Some(button) = button_of(wparam as u32) else {
+                    if pressed.is_some() {
+                        invalidate(hwnd);
+                    }
+                    return None;
+                };
+                invalidate(hwnd);
+                if pressed == Some(button) {
+                    let command = match button {
+                        CaptionButton::Close => SC_CLOSE,
+                        _ => SC_MINIMIZE,
+                    };
+                    // Posted, as a click on Windows' own button does, so the window finishes
+                    // this message before it changes.
+                    PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0);
+                }
+                Some(0)
+            }
+            WM_GETTITLEBARINFOEX => {
+                // Windows fills in which buttons the window has (minimize and close); where
+                // they are is this window's to say, as its client area holds the band. UI
+                // Automation's proxy then describes the buttons where they are drawn.
+                let result = DefWindowProcW(hwnd, message, wparam, lparam);
+                let info = lparam as *mut TITLEBARINFOEX;
+                if info.is_null()
+                    || (*info).cbSize as usize != std::mem::size_of::<TITLEBARINFOEX>()
+                {
+                    return Some(result);
+                }
+                let Some(layout) = with_state(|state| state.layout().title_bar) else {
+                    return Some(result);
+                };
+                let mut origin = POINT { x: 0, y: 0 };
+                ClientToScreen(hwnd, &mut origin);
+                let (title, [minimize, _, close]) = title_bar_rects(&layout, origin.x, origin.y);
+                (*info).rcTitleBar = title;
+                // The order Windows gives them: the title bar, a reserved one, minimize,
+                // maximize, help and close.
+                (*info).rgrect[2] = minimize;
+                (*info).rgrect[5] = close;
+                Some(result)
+            }
+            WM_NCACTIVATE => {
+                // Windows would paint its caption; there is none. -1 keeps it from painting
+                // the frame, which DWM draws.
+                let active = wparam != 0;
+                if with_state(|state| std::mem::replace(&mut state.active, active) != active)
+                    == Some(true)
+                {
+                    invalidate(hwnd);
+                }
+                Some(DefWindowProcW(hwnd, message, wparam, -1))
+            }
+            _ => None,
+        }
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -335,66 +624,72 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // SAFETY: Windows' own arguments for this thread's window.
+    if let Some(result) = unsafe { handle_caption(hwnd, message, wparam, lparam) } {
+        return result;
+    }
     match message {
         WM_ERASEBKGND => 1,
         WM_SIZE => {
-            STATE.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    if wparam as u32 != SIZE_MINIMIZED {
-                        rebuild(hwnd, state);
-                    }
-                    schedule(hwnd, state);
+            with_state(|state| {
+                if wparam as u32 != SIZE_MINIMIZED {
+                    rebuild(hwnd, state);
                 }
+                schedule(hwnd, state);
             });
             0
         }
         WM_DPICHANGED => {
             // SAFETY: Windows passes the suggested window rectangle for the new DPI.
             let rect = unsafe { &*(lparam as *const RECT) };
-            // SAFETY: this thread's window. WM_SIZE then takes the new size and DPI.
+            // The waiting window's own size at the new DPI, where Windows suggests; WM_SIZE
+            // then takes the new size and DPI.
+            let dpi = u32::from((wparam >> 16) as u16).max(96);
+            let outer = outer_size(dpi);
+            // SAFETY: this thread's window.
             unsafe {
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
                     rect.left,
                     rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
+                    outer.0,
+                    outer.1,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
             0
         }
-        WM_SETTINGCHANGE => {
-            // The theme or the animation setting may have changed.
-            STATE.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    state.reduce_motion = reduce_motion();
-                    state.dark = dark();
-                    rebuild(hwnd, state);
-                    schedule(hwnd, state);
-                }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            // The theme, high contrast or the animation setting may have changed.
+            let dark = with_state(|state| {
+                state.reduce_motion = reduce_motion();
+                state.dark = dark();
+                state.band = None;
+                state.text = None;
+                rebuild(hwnd, state);
+                schedule(hwnd, state);
+                state.dark
             });
+            if let Some(dark) = dark {
+                // SAFETY: this thread's window.
+                unsafe { style_frame(hwnd, dark) };
+            }
             invalidate(hwnd);
             0
         }
         WM_TIMER if wparam == FRAME_TIMER => {
             invalidate(hwnd);
-            STATE.with(|cell| {
-                if let Some(state) = cell.borrow().as_ref() {
-                    schedule(hwnd, state);
-                }
-            });
+            with_state(|state| schedule(hwnd, state));
             0
         }
         WM_TIMER if wparam == FADE_TIMER => {
-            let left = STATE.with(|cell| {
-                let state = cell.borrow();
-                let state = state.as_ref()?;
+            let left = with_state(|state| {
                 let since = state.fade?.elapsed();
                 (!boot_splash::crossfade_done(since, state.reduce_motion))
                     .then(|| boot_splash::crossfade_opacity(since, state.reduce_motion))
-            });
+            })
+            .flatten();
             match left {
                 // SAFETY: this thread's window, layered since the fade began.
                 Some(opacity) => unsafe {
@@ -411,15 +706,17 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {
             // Fades out over the app's window, then goes. Asked again meanwhile, it only
             // goes on fading. With animations off it goes at once.
-            let fade = STATE.with(|cell| match cell.borrow_mut().as_mut() {
-                Some(state) if state.reduce_motion => Some(false),
-                Some(state) if state.fade.is_some() => None,
-                Some(state) => {
+            let fade = with_state(|state| {
+                if state.reduce_motion {
+                    Some(false)
+                } else if state.fade.is_some() {
+                    None
+                } else {
                     state.fade = Some(Instant::now());
                     Some(true)
                 }
-                None => Some(false),
-            });
+            })
+            .unwrap_or(Some(false));
             match fade {
                 // SAFETY: this thread's window; it becomes layered at full opacity, and the
                 // fade timer steps DWM's opacity of it down.
@@ -449,17 +746,11 @@ unsafe extern "system" fn window_proc(
 }
 
 fn invalidate(hwnd: HWND) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow().as_ref() {
-            let target = if state.child.is_null() {
-                hwnd
-            } else {
-                state.child
-            };
-            // SAFETY: a window of this thread.
-            unsafe { InvalidateRect(target, std::ptr::null(), 0) };
-        }
-    });
+    let target = with_state(|state| state.child)
+        .filter(|child| !child.is_null())
+        .unwrap_or(hwnd);
+    // SAFETY: a window of this thread.
+    unsafe { InvalidateRect(target, std::ptr::null(), 0) };
 }
 
 unsafe extern "system" fn splash_proc(
@@ -470,16 +761,15 @@ unsafe extern "system" fn splash_proc(
 ) -> LRESULT {
     match message {
         WM_ERASEBKGND => 1,
+        // Every point goes on to the window under it, which answers the band and its buttons
+        // as its caption; the child only draws and carries the accessible name.
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_PAINT => {
             // SAFETY: painting this window, between BeginPaint and EndPaint.
             unsafe {
                 let mut paint: PAINTSTRUCT = std::mem::zeroed();
                 let dc = BeginPaint(hwnd, &mut paint);
-                STATE.with(|cell| {
-                    if let Some(state) = cell.borrow_mut().as_mut() {
-                        draw_frame(dc, state);
-                    }
-                });
+                with_state(|state| draw_frame(dc, state));
                 EndPaint(hwnd, &paint);
             }
             0
@@ -489,7 +779,92 @@ unsafe extern "system" fn splash_proc(
     }
 }
 
-/// Builds the frame for now and draws it into `dc`, the client area's paint DC.
+/// Paints the band again when something it shows changed: the app's icon and name at the
+/// left and minimize and close at the right, over the animation, in the tone its background
+/// calls for (the high contrast theme's colours under high contrast).
+///
+/// # Safety
+/// Called on the window's thread (the name is laid out with GDI and DirectWrite).
+unsafe fn refresh_band(state: &mut State) {
+    let layout = state.layout().title_bar;
+    if layout.width == 0 || layout.height == 0 {
+        state.band = None;
+        return;
+    }
+    let tone = boot_splash::title_bar_tone(boot_splash::background(state.dark));
+    // SAFETY: reads the system's high contrast setting.
+    let palette = unsafe { palette(tone) };
+    let caption = CaptionState {
+        hovered: state.hovered,
+        pressed: state.pressed,
+        maximized: false,
+        active: state.active,
+    };
+    let key = (layout, caption, palette, state.dpi);
+    if state.band.as_ref().map(|band| band.key) == Some(key) {
+        return;
+    }
+    // The icon, read once for each side, and drawn bare unless it would vanish into the band.
+    let side = layout.icon;
+    if state.icon.as_ref().map(|(at, ..)| *at) != Some(side) {
+        let (logo, whole) = title_icon(ICON_ID, side);
+        state.icon = Some((side, logo, whole));
+    }
+    let [r, g, b] = boot_splash::background(state.dark);
+    // Under high contrast the band is the theme's colour.
+    let fill = if palette.rest >> 24 != 0 {
+        palette.rest
+    } else {
+        0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+    };
+    let background = caption_icon::background_luminance(
+        BandSample {
+            fill: Some(fill),
+            ..BandSample::default()
+        },
+        false,
+        tone,
+    );
+    let icon = state.icon.as_ref().and_then(|(_, logo, whole)| {
+        caption_icon::choose(
+            logo.as_deref(),
+            whole.as_deref(),
+            side,
+            background,
+            state.icon_look,
+        )
+    });
+    state.icon_look = icon.as_ref().map(|(look, _)| *look);
+    let title = match layout.title_rect() {
+        Some((_, _, width, height)) => {
+            let at = ((width, height), state.dpi);
+            if state.text.as_ref().map(|(size, dpi, _)| (*size, *dpi)) != Some(at) {
+                // SAFETY: on the window's thread, as the caller promises.
+                let mask = unsafe { title_mask(&state.title, at.0, at.1) };
+                state.text = Some((at.0, at.1, mask));
+            }
+            state.text.as_ref().and_then(|(_, _, mask)| mask.clone())
+        }
+        None => None,
+    };
+    let content = TitleBarContent {
+        fill: None,
+        icon: icon.as_ref().map(|(_, pixels)| pixels.as_slice()),
+        title: title.as_deref(),
+        app_drawn: false,
+        back: None,
+    };
+    let pixels = paint_title_bar(&layout, state.dpi, &palette, &caption, &content);
+    let generation = state.band.as_ref().map_or(0, |band| band.generation + 1);
+    state.band = Some(Band {
+        key,
+        pixels,
+        generation,
+    });
+}
+
+/// Builds the frame for now and draws it into `dc`, the client area's paint DC, with the band
+/// over its top.
 ///
 /// # Safety
 /// `dc` is the DC of a `BeginPaint` on this thread, valid until its `EndPaint`.
@@ -499,15 +874,17 @@ unsafe fn draw_frame(dc: HDC, state: &mut State) {
         return;
     }
     let built = Instant::now();
+    // The animation covers the whole window, under the band: its centre is the window's.
+    let view = state.layout().view;
     let frame = match state.animation {
         Some(animation) => {
             let t = animation.time_at(state.started.elapsed(), state.reduce_motion);
-            animation.frame(t, state.view, state.dpi, state.dark)
+            animation.frame(t, view, state.dpi, state.dark)
         }
         None => Frame {
-            size: state.view,
+            size: view,
             dpi: state.dpi,
-            background: rgb(dsa_host_core::compositor::splash::background(state.dark)),
+            background: boot_splash::background(state.dark),
             commands: Vec::new(),
         },
     };
@@ -517,11 +894,19 @@ unsafe fn draw_frame(dc: HDC, state: &mut State) {
         // SAFETY: Direct2D calls on this thread.
         state.painter = unsafe { Painter::new() }.ok();
     }
+    // SAFETY: on the window's thread.
+    unsafe { refresh_band(state) };
+    let band = state.band.as_ref().map(|band| BandImage {
+        pixels: &band.pixels,
+        size: (band.key.0.width, band.key.0.height),
+        generation: band.generation,
+    });
     let Some(painter) = state.painter.as_ref() else {
         return;
     };
     // SAFETY: `dc` is valid for this paint, as the caller promises.
-    if unsafe { painter.draw(dc, &frame) }.is_err() {
+    let drew = unsafe { painter.draw(dc, &frame, band) };
+    if drew.is_err() {
         // A lost target is made again for the next frame.
         state.painter = None;
         return;
@@ -529,15 +914,22 @@ unsafe fn draw_frame(dc: HDC, state: &mut State) {
     state.stats.add(build, drawn.elapsed());
 }
 
-/// `[r, g, b]` of `0xAARRGGBB`.
-fn rgb(argb: u32) -> [u8; 3] {
-    [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8]
+/// The band's pixels as the painter draws them over the frame.
+#[derive(Clone, Copy)]
+struct BandImage<'a> {
+    /// Premultiplied BGRA rows, `size.0` by `size.1`.
+    pixels: &'a [u8],
+    size: (u32, u32),
+    /// Changes whenever the pixels do, so they are uploaded again only then.
+    generation: u64,
 }
 
 /// Direct2D's factory and a render target that draws into a GDI DC.
 struct Painter {
     factory: windows::Win32::Graphics::Direct2D::ID2D1Factory,
     target: windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
+    /// The band's pixels as a bitmap of the target, with the generation they were made from.
+    band: RefCell<Option<(u64, windows::Win32::Graphics::Direct2D::ID2D1Bitmap)>>,
 }
 
 impl Painter {
@@ -545,7 +937,7 @@ impl Painter {
     /// Called on the window's thread; the factory is single threaded.
     unsafe fn new() -> windows::core::Result<Painter> {
         use windows::Win32::Graphics::Direct2D::Common::{
-            D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
         };
         use windows::Win32::Graphics::Direct2D::{
             D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -561,7 +953,9 @@ impl Painter {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    // Opaque alpha is written too: the top row of the client area is
+                    // DWM's extended frame, which shows a pixel left at alpha 0 as glass.
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 dpiX: 96.0,
                 dpiY: 96.0,
@@ -569,26 +963,38 @@ impl Painter {
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
             let target = factory.CreateDCRenderTarget(&properties)?;
-            Ok(Painter { factory, target })
+            Ok(Painter {
+                factory,
+                target,
+                band: RefCell::new(None),
+            })
         }
     }
 
-    /// Draws `frame`'s commands, back to front, over its background.
+    /// Draws `frame`'s commands, back to front, over its background, and `band` over them at
+    /// the frame's top left corner.
     ///
     /// # Safety
     /// `dc` is a valid DC of this thread for the whole call.
-    unsafe fn draw(&self, dc: HDC, frame: &Frame) -> windows::core::Result<()> {
+    unsafe fn draw(
+        &self,
+        dc: HDC,
+        frame: &Frame,
+        band: Option<BandImage>,
+    ) -> windows::core::Result<()> {
         use boot_animation::{Paint, Shape};
         use windows::Win32::Foundation::RECT as WinRect;
         use windows::Win32::Graphics::Direct2D::Common::{
-            D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING,
-            D2D_RECT_F, D2D_SIZE_F,
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+            D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+            D2D_SIZE_F, D2D_SIZE_U,
         };
         use windows::Win32::Graphics::Direct2D::{
             ID2D1Brush, ID2D1PathGeometry, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ROUNDED_RECT,
-            D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            D2D1_BITMAP_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
         };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
         use windows::Win32::Graphics::Gdi::HDC as WinHdc;
         use windows_numerics::{Matrix3x2, Vector2};
 
@@ -718,6 +1124,49 @@ impl Painter {
                 }
             }
             target.SetTransform(&identity);
+            if let Some(band) = band.filter(|band| {
+                band.size.0 > 0
+                    && band.size.1 > 0
+                    && band.pixels.len() >= (band.size.0 * band.size.1 * 4) as usize
+            }) {
+                let mut kept = self.band.borrow_mut();
+                if kept.as_ref().map(|(generation, _)| *generation) != Some(band.generation) {
+                    // The band is drawn over the animation with its own transparency.
+                    let properties = D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                    };
+                    let bitmap = target.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: band.size.0,
+                            height: band.size.1,
+                        },
+                        Some(band.pixels.as_ptr().cast()),
+                        band.size.0 * 4,
+                        &properties,
+                    )?;
+                    *kept = Some((band.generation, bitmap));
+                }
+                if let Some((_, bitmap)) = kept.as_ref() {
+                    let place = D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: band.size.0 as f32,
+                        bottom: band.size.1 as f32,
+                    };
+                    target.DrawBitmap(
+                        bitmap,
+                        Some(&place),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                        None,
+                    );
+                }
+            }
             target.EndDraw(None, None)
         }
     }
