@@ -97,7 +97,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE)),
+                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
                     )
                 },
             )?;
@@ -174,7 +174,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE)),
+                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
                     )
                 },
             )?;
@@ -227,7 +227,7 @@ fn main() -> std::process::ExitCode {
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
-            || starting = Some(StartingWindow::show(TITLE)),
+            || starting = Some(StartingWindow::show(TITLE, logger.clone())),
         )
         .and_then(|()| {
             // The files door first, the address the navigation pane keeps; then the session's
@@ -367,7 +367,7 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
-                    || starting = Some(StartingWindow::show(&title)),
+                    || starting = Some(StartingWindow::show(&title, logger.clone())),
                 )
             },
         );

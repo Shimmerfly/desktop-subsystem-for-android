@@ -164,7 +164,7 @@ pub fn messages(language: UiLanguage) -> Messages {
 }
 
 /// What the window shown while an app waits for Android says of itself to a screen reader,
-/// in `language`. It shows the DSA logo instead of these words.
+/// in `language`. It shows the boot animation instead of these words.
 pub fn starting(language: UiLanguage) -> &'static str {
     dsa_host_core::ui_text::caption::starting_android(language)
 }
