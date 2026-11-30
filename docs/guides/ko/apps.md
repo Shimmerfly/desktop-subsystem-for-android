@@ -75,8 +75,10 @@ Android™(DSA)를 설명합니다.
 
 앱이 전체 화면을 요청하면, 창은 두 방식 중 하나로 보여 줍니다.
 
-- **화면 전체로**: 창이 모니터를 채우고 제목 표시줄이 숨습니다. 포인터를 화면 위쪽 끝에 대면
-  최소화, 닫기와 함께 제목 표시줄이 나타납니다. 가운데 단추를 누르면 전체 화면을 끝냅니다.
+- **화면 전체로**: 창이 모니터를 채우고 제목 표시줄이 숨습니다. Alt를 눌렀다 떼면 최소화,
+  닫기와 함께 제목 표시줄이 나타나고, Esc를 누르면 다시 숨습니다. 가운데 단추를 누르면 전체
+  화면을 끝냅니다. **위쪽 끝의 제목 표시줄**을 켜면 포인터를 화면 위쪽 끝에 대도 나타납니다.
+  게임에서는 포인터가 늘 위쪽 끝에 닿으므로 기본값은 꺼짐입니다.
 - **창 안에서**: 창은 크기와 제목 표시줄을 그대로 두고, 앱이 창을 채웁니다.
 
 앱이 요청하는 방식은 두 가지이고, 방식마다 기본값이 따로 있습니다.
@@ -91,13 +93,18 @@ Android™(DSA)를 설명합니다.
 값이 먼저입니다. F11과 창 메뉴의 **전체 화면**은 설정과 관계없이 언제든 화면 전체로 보는 전체
 화면을 켜고 끕니다.
 
+**위쪽 끝의 제목 표시줄**도 같은 **디스플레이 및 GPU** 페이지에 있습니다. 앱 하나만 바꾸려면
+**앱** 페이지에서 기본값 따르기, 켜짐, 꺼짐 가운데 하나를 고릅니다.
+
 명령줄에서는 다음과 같이 합니다.
 
 ```
 dsa settings set app-fullscreen screen|window           # 분명한 요청의 기본값
 dsa settings set app-immersive screen|window            # 막대를 숨길 때의 기본값
+dsa settings set app-top-edge-reveal on|off             # 위쪽 끝의 제목 표시줄
 dsa app-window <package> --fullscreen screen|window|default
 dsa app-window <package> --immersive screen|window|default
+dsa app-window <package> --top-edge-reveal on|off|default
 ```
 
 ## 앱 창 크기 정하기

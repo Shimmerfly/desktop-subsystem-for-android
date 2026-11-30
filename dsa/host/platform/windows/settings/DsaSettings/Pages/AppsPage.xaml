@@ -260,6 +260,24 @@
                                                           AutomationProperties.HelpText="{l:Text AppsImmersive.ToolTip}" />
                                             </l:OptionRow>
                                         </Border>
+                                        <!-- Whether the pointer at the top edge brings out the app's full
+                                             screen title bar, or the Display page's switch decides. -->
+                                        <Border Style="{StaticResource AppOption}">
+                                            <l:OptionRow>
+                                                <StackPanel>
+                                                    <TextBlock Text="{l:Text AppsTopEdgeReveal.Name}" Style="{StaticResource CardTitle}" />
+                                                    <TextBlock Text="{l:Text AppsTopEdgeReveal.ToolTip}" Style="{StaticResource CardDescription}" />
+                                                </StackPanel>
+                                                <ComboBox Tag="{Binding Package}" MinWidth="240" MaxWidth="320"
+                                                          ItemsSource="{Binding DataContext.TopEdgeRevealChoices, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                          DisplayMemberPath="Label"
+                                                          SelectedIndex="{Binding TopEdgeRevealIndex, Mode=OneWay}"
+                                                          SelectionChanged="OnTopEdgeReveal"
+                                                          ToolTip="{l:Text AppsTopEdgeReveal.ToolTip}"
+                                                          AutomationProperties.Name="{l:ItemName AppsTopEdgeReveal.Name}"
+                                                          AutomationProperties.HelpText="{l:Text AppsTopEdgeReveal.ToolTip}" />
+                                            </l:OptionRow>
+                                        </Border>
                                         <!-- Whether the app runs its ARM code through the translator,
                                              and, when it cannot be changed, why, under its name. -->
                                         <Border Style="{StaticResource AppOption}">
