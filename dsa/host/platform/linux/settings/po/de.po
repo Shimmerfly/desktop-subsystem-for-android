@@ -546,6 +546,15 @@ msgstr "fragt nach einer Einrichtung"
 msgid "Add to desktop"
 msgstr "Zum Desktop hinzufügen"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Wählen Sie ein Widget für den Stapel. Es übernimmt die Größe des Stapels."
+
+msgid "Add to stack"
+msgstr "Zum Stapel hinzufügen"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} wurde dem Widget-Stapel hinzugefügt."
+
 msgid "{0} is on your desktop."
 msgstr "{0} liegt auf Ihrem Desktop."
 

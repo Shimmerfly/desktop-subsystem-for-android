@@ -1,13 +1,17 @@
 //! The pictures of a widget window, drawn on the CPU as premultiplied BGRA rows (the layout of
 //! a Wayland `ARGB8888` buffer, an X11 32-bit image and a little-endian `CGImage` with its
 //! alpha first): the widget's image at its own size, never scaled, and a widget being edited,
-//! its image raised a little over a soft shadow with a border and its handles around it.
+//! its image raised a little over a soft shadow inside its frame: four thick white corner
+//! brackets just outside its corners, following their curve, joined by thin see-through white
+//! lines along its edges, as a phone's home screen frames a widget it picked up. The widget
+//! itself is neither scaled nor dimmed, and nothing around it is.
 //!
-//! The Windows host draws the same parts with its Fluent canvas; the Linux and macOS hosts draw
-//! them here, in their desktop's colors ([`Look`]).
+//! Every host draws these pictures here, in the colors its desktop gives ([`Look`]): Windows,
+//! Linux and macOS alike, so the frame looks the same on each.
 
 use super::geometry::{
-    edit_layout, edit_margin, px_of_dip, unscaled_at, EDIT_BORDER_DIP, EDIT_RADIUS_DIP, LIFT_DIP,
+    corner_radius, edit_layout, edit_margin, px_of_dip, unscaled_at, EditLayout, BRACKET_DIP,
+    FRAME_LINE_DIP, LIFT_DIP,
 };
 
 /// A color as `0xAARRGGBB`, its alpha not premultiplied.
@@ -43,13 +47,18 @@ impl Image {
     }
 }
 
-/// The colors of a widget being edited, in the desktop's own style.
+/// The colors of a widget being edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
-    /// The border and the handles' rims of a widget being edited: the desktop's accent.
+    /// The desktop's accent: the ring around the part of the widget's card the keyboard is on.
     pub accent: Argb,
-    /// The inside of the handles.
-    pub handle: Argb,
+    /// The four corner brackets of the frame: white, on a light desktop and a dark one.
+    pub bracket: Argb,
+    /// The thin lines that join the brackets along the edges: white, half see-through.
+    pub line: Argb,
+    /// A faint dark edge just around the brackets and the lines, so they still show where the
+    /// wallpaper under them is white.
+    pub outline: Argb,
     /// The shadow under the lifted widget, at its darkest.
     pub shadow: Argb,
 }
@@ -61,20 +70,46 @@ impl Look {
         Look::new(dark, if accent >> 24 == 0 { fallback } else { accent })
     }
 
-    /// The look on a light or a dark desktop, with `accent` its accent color.
+    /// The look on a light or a dark desktop, with `accent` its accent color. The frame is
+    /// white on both, as a phone draws it over any wallpaper; only its shadow and the faint
+    /// edge that keeps it visible on white differ.
     pub fn new(dark: bool, accent: Argb) -> Look {
-        if dark {
-            Look {
-                accent,
-                handle: 0xFF2D_2D2D,
-                shadow: 0x5C00_0000,
-            }
-        } else {
-            Look {
-                accent,
-                handle: 0xFFFF_FFFF,
-                shadow: 0x3800_0000,
-            }
+        Look {
+            accent,
+            bracket: 0xFFFF_FFFF,
+            line: 0x99FF_FFFF,
+            outline: if dark { 0x4800_0000 } else { 0x3800_0000 },
+            shadow: if dark { 0x4000_0000 } else { 0x2800_0000 },
+        }
+    }
+
+    /// The look `amount` (0 to 1) of the way in, as the frame fades in when the widget lifts:
+    /// the brackets, the lines, their edge and the shadow at that much of their alpha.
+    pub fn faded(self, amount: f32) -> Look {
+        let amount = amount.clamp(0.0, 1.0);
+        let fade = |argb: Argb| {
+            let alpha = ((argb >> 24) as f32 * amount).round() as u32;
+            (alpha.min(255) << 24) | (argb & 0x00FF_FFFF)
+        };
+        Look {
+            accent: self.accent,
+            bracket: fade(self.bracket),
+            line: fade(self.line),
+            outline: fade(self.outline),
+            shadow: fade(self.shadow),
+        }
+    }
+
+    /// The look under a high contrast theme: the brackets, the lines and the keyboard's ring
+    /// in the theme's `highlight`, with nothing see-through and no shadow.
+    pub fn contrast(highlight: Argb) -> Look {
+        let solid = highlight | 0xFF00_0000;
+        Look {
+            accent: solid,
+            bracket: solid,
+            line: solid,
+            outline: 0,
+            shadow: 0,
         }
     }
 }
@@ -88,7 +123,7 @@ pub struct Canvas<'a> {
 
 /// How far the point (`px`, `py`) is outside the rectangle at `x`, `y` of `w` by `h` with its
 /// corners rounded to `r`: negative inside.
-fn rounded_distance(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+pub fn rounded_distance(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let qx = (px - cx).abs() - (w / 2.0 - r);
@@ -99,7 +134,7 @@ fn rounded_distance(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) ->
 
 impl Canvas<'_> {
     /// Lays `color` over the pixel at `x`, `y`, covering `coverage` (0 to 1) of it.
-    fn blend(&mut self, x: usize, y: usize, color: Argb, coverage: f32) {
+    pub fn blend(&mut self, x: usize, y: usize, color: Argb, coverage: f32) {
         let alpha = (color >> 24) as f32 / 255.0 * coverage.clamp(0.0, 1.0);
         if alpha <= 0.0 {
             return;
@@ -209,11 +244,86 @@ impl Canvas<'_> {
     }
 }
 
+/// Draws the frame of a widget being edited laid out as `layout` on a monitor of `dpi`: the
+/// four corner brackets, bent around the lifted widget's corners rounded to `radius`, and the
+/// thin lines between them along its edges, each over a faint dark edge ([`Look::outline`]).
+/// A bracket's arms end in round caps.
+pub fn draw_frame(
+    canvas: &mut Canvas<'_>,
+    layout: &EditLayout,
+    dpi: u32,
+    radius: f32,
+    look: &Look,
+) {
+    let (lx, ly, lw, lh) = layout.lifted;
+    let (x, y, w, h) = (lx as f32, ly as f32, lw as f32, lh as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let thick = px_of_dip(BRACKET_DIP, dpi).max(2) as f32;
+    let thin = px_of_dip(FRAME_LINE_DIP, dpi).max(1) as f32;
+    let edge = px_of_dip(1, dpi).max(1) as f32;
+    // The bracket's bend stays inside its arms, so each arm has a straight end for its cap.
+    let arm = layout.brackets[0].arm;
+    let radius = radius.min(arm - thick).max(0.0);
+    // Where each bracket's arms end: the middle of the stroke there, where its round cap is.
+    let caps: Vec<(f32, f32)> = layout
+        .brackets
+        .iter()
+        .flat_map(|bracket| {
+            let (cx, cy) = bracket.at;
+            let (sx, sy) = bracket.inward();
+            [(cx + sx * bracket.arm, cy), (cx, cy + sy * bracket.arm)]
+        })
+        .collect();
+    let in_bracket = |px: f32, py: f32| {
+        layout.brackets.iter().any(|bracket| {
+            let (cx, cy) = bracket.at;
+            let (sx, sy) = bracket.inward();
+            sx * (px - cx) <= bracket.arm && sy * (py - cy) <= bracket.arm
+        })
+    };
+    let grow = thick + 2.0 * edge;
+    let (left, top, right, bottom) = canvas.span(x, y, w, h, grow);
+    for py in top..bottom {
+        for px in left..right {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            // How far the pixel is from the middle of the frame's stroke.
+            let from_line = rounded_distance(cx, cy, x, y, w, h, radius).abs();
+            let cap = caps
+                .iter()
+                .map(|(ax, ay)| ((cx - ax).powi(2) + (cy - ay).powi(2)).sqrt())
+                .fold(f32::MAX, f32::min);
+            let bracket = if in_bracket(cx, cy) {
+                (from_line - thick / 2.0).min(cap - thick / 2.0)
+            } else {
+                cap - thick / 2.0
+            };
+            let line = from_line - thin / 2.0;
+            let (distance, color) = if bracket <= line {
+                (bracket, look.bracket)
+            } else {
+                (line, look.line)
+            };
+            if look.outline >> 24 != 0 {
+                let under = (0.5 - (distance - edge)).clamp(0.0, 1.0);
+                if under > 0.0 {
+                    canvas.blend(px, py, look.outline, under);
+                }
+            }
+            let cover = (0.5 - distance).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                canvas.blend(px, py, color, cover);
+            }
+        }
+    }
+}
+
 /// The picture of a widget being edited, `width` by `height` premultiplied BGRA pixels on a
 /// monitor of `dpi`: a soft shadow under the lifted widget, `lifted` (the picture of its
-/// lifted rectangle) over it, a border in the accent color and a handle on each edge `resize_mode` lets
-/// it be resized along. Every pixel of the widget stays just visible enough to be clicked;
-/// the room around it is clear but for the shadow.
+/// lifted rectangle) over it, and its frame ([`draw_frame`]) with the lifted corners rounded
+/// to `radius`. Every pixel of the widget stays just visible enough to be clicked; the room
+/// around it is clear but for the shadow and the frame.
 pub fn draw_edit(
     lifted: &Image,
     width: usize,
@@ -221,6 +331,7 @@ pub fn draw_edit(
     dpi: u32,
     resize_mode: u32,
     look: &Look,
+    radius: f32,
 ) -> Vec<u8> {
     let layout = edit_layout(width as i32, height as i32, dpi, resize_mode);
     let mut pixels = vec![0u8; width * height * 4];
@@ -230,7 +341,6 @@ pub fn draw_edit(
         pixels: &mut pixels,
     };
     let (lx, ly, lw, lh) = layout.lifted;
-    let radius = px_of_dip(EDIT_RADIUS_DIP, dpi) as f32;
     // The shadow: layers that spread from the widget into the room around it, each adding a
     // little, so it is darkest under the widget and fades out, a little below it as a raised
     // surface's is.
@@ -264,23 +374,15 @@ pub fn draw_edit(
             }
         }
     }
-    let border = px_of_dip(EDIT_BORDER_DIP, dpi).max(1) as f32;
-    let (x, y, w, h) = (lx as f32, ly as f32, lw as f32, lh as f32);
-    canvas.stroke_rounded((x, y, w, h), radius, border, look.accent);
-    let rim = (px_of_dip(3, dpi) as f32 / 2.0).max(1.0);
-    for (_, handle) in &layout.handles {
-        let (r, d) = (handle.radius, handle.radius * 2.0);
-        let (left, top) = (handle.cx - r, handle.cy - r);
-        canvas.fill_rounded(left, top, d, d, r, look.handle);
-        canvas.stroke_rounded((left, top, d, d), r, rim, look.accent);
-    }
+    draw_frame(&mut canvas, &layout, dpi, radius, look);
     pixels
 }
 
 /// The picture of a widget lifted for editing in a window of `width` by `height` pixels on a
 /// monitor of `dpi`: its `image` (as Android drew it) at its own size, raised a little over a
-/// soft shadow, with the accent border and the handles around it ([`draw_edit`]). The image is
-/// never scaled to the lifted size.
+/// soft shadow, inside its frame of corner brackets ([`draw_edit`]), which follows the
+/// widget's own corners ([`corner_radius`]) a lift further out. The image is never scaled to
+/// the lifted size, and never dimmed.
 pub fn draw_lifted(
     image: &Image,
     width: usize,
@@ -300,13 +402,56 @@ pub fn draw_lifted(
         height: room.1 as u32,
         pixels: unscaled_at(&image.pixels, from, room, at),
     };
-    draw_edit(&lifted, width, height, dpi, resize_mode, look)
+    let radius = corner_radius(&image.pixels, from, dpi) + px_of_dip(LIFT_DIP, dpi) as f32;
+    draw_edit(&lifted, width, height, dpi, resize_mode, look, radius)
+}
+
+/// `image` blurred by `radius` pixels: three passes of a box blur each way, close to a
+/// gaussian blur, as frosted glass shows what is behind it. Its edges repeat outwards, so the
+/// blur does not darken them.
+pub fn frosted(image: &Image, radius: usize) -> Image {
+    let (w, h) = (image.width as usize, image.height as usize);
+    if radius == 0 || w == 0 || h == 0 || image.pixels.len() < w * h * 4 {
+        return image.clone();
+    }
+    let mut pixels = image.pixels[..w * h * 4].to_vec();
+    let mut scratch = vec![0u8; pixels.len()];
+    // One pass along a line of `count` pixels, `step` apart, starting at `first`.
+    let pass = |from: &[u8], to: &mut [u8], first: usize, step: usize, count: usize| {
+        let at = |i: isize| first + (i.clamp(0, count as isize - 1) as usize) * step;
+        let reach = radius as isize;
+        let span = (2 * radius + 1) as u32;
+        for channel in 0..4 {
+            let mut sum: u32 = (-reach..=reach)
+                .map(|i| u32::from(from[at(i) * 4 + channel]))
+                .sum();
+            for i in 0..count as isize {
+                to[at(i) * 4 + channel] = ((sum + span / 2) / span) as u8;
+                sum += u32::from(from[at(i + reach + 1) * 4 + channel]);
+                sum -= u32::from(from[at(i - reach) * 4 + channel]);
+            }
+        }
+    };
+    for _ in 0..3 {
+        for row in 0..h {
+            pass(&pixels, &mut scratch, row * w, 1, w);
+        }
+        for column in 0..w {
+            pass(&scratch, &mut pixels, column, w, h);
+        }
+    }
+    Image {
+        width: image.width,
+        height: image.height,
+        pixels,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widgets::{RESIZE_HORIZONTAL, RESIZE_VERTICAL};
+    use crate::widget_windows::geometry::EDIT_RADIUS_DIP;
+    use crate::widgets::RESIZE_HORIZONTAL;
 
     fn alpha(pixels: &[u8], width: usize, x: usize, y: usize) -> u8 {
         pixels[(y * width + x) * 4 + 3]
@@ -333,45 +478,64 @@ mod tests {
         assert_eq!(image.pixels, vec![0, 0, 128, 128]);
     }
 
+    /// A widget being edited is drawn lifted over a soft shadow, inside four white corner
+    /// brackets just outside its corners, joined by thin see-through white lines; the corners
+    /// of the room stay clear, and the widget's own clear pixels can still be clicked.
     #[test]
-    fn fr12_a_widget_being_edited_is_drawn_lifted_over_a_shadow_with_its_border_and_handles() {
+    fn fr12_a_widget_being_edited_is_framed_by_white_corner_brackets_and_thin_lines() {
         let dpi = 96;
         let look = Look::new(false, 0xFF35_84E4);
         let margin = edit_margin(dpi) as usize;
         let (width, height) = (180 + 2 * margin, 110 + 2 * margin);
         let layout = edit_layout(width as i32, height as i32, dpi, RESIZE_HORIZONTAL);
-        let (_, _, lw, lh) = layout.lifted;
+        let (lx, ly, lw, lh) = layout.lifted;
         let lifted = Image {
             width: lw as u32,
             height: lh as u32,
             pixels: vec![0; (lw * lh * 4) as usize],
         };
-        let pixels = draw_edit(&lifted, width, height, dpi, RESIZE_HORIZONTAL, &look);
-        // The corners of the room are clear, the shadow is under the widget, the widget's own
-        // clear pixels can still be clicked, and the left handle is drawn in the accent.
-        assert_eq!(alpha(&pixels, width, 0, 0), 0);
-        assert!(alpha(&pixels, width, width / 2, height - 3) > 0);
-        assert!(alpha(&pixels, width, width / 2, height / 2) >= 1);
-        let (hit, handle) = layout.handles[0];
-        assert_eq!(hit, super::super::geometry::Hit::Left);
-        let at = (handle.cy as usize * width + handle.cx as usize) * 4;
-        assert_eq!(pixels[at + 3], 255);
-        // Only the edges it resizes along have handles.
-        assert_eq!(layout.handles.len(), 2);
-        let both = edit_layout(
-            width as i32,
-            height as i32,
+        let radius = px_of_dip(EDIT_RADIUS_DIP, dpi) as f32;
+        let pixels = draw_edit(
+            &lifted,
+            width,
+            height,
             dpi,
-            RESIZE_HORIZONTAL | RESIZE_VERTICAL,
+            RESIZE_HORIZONTAL,
+            &look,
+            radius,
         );
-        assert_eq!(both.handles.len(), 4);
+        let at = |x: i32, y: i32| {
+            let i = (y as usize * width + x as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        assert_eq!(alpha(&pixels, width, 0, 0), 0);
+        assert!(
+            alpha(&pixels, width, width / 2, height - 3) > 0,
+            "the shadow"
+        );
+        assert!(alpha(&pixels, width, width / 2, height / 2) >= 1);
+        // On the top edge, on the top left bracket's arm: opaque white.
+        let arm = layout.brackets[0].arm as i32;
+        assert_eq!(at(lx + arm - 4, ly), [255, 255, 255, 255]);
+        // Halfway along the top edge, between the brackets: the thin line, white but
+        // see-through.
+        let line = at(lx + lw / 2, ly);
+        assert!(line[3] > 0x40 && line[3] < 0xF0, "{line:?}");
+        assert_eq!(line[0], line[2], "white, not a colour: {line:?}");
+        // The brackets are on every corner, whichever edges the widget resizes along.
+        assert_eq!(at(lx + lw - arm + 4, ly + lh), [255, 255, 255, 255]);
+        assert_eq!(at(lx, ly + lh - arm + 4), [255, 255, 255, 255]);
+        // Nothing of the accent is drawn: the frame is white.
+        assert!(pixels
+            .chunks_exact(4)
+            .all(|p| !(p[3] == 255 && (p[0], p[1], p[2]) == (0xE4, 0x84, 0x35))));
     }
 
+    /// The widget is neither scaled nor dimmed while it is edited: its image keeps its own
+    /// size and its own colors, raised by the lift; the room under it shows no stretched
+    /// widget.
     #[test]
-    fn fr12_a_lifted_widget_keeps_its_image_at_its_own_size() {
-        // An opaque widget of 180 x 110 pixels, lifted: its image is raised by the lift, not
-        // stretched to the lifted rectangle, so the lifted rectangle's bottom rows show only
-        // the shadow's room and the border, never the widget's pixels.
+    fn fr12_a_lifted_widget_keeps_its_image_at_its_own_size_and_color() {
         let dpi = 96;
         let look = Look::new(true, 0xFF35_84E4);
         let margin = edit_margin(dpi) as usize;
@@ -386,16 +550,67 @@ mod tests {
         let (ix, iy, iw, ih) = layout.image;
         assert_eq!((iw, ih), (180, 110), "the image keeps its own size");
         let at = |x: i32, y: i32| (y as usize * width + x as usize) * 4;
-        // The middle of the image is the widget's own color.
         let middle = at(ix + iw / 2, iy + ih / 2);
-        assert_eq!(&pixels[middle..middle + 4], &[10, 20, 30, 255]);
-        // Below the raised image, inside the lifted rectangle and the border, is not the
-        // widget's color: the image was not stretched to fill it.
-        let border = px_of_dip(EDIT_BORDER_DIP, dpi);
+        assert_eq!(
+            &pixels[middle..middle + 4],
+            &[10, 20, 30, 255],
+            "not dimmed"
+        );
+        let thick = px_of_dip(BRACKET_DIP, dpi);
         let (_, ly, _, lh) = layout.lifted;
         let below = iy + ih;
-        assert!(below < ly + lh - border, "room under the raised image");
+        assert!(below < ly + lh - thick / 2, "room under the raised image");
         let under = at(ix + iw / 2, below);
         assert_ne!(&pixels[under..under + 4], &[10, 20, 30, 255]);
+    }
+
+    /// Under a high contrast theme the frame is the theme's highlight, solid, with no shadow.
+    #[test]
+    fn fr12_a_high_contrast_frame_is_solid_in_the_highlight() {
+        let look = Look::contrast(0x0000_FF00);
+        assert_eq!(look.bracket, 0xFF00_FF00);
+        assert_eq!(look.line, 0xFF00_FF00);
+        assert_eq!(look.shadow, 0);
+        assert_eq!(look.outline, 0);
+    }
+
+    /// The frame fades in as the widget lifts: nothing at first, all of it at the end.
+    #[test]
+    fn fr12_the_frame_fades_in_as_the_widget_lifts() {
+        use crate::widget_windows::geometry::{appear_progress, EDIT_APPEAR};
+        let look = Look::new(false, 0xFF35_84E4);
+        assert_eq!(look.faded(0.0).bracket >> 24, 0);
+        assert_eq!(look.faded(1.0), look);
+        let start = std::time::Instant::now();
+        assert_eq!(appear_progress(start, start), 0.0);
+        assert!(appear_progress(start, start + EDIT_APPEAR / 2) > 0.5);
+        assert_eq!(appear_progress(start, start + EDIT_APPEAR), 1.0);
+    }
+
+    /// Frosting blurs what is behind it and keeps a flat color flat.
+    #[test]
+    fn fr12_frosting_blurs_what_is_behind_and_keeps_a_flat_color() {
+        let flat = Image {
+            width: 8,
+            height: 8,
+            pixels: [40, 80, 120, 255].repeat(64),
+        };
+        assert_eq!(frosted(&flat, 3), flat);
+        // A white dot on black spreads out.
+        let mut dot = vec![0u8; 16 * 16 * 4];
+        for pixel in dot.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        let middle = (8 * 16 + 8) * 4;
+        dot[middle..middle + 3].copy_from_slice(&[255, 255, 255]);
+        let image = Image {
+            width: 16,
+            height: 16,
+            pixels: dot,
+        };
+        let blurred = frosted(&image, 2);
+        assert!(blurred.pixels[middle] < 255);
+        let beside = (8 * 16 + 10) * 4;
+        assert!(blurred.pixels[beside] > 0);
     }
 }

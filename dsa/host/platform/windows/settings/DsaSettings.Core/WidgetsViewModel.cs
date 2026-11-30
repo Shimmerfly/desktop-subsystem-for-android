@@ -249,6 +249,25 @@ public sealed class WidgetsViewModel : ObservableObject
     public bool HasError => _error is not null;
     public string Message => _message ?? "";
     public bool HasMessage => _message is not null;
+
+    private int _stackWith;
+
+    /// <summary>The widget whose stack the next widget placed joins, when a widget's Create
+    /// widget stack opened this page as the widget picker; 0 for none. The page says so until a
+    /// widget joins or the user cancels.</summary>
+    public int StackWith
+    {
+        get => _stackWith;
+        set
+        {
+            _stackWith = value > 0 ? value : 0;
+            Changed(nameof(StackWith));
+            Changed(nameof(IsPickingForStack));
+        }
+    }
+
+    /// <summary>Whether the page is the picker of a widget for a widget stack.</summary>
+    public bool IsPickingForStack => _stackWith > 0;
     public bool Loaded => _placed is not null;
     public bool HasNoOffers => _placed is not null && _apps.Count == 0;
     public bool HasNoPlaced => _placed is { Count: 0 };
@@ -461,11 +480,17 @@ public sealed class WidgetsViewModel : ObservableObject
         }
     }
 
-    /// <summary>Places a widget of <paramref name="provider"/> on the desktop.</summary>
+    /// <summary>Places a widget of <paramref name="provider"/> on the desktop: in the widget
+    /// stack of <see cref="StackWith"/> while the page is that stack's picker, which it then is
+    /// no longer. A widget the stack refuses leaves the page the picker, so another can be
+    /// chosen.</summary>
     public Task AddAsync(string provider) => Run(async () =>
     {
-        var placed = await _service.AddWidgetAsync(provider).ConfigureAwait(true);
-        return string.Format(CultureInfo.CurrentCulture, _text.Get("Widgets_Placed"),
+        var stackWith = _stackWith;
+        var placed = await _service.AddWidgetAsync(provider, stackWith).ConfigureAwait(true);
+        _stackWith = 0;
+        return string.Format(CultureInfo.CurrentCulture,
+            _text.Get(stackWith > 0 ? "Widgets_AddedToStack" : "Widgets_Placed"),
             placed.Label.Length > 0 ? placed.Label : placed.Provider);
     });
 

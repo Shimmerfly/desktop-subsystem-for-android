@@ -67,6 +67,12 @@ public partial class MainWindow : FluentWindow
             {
                 App.Apps.Highlight(app);
             }
+            // A widget's Create widget stack: the Widgets page is the picker of a widget that
+            // joins that widget's stack.
+            if (Dsa.Settings.Core.StartArguments.StackWithOf(Environment.GetCommandLineArgs()) is { } stackWith)
+            {
+                App.Widgets.StackWith = stackWith;
+            }
             Navigation.Navigate(StartPage());
             MakePaneScroll();
             NameTitleBarButtons();

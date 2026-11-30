@@ -16,6 +16,16 @@ final class AppPageLinkTests: XCTestCase {
         XCTAssertNil(AppPageLink.package(of: URL(string: "dsa-settings://apps/")!))
     }
 
+    func test_fr12_create_widget_stack_opens_the_widgets_page_as_the_stacks_picker() {
+        XCTAssertEqual(AppPageLink.stackWith(of: URL(string: "dsa-settings://widgets?stack-with=12")!), 12)
+        XCTAssertEqual(AppPageLink.stackWith(of: URL(string: "DSA-SETTINGS://Widgets?stack-with=3")!), 3)
+        XCTAssertNil(AppPageLink.stackWith(of: URL(string: "dsa-settings://widgets")!))
+        XCTAssertNil(AppPageLink.stackWith(of: URL(string: "dsa-settings://widgets?stack-with=0")!))
+        XCTAssertNil(AppPageLink.stackWith(of: URL(string: "dsa-settings://widgets?stack-with=x")!))
+        XCTAssertNil(AppPageLink.stackWith(of: URL(string: "dsa-settings://apps?stack-with=12")!))
+        XCTAssertNil(AppPageLink.package(of: URL(string: "dsa-settings://widgets?stack-with=12")!))
+    }
+
     func test_fr15_a_click_on_update_news_opens_the_updates_page() {
         XCTAssertTrue(AppPageLink.isUpdates(URL(string: "dsa-settings://updates")!))
         XCTAssertTrue(AppPageLink.isUpdates(URL(string: "DSA-SETTINGS://Updates/")!))

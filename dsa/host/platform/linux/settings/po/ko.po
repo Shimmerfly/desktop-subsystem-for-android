@@ -546,6 +546,15 @@ msgstr "놓을 때 설정을 묻습니다"
 msgid "Add to desktop"
 msgstr "바탕 화면에 추가"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "스택에 넣을 위젯을 고르세요. 위젯은 스택 크기에 맞춰집니다."
+
+msgid "Add to stack"
+msgstr "스택에 추가"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0}을(를) 위젯 스택에 넣었습니다."
+
 msgid "{0} is on your desktop."
 msgstr "{0}을(를) 바탕 화면에 놓았습니다."
 

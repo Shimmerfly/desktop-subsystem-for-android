@@ -1119,6 +1119,18 @@ It is not affiliated with, endorsed by or sponsored by Microsoft or Google.</val
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} was removed from your desktop.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Create widget stack</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Choose a widget to add to the stack. It takes the stack's size.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} was added to the widget stack.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widgets</value>
   </data>
