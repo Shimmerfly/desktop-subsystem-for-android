@@ -82,7 +82,8 @@ Dates after today are expected dates, not releases.
   **Screenshot**, **Aspect ratio**, **Open by default** and **App info**.
 - Live resize without recreating the app, and maximize that fills the monitor's work area.
 - An app's full screen request, such as a video player's full screen button, fills the
-  screen; the title bar appears when the pointer touches the top edge. Apps that only hide
+  screen; Alt shows the title bar, and so can the pointer at the top edge if you turn that
+  on (it is off so it never covers a game). Apps that only hide
   their bars, such as a feed of short videos, stay in their window. Both are a choice in DSA
   Settings, for all apps or for each app, and F11 always switches full screen.
 - Sharp output on every monitor. When you move an app to a monitor of another scale, it
