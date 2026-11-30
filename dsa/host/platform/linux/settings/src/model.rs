@@ -2463,6 +2463,24 @@ impl Client {
         ))
     }
 
+    /// Places a widget as [`Client::add_widget`] does, in the widget stack of `stack_with`: it
+    /// takes the stack's size and is the one the stack shows. A widget that cannot take that
+    /// size is not kept, and the failure says why.
+    pub fn add_widget_to_stack(
+        &self,
+        provider: &str,
+        stack_with: i32,
+    ) -> Result<PlacedWidget, Failure> {
+        let id = stack_with.to_string();
+        Ok(PlacedWidget::read(&self.json(&[
+            "widgets",
+            "add",
+            provider,
+            "--stack-with",
+            &id,
+        ])?))
+    }
+
     pub fn remove_widget(&self, id: i64) -> Result<(), Failure> {
         self.json(&["widgets", "remove", &id.to_string()])
             .map(|_| ())
