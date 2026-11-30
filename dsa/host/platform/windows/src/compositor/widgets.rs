@@ -1958,10 +1958,25 @@ mod win {
             let Some(window) = s.windows.get(&(hwnd as isize)) else {
                 return;
             };
+            // A widget in a stack says where in it it is, as its position dots show it.
+            let all: BTreeMap<i32, Placement> = s
+                .windows
+                .values()
+                .map(|w| (w.widget.widget_id, w.widget.placement))
+                .collect();
+            let mut name = widget_menu::menu_name(&text, &window.widget.provider);
+            if let Some((count, index)) = widget_stacks::dots(&all, window.widget.widget_id) {
+                if count > 1 {
+                    name = format!(
+                        "{name}, {}",
+                        widget_menu::stack_position(&text, index, count)
+                    );
+                }
+            }
             let mut view = window.view.lock().unwrap_or_else(|e| e.into_inner());
             view.alive = true;
             view.hwnd = hwnd as isize;
-            view.name = widget_menu::menu_name(&text, &window.widget.provider);
+            view.name = name;
             view.focused = window.focused;
             view.margin = window.editing.map_or(0, |edit| edit.margin);
         });

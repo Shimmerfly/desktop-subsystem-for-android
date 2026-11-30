@@ -21,9 +21,9 @@
 
 pub use dsa_host_core::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,
-    stack_items, stack_refused, MenuChoice, MenuText, SizeChoice, SizeName, StackEdit, APP_INFO,
-    CREATE_STACK, EDIT_STACK, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS, SIZE, STACK_BREAK,
-    STACK_EARLIER, STACK_LATER, STACK_TAKE_OUT,
+    stack_items, stack_position, stack_refused, MenuChoice, MenuText, SizeChoice, SizeName,
+    StackEdit, APP_INFO, CREATE_STACK, EDIT_STACK, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS,
+    SIZE, STACK_BREAK, STACK_EARLIER, STACK_LATER, STACK_TAKE_OUT,
 };
 use dsa_host_core::widgets::{Placement, WidgetProvider};
 

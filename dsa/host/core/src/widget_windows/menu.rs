@@ -728,6 +728,71 @@ mod tests {
     }
 
     #[test]
+    fn fr12_the_stack_texts_say_the_size_and_the_place_in_every_language() {
+        let english = menu_text(UiLanguage::English);
+        assert_eq!(
+            stack_refused(&english, 180, 110),
+            "This widget can't be 180 × 110, the size of the stack, so it was not added."
+        );
+        assert_eq!(stack_position(&english, 1, 3), "Widget stack, 2 of 3");
+        assert_eq!(
+            stack_position(&menu_text(UiLanguage::Korean), 0, 2),
+            "위젯 스택, 2개 중 1번째"
+        );
+        for lang in [
+            UiLanguage::English,
+            UiLanguage::Korean,
+            UiLanguage::Japanese,
+            UiLanguage::ChineseSimplified,
+            UiLanguage::ChineseTraditional,
+            UiLanguage::Spanish,
+            UiLanguage::French,
+            UiLanguage::German,
+            UiLanguage::PortugueseBrazil,
+            UiLanguage::Russian,
+            UiLanguage::Italian,
+            UiLanguage::Vietnamese,
+            UiLanguage::Indonesian,
+            UiLanguage::Turkish,
+        ] {
+            let text = menu_text(lang);
+            let refused = stack_refused(&text, 180, 110);
+            assert!(
+                refused.contains("180") && refused.contains("110"),
+                "{lang:?}"
+            );
+            let place = stack_position(&text, 1, 3);
+            assert!(place.contains('2') && place.contains('3'), "{lang:?}");
+            for words in [
+                text.create_stack,
+                text.edit_stack,
+                text.stack_earlier,
+                text.stack_later,
+                text.stack_take_out,
+                text.stack_break,
+            ] {
+                assert!(!words.is_empty(), "{lang:?}");
+            }
+        }
+        // The stack's changes, and the end of the stack moves no further.
+        assert_eq!(
+            stack_items(&english, 0, 1),
+            vec![
+                (STACK_TAKE_OUT, "Remove from stack"),
+                (STACK_BREAK, "Unstack all")
+            ]
+        );
+        assert_eq!(
+            StackEdit::Earlier.change(0),
+            crate::widget_stacks::StackChange::Move { to: 0 }
+        );
+        assert_eq!(
+            StackEdit::Later.change(1),
+            crate::widget_stacks::StackChange::Move { to: 2 }
+        );
+    }
+
+    #[test]
     fn fr12_right_clicking_a_widget_offers_resize_and_remove() {
         let text = menu_text(UiLanguage::English);
         let menu = entries(&text, &clock(), &at(180, 110));
