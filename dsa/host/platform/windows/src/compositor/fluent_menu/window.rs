@@ -132,6 +132,12 @@ pub fn closed_by_key() -> bool {
     CLOSED_BY_KEY.with(Cell::get)
 }
 
+/// Forgets how the last menu closed, before an owner shows something that may not be a
+/// menu (a widget's card), so a key that closed an earlier menu is not read again.
+pub fn forget_closed_by_key() {
+    CLOSED_BY_KEY.with(|c| c.set(false));
+}
+
 /// Runs `f` on the open menu. None when no menu is open, or when the session is already in
 /// use further up this thread's stack: a message sent while it is busy is left to the
 /// default handling.
