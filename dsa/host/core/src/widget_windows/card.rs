@@ -29,44 +29,53 @@ use crate::widgets::WidgetProvider;
 pub const CARD_RADIUS_DIP: u32 = 24;
 
 /// How far the card's pointer stands out of its edge.
-pub const POINTER_DIP: u32 = 8;
+pub const POINTER_DIP: u32 = 6;
 
 /// How wide the card's pointer is where it leaves the card.
-pub const POINTER_WIDTH_DIP: u32 = 18;
+pub const POINTER_WIDTH_DIP: u32 = 12;
 
 /// The room between the widget's frame and the tip of the card's pointer.
 pub const CARD_GAP_DIP: u32 = 6;
 
-/// The room around the card in its window, for its shadow and its pointer.
-pub const CARD_ROOM_DIP: u32 = 16;
+/// The room around the card in its window: only for its pointer, which stands out of its top
+/// or bottom edge, and the pixel its smoothed edge takes. The card casts no shadow.
+pub const CARD_ROOM_DIP: u32 = POINTER_DIP + 2;
 
 /// How close the card comes to the edges of the work area.
 pub const SCREEN_MARGIN_DIP: u32 = 8;
 
 /// The height of the card's top row, with the app's name and the info button.
-pub const HEADER_DIP: u32 = 52;
+pub const HEADER_DIP: u32 = 56;
 
 /// The height of the band of actions.
-pub const BAND_DIP: u32 = 76;
+pub const BAND_DIP: u32 = 72;
 
 /// The diameter of the info button.
-pub const INFO_DIP: u32 = 30;
+pub const INFO_DIP: u32 = 24;
 
 /// The size of an action's icon.
-pub const ICON_DIP: u32 = 22;
+pub const ICON_DIP: u32 = 24;
 
 /// The size of the app's name.
 pub const TITLE_TEXT_DIP: u32 = 16;
 
 /// The size of an action's label.
-pub const LABEL_TEXT_DIP: u32 = 12;
+pub const LABEL_TEXT_DIP: u32 = 13;
 
-/// The narrowest an action's place in the band may be.
-pub const CELL_MIN_DIP: u32 = 104;
+/// The narrowest an action's place in the band may be: its icon with room around it.
+pub const CELL_MIN_DIP: u32 = 72;
 
-/// The narrowest and the widest the card may be. It is as wide as the widget between them.
-pub const CARD_MIN_DIP: u32 = 260;
-pub const CARD_MAX_DIP: u32 = 420;
+/// The room on each side of an action's label within its place.
+pub const CELL_PAD_DIP: u32 = 6;
+
+/// The narrowest and the widest the card is made for its actions. It is only as wide as its
+/// actions need between them, and wider than the widget's frame by at most
+/// [`CARD_OVER_FRAME_DIP`] unless its actions need more.
+pub const CARD_MIN_DIP: u32 = 220;
+pub const CARD_MAX_DIP: u32 = 320;
+
+/// How much wider than the widget's frame the card may be when its actions do not need it.
+pub const CARD_OVER_FRAME_DIP: u32 = 60;
 
 /// How far the glass blurs what is behind it.
 pub const BLUR_DIP: u32 = 16;
@@ -207,32 +216,51 @@ pub struct CardLayout {
     pub cells: Vec<Cell>,
 }
 
+/// What each action's place in the band needs, in pixels on a monitor of `dpi`, when its
+/// label is `label_width` pixels wide in the host's font at [`LABEL_TEXT_DIP`]: the label with
+/// [`CELL_PAD_DIP`] on each side, and [`CELL_MIN_DIP`] at least.
+pub fn cell_need(label_width: i32, dpi: u32) -> i32 {
+    (label_width.max(0) + 2 * px_of_dip(CELL_PAD_DIP, dpi)).max(px_of_dip(CELL_MIN_DIP, dpi))
+}
+
+/// How wide the card is, in pixels on a monitor of `dpi`, for a widget whose frame is
+/// `frame_width` pixels wide, when its actions need `need` pixels together: only as wide as
+/// they need, kept between [`CARD_MIN_DIP`] and [`CARD_MAX_DIP`], and never wider than the
+/// frame plus [`CARD_OVER_FRAME_DIP`]; but never narrower than its actions need.
+pub fn card_width(need: i32, frame_width: i32, dpi: u32) -> i32 {
+    let px = |dip: u32| px_of_dip(dip, dpi);
+    need.clamp(px(CARD_MIN_DIP), px(CARD_MAX_DIP))
+        .min(frame_width + px(CARD_OVER_FRAME_DIP))
+        .max(need)
+}
+
 /// Where the card goes for a widget shown at `target` on the screen (left, top, right and
-/// bottom: the widget lifted, inside its frame) on a work area `area` of a monitor of `dpi`,
-/// with `actions` in its band. It is as wide as the widget, kept between [`CARD_MIN_DIP`] and
-/// [`CARD_MAX_DIP`] and wide enough for its actions, centred under the widget and kept on the
-/// work area. It goes below the widget when it fits there, else above it when it fits there,
-/// else on the side with more room. Its pointer aims at the widget's middle, kept clear of
-/// the card's rounded corners.
+/// bottom: the outer edge of the widget's frame) on a work area `area` of a monitor of `dpi`,
+/// with `actions` in its band, their labels `label_widths` pixels wide in the host's font (a
+/// label not given counts as empty). It is as wide as [`card_width`] makes it, centred under
+/// the widget and kept on the work area. It goes below the widget when it fits there, else
+/// above it when it fits there, else on the side with more room. Its pointer aims at the
+/// widget's middle, kept clear of the card's rounded corners.
 pub fn card_layout(
     target: ScreenRect,
     area: ScreenRect,
     dpi: u32,
     actions: &[CardAction],
+    label_widths: &[i32],
 ) -> CardLayout {
     let px = |dip: u32| px_of_dip(dip, dpi);
     let margin = px(SCREEN_MARGIN_DIP);
     let room = px(CARD_ROOM_DIP);
     let reach = px(CARD_GAP_DIP) + px(POINTER_DIP);
     let count = actions.len().max(1) as i32;
-    let least = px(CARD_MIN_DIP).max(count * px(CELL_MIN_DIP));
-    let most = px(CARD_MAX_DIP).max(least);
-    let width = (target.2 - target.0)
-        .clamp(least, most)
-        .min((area.2 - area.0 - 2 * margin).max(1));
+    let needs: Vec<i32> = (0..actions.len())
+        .map(|index| cell_need(label_widths.get(index).copied().unwrap_or(0), dpi))
+        .collect();
+    let need = needs.iter().sum::<i32>().max(px(CELL_MIN_DIP));
+    let width =
+        card_width(need, target.2 - target.0, dpi).min((area.2 - area.0 - 2 * margin).max(1));
     let (header, band) = (px(HEADER_DIP), px(BAND_DIP));
-    let divider = px(1).max(1);
-    let height = header + divider + band;
+    let height = header + band;
     let below_top = target.3 + reach;
     let above_bottom = target.1 - reach;
     let fits_below = below_top + height + margin <= area.3;
@@ -286,31 +314,37 @@ pub fn card_layout(
         radius: info_d as f32 / 2.0,
     };
     // The name keeps the same room on both sides, so it stays in the card's middle.
-    let aside = side + info_d + px(8);
+    let aside = side + info_d + px(6);
     let title = (room + aside, room, (width - 2 * aside).max(1), header);
-    let band_rect = (room, room + header + divider, width, band);
-    let cell_w = width / count;
+    let band_rect = (room, room + header, width, band);
+    // Each place gets what its label needs and an even share of the room left, so the
+    // actions spread evenly across the band.
+    let spare = (width - needs.iter().sum::<i32>()).max(0);
     let icon = px(ICON_DIP);
-    let icon_top = band_rect.1 + px(14);
+    let icon_top = band_rect.1 + px(12);
     let label_h = px(18);
-    let label_top = icon_top + icon + px(6);
+    let label_top = icon_top + icon + px(4);
+    let mut x = room;
     let cells = actions
         .iter()
         .enumerate()
         .map(|(index, &action)| {
-            let x = room + cell_w * index as i32;
+            let i = index as i32;
+            let share = spare * (i + 1) / count - spare * i / count;
             // The last place takes what the division left over.
-            let w = if index as i32 == count - 1 {
-                room + width - x
+            let w = if i == count - 1 {
+                (room + width - x).max(1)
             } else {
-                cell_w
+                needs[index] + share
             };
-            Cell {
+            let cell = Cell {
                 action,
                 slot: (x, band_rect.1, w, band),
                 icon: (x + (w - icon) / 2, icon_top, icon, icon),
-                label: (x + px(4), label_top, (w - px(8)).max(1), label_h),
-            }
+                label: (x + px(2), label_top, (w - px(4)).max(1), label_h),
+            };
+            x += w;
+            cell
         })
         .collect();
     CardLayout {
@@ -495,8 +529,6 @@ pub struct CardLook {
     pub pressed: Argb,
     /// The ring around the part the keyboard is on: the desktop's accent.
     pub focus: Argb,
-    /// The card's shadow, at its darkest.
-    pub shadow: Argb,
 }
 
 impl CardLook {
@@ -519,7 +551,6 @@ impl CardLook {
                 hover: 0x14FF_FFFF,
                 pressed: 0x0AFF_FFFF,
                 focus: accent | 0xFF00_0000,
-                shadow: 0x5900_0000,
             }
         } else {
             CardLook {
@@ -530,7 +561,6 @@ impl CardLook {
                 hover: 0x0F00_0000,
                 pressed: 0x1A00_0000,
                 focus: accent | 0xFF00_0000,
-                shadow: 0x3300_0000,
             }
         }
     }
@@ -547,7 +577,6 @@ impl CardLook {
             hover: solid(highlight),
             pressed: solid(highlight),
             focus: solid(highlight),
-            shadow: 0,
         }
     }
 
@@ -580,10 +609,11 @@ fn over(under: &mut [u8], over: [f32; 4], coverage: f32) {
 }
 
 /// The picture of the card laid out as `layout`, without its text and icons, which the host
-/// writes over it: its shadow, its glass (`behind`, the host's picture of the screen under the
-/// card's window, blurred and tinted; or the tint alone, solid, without one), its band and
-/// divider, and the highlights and the keyboard's ring that `state` asks for. Premultiplied
-/// BGRA rows of the window's size.
+/// writes over it: its glass (`behind`, the host's picture of the screen under the card's
+/// window, blurred and tinted; or the tint alone, solid, without one), its band and divider,
+/// and the highlights and the keyboard's ring that `state` asks for. It casts no shadow:
+/// nothing is drawn outside the card and its pointer. Premultiplied BGRA rows of the window's
+/// size.
 pub fn draw_card(
     layout: &CardLayout,
     behind: Option<&Image>,
@@ -594,35 +624,9 @@ pub fn draw_card(
     let (w, h) = (width as usize, height as usize);
     let mut pixels = vec![0u8; w * h * 4];
     let dpi = layout.dpi;
-    let (bx, by, bw, bh) = layout.body;
-    let (bx, by, bw, bh) = (bx as f32, by as f32, bw as f32, bh as f32);
-    // The shadow: layers spreading from the card, a little below it.
-    if look.shadow >> 24 != 0 {
-        let mut canvas = Canvas {
-            width: w,
-            height: h,
-            pixels: &mut pixels,
-        };
-        const LAYERS: i32 = 6;
-        let room = (px_of_dip(CARD_ROOM_DIP, dpi) - px_of_dip(4, dpi)).max(1) as f32;
-        let drop = px_of_dip(3, dpi) as f32;
-        let alpha = ((look.shadow >> 24) as f32 / LAYERS as f32)
-            .round()
-            .max(1.0) as u32;
-        let layer = (alpha.min(255) << 24) | (look.shadow & 0x00FF_FFFF);
-        for step in 1..=LAYERS {
-            let spread = room * step as f32 / LAYERS as f32;
-            canvas.fill_rounded(
-                bx - spread,
-                by - spread + drop,
-                bw + 2.0 * spread,
-                bh + 2.0 * spread,
-                layout.radius + spread,
-                layer,
-            );
-        }
-    }
-    // The glass: what is behind, blurred, under the tint; opaque, so the shadow under it never
+    let (bx, _, bw, _) = layout.body;
+    let (bx, bw) = (bx as f32, bw as f32);
+    // The glass: what is behind, blurred, under the tint; opaque, so nothing under it ever
     // shows through.
     let blurred = match behind {
         Some(image) if look.glass() && image.width as usize == w && image.height as usize == h => {
@@ -828,6 +832,7 @@ mod tests {
             AREA,
             96,
             &card_actions_with_stack(&clock(), true),
+            &[],
         );
         assert_eq!(layout.cells.len(), 4);
     }
@@ -895,7 +900,7 @@ mod tests {
         for dpi in [96, 192] {
             let px = |dip: u32| px_of_dip(dip, dpi);
             let widget = (300, 200, 300 + px(200), 200 + px(120));
-            let card = card_layout(widget, AREA, dpi, &actions);
+            let card = card_layout(widget, AREA, dpi, &actions, &[]);
             assert!(card.below);
             let (bx, by, bw, _) = card.body;
             let body_top = card.window.1 + by;
@@ -904,12 +909,12 @@ mod tests {
             let tip_x = card.window.0 as f32 + card.pointer.tip.0;
             assert!((tip_x - (widget.0 + widget.2) as f32 / 2.0).abs() <= 1.0);
             assert!(card.pointer.tip.1 < by as f32);
-            // As wide as the widget, within its bounds.
-            assert_eq!(bw, px(200).max(px(CARD_MIN_DIP)).max(2 * px(CELL_MIN_DIP)));
+            // Only as wide as its actions need: the narrowest card.
+            assert_eq!(bw, px(CARD_MIN_DIP));
             assert!(card.window.0 + bx >= AREA.0);
 
             let low = (300, AREA.3 - px(130), 300 + px(200), AREA.3 - px(10));
-            let card = card_layout(low, AREA, dpi, &actions);
+            let card = card_layout(low, AREA, dpi, &actions, &[]);
             assert!(!card.below, "no room below: above");
             let (_, by, _, bh) = card.body;
             assert_eq!(
@@ -921,7 +926,7 @@ mod tests {
         // A widget at the screen's right edge keeps its card on the work area, and the
         // pointer clear of the card's corners.
         let edge = (1800, 300, 1920, 400);
-        let card = card_layout(edge, AREA, 96, &actions);
+        let card = card_layout(edge, AREA, 96, &actions, &[]);
         let (bx, _, bw, _) = card.body;
         assert!(card.window.0 + bx + bw <= AREA.2 - px_of_dip(SCREEN_MARGIN_DIP, 96));
         assert!(card.pointer.tip.0 <= (bx + bw) as f32 - card.radius);
@@ -936,7 +941,7 @@ mod tests {
             ..clock()
         };
         let actions = card_actions(&settable);
-        let card = card_layout((300, 200, 600, 400), AREA, 96, &actions);
+        let card = card_layout((300, 200, 600, 400), AREA, 96, &actions, &[]);
         let info = (card.info.cx as i32, card.info.cy as i32);
         assert_eq!(card.hit(info.0, info.1), Some(CardPart::Info));
         assert_eq!(card.command_of(CardPart::Info), Some(APP_INFO));
@@ -966,12 +971,12 @@ mod tests {
     }
 
     /// The card's glass shows what is behind it, blurred and tinted, in its band a little
-    /// darker than its top row; a card without glass is solid; the room around it is clear but
-    /// for its shadow, and its corners are rounded.
+    /// darker than its top row; a card without glass is solid; the room around it is clear,
+    /// with no shadow, and its corners are rounded.
     #[test]
     fn fr12_the_widget_card_is_frosted_glass_with_a_darker_band() {
         let actions = card_actions(&clock());
-        let card = card_layout((300, 200, 600, 400), AREA, 96, &actions);
+        let card = card_layout((300, 200, 600, 400), AREA, 96, &actions, &[]);
         let (w, h) = card.size();
         let (w, h) = (w as usize, h as usize);
         // Behind the card: a red left half and a blue right half.
@@ -1034,5 +1039,89 @@ mod tests {
         assert!(card_appear(CARD_APPEAR / 2) > 0.5);
         assert_eq!(card_appear(CARD_APPEAR), 1.0);
         assert_eq!(card_appear(Duration::from_secs(1)), 1.0);
+    }
+
+    /// The card is compact, sized as a phone's: a title row 56 dp high and a band 72 dp high,
+    /// 24 dp corners, a 24 dp info button and icons, a pointer 12 dp wide and 6 dp high, and
+    /// only as wide as its actions need between 220 and 320 dp, at 100 % and at 200 %.
+    #[test]
+    fn fr12_the_widget_card_is_compact_like_a_phones() {
+        let actions = [
+            CardAction::Resize,
+            CardAction::CreateStack,
+            CardAction::Remove,
+        ];
+        for (dpi, scale) in [(96, 1), (192, 2)] {
+            let px = |dip: i32| dip * scale;
+            // A widget whose frame is 214 dp wide, as in a phone's picture of one, and labels
+            // of 40, 100 and 100 dp in the host's font.
+            let frame = (300, 200, 300 + px(214), 200 + px(160));
+            let labels = [px(40), px(100), px(100)];
+            let card = card_layout(frame, AREA, dpi, &actions, &labels);
+            let (_, _, bw, bh) = card.body;
+            // 72 + 112 + 112: what the three labels need with their room.
+            assert_eq!(bw, px(296), "at {dpi} dpi");
+            assert!(bw >= px(220) && bw <= px(320));
+            assert_eq!(bh, px(128));
+            assert_eq!(card.band.3, px(72));
+            assert_eq!(card.band.1 - card.body.1, px(56));
+            assert_eq!(card.radius, px(24) as f32);
+            assert_eq!(card.info.radius, px(12) as f32);
+            assert!(card.cells.iter().all(|c| c.icon.2 == px(24)));
+            assert_eq!(card.pointer.half, px(6) as f32);
+            assert_eq!(card.pointer.base_y - card.pointer.tip.1, px(6) as f32);
+            // The window has room only for the pointer: 8 dp on each side, no shadow.
+            let (w, h) = card.size();
+            assert_eq!((w, h), (bw + px(16), bh + px(16)));
+            // The places of the actions fill the band, evenly spread: none narrower than its
+            // label needs.
+            let total: i32 = card.cells.iter().map(|c| c.slot.2).sum();
+            assert_eq!(total, bw);
+            for (cell, label) in card.cells.iter().zip(labels) {
+                assert!(cell.slot.2 >= label + px(12), "{cell:?}");
+            }
+
+            // Short labels under a wide widget: only as wide as the actions need, the narrowest
+            // card, not as wide as the widget.
+            let wide = (300, 200, 300 + px(600), 200 + px(160));
+            let card = card_layout(wide, AREA, dpi, &actions, &[px(30); 3]);
+            assert_eq!(card.body.2, px(220));
+            // Long labels: as wide as they need, past 320 dp if it must be.
+            let card = card_layout(frame, AREA, dpi, &actions, &[px(110); 3]);
+            assert_eq!(card.body.2, px(366));
+            // A small widget: no wider than its frame and 60 dp unless the actions need it.
+            let small = (300, 200, 300 + px(120), 200 + px(80));
+            let card = card_layout(small, AREA, dpi, &actions, &[px(30); 3]);
+            assert_eq!(card.body.2, px(216));
+            let card = card_layout(small, AREA, dpi, &actions[..2], &[px(30); 2]);
+            assert_eq!(card.body.2, px(180));
+        }
+    }
+
+    /// The card casts no shadow: on a light and a dark desktop, at 100 % and at 200 %, with
+    /// glass or solid, nothing outside the card and its pointer is painted.
+    #[test]
+    fn fr12_the_widget_card_casts_no_shadow() {
+        let actions = card_actions(&clock());
+        for dpi in [96, 192] {
+            let card = card_layout((300, 200, 600, 400), AREA, dpi, &actions, &[]);
+            let (w, h) = card.size();
+            for dark in [false, true] {
+                for glass in [false, true] {
+                    let look = CardLook::new(dark, 0xFF00_78D4, glass);
+                    let pixels = draw_card(&card, None, &look, CardState::default());
+                    for y in 0..h {
+                        for x in 0..w {
+                            let cover = card.coverage(x as f32 + 0.5, y as f32 + 0.5);
+                            let alpha = pixels[(y as usize * w as usize + x as usize) * 4 + 3];
+                            assert!(
+                                cover > 0.0 || alpha == 0,
+                                "{x},{y} at {dpi} dpi is painted outside the card: {alpha}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
