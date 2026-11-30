@@ -2823,6 +2823,7 @@ mod win {
             ..placement
         };
         set_menu_open(hwnd, true);
+        crate::compositor::fluent_menu::forget_closed_by_key();
         let stack = widget_stacks::dots(&placements(), widget_id);
         let choice = if at == MenuAt::Widget {
             show_card(hwnd, &provider, &placement, stack)
@@ -2927,7 +2928,9 @@ mod win {
                     (down(VK_LBUTTON), down(VK_RBUTTON), GetForegroundWindow())
                 };
                 let hit = hit_at(hwnd, cursor.x, cursor.y);
-                let by_key = crate::compositor::fluent_menu::closed_by_key();
+                // The card or the menu under it, whichever closed last, closed with a key.
+                let by_key =
+                    widget_card::closed_by_key() || crate::compositor::fluent_menu::closed_by_key();
                 match menu_closed_by(hit, left, right, foreground == hwnd, by_key) {
                     MenuClosed::KeepEditing => {}
                     MenuClosed::EndEdit { give_back } => leave_edit(hwnd, give_back),

@@ -62,11 +62,11 @@ pub fn on_screen(window: ScreenRect, bounds: Rect) -> ScreenRect {
 }
 
 #[cfg(windows)]
-pub use window::{label_widths, picture, show, Request};
+pub use window::{closed_by_key, label_widths, picture, show, Request};
 
 #[cfg(windows)]
 mod window {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ptr::{null, null_mut};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -156,6 +156,14 @@ mod window {
 
     thread_local! {
         static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+        /// Whether the last card on this thread was closed with Esc.
+        static CLOSED_BY_KEY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the last card shown on this thread was closed with Esc rather than by a
+    /// press, so the widget can end its edit with it.
+    pub fn closed_by_key() -> bool {
+        CLOSED_BY_KEY.with(Cell::get)
     }
 
     /// How wide each action's label is in pixels on a monitor of `dpi`, in the text face and
@@ -199,6 +207,7 @@ mod window {
         if busy {
             return None;
         }
+        CLOSED_BY_KEY.with(|c| c.set(false));
         let class = register_class();
         let theme = read_theme();
         let text = menu_text(crate::ui_language::user_language());
@@ -688,6 +697,7 @@ mod window {
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
         let step = match vk {
             VK_ESCAPE => {
+                CLOSED_BY_KEY.with(|c| c.set(true));
                 finish(None);
                 return;
             }
