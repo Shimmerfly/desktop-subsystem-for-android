@@ -9,6 +9,13 @@
 //! timer on the main run loop that asks for the next one while the window can be seen. With
 //! "Reduce motion" on, the first frame stands still, no timer runs and the window goes at once.
 //! The window's visible text is gone; its accessibility label still says Android is starting.
+//!
+//! The animation fills the whole window, as a task window's app runs under its title bar: the
+//! title bar is transparent over full-size content, so the frames start at the window's top
+//! edge and their centre is the window's centre (`boot_splash::layout`). The traffic lights
+//! stay where AppKit puts them, and the app's name stands after them as on a task window's
+//! title bar ([`super::title_bar::title_layout`]), in the text colour of the appearance the
+//! animation's background calls for. Dragging the title bar moves the window, as AppKit does.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -25,8 +32,12 @@ use objc2::sel;
 
 use crate::objc::{class, ns_string, CGPoint, CGRect, CGSize};
 
-/// `NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable`.
-const STYLE: usize = 1 | 2 | 4;
+/// `NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable`,
+/// with `NSWindowStyleMaskFullSizeContentView`, so the animation runs under the title bar.
+const STYLE: usize = 1 | 2 | 4 | (1 << 15);
+
+/// `NSWindowTitleHidden`: AppKit draws no title; the name's label stands after the buttons.
+const TITLE_HIDDEN: isize = 1;
 
 /// `NSWindowOcclusionStateVisible`: some of the window can be seen.
 const OCCLUSION_VISIBLE: usize = 1 << 1;
@@ -69,6 +80,7 @@ extern "C" {
 struct Shown {
     window: Retained<AnyObject>,
     _view: Retained<AnyObject>,
+    _name: Option<Retained<AnyObject>>,
     timer: *mut AnyObject,
     animation: Option<&'static BootAnimation>,
     started: Instant,
@@ -342,6 +354,10 @@ unsafe fn open(title: &str) -> Result<(), String> {
     ];
     let window = window.ok_or("AppKit could not make the starting window")?;
     let _: () = msg_send![&*window, setReleasedWhenClosed: false];
+    // The title bar is transparent over the animation; the title stays the window's name for
+    // the Dock, Mission Control and VoiceOver, and the label below draws it.
+    let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+    let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
     let _: () = msg_send![&*window, setTitle: &*ns_string(title)];
     let scale: f64 = msg_send![&*window, backingScaleFactor];
     let scale = if scale > 0.0 { scale } else { 1.0 };
@@ -368,6 +384,22 @@ unsafe fn open(title: &str) -> Result<(), String> {
     };
     let reduce = reduce_motion();
     let dark = dark();
+    // The title bar's text takes the tone the animation's background calls for.
+    let tone = boot_splash::title_bar_tone(boot_splash::background(dark));
+    if let Ok(appearances) = class(c"NSAppearance") {
+        let name = ns_string(super::title_bar::appearance_name(tone));
+        let appearance: *mut AnyObject = msg_send![appearances, appearanceNamed: &*name];
+        if !appearance.is_null() {
+            let _: () = msg_send![&*window, setAppearance: appearance];
+        }
+    }
+    let name = match add_name(&window, title) {
+        Ok(name) => Some(name),
+        Err(why) => {
+            eprintln!("dsa-app-window: the starting window shows no name: {why}");
+            None
+        }
+    };
     let size = (
         (f64::from(width) * scale).round() as u32,
         (f64::from(height) * scale).round() as u32,
@@ -394,6 +426,7 @@ unsafe fn open(title: &str) -> Result<(), String> {
         *cell.borrow_mut() = Some(Shown {
             window: window.clone(),
             _view: view,
+            _name: name,
             timer,
             animation,
             started: Instant::now(),
@@ -411,6 +444,63 @@ unsafe fn open(title: &str) -> Result<(), String> {
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
     }
     Ok(())
+}
+
+/// The app's name as a label in the title bar the window buttons stand in, after the zoom
+/// button and centred on the buttons, as a task window's title bar shows it.
+///
+/// # Safety
+/// AppKit calls on the main thread, on a live window.
+unsafe fn add_name(window: &AnyObject, title: &str) -> Result<Retained<AnyObject>, String> {
+    let label: *mut AnyObject = msg_send![
+        class(c"NSTextField")?,
+        labelWithString: &*ns_string(title)
+    ];
+    if label.is_null() {
+        return Err("AppKit could not make the name's label".into());
+    }
+    let font: *mut AnyObject = msg_send![
+        class(c"NSFont")?,
+        systemFontOfSize: 13.0f64,
+        weight: 0.3f64
+    ];
+    if !font.is_null() {
+        let _: () = msg_send![label, setFont: font];
+    }
+    // The tail of a name too long for the window gives way.
+    let _: () = msg_send![label, setLineBreakMode: 4usize];
+    let _: () = msg_send![window, layoutIfNeeded];
+    let close: *mut AnyObject = msg_send![window, standardWindowButton: 0usize];
+    let zoom: *mut AnyObject = msg_send![window, standardWindowButton: 2usize];
+    if close.is_null() || zoom.is_null() {
+        return Err("the window has no window buttons".into());
+    }
+    let bar: *mut AnyObject = msg_send![close, superview];
+    if bar.is_null() {
+        return Err("the window has no title bar to put it in".into());
+    }
+    let _: () = msg_send![bar, addSubview: label];
+    let close_frame: CGRect = msg_send![close, frame];
+    let zoom_frame: CGRect = msg_send![zoom, frame];
+    let bounds: CGRect = msg_send![bar, bounds];
+    let _: () = msg_send![label, sizeToFit];
+    let natural: CGRect = msg_send![label, frame];
+    let layout = super::title_bar::title_layout(
+        bounds.size.width,
+        close_frame.origin.y + close_frame.size.height / 2.0,
+        zoom_frame.origin.x + zoom_frame.size.width,
+        (natural.size.width, natural.size.height),
+        false,
+    );
+    let (x, y, width) = layout.name;
+    let _: () = msg_send![
+        label,
+        setFrame: CGRect {
+            origin: CGPoint { x, y },
+            size: CGSize { width, height: natural.size.height },
+        }
+    ];
+    Retained::retain(label).ok_or_else(|| "the name's label went away".to_string())
 }
 
 /// Fades the window out over the app's window, which has just opened, and lets it go.
