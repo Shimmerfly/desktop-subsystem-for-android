@@ -87,7 +87,7 @@ pub fn pipe_name(session: u32) -> String {
 /// Opens DSA's settings (the settings app installed beside this window manager) on the Apps
 /// page at `package`, as the system menu's App info does. The settings app runs on its own;
 /// nothing waits for it.
-fn open_app_page(package: &str) -> Result<(), String> {
+pub(crate) fn open_app_page(package: &str) -> Result<(), String> {
     let program =
         crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
     dsa_host_core::links::open_app_page_with(&program, package)

@@ -38,6 +38,10 @@ pub mod glyph {
     pub const UNPIN: char = '\u{E77A}';
     /// "Setting": a gear, for an item's own settings.
     pub const SETTINGS: char = '\u{E713}';
+    /// "Delete": a trash can, for taking something away.
+    pub const DELETE: char = '\u{E74D}';
+    /// "Info": an "i" in a circle, for something's information.
+    pub const INFO: char = '\u{E946}';
     /// "Play": a triangle pointing right.
     pub const PLAY: char = '\u{E768}';
     /// "Pause": two bars.

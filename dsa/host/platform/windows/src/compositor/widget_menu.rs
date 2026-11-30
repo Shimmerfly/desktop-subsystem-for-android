@@ -21,7 +21,8 @@
 
 pub use dsa_host_core::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,
-    MenuChoice, MenuText, SizeChoice, SizeName, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS, SIZE,
+    MenuChoice, MenuText, SizeChoice, SizeName, APP_INFO, FIRST_SIZE, MOVE, REMOVE, RESIZE,
+    SETTINGS, SIZE,
 };
 use dsa_host_core::widgets::{Placement, WidgetProvider};
 
@@ -50,15 +51,7 @@ pub fn entries(
     placement: &Placement,
     settings: bool,
 ) -> Vec<MenuEntry> {
-    let sizes: Vec<MenuEntry> = sizes
-        .iter()
-        .zip(FIRST_SIZE..)
-        .map(|(size, id)| {
-            let item = MenuItem::new(id, size_label(text, size));
-            let item = item.with_access_key(size_key(size.name));
-            MenuEntry::Item(item.with_check(is_current(size, placement)))
-        })
-        .collect();
+    let sizes = size_entries(text, sizes, placement);
     let can_size = sizes.len() > 1;
     let remove = MenuItem::new(REMOVE, text.remove).with_glyph(glyph::UNPIN);
     let mut out = Vec::with_capacity(6);
@@ -82,6 +75,25 @@ pub fn entries(
     out.push(MenuEntry::Separator);
     out.push(MenuEntry::Item(remove.with_access_key('M')));
     out
+}
+
+/// The sizes the widget allows, as the items of Resize: the one it is at now checked, each
+/// chosen with the first letter of its English name. The widget's card opens them on its own
+/// when its Resize is chosen.
+pub fn size_entries(
+    text: &MenuText,
+    sizes: &[SizeChoice],
+    placement: &Placement,
+) -> Vec<MenuEntry> {
+    sizes
+        .iter()
+        .zip(FIRST_SIZE..)
+        .map(|(size, id)| {
+            let item = MenuItem::new(id, size_label(text, size));
+            let item = item.with_access_key(size_key(size.name));
+            MenuEntry::Item(item.with_check(is_current(size, placement)))
+        })
+        .collect()
 }
 
 /// The menu's words in the user's display language.

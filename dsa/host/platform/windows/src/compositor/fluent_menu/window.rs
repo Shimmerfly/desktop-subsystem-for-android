@@ -69,7 +69,7 @@ const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 const SETTLE_TIMER: usize = 1;
 
 /// The message UI Automation's calls post to the first level's window.
-pub(super) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
+pub(crate) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
 
 /// A menu to show.
 pub struct Request<'a> {

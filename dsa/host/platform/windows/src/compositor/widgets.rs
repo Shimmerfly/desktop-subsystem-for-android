@@ -29,14 +29,15 @@
 //! threshold. The system's timer may come a little before that, so a hold checked too early
 //! waits out the rest rather than being dropped ([`Gesture::held`]). Android's press is
 //! cancelled then, so the long press never also clicks. The widget lifts: its image, at its
-//! own size, rises a little over a soft shadow, with a border in the accent color around it
-//! and a handle on each edge it may be resized along ([`edit_layout`], [`draw_lifted`]). While
-//! it is resized, its size goes to Android when the drag pauses and when it ends
-//! ([`ResizeReports`]), and its last image shows unscaled meanwhile. Dragging on
-//! moves it; letting go without moving opens its menu under it (Widget settings, Resize,
-//! Remove). While it is edited, dragging it moves it, a click on it opens the menu again, its
-//! handles and edges resize it within what the widget allows ([`edit_hit_test`]), and Esc, a
-//! click anywhere else, or the end of a move or a resize ends the edit. The window is also
+//! own size and in its own colors, rises a little over a soft shadow inside a frame of four
+//! white corner brackets joined by thin lines, which fades in ([`edit_layout`],
+//! [`draw_lifted`]). While it is resized, its size goes to Android when the drag pauses and
+//! when it ends ([`ResizeReports`]), and its last image shows unscaled meanwhile. Dragging on
+//! moves it; letting go without moving opens its card under it ([`super::widget_card`]): the
+//! app's name with an info button, and Widget settings, Resize and Remove from home on frosted
+//! glass. While it is edited, dragging it moves it, a click on it opens the card again, its
+//! corner brackets and edges resize it within what the widget allows ([`edit_hit_test`]), and
+//! Esc, a click anywhere else, or the end of a move or a resize ends the edit. The window is also
 //! resized by its edges when it is not edited ([`hit_test`]). When the user lets go, the service is told where the window is and how
 //! large, in its monitor's pixels and density; the service remembers it and tells Android,
 //! which draws the widget at that size and tells the widget's app its size in dp, so the app
@@ -144,128 +145,32 @@ pub fn right_above_desktop(below: &[Below], desktop: isize, ours: &[isize]) -> b
     false
 }
 
-/// The colors a widget being edited is drawn with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EditLook {
-    /// The border and the handles' rims: the accent color, as WinUI draws a selection.
-    pub accent: super::fluent::Argb,
-    /// The inside of the handles.
-    pub handle: super::fluent::Argb,
-    /// The shadow under the lifted widget, at its darkest.
-    pub shadow: super::fluent::Argb,
-}
+/// The colors a widget being edited is drawn with: the frame's, which every host shares.
+pub use dsa_host_core::widget_windows::paint::Look as EditLook;
 
-/// The colors of a widget being edited in `theme`: WinUI's accent fill (AccentDark1 on a light
-/// theme, AccentLight2 on a dark one), the theme's surface for the handles, and the high
-/// contrast colors while those are on.
+/// The colors of a widget being edited in `theme`: white corner brackets and lines on a
+/// light theme and a dark one alike, as a phone draws them over any wallpaper, a shadow a
+/// little darker on a dark theme, and the theme's highlight, solid, under high contrast. The
+/// accent (WinUI's AccentDark1 on a light theme, AccentLight2 on a dark one) rings the part
+/// of the widget's card the keyboard is on.
 pub fn edit_look(theme: &super::fluent::Theme) -> EditLook {
     if let Some(contrast) = theme.high_contrast {
-        return EditLook {
-            accent: contrast.highlight,
-            handle: contrast.window,
-            shadow: 0,
-        };
+        return EditLook::contrast(contrast.highlight);
     }
-    EditLook {
-        accent: if theme.dark {
-            theme.accent.light2
-        } else {
-            theme.accent.dark1
-        },
-        handle: if theme.dark { 0xFF2D_2D2D } else { 0xFFFF_FFFF },
-        shadow: if theme.dark { 0x5C00_0000 } else { 0x3800_0000 },
-    }
-}
-
-/// The picture of a widget being edited, `width` by `height` premultiplied BGRA pixels on a
-/// monitor of `dpi`: a soft shadow under the lifted widget, `lifted` (its image at the lifted
-/// size, premultiplied BGRA) over it, a border in the accent color and the handles. Every
-/// pixel of the widget stays just visible enough to be clicked; the room around it is clear
-/// but for the shadow.
-pub fn draw_edit(
-    lifted: &[u8],
-    width: usize,
-    height: usize,
-    dpi: u32,
-    resize_mode: u32,
-    look: &EditLook,
-) -> Vec<u8> {
-    let layout = edit_layout(width as i32, height as i32, dpi, resize_mode);
-    let mut pixels = vec![0u8; width * height * 4];
-    let mut canvas = super::fluent::Canvas {
-        width,
-        height,
-        pixels: &mut pixels,
+    let accent = if theme.dark {
+        theme.accent.light2
+    } else {
+        theme.accent.dark1
     };
-    let (lx, ly, lw, lh) = layout.lifted;
-    let radius = px_of_dip(EDIT_RADIUS_DIP, dpi) as f32;
-    // The shadow: layers that spread from the widget into the room around it, each adding a
-    // little, so it is darkest under the widget and fades out, a little below it as a raised
-    // surface's is.
-    if look.shadow >> 24 != 0 {
-        const LAYERS: i32 = 6;
-        let room = (edit_margin(dpi) - px_of_dip(LIFT_DIP, dpi)).max(1) as f32;
-        let drop = px_of_dip(2, dpi) as f32;
-        let alpha = ((look.shadow >> 24) as f32 / LAYERS as f32)
-            .round()
-            .max(1.0) as u32;
-        let layer = (alpha.min(255) << 24) | (look.shadow & 0x00FF_FFFF);
-        for step in 1..=LAYERS {
-            let spread = room * step as f32 / LAYERS as f32;
-            canvas.fill_rounded(
-                lx as f32 - spread,
-                ly as f32 - spread + drop,
-                lw as f32 + 2.0 * spread,
-                lh as f32 + 2.0 * spread,
-                radius + spread,
-                layer,
-            );
-        }
-    }
-    // The widget's image over it.
-    let (lw_px, lh_px) = (lw.max(0) as usize, lh.max(0) as usize);
-    for row in 0..lh_px {
-        let y = ly + row as i32;
-        if y < 0 || y as usize >= height {
-            continue;
-        }
-        for column in 0..lw_px {
-            let x = lx + column as i32;
-            if x < 0 || x as usize >= width {
-                continue;
-            }
-            let from = (row * lw_px + column) * 4;
-            let Some(source) = lifted.get(from..from + 4) else {
-                continue;
-            };
-            let to = (y as usize * width + x as usize) * 4;
-            let keep = 255 - u32::from(source[3]);
-            for (out, over) in canvas.pixels[to..to + 4].iter_mut().zip(source) {
-                let under = u32::from(*out) * keep / 255;
-                *out = (u32::from(*over) + under).min(255) as u8;
-            }
-            if canvas.pixels[to + 3] == 0 {
-                canvas.pixels[to + 3] = 1;
-            }
-        }
-    }
-    let border = px_of_dip(EDIT_BORDER_DIP, dpi).max(1) as f32;
-    let (x, y, w, h) = (lx as f32, ly as f32, lw as f32, lh as f32);
-    canvas.stroke_rounded(x, y, w, h, radius, border, look.accent);
-    let rim = (px_of_dip(3, dpi) as f32 / 2.0).max(1.0);
-    for (_, handle) in &layout.handles {
-        let (r, d) = (handle.radius, handle.radius * 2.0);
-        let (left, top) = (handle.cx - r, handle.cy - r);
-        canvas.fill_rounded(left, top, d, d, r, look.handle);
-        canvas.stroke_rounded(left, top, d, d, r, rim, look.accent);
-    }
-    pixels
+    EditLook::new(theme.dark, accent)
 }
 
 /// The picture of a widget lifted for editing in a window of `width` by `height` pixels on a
 /// monitor of `dpi`: its `image` of `from` pixels (premultiplied BGRA, as Android drew it) at
-/// its own size, raised a little over a soft shadow, with the accent border and the handles
-/// around it ([`draw_edit`]). The image is never scaled to the lifted size.
+/// its own size and in its own colors, raised a little over a soft shadow, inside its frame of
+/// four corner brackets joined by thin lines
+/// (`dsa_host_core::widget_windows::paint::draw_lifted`). The image is never scaled to the
+/// lifted size.
 pub fn draw_lifted(
     image: &[u8],
     from: (usize, usize),
@@ -275,13 +180,12 @@ pub fn draw_lifted(
     resize_mode: u32,
     look: &EditLook,
 ) -> Vec<u8> {
-    let layout = edit_layout(width as i32, height as i32, dpi, resize_mode);
-    let (lx, ly, lw, lh) = layout.lifted;
-    let (ix, iy, _, _) = layout.image;
-    let room = (lw.max(1) as usize, lh.max(1) as usize);
-    let at = ((ix - lx).max(0) as usize, (iy - ly).max(0) as usize);
-    let lifted = unscaled_at(image, from, room, at);
-    draw_edit(&lifted, width, height, dpi, resize_mode, look)
+    let image = dsa_host_core::widget_windows::paint::Image {
+        width: from.0 as u32,
+        height: from.1 as u32,
+        pixels: image.to_vec(),
+    };
+    dsa_host_core::widget_windows::paint::draw_lifted(&image, width, height, dpi, resize_mode, look)
 }
 
 /// Where `WM_CONTEXTMENU` with `lparam` opens the menu: at the pointer for a right click,
@@ -502,19 +406,20 @@ mod win {
     use dsa_host_core::widget_windows::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
 
     use super::{
-        context_menu_at, draw_lifted, edit_layout, edit_look, edit_margin, frame_overdue, hit_test,
-        hold_timer_ms, keep_clickable, key_of_vk, key_use, max_window_size, menu_anchor,
-        menu_closed_by, min_window_size, placed_report, placement_of, press_threshold,
-        reachable_origin, right_above_desktop, to_frame, window_size, window_styles, z_place,
-        Below, Cursor, Gesture, Hit, KeyUse, MenuAt, MenuClosed, Press, ResizePoll, ResizeReports,
-        Step, WindowCommand, WindowReport, ZPlace, HOLD_TO_MOVE, NO_FRAME, NO_FRAME_CHECK,
-        RESIZE_POLL, RESTACK_CHECK,
+        appear_progress, context_menu_at, draw_lifted, edit_layout, edit_look, edit_margin,
+        frame_overdue, hit_test, hold_timer_ms, keep_clickable, key_of_vk, key_use,
+        max_window_size, menu_anchor, menu_closed_by, min_window_size, placed_report, placement_of,
+        press_threshold, reachable_origin, right_above_desktop, to_frame, window_size,
+        window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt, MenuClosed, Press,
+        ResizePoll, ResizeReports, Step, WindowCommand, WindowReport, ZPlace, HOLD_TO_MOVE,
+        NO_FRAME, NO_FRAME_CHECK, RESIZE_POLL, RESTACK_CHECK,
     };
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
     use crate::compositor::widget_automation::{
         self, TreeConnect, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_TREE,
     };
+    use crate::compositor::widget_card;
     use crate::compositor::widget_menu::{self, MenuChoice};
     use windows::Win32::UI::Accessibility::IRawElementProviderSimple;
 
@@ -551,13 +456,15 @@ mod win {
         tree: WidgetTree,
         /// Some while the widget is being edited after a long press.
         editing: Option<Edit>,
+        /// When the widget lifted, which its frame fades in from.
+        lifted_at: Option<Instant>,
         /// Some while the widget is moved or resized with the arrow keys, after its menu's
         /// Move or Size; it is edited (lifted) meanwhile.
         keyboard: Option<KeyboardEdit>,
     }
 
     /// A widget being edited: its window has `margin` pixels of room on each side for the
-    /// shadow and the handles, and has the keyboard, which `previous` had before.
+    /// shadow and the corner brackets, and has the keyboard, which `previous` had before.
     #[derive(Debug, Clone, Copy)]
     struct Edit {
         margin: i32,
@@ -570,6 +477,9 @@ mod win {
     /// The window's timer that passes on the size of a widget being resized when the drag
     /// pauses.
     const RESIZE_TIMER: usize = 5;
+
+    /// The window's timer that draws the frame of a widget that just lifted as it fades in.
+    const FADE_TIMER: usize = 6;
 
     /// The controller's timer that checks for windows still without an image.
     const NO_FRAME_TIMER: usize = 1;
@@ -699,7 +609,7 @@ mod win {
     }
 
     /// Lifts the widget for editing, after a long press: its window grows by the room for
-    /// the shadow and the handles on each side, keeping the widget where it was, and takes
+    /// the shadow and the corner brackets on each side, keeping the widget where it was, and takes
     /// the keyboard, so Esc ends the edit and a click on any other window does too (the
     /// window hears it lose the keyboard). The grown window moves the pointer that much
     /// further from the window's corner, which the press in progress is told.
@@ -714,6 +624,7 @@ mod win {
                 return Some(false);
             }
             w.editing = Some(Edit { margin, previous });
+            w.lifted_at = Some(Instant::now());
             w.gesture.regrab((margin, margin));
             w.base = None;
             Some(true)
@@ -740,6 +651,8 @@ mod win {
             );
             SetForegroundWindow(hwnd);
             SetFocus(hwnd);
+            // The frame fades in over a moment, drawn again on each tick.
+            SetTimer(hwnd, FADE_TIMER, 15, None);
         }
         let grown = rect_of(hwnd);
         with_state(|s| {
@@ -768,6 +681,7 @@ mod win {
             let w = s.windows.get_mut(&key)?;
             let keyed = w.keyboard.take().is_some();
             let edit = w.editing.take()?;
+            w.lifted_at = None;
             w.base = None;
             Some((edit, keyed))
         })
@@ -1405,6 +1319,7 @@ mod win {
                             provider: None,
                             tree,
                             editing: None,
+                            lifted_at: None,
                             keyboard: None,
                         },
                     );
@@ -1517,7 +1432,7 @@ mod win {
             } = s;
             let window = windows.get_mut(&(hwnd as isize))?;
             // While it is edited the widget is lifted: its image at its own size, raised a
-            // little over its shadow, inside the window's room for its border and handles.
+            // little over its shadow, inside the window's room for its frame, which fades in.
             let resize_mode = window.widget.provider.resize_mode;
             let editing = window.editing.is_some();
             let widget = if editing {
@@ -1541,7 +1456,11 @@ mod win {
             };
             let (w, h) = (width as usize, height as usize);
             let mut pixels = if editing {
-                draw_lifted(image, from, w, h, dpi, resize_mode, &edit_look(theme))
+                let shown = window
+                    .lifted_at
+                    .map_or(1.0, |since| appear_progress(since, Instant::now()));
+                let look = edit_look(theme).faded(shown);
+                draw_lifted(image, from, w, h, dpi, resize_mode, &look)
             } else {
                 super::unscaled(image, from, (w, h))
             };
@@ -1858,7 +1777,7 @@ mod win {
     ) -> LRESULT {
         let key = hwnd as isize;
         match msg {
-            // The whole window is client area: its edges and handles are resized by the
+            // The whole window is client area: its edges and corner brackets are resized by the
             // window's own drag (`Gesture::Resizing`), the same for a widget and one being
             // edited, which keeps the widget's image unscaled and tells Android the size as it
             // changes. The system's sizing loop stretched the old image to the new size.
@@ -2000,6 +1919,21 @@ mod win {
                 poll_resize(hwnd);
                 0
             }
+            WM_TIMER if wparam == FADE_TIMER => {
+                let fading = with_state(|s| {
+                    s.windows
+                        .get(&key)
+                        .and_then(|w| w.lifted_at)
+                        .is_some_and(|since| appear_progress(since, Instant::now()) < 1.0)
+                })
+                .unwrap_or(false);
+                present(hwnd);
+                if !fading {
+                    // SAFETY: the fade timer of this window.
+                    unsafe { KillTimer(hwnd, FADE_TIMER) };
+                }
+                0
+            }
             WM_TIMER if wparam == HOLD_TIMER => {
                 let mut cursor = POINT { x: 0, y: 0 };
                 // SAFETY: the hold timer of this window, and a plain read of the cursor.
@@ -2088,7 +2022,7 @@ mod win {
                 }
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
-                // An edit's border and handles follow the theme and high contrast as they
+                // An edit's frame follows the theme and high contrast as they
                 // change.
                 with_state(|s| s.theme = read_theme());
                 // SAFETY: the default handling of the message.
@@ -2317,9 +2251,55 @@ mod win {
         )
     }
 
+    /// Shows the widget's card under it, after a long press or a click on it while it is
+    /// edited ([`widget_card::show`]), and returns what was chosen. The card's Resize opens the
+    /// sizes the menu offers under the card's Resize, and its info button stands for App info.
+    fn show_card(
+        hwnd: HWND,
+        provider: &dsa_host_core::widgets::WidgetProvider,
+        placement: &Placement,
+    ) -> Option<MenuChoice> {
+        let (chosen, bounds) = widget_card::show(widget_card::Request {
+            owner: hwnd as isize,
+            target: shown_on_screen(hwnd),
+            provider,
+            keyboard: false,
+        })?;
+        let sizes = widget_menu::size_choices(provider);
+        if chosen != widget_menu::RESIZE {
+            return widget_menu::choice_of(chosen, &sizes);
+        }
+        let text = widget_menu::display_text();
+        let entries = widget_menu::size_entries(&text, &sizes, placement);
+        let picked =
+            crate::compositor::fluent_menu::show(crate::compositor::fluent_menu::Request {
+                owner: hwnd as isize,
+                anchor: crate::compositor::fluent_menu::Anchor::Below(bounds),
+                entries: &entries,
+                name: text.resize,
+                keyboard: false,
+            })?;
+        widget_menu::choice_of(picked, &sizes)
+    }
+
+    /// The package of the app that offers a widget: its own name for it, else the package of
+    /// its provider's component (`package/class`).
+    fn package_of(provider: &dsa_host_core::widgets::WidgetProvider) -> String {
+        if !provider.package_name.trim().is_empty() {
+            return provider.package_name.clone();
+        }
+        provider
+            .provider
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     /// Shows the window's menu (Widget settings when the widget can be set up again, Resize,
-    /// Remove) where `at` says, and does what the user chose. Choosing anything ends an edit;
-    /// closing the menu by pressing outside the widget, or on another window, ends it too.
+    /// Remove) where `at` says, or, under the widget after a long press, its card, and does
+    /// what the user chose. Choosing anything ends an edit; closing the menu or the card by
+    /// pressing outside the widget, or on another window, ends it too.
     fn open_menu(hwnd: HWND, at: MenuAt) {
         let key = hwnd as isize;
         let Some((provider, placement, widget_id)) = with_state(|s| {
@@ -2353,7 +2333,11 @@ mod win {
             ..placement
         };
         set_menu_open(hwnd, true);
-        let choice = widget_menu::show(key, anchor, keyboard, &provider, &placement);
+        let choice = if at == MenuAt::Widget {
+            show_card(hwnd, &provider, &placement)
+        } else {
+            widget_menu::show(key, anchor, keyboard, &provider, &placement)
+        };
         set_menu_open(hwnd, false);
         match choice {
             Some(MenuChoice::Resize {
@@ -2399,6 +2383,22 @@ mod win {
             }
             Some(MenuChoice::Move) => start_keyboard(hwnd, KeyboardMode::Move),
             Some(MenuChoice::Size) => start_keyboard(hwnd, KeyboardMode::Size),
+            Some(MenuChoice::AppInfo) => {
+                // The settings open on the app's page, as a window's App info opens them; they
+                // take the keyboard.
+                leave_edit(hwnd, false);
+                let package = package_of(&provider);
+                if let Err(why) = crate::compositor::hosts::open_app_page(&package) {
+                    with_state(|s| {
+                        note(
+                            s.logger.as_deref(),
+                            &format!(
+                                "widget {widget_id}: the info of {package} did not open: {why}"
+                            ),
+                        );
+                    });
+                }
+            }
             None if editing => {
                 // Closed by a press: the menu took it, so a press on a handle goes on as that
                 // press, a resize; one beside the widget or on another window ends the edit;
@@ -3033,84 +3033,114 @@ mod tests {
     }
 
     #[test]
-    fn fr12_a_widget_being_edited_lifts_with_a_border_and_a_handle_on_each_edge_it_resizes() {
+    fn fr12_a_widget_being_edited_lifts_inside_corner_brackets_that_resize_it() {
         // A widget of 108 by 66 pixels at 100%, with 16 pixels of room on each side.
         let (width, height) = (140, 98);
         let layout = edit_layout(width, height, 96, 3);
         assert_eq!(layout.widget, (16, 16, 108, 66));
         assert_eq!(layout.lifted, (12, 12, 116, 74), "4 px larger on each side");
-        let handles: Vec<(Hit, f32, f32, f32)> = layout
-            .handles
+        let brackets: Vec<_> = layout
+            .brackets
             .iter()
-            .map(|(hit, c)| (*hit, c.cx, c.cy, c.radius))
+            .map(|b| (b.corner, b.at, b.arm, b.resize))
             .collect();
         assert_eq!(
-            handles,
+            brackets,
             vec![
-                (Hit::Left, 12.0, 49.0, 6.0),
-                (Hit::Right, 128.0, 49.0, 6.0),
-                (Hit::Top, 70.0, 12.0, 6.0),
-                (Hit::Bottom, 70.0, 86.0, 6.0),
+                (Hit::TopLeft, (12.0, 12.0), 20.0, Some(Hit::TopLeft)),
+                (Hit::TopRight, (128.0, 12.0), 20.0, Some(Hit::TopRight)),
+                (Hit::BottomLeft, (12.0, 86.0), 20.0, Some(Hit::BottomLeft)),
+                (
+                    Hit::BottomRight,
+                    (128.0, 86.0),
+                    20.0,
+                    Some(Hit::BottomRight)
+                ),
             ]
         );
-        // Only the edges the widget may be resized along have handles.
+        // A widget resized sideways only keeps all four brackets; they resize its sides.
         let sideways = edit_layout(width, height, 96, widgets::RESIZE_HORIZONTAL);
         assert_eq!(
-            sideways.handles.iter().map(|h| h.0).collect::<Vec<_>>(),
-            vec![Hit::Left, Hit::Right]
+            sideways
+                .brackets
+                .iter()
+                .map(|b| b.resize)
+                .collect::<Vec<_>>(),
+            vec![
+                Some(Hit::Left),
+                Some(Hit::Right),
+                Some(Hit::Left),
+                Some(Hit::Right)
+            ]
         );
-        assert!(edit_layout(width, height, 96, 0).handles.is_empty());
+        assert!(edit_layout(width, height, 96, 0)
+            .brackets
+            .iter()
+            .all(|b| b.resize.is_none()));
         // At 200% everything is twice as large.
         let large = edit_layout(2 * width, 2 * height, 192, 3);
         assert_eq!(large.widget, (32, 32, 216, 132));
         assert_eq!(large.lifted, (24, 24, 232, 148));
+        assert_eq!(large.brackets[0].arm, 40.0);
 
-        // What a press hits: the handles and edges resize, inside moves, beside it is outside.
+        // What a press hits: the brackets and edges resize, inside moves, beside it is
+        // outside.
         let hit = |x, y, mode| edit_hit_test(x, y, width, height, 96, mode);
         assert_eq!(hit(70, 49, 3), Hit::Client);
         assert_eq!(hit(12, 49, 3), Hit::Left);
-        assert_eq!(hit(4, 49, 3), Hit::Left, "a handle is grabbed near it");
+        assert_eq!(
+            hit(7, 49, 3),
+            Hit::Left,
+            "an edge is grabbed a little outside it"
+        );
         assert_eq!(hit(128, 49, 3), Hit::Right);
         assert_eq!(hit(70, 12, 3), Hit::Top);
         assert_eq!(hit(70, 86, 3), Hit::Bottom);
         assert_eq!(hit(13, 13, 3), Hit::TopLeft);
         assert_eq!(hit(126, 84, 3), Hit::BottomRight);
-        assert_eq!(hit(1, 1, 3), Hit::Outside);
-        assert_eq!(hit(30, 95, 3), Hit::Outside);
+        assert_eq!(hit(28, 9, 3), Hit::TopLeft, "along a bracket's arm");
+        assert_eq!(hit(5, 5, 3), Hit::TopLeft, "a bracket is grabbed near it");
+        assert_eq!(hit(1, 49, 3), Hit::Outside);
+        assert_eq!(hit(60, 95, 3), Hit::Outside);
         // A widget that cannot be resized is only moved.
         assert_eq!(hit(12, 49, 0), Hit::Client);
+        assert_eq!(hit(13, 13, 0), Hit::Client);
         assert_eq!(hit(70, 12, 1), Hit::Client);
         assert_eq!(hit(4, 49, 0), Hit::Outside);
     }
 
     #[test]
-    fn fr12_a_widget_being_edited_is_drawn_lifted_over_a_shadow_with_its_border_and_handles() {
-        use crate::compositor::fluent::{premultiplied, Theme};
+    fn fr12_a_widget_being_edited_is_framed_by_white_brackets_over_a_soft_shadow() {
+        use crate::compositor::fluent::Theme;
         let (width, height) = (140usize, 98usize);
-        let (lw, lh) = (116usize, 74usize);
+        let (fw, fh) = (108usize, 66usize);
         let gray = [0x20u8, 0x20, 0x20, 0xff];
-        let lifted = gray.repeat(lw * lh);
+        let frame = gray.repeat(fw * fh);
         for dark in [false, true] {
             let theme = Theme {
                 dark,
                 ..Theme::light()
             };
             let look = edit_look(&theme);
-            let pixels = draw_edit(&lifted, width, height, 96, 3, &look);
+            let pixels = draw_lifted(&frame, (fw, fh), width, height, 96, 3, &look);
             assert_eq!(pixels.len(), width * height * 4);
             let at = |x: usize, y: usize| {
                 let i = (y * width + x) * 4;
                 [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
             };
-            // The widget's image, in the middle.
+            // The widget's image, in the middle, in its own color: not dimmed.
             assert_eq!(at(70, 49), gray);
-            // Its border, in the accent color, along its edge.
-            assert_eq!(at(40, 12), premultiplied(look.accent, 1.0));
-            // A handle, in the theme's surface color, on the middle of each edge.
-            assert_eq!(at(70, 12), premultiplied(look.handle, 1.0));
-            assert_eq!(at(12, 49), premultiplied(look.handle, 1.0));
+            // A white bracket on each corner, on a light theme and a dark one.
+            assert_eq!(at(26, 12), [255, 255, 255, 255]);
+            assert_eq!(at(114, 12), [255, 255, 255, 255]);
+            assert_eq!(at(12, 72), [255, 255, 255, 255]);
+            assert_eq!(at(128, 72), [255, 255, 255, 255]);
+            // Between them, a thin see-through white line, not a colored border.
+            let line = at(70, 86);
+            assert!(line[3] > 0 && line[3] < 255, "{line:?}");
+            assert_eq!(line[0], line[2], "{line:?}");
             // A soft shadow below it, darker nearer the widget, and clear corners.
-            let near = at(40, 89);
+            let near = at(40, 90);
             let far = at(40, 96);
             assert!(near[3] > far[3], "{near:?} {far:?}");
             assert!(near[3] > 0 && near[..3] == [0, 0, 0]);
@@ -3120,19 +3150,22 @@ mod tests {
                 .chunks_exact(4)
                 .all(|p| p[..3].iter().all(|&c| c <= p[3])));
         }
-        assert_eq!(edit_look(&Theme::light()).handle, 0xFFFF_FFFF);
-        assert_ne!(
-            edit_look(&Theme::light()).accent,
+        // The frame is white on both themes; the accent rings only the card's keyboard focus.
+        assert_eq!(edit_look(&Theme::light()).bracket, 0xFFFF_FFFF);
+        assert_eq!(
             edit_look(&Theme {
                 dark: true,
                 ..Theme::light()
             })
-            .accent
+            .bracket,
+            0xFFFF_FFFF
         );
+        // The frame fades in as the widget lifts.
+        assert_eq!(edit_look(&Theme::light()).faded(0.0).bracket >> 24, 0);
         // A see-through widget stays clickable all over while it is edited.
-        let clear = vec![0u8; lw * lh * 4];
+        let clear = vec![0u8; fw * fh * 4];
         let look = edit_look(&Theme::light());
-        let pixels = draw_edit(&clear, width, height, 96, 0, &look);
+        let pixels = draw_lifted(&clear, (fw, fh), width, height, 96, 0, &look);
         let alpha = |x: usize, y: usize| pixels[(y * width + x) * 4 + 3];
         assert!(alpha(70, 49) >= 1);
         assert!(alpha(20, 20) >= 1);
@@ -3427,18 +3460,23 @@ mod tests {
         );
         assert_eq!(limited, (window.0, window.1, window.2 + 10, window.3 + 20));
 
-        // Edited: its handles and lifted edges are hit, and resize it the same way with its
-        // room around it counted in.
+        // Edited: its corner brackets and lifted edges are hit, and resize it the same way
+        // with its room around it counted in.
         let margin = edit_margin(dpi);
         let (ew, eh) = (width + 2 * margin, height + 2 * margin);
         let layout = edit_layout(ew, eh, dpi, mode);
         assert_eq!(
-            layout.handles.iter().map(|h| h.0).collect::<Vec<_>>(),
-            vec![Hit::Left, Hit::Right],
-            "no handle on the top or bottom of a widget resized sideways only"
+            layout.brackets.iter().map(|b| b.resize).collect::<Vec<_>>(),
+            vec![
+                Some(Hit::Left),
+                Some(Hit::Right),
+                Some(Hit::Left),
+                Some(Hit::Right)
+            ],
+            "the brackets of a widget resized sideways only resize its sides"
         );
-        let handle = layout.handles[1].1;
-        let at = (handle.cx as i32, handle.cy as i32);
+        let bracket = layout.brackets[3];
+        let at = (bracket.at.0 as i32, bracket.at.1 as i32 - 20);
         let hit = hit_test(true, at.0, at.1, ew, eh, dpi, mode);
         assert_eq!(hit, Hit::Right);
         assert_eq!(hit.cursor(), Cursor::SizeWestEast);
@@ -3464,8 +3502,8 @@ mod tests {
             &[(down.0 + 120, down.1)],
         );
         assert_eq!(grown, (edited.0, edited.1, edited.2 + 120, edited.3));
-        // A press that closed the menu of the edited widget on that handle goes on as the
-        // press, so the handle drags at once; one beside it ends the edit.
+        // A press that closed the card of the edited widget on that bracket goes on as the
+        // press, so the bracket drags at once; one beside it ends the edit.
         assert_eq!(
             menu_closed_by(hit, true, false, true),
             MenuClosed::GoOnPressing
@@ -3503,8 +3541,8 @@ mod tests {
     }
 
     /// A long-pressed widget lifts as a launcher shows a widget it picked up: its image rises
-    /// a little over a soft shadow, inside its accent border and handles, and the image keeps
-    /// its own pixels, never scaled to the lifted size.
+    /// a little over a soft shadow, inside its corner brackets, and the image keeps its own
+    /// pixels, never scaled to the lifted size nor dimmed.
     #[test]
     fn fr12_a_lifted_widget_rises_over_a_shadow_and_never_scales_its_frame() {
         use crate::compositor::fluent::Theme;
@@ -3535,8 +3573,8 @@ mod tests {
             let i = (y * width + x) * 4;
             [drawn[i], drawn[i + 1], drawn[i + 2], drawn[i + 3]]
         };
-        // Every pixel of the frame, but the few its border and handles cover, is where it
-        // was raised to, one to one.
+        // Every pixel of the frame, but the few its brackets cover, is where it was raised
+        // to, one to one.
         let (ix, iy) = (ix as usize, iy as usize);
         for y in 6..fh - 6 {
             for x in 6..fw - 6 {
@@ -3550,17 +3588,15 @@ mod tests {
         // A soft shadow under it, darker nearer.
         let (lx, ly, lw, lh) = layout.lifted;
         let below = (ly + lh) as usize;
-        // A quarter along, away from the handles in the middle of each edge.
-        let mid = (lx + lw / 4) as usize;
+        // Halfway along, between the brackets.
+        let mid = (lx + lw / 2) as usize;
         let near = at(mid, below + 3);
         let far = at(mid, height - 2);
         assert!(near[3] > 0 && near[..3] == [0, 0, 0], "no shadow: {near:?}");
         assert!(near[3] > far[3], "{near:?} {far:?}");
-        // Its border in the accent color.
-        assert_eq!(
-            at(mid, ly as usize),
-            crate::compositor::fluent::premultiplied(look.accent, 1.0)
-        );
+        // The thin white line of the frame along its top, between the brackets.
+        let line = at(mid, ly as usize);
+        assert!(line[3] > 0 && line[0] == line[2], "{line:?}");
     }
 
     /// While a widget is resized its size is passed on when the drag pauses for
@@ -3784,7 +3820,8 @@ mod tests {
     }
 
     /// Pictures of the widget menu (its first level and its Resize submenu) and of a widget
-    /// being edited with its menu under it, in the light and the dark theme at 100% and 150%,
+    /// being edited inside its corner brackets with its card under it (frosted glass and solid),
+    /// in the light and the dark theme at 100%, 150% and 200%,
     /// kept with the Test run when `DSA_WIDGET_MENU_PICTURES` names a folder.
     #[cfg(windows)]
     #[test]
@@ -3792,7 +3829,7 @@ mod tests {
         use crate::compositor::fluent::text::{self, TEXT_FACES};
         use crate::compositor::fluent::{menu_palette, premultiplied, Theme};
         use crate::compositor::fluent_menu::{self, metrics, Look, MenuEntry};
-        use crate::compositor::widget_menu;
+        use crate::compositor::{widget_card, widget_menu};
 
         let folder = std::env::var_os("DSA_WIDGET_MENU_PICTURES").map(std::path::PathBuf::from);
         let desktop = [0xA5, 0x6E, 0x3A];
@@ -3813,7 +3850,7 @@ mod tests {
                 ..Theme::light()
             };
             let palette = menu_palette(&theme);
-            for dpi in [96, 144] {
+            for dpi in [96, 144, 192] {
                 let words = widget_menu::menu_text(dsa_host_core::ui_language::UiLanguage::English);
                 // The menu of a widget that can be set up again: every item it may have.
                 let entries = widget_menu::entries(&words, &sizes, &placement, true);
@@ -3877,21 +3914,90 @@ mod tests {
                 picture.save(folder.as_deref(), &format!("menu-{name}-{percent}.bmp"));
 
                 let (width, height) = window_size(&placement, dpi);
-                // The widget being edited after a long press: lifted over its shadow, with
-                // its border and handles, and its menu under it.
+                // The widget being edited after a long press: lifted over its shadow, inside
+                // its corner brackets, and its card under it.
                 let margin = edit_margin(dpi);
                 let (ew, eh) = (width + 2 * margin, height + 2 * margin);
                 let lifted = edit_layout(ew, eh, dpi, clock().resize_mode).lifted;
                 let (iw, ih) = (width as usize, height as usize);
                 let image = placeholder(iw, ih, dpi);
-                let (ew, eh) = (ew as usize, eh as usize);
-                let edited = draw_lifted(&image, (iw, ih), ew, eh, dpi, 3, &edit_look(&theme));
-                let mut picture = Picture::new(ew.max(root_w) + 32, eh + root_h + 40, desktop);
-                picture.place(16, 16, ew, eh, &edited);
-                let menu_x = (16 + lifted.0 as usize + lifted.2 as usize).saturating_sub(root_w);
-                let menu_y = 16 + (lifted.1 + lifted.3) as usize + px_of_dip(4, dpi) as usize;
-                picture.place(menu_x, menu_y, root_w, root_h, &root_pixels);
-                picture.save(folder.as_deref(), &format!("edit-{name}-{percent}.bmp"));
+                let edited = draw_lifted(
+                    &image,
+                    (iw, ih),
+                    ew as usize,
+                    eh as usize,
+                    dpi,
+                    3,
+                    &edit_look(&theme),
+                );
+                let provider = WidgetProvider {
+                    reconfigurable: true,
+                    app_label: "Material You Widgets".into(),
+                    ..clock()
+                };
+                let actions = widget_card::card_actions(&provider);
+                let target = (lifted.0, lifted.1, lifted.0 + lifted.2, lifted.1 + lifted.3);
+                let card =
+                    widget_card::card_layout(target, (-4000, -4000, 4000, 4000), dpi, &actions);
+                assert!(card.below, "the card goes under the widget");
+                let left = card.window.0.min(0);
+                let right = card.window.2.max(ew);
+                let bottom = card.window.3.max(eh);
+                let (pw, ph) = ((right - left) as usize + 32, bottom as usize + 32);
+                let (ox, oy) = ((16 - left) as usize, 16usize);
+                let title = widget_card::card_title(&words, &provider);
+                for glass in [true, false] {
+                    let mut picture = Picture::new(pw, ph, desktop);
+                    // Light stripes on the desktop, so the glass shows the blur of what is
+                    // behind it.
+                    for y in (0..ph).filter(|y| (y / 24) % 2 == 0) {
+                        for x in (0..pw).filter(|x| (x / 48) % 2 == 0) {
+                            let at = (y * pw + x) * 4;
+                            picture.pixels[at..at + 3].copy_from_slice(&[0xE8, 0xD8, 0xC0]);
+                        }
+                    }
+                    picture.place(ox, oy, ew as usize, eh as usize, &edited);
+                    let (cw, ch) = card.size();
+                    let (cx, cy) = (
+                        (ox as i32 + card.window.0) as usize,
+                        (oy as i32 + card.window.1) as usize,
+                    );
+                    let mut behind = Vec::with_capacity((cw * ch * 4) as usize);
+                    for row in 0..ch as usize {
+                        let from = ((cy + row) * pw + cx) * 4;
+                        behind.extend_from_slice(&picture.pixels[from..from + cw as usize * 4]);
+                    }
+                    let behind = dsa_host_core::widget_windows::paint::Image {
+                        width: cw as u32,
+                        height: ch as u32,
+                        pixels: behind,
+                    };
+                    let look = widget_card::card_look(&Theme {
+                        transparency: glass,
+                        ..theme
+                    });
+                    assert_eq!(look.glass(), glass);
+                    let state = widget_card::CardState::default();
+                    let drawn =
+                        widget_card::picture(&card, &look, Some(&behind), state, &words, &title);
+                    // The app's name is written in the top row: its box is not all glass.
+                    let bare = widget_card::draw_card(&card, Some(&behind), &look, state);
+                    let (tx, ty, tw, th) = card.title;
+                    let inked = (ty..ty + th)
+                        .flat_map(|y| (tx..tx + tw).map(move |x| (x, y)))
+                        .filter(|&(x, y)| {
+                            let i = ((y * cw + x) * 4) as usize;
+                            drawn[i..i + 4] != bare[i..i + 4]
+                        })
+                        .count();
+                    assert!(inked > 20, "the app's name has {inked} inked pixels");
+                    picture.place(cx, cy, cw as usize, ch as usize, &drawn);
+                    let kind = if glass { "glass" } else { "solid" };
+                    picture.save(
+                        folder.as_deref(),
+                        &format!("edit-{name}-{percent}-{kind}.bmp"),
+                    );
+                }
             }
         }
     }
@@ -4232,7 +4338,7 @@ mod tests {
         );
 
         // The left button held still on the widget for the half second: it lifts, its window
-        // growing by the room for its border and handles, however the timer comes.
+        // growing by the room for its corner brackets, however the timer comes.
         // SAFETY: as above.
         let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
         let margin = edit_margin(if dpi == 0 { 96 } else { dpi });
