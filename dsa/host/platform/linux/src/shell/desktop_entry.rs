@@ -263,6 +263,54 @@ pub fn package_of(text: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// The app's name and its icon's path in an entry this host wrote ([`entry`]), as the window
+/// shown while Android starts draws them in its title bar: the `Name` and `Icon` of the
+/// `[Desktop Entry]` group, unescaped. Either is `None` when the entry has none.
+pub fn name_and_icon(text: &str) -> (Option<String>, Option<String>) {
+    let (mut name, mut icon) = (None, None);
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("Name=") {
+            name.get_or_insert_with(|| unescape(value));
+        } else if let Some(value) = line.strip_prefix("Icon=") {
+            icon.get_or_insert_with(|| unescape(value));
+        }
+    }
+    (
+        name.filter(|n| !n.is_empty()),
+        icon.filter(|i| !i.is_empty()),
+    )
+}
+
+/// A value [`escape`] wrote, as it was.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('s') => out.push(' '),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// Whether an entry this host wrote is a pinned shortcut's.
 pub fn is_pinned_entry(text: &str) -> bool {
     text.lines().any(|line| {
@@ -675,6 +723,23 @@ fn write_theme_icon(theme: &Path, package: &str, png: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr7_the_starting_window_reads_the_apps_name_and_icon_from_its_entry() {
+        let app = app("com.example.notes", "Notes \\ more");
+        let text = entry(
+            &app,
+            Path::new("/usr/bin/dsa-compositor"),
+            Some(Path::new("/i/n.png")),
+        );
+        let (name, icon) = name_and_icon(&text);
+        assert_eq!(name.as_deref(), Some("Notes \\ more"));
+        assert_eq!(icon.as_deref(), Some("/i/n.png"));
+        // The actions' groups have names of their own, which are not the app's.
+        let (name, none) = name_and_icon(&entry(&app, Path::new("/usr/bin/dsa"), None));
+        assert_eq!(name.as_deref(), Some("Notes \\ more"));
+        assert_eq!(none, None);
+    }
 
     fn app(package: &str, label: &str) -> AppInfo {
         AppInfo {
