@@ -97,15 +97,21 @@
 //! window is visible, Android does not tell the app that it lost the focus, so a game that
 //! pauses when it loses the focus keeps running while the user works in another app's window.
 //! Keys and text still go only to the window that has the focus. Off by default.
+//! `--top-edge-reveal on|off|default` says whether the pointer at the top edge of the screen
+//! brings out the app's full screen title bar, or follows the `app-top-edge-reveal` setting for
+//! every app (off unless the user turned it on). Alt pressed and released brings the bar out
+//! either way.
 //! `reset` puts the app back to the defaults. With `--json` it prints `apps`, each with `package`, `fixed_size`, `start_size`
 //! (null for none, else `[width, height]`), `dpi_scaling`, `default_dpi_scaling` (what `auto`
 //! is for that app: `system` for an app on the built-in list, else `auto`, its own way),
-//! `fullscreen`, `immersive`, `below_title_bar` and `keep_focus`,
+//! `fullscreen`, `immersive`, `below_title_bar`, `keep_focus` and `top_edge_reveal` (`default`,
+//! `on` or `off`),
 //! `system_forced_available`, whether `system-forced` does what it says,
 //! `system_scaled_by_default`, the packages whose `auto` is `system`,
 //! `below_title_bar_by_default`, the packages that start below the title bar unless the user
 //! says otherwise (none for now), and `defaults`,
-//! the `fullscreen` and `immersive` choices every app without its own follows.
+//! the `fullscreen` and `immersive` choices and the `top_edge_reveal` switch every app without
+//! its own follows.
 //!
 //! `dsa games` lists the installed apps as the settings app's Games page does, games first (the
 //! apps whose Android category is game), each with whether it keeps its focus (`--keep-focus`
@@ -336,6 +342,10 @@
 //! `app-fullscreen` (`screen` by default) and `app-immersive` (`window` by default) say where
 //! every app's full screen shows, `screen` or `window`: a clear request, and an app hiding both
 //! its bars alone. An app's own choice (`dsa app-window --fullscreen`) wins over them.
+//! `app-top-edge-reveal` (off by default) brings out a full screen window's title bar when the
+//! pointer reaches the top edge of the screen; off, the pointer never does, as a game keeps it
+//! there, and Alt pressed and released still shows the bar and Esc hides it. An app's own
+//! choice (`dsa app-window --top-edge-reveal`) wins over it.
 //! `image-auto-restart` (on by default) restarts the user's running Android by itself into an
 //! Android image the service downloaded: at once while no app window is open, and otherwise
 //! after the desktop asks ([Restart now] or [Later], which waits until every window is closed);
@@ -495,8 +505,9 @@ use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
 use dsa_host_core::app_windows::{
-    starts_below_title_bar, AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
-    BELOW_TITLE_BAR_BY_DEFAULT, SYSTEM_SCALED_BY_DEFAULT,
+    starts_below_title_bar, top_edge_reveal_from_name, top_edge_reveal_name, AppWindowSettings,
+    DpiScaling, FullScreenDefaults, FullScreenPlace, BELOW_TITLE_BAR_BY_DEFAULT,
+    SYSTEM_SCALED_BY_DEFAULT,
 };
 use dsa_host_core::arm_translation::{self, google};
 use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, Playback};
@@ -677,8 +688,9 @@ pub enum AppWindowAction {
     /// Change one app's: whether its windows keep their size, the size they open at
     /// (`Some(None)` for the size Android gives the task), and how it follows its window to a
     /// monitor of another scale, where it shows a clear full screen request and its bars
-    /// hidden alone, whether it starts below the title bar, and whether it keeps its focus
-    /// while another app's window has it.
+    /// hidden alone, whether it starts below the title bar, whether it keeps its focus
+    /// while another app's window has it, and whether the pointer at the top edge brings out
+    /// its full screen title bar (`Some(None)` to follow the choice for every app).
     Set {
         package: String,
         fixed_size: Option<bool>,
@@ -688,6 +700,7 @@ pub enum AppWindowAction {
         immersive: Option<FullScreenPlace>,
         below_title_bar: Option<bool>,
         keep_focus: Option<bool>,
+        top_edge_reveal: Option<Option<bool>>,
     },
     /// Put one app's back to the defaults.
     Reset(String),
@@ -735,6 +748,20 @@ pub fn parse_dpi_scaling(value: &str) -> Result<DpiScaling, String> {
 pub fn parse_full_screen_place(flag: &str, value: &str) -> Result<FullScreenPlace, String> {
     FullScreenPlace::from_name(&value.trim().to_ascii_lowercase())
         .ok_or_else(|| format!("{flag} is screen, window or default, not {value:?}"))
+}
+
+/// Whether an app's full screen title bar comes out at the top edge, as `dsa app-window
+/// --top-edge-reveal` takes it: `on`, `off`, or `default` to follow the `app-top-edge-reveal`
+/// setting for every app (`None`).
+pub fn parse_top_edge_reveal(value: &str) -> Result<Option<bool>, String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let lower = match lower.as_str() {
+        "true" | "yes" | "1" => "on",
+        "false" | "no" | "0" => "off",
+        other => other,
+    };
+    top_edge_reveal_from_name(lower)
+        .ok_or_else(|| format!("--top-edge-reveal is on, off or default, not {value:?}"))
 }
 
 /// What `dsa apps` does.
@@ -825,6 +852,8 @@ pub enum Change {
     AppFullScreen(FullScreenPlace),
     /// Where every app that hides both its bars alone shows.
     AppImmersive(FullScreenPlace),
+    /// Whether every app's full screen title bar comes out at the top edge.
+    AppTopEdgeReveal(bool),
     ImageAutoRestart(bool),
     HostCertificates(bool),
     RootElevation(bool),
@@ -864,6 +893,7 @@ impl Change {
             "touch-gestures-off" => switch().map(Change::TouchGesturesOff),
             "app-fullscreen" => parse_full_screen_place(name, value).map(Change::AppFullScreen),
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
+            "app-top-edge-reveal" => switch().map(Change::AppTopEdgeReveal),
             "image-auto-restart" => switch().map(Change::ImageAutoRestart),
             "host-certificates" => switch().map(Change::HostCertificates),
             "adb-port" => match value.parse::<u16>() {
@@ -878,7 +908,7 @@ impl Change {
                  image-updates, input-trace, resize-trace, root-elevation, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
-                 image-auto-restart, host-certificates, vulkan-driver and \
+                 app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
                  device.<field>"
             )),
         }
@@ -1184,7 +1214,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 _ => return Err("dsa app-window reset follows the app's package".into()),
             },
             flag @ ("--fixed-size" | "--start-size" | "--dpi-scaling" | "--fullscreen"
-            | "--immersive" | "--below-title-bar" | "--keep-focus")
+            | "--immersive" | "--below-title-bar" | "--keep-focus"
+            | "--top-edge-reveal")
                 if command == Some(Command::AppWindow) =>
             {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -1197,9 +1228,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     mut immersive,
                     mut below_title_bar,
                     mut keep_focus,
+                    mut top_edge_reveal,
                 ) = match app_window.take() {
                     Some(AppWindowAction::Show(package)) => {
-                        (package, None, None, None, None, None, None, None)
+                        (package, None, None, None, None, None, None, None, None)
                     }
                     Some(AppWindowAction::Set {
                         package,
@@ -1210,6 +1242,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         immersive,
                         below_title_bar,
                         keep_focus,
+                        top_edge_reveal,
                     }) => (
                         package,
                         fixed_size,
@@ -1219,6 +1252,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         immersive,
                         below_title_bar,
                         keep_focus,
+                        top_edge_reveal,
                     ),
                     _ => return Err(format!("dsa app-window {flag} follows the app's package")),
                 };
@@ -1231,6 +1265,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     "--fixed-size" => fixed_size = Some(on_or_off(value)?),
                     "--below-title-bar" => below_title_bar = Some(on_or_off(value)?),
                     "--keep-focus" => keep_focus = Some(on_or_off(value)?),
+                    "--top-edge-reveal" => {
+                        top_edge_reveal = Some(parse_top_edge_reveal(value)?);
+                    }
                     "--start-size" => start_size = Some(parse_start_size(value)?),
                     "--dpi-scaling" => dpi_scaling = Some(parse_dpi_scaling(value)?),
                     "--fullscreen" => fullscreen = Some(parse_full_screen_place(flag, value)?),
@@ -1245,6 +1282,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     immersive,
                     below_title_bar,
                     keep_focus,
+                    top_edge_reveal,
                 });
             }
             "apps" if command.is_none() => command = Some(Command::Apps),
@@ -2682,6 +2720,7 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
         "keep_focus": app.keep_focus,
+        "top_edge_reveal": top_edge_reveal_name(app.top_edge_reveal),
     })
 }
 
@@ -2753,6 +2792,12 @@ fn describe_app_window(app: &AppWindowSettings) -> String {
     if app.keep_focus {
         line.push_str(", keeps its focus while another app's window has it");
     }
+    // An app that follows the choice for every app says nothing more.
+    match app.top_edge_reveal {
+        Some(true) => line.push_str(", full screen title bar at the top edge"),
+        Some(false) => line.push_str(", no full screen title bar at the top edge"),
+        None => {}
+    }
     line
 }
 
@@ -2789,6 +2834,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             immersive,
             below_title_bar,
             keep_focus,
+            top_edge_reveal,
         } => {
             let current = apps
                 .into_iter()
@@ -2802,6 +2848,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
                 immersive: immersive.unwrap_or(current.immersive),
                 below_title_bar: below_title_bar.or(current.below_title_bar),
                 keep_focus: keep_focus.unwrap_or(current.keep_focus),
+                top_edge_reveal: top_edge_reveal.unwrap_or(current.top_edge_reveal),
                 ..current
             };
             let now = client
@@ -2825,6 +2872,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             "defaults": {
                 "fullscreen": every_app.fullscreen.name(),
                 "immersive": every_app.immersive.name(),
+                "top_edge_reveal": every_app.top_edge_reveal,
             },
         })
         .to_string()
@@ -3079,6 +3127,7 @@ pub fn settings_json(report: &SettingsReport) -> Value {
         "touch_gestures_off": report.settings.touch_gestures_off,
         "app_fullscreen": report.settings.app_full_screen.fullscreen.name(),
         "app_immersive": report.settings.app_full_screen.immersive.name(),
+        "app_top_edge_reveal": report.settings.app_full_screen.top_edge_reveal,
         "image_auto_restart": report.settings.image_auto_restart,
         "host_certificates": report.settings.host_certificates,
         "imported_certificates": report.imported_certificates.iter().map(|certificate| json!({
@@ -3950,6 +3999,10 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             describe_full_screen_place(settings.app_full_screen.fullscreen),
             describe_full_screen_place(settings.app_full_screen.immersive)
         ),
+        format!(
+            "A full screen title bar at the top edge of the screen: {} (app-top-edge-reveal)",
+            on_off(settings.app_full_screen.top_edge_reveal)
+        ),
     ];
     // Only Windows 11 has such gestures. Hidden where the window manager found none, as the
     // settings app hides it.
@@ -4291,6 +4344,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::TouchGesturesOff(on) => wanted.touch_gestures_off = *on,
             Change::AppFullScreen(place) => wanted.app_full_screen.fullscreen = *place,
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,
+            Change::AppTopEdgeReveal(on) => wanted.app_full_screen.top_edge_reveal = *on,
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
