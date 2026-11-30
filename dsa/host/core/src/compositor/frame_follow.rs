@@ -38,8 +38,8 @@
 //! drag, which the guest is asked for when the drag ends, arrives as a frame like any other.
 //! It names no window system.
 
-use super::grown_window::{in_place_frame, InPlaceFrame, ScreenRect};
-use super::window_sizing::FramePlacement;
+use super::grown_window::{cropped_frame, in_place_frame, InPlaceFrame, ScreenRect};
+use super::window_sizing::{FramePlacement, Scale};
 
 /// What to do with a frame that arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,8 +89,9 @@ pub struct FrameFollow {
     /// The largest client area the guest can draw for the task, in window pixels, when known
     /// ([`FrameFollow::set_limit`]).
     limit: Option<(u32, u32)>,
-    /// While a window that grew waits for its frame at the new size: where it shows the frame
-    /// it had, and what it fills around it ([`FrameFollow::grew`]).
+    /// While a window that grew or shrank waits for its frame at the new size: where it shows
+    /// the frame it had, and what it fills around it ([`FrameFollow::grew`],
+    /// [`FrameFollow::shrank`]).
     grown: Option<InPlaceFrame>,
 }
 
@@ -218,7 +219,7 @@ impl FrameFollow {
     /// The window's client area went from `old` to `new` on the screen, after
     /// [`view_taken`](Self::view_taken) of `new`'s size, and the frame on the screen was at
     /// `shown` in the old window. A window that holds its size and has grown (a maximise, a snap
-    /// that makes it larger) shows that frame where it was on the screen, with the rest of the
+    /// that makes it larger) shows that frame at its top left, unstretched, with the rest of the
     /// window filled, until the guest answers its new size ([`in_place`](Self::in_place)).
     /// Returns how, or `None` when the window has not grown and places the frame as before.
     pub fn grew(
@@ -234,9 +235,31 @@ impl FrameFollow {
         self.grown
     }
 
-    /// How the window shows its last frame while it has grown and waits for its frame at the
-    /// new size ([`grew`](Self::grew)). `None` once that frame comes, or when the window has not
-    /// grown: the frame is then placed as
+    /// The window's client area went from `old` to `new` on the screen, after
+    /// [`view_taken`](Self::view_taken) of `new`'s size, and its last frame is `frame` task
+    /// pixels shown at `scale`. A window that holds its size and has become smaller (a restore,
+    /// a snap that makes it smaller) shows that frame unscaled from its top left, cropped to the
+    /// window, with what it does not cover filled, until the guest answers its new size
+    /// ([`in_place`](Self::in_place)). Returns how, or `None` when the window has not shrunk; an
+    /// in-place frame [`grew`](Self::grew) set is then left as it is.
+    pub fn shrank(
+        &mut self,
+        old: ScreenRect,
+        new: ScreenRect,
+        frame: (u32, u32),
+        scale: Scale,
+    ) -> Option<InPlaceFrame> {
+        if !self.pending() || new.size != self.view {
+            return None;
+        }
+        let cropped = cropped_frame(old, new, frame, scale)?;
+        self.grown = Some(cropped);
+        self.grown
+    }
+
+    /// How the window shows its last frame while it has grown or shrunk and waits for its frame
+    /// at the new size ([`grew`](Self::grew), [`shrank`](Self::shrank)). `None` once that frame
+    /// comes, or when the window has neither grown nor shrunk: the frame is then placed as
     /// [`shown_frame_placement`](super::window_sizing::shown_frame_placement) says.
     pub fn in_place(&self) -> Option<InPlaceFrame> {
         self.grown.filter(|_| self.pending())

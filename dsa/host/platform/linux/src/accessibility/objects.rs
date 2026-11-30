@@ -390,7 +390,7 @@ pub struct WindowFacts {
 
 /// What the window shown while Android starts tells a screen reader: an active frame named
 /// "Starting Android..." in `language`, with no title bar buttons and no tree. The window
-/// itself shows only the DSA logo.
+/// itself shows only the boot animation.
 pub fn starting_window_facts(language: UiLanguage) -> WindowFacts {
     let (width, height) = dsa_host_core::compositor::boot_splash::WINDOW_DIP;
     WindowFacts {
