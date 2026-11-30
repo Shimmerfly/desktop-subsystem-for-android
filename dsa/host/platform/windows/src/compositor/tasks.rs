@@ -126,10 +126,18 @@ pub fn serve_requests(
                 live,
             } = &request
             {
+                // A stage is logged once per size in a row, so the size that ends a drag or
+                // reconfigures a task (not live) has a stage of its own: it is most often the
+                // size the last live request already asked for, and was left out of the log.
+                let stage = if *live {
+                    "wm.request"
+                } else {
+                    "wm.request_end"
+                };
                 trace_stage(
                     logger.as_deref(),
                     *task_id,
-                    "wm.request",
+                    stage,
                     (*width, *height),
                     &format!(
                         "live={live} sent={} took={}",
