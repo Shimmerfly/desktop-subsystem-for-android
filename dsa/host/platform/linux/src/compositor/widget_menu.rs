@@ -332,6 +332,36 @@ pub fn paint_widget_menu(
 /// The check mark before the current size.
 pub const CHECK: &str = "✓";
 
+/// What a key does on a widget's menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKey {
+    /// Closes the menu with nothing chosen. A key that closes it ends the widget's edit too,
+    /// so the desk is told a key closed it.
+    Close,
+    /// Moves the highlight to the next item down, or up.
+    Step { down: bool },
+    /// Chooses the highlighted item.
+    Choose,
+}
+
+/// What the key of evdev code `code` does on a widget's menu: Escape closes it, the arrows
+/// move through its items, and Enter, the keypad's Enter or Space chooses one.
+pub fn menu_key(code: u32) -> Option<MenuKey> {
+    const ESC: u32 = 1;
+    const ENTER: u32 = 28;
+    const SPACE: u32 = 57;
+    const UP: u32 = 103;
+    const DOWN: u32 = 108;
+    const KP_ENTER: u32 = 96;
+    match code {
+        ESC => Some(MenuKey::Close),
+        UP => Some(MenuKey::Step { down: false }),
+        DOWN => Some(MenuKey::Step { down: true }),
+        ENTER | KP_ENTER | SPACE => Some(MenuKey::Choose),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +526,20 @@ mod tests {
         let plain_row = layout.tops[checked + 1].0 as usize + 2;
         let plain = (plain_row * width + width - 8) * 4;
         assert!(pixels[beside] < pixels[plain]);
+    }
+
+    #[test]
+    fn fr12_escape_closes_a_widgets_menu_and_the_other_keys_move_or_choose() {
+        assert_eq!(menu_key(1), Some(MenuKey::Close), "Escape");
+        assert_eq!(menu_key(103), Some(MenuKey::Step { down: false }), "Up");
+        assert_eq!(menu_key(108), Some(MenuKey::Step { down: true }), "Down");
+        for choose in [28, 96, 57] {
+            assert_eq!(
+                menu_key(choose),
+                Some(MenuKey::Choose),
+                "Enter, keypad Enter, Space"
+            );
+        }
+        assert_eq!(menu_key(30), None, "A does nothing on the menu");
     }
 }
