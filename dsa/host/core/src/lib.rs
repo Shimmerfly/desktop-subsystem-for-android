@@ -51,6 +51,8 @@
 //! - [`video_keyframe`]: where a video stream may start decoding (its key frames).
 //! - [`sensors`]: the host's motion and light sensors, read by the guest's sensors HAL.
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
+//! - [`bluetooth`]: the host's Bluetooth, lent to the apps in the guest through the guest's
+//!   Bluetooth HAL while they use it.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
 //!   shared storage on the host.
@@ -99,6 +101,7 @@ pub mod arm_translation;
 pub mod audio;
 pub mod background;
 pub mod backup;
+pub mod bluetooth;
 pub mod boot;
 pub mod boot_files;
 pub mod boot_signs;
