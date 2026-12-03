@@ -1860,7 +1860,7 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>應用程式的全螢幕要求 (例如影片的全螢幕按鈕) 顯示的位置。
-在整個螢幕上時，標題列會在頂端邊緣出現。
+在整個螢幕上時，按 Alt 鍵會顯示標題列。
 「應用程式」頁面上的個別設定優先。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1868,6 +1868,32 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>應用程式只隱藏其列時 (例如短影片動態) 要顯示在何處。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全螢幕時，指標移到螢幕頂端邊緣就顯示標題列。
+預設為關閉，以免遮住遊戲。按 Alt 鍵一律會顯示標題列，按 Esc 鍵則隱藏。
+「應用程式」頁面上的個別設定優先。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>此應用程式全螢幕時，指標移到螢幕頂端邊緣是否顯示標題列。按 Alt 鍵一律會顯示，按 Esc 鍵則隱藏。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>依照預設值（開啟）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>依照預設值（關閉）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>開啟</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>關閉</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>在整個螢幕上</value>
