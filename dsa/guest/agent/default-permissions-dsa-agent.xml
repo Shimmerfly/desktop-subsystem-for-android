@@ -6,12 +6,15 @@
   (OBB) files of an app the host installs in the app's folder under Android/obb/, which
   Android opens to an installer only while it holds them. Recording lets the agent be the
   guest's speech recognition service, which Android hands an app's recognition only while it
-  may record; the sound is recorded on the host.
+  may record; the sound is recorded on the host. Bluetooth's let the agent turn the adapter
+  on and off as apps that use Bluetooth open and close, and bond with the host's paired devices.
 -->
 <exceptions>
     <exception package="io.github.thisisthepy.dsa.agent">
         <permission name="android.permission.READ_EXTERNAL_STORAGE" fixed="false" />
         <permission name="android.permission.WRITE_EXTERNAL_STORAGE" fixed="false" />
         <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+        <permission name="android.permission.BLUETOOTH_CONNECT" fixed="false" />
+        <permission name="android.permission.BLUETOOTH_SCAN" fixed="false" />
     </exception>
 </exceptions>
