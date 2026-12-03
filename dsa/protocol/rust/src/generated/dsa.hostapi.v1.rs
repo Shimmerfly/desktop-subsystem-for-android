@@ -521,6 +521,26 @@ pub struct LanguageServiceFrame {
     #[prost(bytes = "vec", tag = "1")]
     pub control: ::prost::alloc::vec::Vec<u8>,
 }
+/// Turns the connection into the Bluetooth of the caller's Android: after the answer (Done),
+/// the service sends a BluetoothServiceFrame for each Bluetooth message of the Android's
+/// (BluetoothUse from its control daemon, and the requests of its Bluetooth HAL), and the client
+/// answers with BluetoothServiceFrame messages of its own (HostBluetoothAdapter, the answers to
+/// the requests, and what the host's Bluetooth reports), which the service passes to the
+/// Android. The client runs the host's Bluetooth in the user's session, where the user's paired
+/// devices, pairing prompt and privacy settings are, and only while the Android uses it. The
+/// messages go to the first client still connected; when its connection ends, every request it
+/// had not answered fails in the Android, and its links and RFCOMM connections are lost. The
+/// connection lasts across restarts of the Android.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ServeBluetooth {}
+/// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
+/// serves Bluetooth. The service checks each one the client sends is a message the host sends
+/// and passes it on unchanged, so the messages are defined once, where the Android reads them.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothServiceFrame {
+    #[prost(bytes = "vec", tag = "1")]
+    pub control: ::prost::alloc::vec::Vec<u8>,
+}
 /// A notification of the caller's Android, on a connection that watches them
 /// (WatchNotifications). One with the key of an earlier one replaces it.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3623,7 +3643,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -3841,6 +3861,8 @@ pub mod request {
         ListKeyMaps(super::ListKeyMaps),
         #[prost(message, tag = "764")]
         SetKeyMap(super::SetKeyMap),
+        #[prost(message, tag = "800")]
+        ServeBluetooth(super::ServeBluetooth),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3936,7 +3958,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4032,6 +4054,8 @@ pub mod envelope {
         PasskeyCeremonyWithdrawn(super::PasskeyCeremonyWithdrawn),
         #[prost(message, tag = "660")]
         AppAudio(super::AppAudio),
+        #[prost(message, tag = "800")]
+        BluetoothServiceFrame(super::BluetoothServiceFrame),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

@@ -362,6 +362,9 @@ impl<P: Platform> Manager<P> {
                     self.focused.remove(&task_id);
                 }
             }
+            // A zoomed or full screen window keeps the size it was given, and asks for it once
+            // more when its task did not take it in time.
+            FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
             FromHost::Shown { task_id, shown } => {
                 self.shown.reported(task_id, shown);
                 if shown {

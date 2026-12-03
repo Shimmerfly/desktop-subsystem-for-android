@@ -41,7 +41,7 @@ use super::geometry::{
     min_window_size, placeholder, placement_of, press_threshold, px_of_dip, reachable_origin,
     to_frame, unscaled, window_size, Hit, ScreenRect, HOLD_TO_MOVE,
 };
-use super::gesture::{Gesture, Press, ResizePoll, ResizeReports, Step};
+use super::gesture::{menu_closed_by, Gesture, MenuClosed, Press, ResizePoll, ResizeReports, Step};
 use super::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
 use super::menu::{self, choice_of, size_choices, Entry, MenuChoice, MenuText};
 use super::paint::{draw_edited, Image, Look};
@@ -1239,9 +1239,16 @@ impl Desk {
 
     /// The widget's menu closed with `command` chosen (an entry's command, None when it was
     /// dismissed). `pressed_beside` says it was dismissed by a press outside the widget, on
-    /// the desktop or another window, which ends an edit; dismissed with Esc or by a press on
+    /// the desktop or another window, and `by_key` that a key (Esc) dismissed it: either ends
+    /// an edit, so one Esc leaves nothing of the edit on the desktop. Dismissed by a press on
     /// the widget, the edit goes on.
-    pub fn menu_closed(&mut self, widget_id: i32, command: Option<u32>, pressed_beside: bool) {
+    pub fn menu_closed(
+        &mut self,
+        widget_id: i32,
+        command: Option<u32>,
+        pressed_beside: bool,
+        by_key: bool,
+    ) {
         let Some(window) = self.windows.get_mut(&widget_id) else {
             return;
         };
@@ -1299,7 +1306,20 @@ impl Desk {
                     change: edit.change(order),
                 });
             }
-            None if editing && pressed_beside => self.leave_edit(widget_id),
+            None if editing => {
+                // The rule of a window system that reports the pointer and the buttons, with a
+                // press beside the widget as a press outside its window.
+                let hit = if pressed_beside {
+                    Hit::Outside
+                } else {
+                    Hit::Client
+                };
+                if let MenuClosed::EndEdit { .. } =
+                    menu_closed_by(hit, pressed_beside, false, true, by_key)
+                {
+                    self.leave_edit(widget_id);
+                }
+            }
             None => {}
         }
     }
@@ -1647,11 +1667,11 @@ mod tests {
             commands,
             vec![menu::STACK_EARLIER, menu::STACK_TAKE_OUT, menu::STACK_BREAK]
         );
-        desk.menu_closed(8, Some(menu::STACK_EARLIER), false);
+        desk.menu_closed(8, Some(menu::STACK_EARLIER), false, false);
         desk.key(8, Key::Menu);
-        desk.menu_closed(8, Some(menu::STACK_TAKE_OUT), false);
+        desk.menu_closed(8, Some(menu::STACK_TAKE_OUT), false, false);
         desk.key(8, Key::Menu);
-        desk.menu_closed(8, Some(menu::STACK_BREAK), false);
+        desk.menu_closed(8, Some(menu::STACK_BREAK), false, false);
         let changes: Vec<StackChange> = desk
             .take_reports()
             .into_iter()
@@ -1673,7 +1693,7 @@ mod tests {
         );
         desk.key(8, Key::Menu);
         desk.take_effects();
-        desk.menu_closed(8, Some(menu::CREATE_STACK), false);
+        desk.menu_closed(8, Some(menu::CREATE_STACK), false, false);
         assert!(desk
             .take_effects()
             .contains(&Effect::PickWidget { stack_with: 8 }));
@@ -1971,7 +1991,7 @@ mod tests {
         assert!(matches!(&entries[1], Entry::Sizes { .. }));
 
         // Choosing Widget settings ends the edit and opens the widget's setup again.
-        desk.menu_closed(7, Some(menu::SETTINGS), false);
+        desk.menu_closed(7, Some(menu::SETTINGS), false, false);
         assert!(!desk.window(7).unwrap().editing());
         assert_eq!(
             desk.take_reports(),
@@ -2002,10 +2022,10 @@ mod tests {
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         assert!(
             desk.window(7).unwrap().editing(),
-            "Esc or a press on it keeps the edit"
+            "a press on it keeps the edit"
         );
         desk.take_reports();
         let size = desk.window(7).unwrap().size;
@@ -2039,7 +2059,7 @@ mod tests {
         let (fx, fy, fw, fh) = layout.frame;
         let handle = ((fx + fw / 2.0) as i32, (fy + fh) as i32);
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         desk.down(7, handle, Button::Primary, false, now);
         desk.moved(7, (handle.0, handle.1 - 500));
         desk.up(7, (handle.0, handle.1 - 500), Button::Primary);
@@ -2050,18 +2070,18 @@ mod tests {
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         desk.key(7, Key::Escape);
         assert!(!desk.window(7).unwrap().editing());
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, true);
+        desk.menu_closed(7, None, true, false);
         assert!(!desk.window(7).unwrap().editing());
         desk.down(7, (50, 50), Button::Primary, false, now);
         desk.tick(now + Duration::from_millis(600));
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         desk.down(7, (1, 1), Button::Primary, false, now);
         assert!(
             !desk.window(7).unwrap().editing(),
@@ -2135,7 +2155,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        desk.menu_closed(7, Some(large), false);
+        desk.menu_closed(7, Some(large), false, false);
         let large_size = window_size(
             &Placement {
                 width_dp: 270,
@@ -2150,7 +2170,7 @@ mod tests {
             Some(WindowReport::Placed { placement, .. }) if (placement.width_dp, placement.height_dp) == (270, 165)
         ));
         desk.down(7, (30, 20), Button::Secondary, false, now);
-        desk.menu_closed(7, Some(menu::REMOVE), false);
+        desk.menu_closed(7, Some(menu::REMOVE), false, false);
         assert_eq!(
             desk.take_reports(),
             vec![WindowReport::Remove { widget_id: 7 }]
@@ -2320,7 +2340,7 @@ mod tests {
                 ..
             }
         )));
-        desk.menu_closed(7, Some(menu::MOVE), false);
+        desk.menu_closed(7, Some(menu::MOVE), false, false);
         let window = desk.window(7).unwrap();
         assert_eq!(window.keyboard_mode(), Some(KeyboardMode::Move));
         assert!(window.editing(), "it lifts while it is moved");
@@ -2369,7 +2389,7 @@ mod tests {
         desk.set_areas(vec![(0, 0, 1920, 1040)]);
         let before = desk.window(7).map(|w| (w.origin, w.size)).unwrap();
         desk.take_reports();
-        desk.menu_closed(7, Some(menu::MOVE), false);
+        desk.menu_closed(7, Some(menu::MOVE), false, false);
         for _ in 0..3 {
             desk.key(
                 7,
@@ -2389,7 +2409,7 @@ mod tests {
             "a move put back keeps nothing"
         );
         // A keyboard resize passes its size on as it pauses, and Esc tells the old size again.
-        desk.menu_closed(7, Some(menu::SIZE), false);
+        desk.menu_closed(7, Some(menu::SIZE), false, false);
         desk.key(
             7,
             Key::Arrow {
@@ -2493,7 +2513,7 @@ mod tests {
         desk.tick(now + Duration::from_millis(500));
         let margin = edit_margin(160);
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         assert!(desk.window(7).unwrap().editing());
         desk.down(8, (50, 50), Button::Primary, false, now);
         assert!(!desk.window(7).unwrap().editing());
@@ -2504,9 +2524,52 @@ mod tests {
         desk.up(7, (50 + margin, 50 + margin), Button::Primary);
         desk.focus(7, false);
         assert!(desk.window(7).unwrap().editing(), "its menu is open");
-        desk.menu_closed(7, None, false);
+        desk.menu_closed(7, None, false, false);
         desk.focus(7, false);
         assert!(!desk.window(7).unwrap().editing());
+    }
+
+    #[test]
+    fn fr12_esc_that_closes_the_widgets_menu_ends_the_edit() {
+        let (mut desk, now) = placed(160, true);
+        let margin = edit_margin(160);
+        let lift = |desk: &mut Desk| {
+            desk.down(7, (50, 50), Button::Primary, false, now);
+            desk.tick(now + Duration::from_millis(600));
+            desk.up(7, (50 + margin, 50 + margin), Button::Primary);
+            assert!(desk.window(7).unwrap().editing());
+        };
+
+        // Esc on the menu closes it and the frame with it: one Esc leaves nothing of the edit.
+        lift(&mut desk);
+        desk.menu_closed(7, None, false, true);
+        assert!(
+            !desk.window(7).unwrap().editing(),
+            "a key that closed the menu ends the edit"
+        );
+        // A press beside it still ends the edit, the key or not.
+        lift(&mut desk);
+        desk.menu_closed(7, None, true, true);
+        assert!(!desk.window(7).unwrap().editing());
+        lift(&mut desk);
+        desk.menu_closed(7, None, true, false);
+        assert!(!desk.window(7).unwrap().editing());
+        // A press on the widget that closed the menu keeps the frame.
+        lift(&mut desk);
+        desk.menu_closed(7, None, false, false);
+        assert!(
+            desk.window(7).unwrap().editing(),
+            "a press on it keeps the edit"
+        );
+        // A key with nothing edited leaves the widget as it is.
+        desk.key(7, Key::Escape);
+        assert!(!desk.window(7).unwrap().editing());
+        desk.menu_closed(7, None, false, true);
+        assert!(!desk.window(7).unwrap().editing());
+        // A choice made with the keyboard goes on as a choice: Move starts a keyboard move.
+        lift(&mut desk);
+        desk.menu_closed(7, Some(menu::MOVE), false, true);
+        assert!(desk.window(7).unwrap().editing());
     }
 
     #[test]

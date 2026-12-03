@@ -1353,6 +1353,19 @@ impl Manager {
                 self.focus_changed();
             }
             FromHost::Shown { task_id, shown } => self.shown.reported(task_id, shown),
+            // A window that keeps the size the desktop gave it asks for it once more when its
+            // task did not take it in time, rather than fall back to the task's size.
+            FromHost::Held { task_id, held } => {
+                self.log(&format!(
+                    "task {task_id}: its window {}",
+                    if held {
+                        "keeps the size the desktop gave it"
+                    } else {
+                        "takes its frames' size again"
+                    }
+                ));
+                self.windows.window_held(task_id, held);
+            }
             FromHost::MenuChosen { task_id, action } => {
                 let window = self.resets.window_of(task_id);
                 match self.hosts.menu_chosen(window, action) {

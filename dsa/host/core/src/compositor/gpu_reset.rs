@@ -417,6 +417,7 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
         FromHost::Focus { focused, .. } => FromHost::Focus { task_id, focused },
         FromHost::Dragging { dragging, .. } => FromHost::Dragging { task_id, dragging },
         FromHost::Shown { shown, .. } => FromHost::Shown { task_id, shown },
+        FromHost::Held { held, .. } => FromHost::Held { task_id, held },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },

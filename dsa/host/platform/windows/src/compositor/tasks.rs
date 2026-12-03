@@ -21,7 +21,7 @@ use dsa_transport::Connector;
 
 use super::hosts::ManagerEvent;
 use super::log::{note, trace_stage, CompositorLogger};
-use dsa_host_core::resize_trace::millis;
+use dsa_host_core::resize_trace::{millis, REQUEST_END_STAGE, REQUEST_STAGE};
 
 /// The build the compositor names itself by on the local API.
 const BUILD: &str = "dsa-wm";
@@ -130,9 +130,9 @@ pub fn serve_requests(
                 // reconfigures a task (not live) has a stage of its own: it is most often the
                 // size the last live request already asked for, and was left out of the log.
                 let stage = if *live {
-                    "wm.request"
+                    REQUEST_STAGE
                 } else {
-                    "wm.request_end"
+                    REQUEST_END_STAGE
                 };
                 trace_stage(
                     logger.as_deref(),

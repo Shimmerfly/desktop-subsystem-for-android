@@ -36,8 +36,9 @@ use objc2::sel;
 
 use super::log;
 use super::widget_panels::{
-    argb_of, button, desk_point, dpi_of_backing, force_click, key, look, menu_items, panel_frame,
-    widget_level, MenuItem, COLLECTION_BEHAVIOR, DESKTOP_ICON_LEVEL_KEY, STYLE,
+    argb_of, button, desk_point, dpi_of_backing, force_click, key, look, menu_closed_by_key,
+    menu_items, panel_frame, widget_level, MenuItem, COLLECTION_BEHAVIOR, DESKTOP_ICON_LEVEL_KEY,
+    ESCAPE_KEY, STYLE,
 };
 use crate::objc::{class, ns_string, on_main, CGPoint, CGRect, CGSize};
 use crate::ui_language::current as ui_language;
@@ -59,7 +60,11 @@ extern "C" {
     fn CGBitmapContextCreateImage(context: *mut c_void) -> *mut c_void;
     fn CGContextRelease(context: *mut c_void);
     fn CGImageRelease(image: *mut c_void);
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
 }
+
+/// `kCGEventSourceStateCombinedSessionState`: the keys as the whole login session has them.
+const COMBINED_SESSION_STATE: i32 = 0;
 
 /// `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little`: premultiplied BGRA in
 /// memory, the desk's pictures as they are.
@@ -610,7 +615,7 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
             log(&format!(
                 "the menu of widget {widget_id} did not open: {why}"
             ));
-            with_panels(|panels| panels.desk.menu_closed(widget_id, None, false));
+            with_panels(|panels| panels.desk.menu_closed(widget_id, None, false, false));
             after_input();
             return;
         }
@@ -634,6 +639,17 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         y: bounds.size.height - f64::from(at.1 - origin.1) / scale,
     };
     CHOSEN.with(|chosen| chosen.set(None));
+    let opened: f64 = match class(c"NSProcessInfo") {
+        Ok(info) => {
+            let info: *mut AnyObject = msg_send![info, processInfo];
+            if info.is_null() {
+                0.0
+            } else {
+                msg_send![info, systemUptime]
+            }
+        }
+        Err(_) => 0.0,
+    };
     let _: Bool = msg_send![
         &*menu,
         popUpMenuPositioningItem: std::ptr::null::<AnyObject>(),
@@ -641,13 +657,35 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         inView: &*view
     ];
     let chosen = CHOSEN.with(|chosen| chosen.take());
-    // A menu closed with nothing chosen: by a press outside the widget, which ends an edit,
-    // or with Escape, which does not.
+    // A menu closed with nothing chosen: by a press outside the widget or with Escape, which
+    // end an edit, or by a press on the widget, which does not.
+    let pressed: usize = msg_send![
+        class(c"NSEvent").expect("AppKit has NSEvent"),
+        pressedMouseButtons
+    ];
+    let by_key = chosen.is_none() && {
+        let last_event = match class(c"NSApplication") {
+            Ok(app) => {
+                let app: *mut AnyObject = msg_send![app, sharedApplication];
+                let event: *mut AnyObject = if app.is_null() {
+                    std::ptr::null_mut()
+                } else {
+                    msg_send![app, currentEvent]
+                };
+                if event.is_null() {
+                    None
+                } else {
+                    let kind: usize = msg_send![event, type];
+                    let at: f64 = msg_send![event, timestamp];
+                    Some((kind, at))
+                }
+            }
+            Err(_) => None,
+        };
+        let escape_held = CGEventSourceKeyState(COMBINED_SESSION_STATE, ESCAPE_KEY);
+        menu_closed_by_key(pressed, last_event, opened, escape_held)
+    };
     let pressed_beside = chosen.is_none() && {
-        let pressed: usize = msg_send![
-            class(c"NSEvent").expect("AppKit has NSEvent"),
-            pressedMouseButtons
-        ];
         let mouse: CGPoint = msg_send![
             class(c"NSEvent").expect("AppKit has NSEvent"),
             mouseLocation
@@ -665,9 +703,12 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
         pressed != 0 && !inside
     };
     with_panels(|panels| {
-        panels
-            .desk
-            .menu_closed(widget_id, chosen.map(|tag| tag as u32), pressed_beside)
+        panels.desk.menu_closed(
+            widget_id,
+            chosen.map(|tag| tag as u32),
+            pressed_beside,
+            by_key,
+        )
     });
     after_input();
 }
