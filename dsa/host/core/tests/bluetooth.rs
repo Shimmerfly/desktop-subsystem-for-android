@@ -359,6 +359,26 @@ fn fr26_bluetooth_rfcomm_services_get_free_channels() {
 }
 
 #[test]
+fn fr26_bluetooth_the_hosts_audio_profiles_get_no_channel() {
+    let service = |short, channel| RfcommService {
+        uuid: Uuid::from_short(short),
+        name: String::new(),
+        channel,
+    };
+    // A pair of headphones: hands-free and headset on the device's channels, and a serial port.
+    let assigned = assign_channels(&[
+        service(0x111E, 1),
+        service(0x1108, 2),
+        service(SERIAL_PORT, 0),
+    ]);
+    let channels: Vec<(u16, u8)> = assigned
+        .iter()
+        .map(|s| (s.uuid.short().unwrap(), s.channel))
+        .collect();
+    assert_eq!(channels, vec![(0x111E, 0), (0x1108, 0), (SERIAL_PORT, 1)]);
+}
+
+#[test]
 fn fr26_bluetooth_uuids_read_and_print_as_hosts_do() {
     let uuid = Uuid::parse("{0000180F-0000-1000-8000-00805F9B34FB}").unwrap();
     assert_eq!(uuid, Uuid::from_short(BATTERY_SERVICE));

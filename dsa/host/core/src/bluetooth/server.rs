@@ -674,9 +674,10 @@ impl BluetoothBridge {
         let LinkKind::Classic { services, .. } = &link.kind else {
             return fail(Outcome::NotFound, "the connection is not a BR/EDR one");
         };
+        // Channel 0 is no channel: the host's audio profiles have it, and stay with the host.
         let Some(service) = services
             .iter()
-            .find(|s| u32::from(s.channel) == open.channel)
+            .find(|s| s.channel != 0 && u32::from(s.channel) == open.channel)
             .cloned()
         else {
             return fail(

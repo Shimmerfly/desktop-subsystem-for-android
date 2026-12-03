@@ -526,15 +526,35 @@ pub fn gatt_table(services: &[GattService]) -> GattTable {
     table
 }
 
+/// The profiles the host's own audio stack holds a device by: headset and hands-free (both
+/// sides), and A2DP and AVRCP (both sides). Their services are shown to the guest, so Android
+/// knows the device for what it is, but without a channel, so Android's own profiles never
+/// open them and take the device's audio from the host.
+pub const HOST_AUDIO_PROFILES: [u16; 10] = [
+    0x1108, 0x1112, 0x111E, 0x111F, 0x110A, 0x110B, 0x110C, 0x110D, 0x110E, 0x110F,
+];
+
+/// Whether a service is one of the host's audio profiles.
+pub fn is_host_audio_profile(uuid: &Uuid) -> bool {
+    uuid.short()
+        .is_some_and(|short| HOST_AUDIO_PROFILES.contains(&short))
+}
+
 /// Gives every RFCOMM service a server channel: the one the host knows, when it is free and
-/// valid, and otherwise the lowest free one. Services past the 30 channels RFCOMM has are left
+/// valid, and otherwise the lowest free one. A service of the host's audio profiles keeps
+/// channel 0, which the guest never opens. Services past the 30 channels RFCOMM has are left
 /// out.
 pub fn assign_channels(services: &[RfcommService]) -> Vec<RfcommService> {
     let mut used = [false; 31];
     let mut out: Vec<Option<RfcommService>> = Vec::new();
     for service in services.iter().take(MAX_DEVICES) {
         let channel = service.channel;
-        if (1..=30).contains(&channel) && !used[channel as usize] {
+        if is_host_audio_profile(&service.uuid) {
+            out.push(Some(RfcommService {
+                channel: 0,
+                ..service.clone()
+            }));
+        } else if (1..=30).contains(&channel) && !used[channel as usize] {
             used[channel as usize] = true;
             out.push(Some(service.clone()));
         } else {
