@@ -97,6 +97,7 @@ jobs:
       codec2: ${{ steps.find.outputs.codec2 }}
       power: ${{ steps.find.outputs.power }}
       gnss: ${{ steps.find.outputs.gnss }}
+      bluetooth: ${{ steps.find.outputs.bluetooth }}
       sensors: ${{ steps.find.outputs.sensors }}
       camera: ${{ steps.find.outputs.camera }}
     permissions:
@@ -153,6 +154,7 @@ jobs:
           part 'dsa/(guest/codec2|protocol)/' codec2
           part 'dsa/(guest/power|protocol)/' power
           part 'dsa/(guest/gnss|protocol)/' gnss
+          part 'dsa/(guest/bluetooth|protocol)/' bluetooth
           part 'dsa/(guest/sensors|protocol)/' sensors
           part 'dsa/(guest/camera|protocol)/' camera
 
@@ -867,6 +869,10 @@ jobs:
       - name: Test the guest GNSS HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.gnss == 'true' }}
         run: dsa/guest/gnss/test.sh
+
+      - name: Test the guest Bluetooth HAL's rules
+        if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}
+        run: dsa/guest/bluetooth/test.sh
 
       - name: Test the guest sensors HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.sensors == 'true' }}

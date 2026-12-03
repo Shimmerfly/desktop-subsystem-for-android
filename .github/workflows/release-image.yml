@@ -467,6 +467,22 @@ jobs:
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
+      - name: Build dsa-bluetooth for the guest
+        id: bluetooth
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+
+      - name: Keep the Bluetooth HAL
+        if: ${{ !cancelled() && steps.bluetooth.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-bluetooth/dsa-bluetooth
+          if-no-files-found: error
+
+      # aidl comes from the runner's Android SDK build-tools.
       - name: Build dsa-sensors for the guest
         id: sensors
         if: ${{ !cancelled() }}
@@ -940,6 +956,12 @@ jobs:
           name: guest-gnss-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/gnss-hal
 
+      - name: Download the guest Bluetooth HAL
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/bluetooth-hal
+
       - name: Download the guest sensors HAL
         uses: actions/download-artifact@v4
         with:
@@ -1061,6 +1083,10 @@ jobs:
         run: |
           uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
+      - name: Check the Bluetooth HAL starts on the image
+        run: |
+          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+
       # Every image this workflow makes is new content (this commit's programs, framework and
       # translator), so it gets a revision no release has. Reusing a version replaced a
       # published image's files under the hosts that already had it, and they never saw it as
@@ -1101,6 +1127,7 @@ jobs:
           --camera .scratch/camera/dsa-camera
           --power-hal .scratch/power-hal
           --gnss-hal .scratch/gnss-hal/dsa-gnss
+          --bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth
           --agent .scratch/agent/DsaAgent.apk
           --default-apps .scratch/default-apps
           --aapt2 .scratch/build-tools/aapt2
