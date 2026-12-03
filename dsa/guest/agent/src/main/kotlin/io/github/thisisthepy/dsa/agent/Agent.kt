@@ -1385,7 +1385,7 @@ class Agent(
         val (running, windowing) = fullScreenHolds.apply(stacked)
         // Bluetooth is on while an app that uses it has a window, connected or not.
         try {
-            bluetoothUse.tasks(running.map { it.packageName }.toSet())
+            bluetoothUse.tasks(running.mapNotNull { it.packageName }.toSet())
         } catch (e: Exception) {
             log.warn("following which open apps use Bluetooth failed", e)
         }
