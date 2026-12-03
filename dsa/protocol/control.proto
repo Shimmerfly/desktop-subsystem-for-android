@@ -2173,6 +2173,276 @@ message SensorReadings {
   repeated SensorReading readings = 1;
 }
 
+// Bluetooth: the host computer's Bluetooth, lent to the apps in the guest. The guest's Bluetooth
+// HAL (android.hardware.bluetooth) is a virtual controller: it answers Android's Bluetooth stack
+// itself and turns what the stack asks of the radio into these messages, which go over the
+// control channel through dsa-channeld. The service passes them unchanged to the window manager
+// in the user's session, which does them with the host's Bluetooth API. The host's adapter is
+// never handed to the guest, so the host and its other Bluetooth devices keep it.
+//
+// Nothing of Bluetooth runs while the guest does not use it. The agent says when an app that
+// uses Bluetooth is open, and the HAL says when Android's stack runs (BluetoothUse, which
+// dsa-channeld sends for both together); the host watches its adapter and does Bluetooth only
+// while one of them does.
+//
+// Addresses are 48-bit values with the first octet of the printed form most significant
+// (AA:BB:CC:DD:EE:FF is 0xAABBCCDDEEFF). UUIDs are 16 octets in the order they are printed.
+
+// The host's Bluetooth adapter as the guest's apps are to see it.
+enum BluetoothRadio {
+  BLUETOOTH_RADIO_UNSPECIFIED = 0;
+  // On: the guest's adapter is on while an app uses it.
+  BLUETOOTH_RADIO_ON = 1;
+  // The user turned Bluetooth off on the host.
+  BLUETOOTH_RADIO_OFF = 2;
+  // The host has no Bluetooth adapter.
+  BLUETOOTH_RADIO_ABSENT = 3;
+  // The host's privacy settings keep DSA from Bluetooth.
+  BLUETOOTH_RADIO_DENIED = 4;
+}
+
+enum BluetoothAddressType {
+  BLUETOOTH_ADDRESS_TYPE_UNSPECIFIED = 0;
+  BLUETOOTH_ADDRESS_TYPE_PUBLIC = 1;
+  BLUETOOTH_ADDRESS_TYPE_RANDOM = 2;
+}
+
+enum BluetoothTransport {
+  BLUETOOTH_TRANSPORT_UNSPECIFIED = 0;
+  // BR/EDR.
+  BLUETOOTH_TRANSPORT_CLASSIC = 1;
+  // Low energy.
+  BLUETOOTH_TRANSPORT_LE = 2;
+}
+
+// How a request of the guest's ended.
+enum BluetoothOutcome {
+  BLUETOOTH_OUTCOME_UNSPECIFIED = 0;
+  BLUETOOTH_OUTCOME_OK = 1;
+  // The host does not know the device, or the device has no such service.
+  BLUETOOTH_OUTCOME_NOT_FOUND = 2;
+  // The device did not answer.
+  BLUETOOTH_OUTCOME_UNREACHABLE = 3;
+  // The user, the device or the host's privacy settings refused it.
+  BLUETOOTH_OUTCOME_REFUSED = 4;
+  BLUETOOTH_OUTCOME_FAILED = 5;
+  // The host's Bluetooth is off, absent or denied.
+  BLUETOOTH_OUTCOME_RADIO_OFF = 6;
+}
+
+// A device the host knows.
+message HostBluetoothDevice {
+  uint64 address = 1;
+  BluetoothAddressType address_type = 2;
+  string name = 3;
+  // The Class of Device, 24 bits; 0 for a low energy device.
+  uint32 class_of_device = 4;
+  // Paired with the host.
+  bool paired = 5;
+  // Connected to the host now.
+  bool connected = 6;
+  // Reachable over BR/EDR.
+  bool classic = 7;
+  // Reachable over low energy.
+  bool le = 8;
+}
+
+// Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
+// is sent when that changes, when the host connects, and when a process that wanted it dies.
+message BluetoothUse {
+  // An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+  bool radio = 1;
+  // Android's Bluetooth stack runs: the host serves the HAL's requests.
+  bool hal = 2;
+}
+
+// Host to guest: the host's adapter and the devices paired with it. Sent when the guest starts
+// to use Bluetooth and on every change, while it uses it.
+message HostBluetoothAdapter {
+  BluetoothRadio radio = 1;
+  uint64 address = 2;
+  string name = 3;
+  repeated HostBluetoothDevice paired = 4;
+  // Why the radio is not on, in words for the logs.
+  string detail = 5;
+}
+
+// Guest to host, from the HAL: the discovery the stack runs now. Both false stops it.
+message BluetoothScan {
+  bool le = 1;
+  bool classic = 2;
+}
+
+// Host to guest: a low energy advertisement the host heard while the guest scans for them.
+message BluetoothAdvertisement {
+  uint64 address = 1;
+  BluetoothAddressType address_type = 2;
+  int32 rssi = 3;
+  // The advertising data as sent: length, type, data, and so on (31 octets at most).
+  bytes data = 4;
+  bool scan_response = 5;
+  bool connectable = 6;
+}
+
+// Host to guest: a BR/EDR device the host found while the guest discovers devices.
+message BluetoothFound {
+  HostBluetoothDevice device = 1;
+  int32 rssi = 2;
+}
+
+// Guest to host, from the HAL: reach the device for the stack. Over low energy the host
+// connects and reads the device's GATT database; over BR/EDR it looks up its RFCOMM services.
+message BluetoothConnect {
+  uint32 request_id = 1;
+  uint64 address = 2;
+  BluetoothAddressType address_type = 3;
+  BluetoothTransport transport = 4;
+}
+
+// An RFCOMM service of a BR/EDR device. `channel` is its server channel (1 to 30).
+message BluetoothRfcommService {
+  bytes uuid = 1;
+  string name = 2;
+  uint32 channel = 3;
+}
+
+enum BluetoothGattKind {
+  BLUETOOTH_GATT_KIND_UNSPECIFIED = 0;
+  BLUETOOTH_GATT_KIND_PRIMARY_SERVICE = 1;
+  BLUETOOTH_GATT_KIND_SECONDARY_SERVICE = 2;
+  // A characteristic's declaration; its value is at `value_handle`.
+  BLUETOOTH_GATT_KIND_CHARACTERISTIC = 3;
+  BLUETOOTH_GATT_KIND_DESCRIPTOR = 4;
+}
+
+// One attribute of a device's GATT database, as the host numbers them: services, each followed
+// by its characteristics (declaration, then value), each followed by its descriptors.
+message BluetoothGattAttribute {
+  uint32 handle = 1;
+  BluetoothGattKind kind = 2;
+  bytes uuid = 3;
+  // A characteristic's properties (broadcast 0x01 to extended properties 0x80).
+  uint32 properties = 4;
+  // A service's last handle.
+  uint32 end_handle = 5;
+  // A characteristic's value handle.
+  uint32 value_handle = 6;
+}
+
+// Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
+message BluetoothConnected {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+  uint32 link = 3;
+  string name = 4;
+  // Over BR/EDR, the device's RFCOMM services.
+  repeated BluetoothRfcommService services = 5;
+  // Over low energy, the device's GATT database in handle order.
+  repeated BluetoothGattAttribute attributes = 6;
+  string detail = 7;
+}
+
+// Guest to host, from the HAL: the stack let the connection go.
+message BluetoothDisconnect {
+  uint32 link = 1;
+}
+
+// Host to guest: the connection ended on the host's side.
+message BluetoothLinkLost {
+  uint32 link = 1;
+  string detail = 2;
+}
+
+// Guest to host, from the HAL: read an attribute's value (a characteristic's value or a
+// descriptor).
+message BluetoothGattRead {
+  uint32 request_id = 1;
+  uint32 link = 2;
+  uint32 handle = 3;
+}
+
+// Guest to host, from the HAL: write an attribute's value. A write to a characteristic's client
+// configuration descriptor turns its notifications or indications on or off.
+message BluetoothGattWrite {
+  uint32 request_id = 1;
+  uint32 link = 2;
+  uint32 handle = 3;
+  bytes value = 4;
+  bool with_response = 5;
+}
+
+// Host to guest: the answer to a BluetoothGattRead or BluetoothGattWrite. `att_error` is the
+// ATT error code the device gave when the outcome is REFUSED or FAILED, or 0.
+message BluetoothGattResult {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+  uint32 att_error = 3;
+  bytes value = 4;
+}
+
+// Host to guest: a characteristic's new value, notified or indicated by the device.
+message BluetoothGattValue {
+  uint32 link = 1;
+  uint32 handle = 2;
+  bytes value = 3;
+  bool indication = 4;
+}
+
+// Guest to host, from the HAL: open an RFCOMM connection to a service of a BR/EDR link.
+message BluetoothRfcommOpen {
+  uint32 request_id = 1;
+  uint32 link = 2;
+  uint32 channel = 3;
+}
+
+// Host to guest: the answer to a BluetoothRfcommOpen. `stream` names the connection from now on.
+message BluetoothRfcommOpened {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+  uint32 stream = 3;
+  string detail = 4;
+}
+
+// Either way: bytes on an RFCOMM connection, in order.
+message BluetoothRfcommData {
+  uint32 stream = 1;
+  bytes data = 2;
+}
+
+// Either way: the RFCOMM connection ended.
+message BluetoothRfcommClose {
+  uint32 stream = 1;
+}
+
+// Guest to host, from the HAL: an app asked to pair with the device. The host pairs it with its
+// own prompt, unless it is paired with the host already.
+message BluetoothPair {
+  uint32 request_id = 1;
+  uint64 address = 2;
+  BluetoothAddressType address_type = 3;
+  BluetoothTransport transport = 4;
+}
+
+// Host to guest: the answer to a BluetoothPair.
+message BluetoothPaired {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+  string detail = 3;
+}
+
+// Guest to host, from the HAL: the name of a BR/EDR device.
+message BluetoothNameRequest {
+  uint32 request_id = 1;
+  uint64 address = 2;
+}
+
+// Host to guest: the answer to a BluetoothNameRequest.
+message BluetoothName {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+  string name = 3;
+}
+
 // Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
 // probe is read.
 message ClockAnswer {
@@ -3795,5 +4065,26 @@ message Envelope {
     CaptionCompat caption_compat = 715;
     GetWidgetPreviews get_widget_previews = 740;
     WidgetPreviews widget_previews = 741;
+    BluetoothUse bluetooth_use = 800;
+    HostBluetoothAdapter host_bluetooth_adapter = 801;
+    BluetoothScan bluetooth_scan = 802;
+    BluetoothAdvertisement bluetooth_advertisement = 803;
+    BluetoothFound bluetooth_found = 804;
+    BluetoothConnect bluetooth_connect = 805;
+    BluetoothConnected bluetooth_connected = 806;
+    BluetoothDisconnect bluetooth_disconnect = 807;
+    BluetoothLinkLost bluetooth_link_lost = 808;
+    BluetoothGattRead bluetooth_gatt_read = 809;
+    BluetoothGattWrite bluetooth_gatt_write = 810;
+    BluetoothGattResult bluetooth_gatt_result = 811;
+    BluetoothGattValue bluetooth_gatt_value = 812;
+    BluetoothRfcommOpen bluetooth_rfcomm_open = 813;
+    BluetoothRfcommOpened bluetooth_rfcomm_opened = 814;
+    BluetoothRfcommData bluetooth_rfcomm_data = 815;
+    BluetoothRfcommClose bluetooth_rfcomm_close = 816;
+    BluetoothPair bluetooth_pair = 817;
+    BluetoothPaired bluetooth_paired = 818;
+    BluetoothNameRequest bluetooth_name_request = 819;
+    BluetoothName bluetooth_name = 820;
   }
 }
