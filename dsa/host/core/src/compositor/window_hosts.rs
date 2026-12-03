@@ -317,6 +317,11 @@ pub enum FromHost {
     Dragging { task_id: i32, dragging: bool },
     /// The window was minimized (`shown` false), or shown again after it was.
     Shown { task_id: i32, shown: bool },
+    /// The window keeps the size the desktop gave it (`held`: it is maximised, snapped or full
+    /// screen) whatever size the guest gives its task, and ignores the sizes the window manager
+    /// gives it; or it takes its frames' size again. A window that opens does not keep its size
+    /// until it says so.
+    Held { task_id: i32, held: bool },
     /// The window draws its title bar over its top `band.height` client pixels, with its
     /// icon's cell and its caption buttons reaching `band.start_width` and `band.end_width`
     /// in from the ends.
@@ -337,6 +342,7 @@ impl FromHost {
             | FromHost::Focus { task_id, .. }
             | FromHost::Dragging { task_id, .. }
             | FromHost::Shown { task_id, .. }
+            | FromHost::Held { task_id, .. }
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. } => *task_id,
         }
@@ -1398,7 +1404,8 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
 /// The frame body that carries `report`.
 pub fn report_to_wire(report: &FromHost) -> Body {
     use dsa_protocol::window_host::types::{
-        WindowClosed, WindowDpi, WindowDragging, WindowFocus, WindowResized, WindowShown,
+        WindowClosed, WindowDpi, WindowDragging, WindowFocus, WindowHeld, WindowResized,
+        WindowShown,
     };
     match *report {
         FromHost::Closed { task_id } => Body::WindowClosed(WindowClosed { task_id }),
@@ -1417,6 +1424,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             Body::WindowDragging(WindowDragging { task_id, dragging })
         }
         FromHost::Shown { task_id, shown } => Body::WindowShown(WindowShown { task_id, shown }),
+        FromHost::Held { task_id, held } => Body::WindowHeld(WindowHeld { task_id, held }),
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsa_protocol::window_host::types::WindowCaption {
                 task_id,
@@ -1480,6 +1488,10 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::WindowShown(ref shown) => FromHost::Shown {
             task_id: shown.task_id,
             shown: shown.shown,
+        },
+        Body::WindowHeld(ref held) => FromHost::Held {
+            task_id: held.task_id,
+            held: held.held,
         },
         Body::WindowCaption(ref caption) => FromHost::Caption {
             task_id: caption.task_id,
@@ -2226,6 +2238,14 @@ mod tests {
             FromHost::Shown {
                 task_id: 8,
                 shown: false,
+            },
+            FromHost::Held {
+                task_id: 8,
+                held: true,
+            },
+            FromHost::Held {
+                task_id: 8,
+                held: false,
             },
             FromHost::Caption {
                 task_id: 9,

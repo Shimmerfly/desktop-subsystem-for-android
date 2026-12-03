@@ -774,6 +774,9 @@ pub struct TaskWindow {
     overlay: bool,
     /// How the window's size follows the frames its app draws, as on every host.
     follow: FrameFollow,
+    /// Whether the window manager was last told the window keeps its size
+    /// ([`held_change`](Self::held_change)).
+    told_held: bool,
     /// A frame of another size than the window's, kept out of sight until the window takes
     /// its size: its texture and the task's part of it.
     kept: Option<(u64, (u32, u32))>,
@@ -886,6 +889,7 @@ impl TaskWindow {
                 frame_scale: (1, 1),
                 overlay: false,
                 follow: FrameFollow::new(task_pixels((rect.size.width, rect.size.height), scale)),
+                told_held: false,
                 kept: None,
                 waiting: None,
                 on_screen: None,
@@ -975,6 +979,14 @@ impl TaskWindow {
             return None;
         }
         self.follow.size_for(proposed)
+    }
+
+    /// Whether the window keeps the size it was given (zoomed or in full screen), once each
+    /// time that changes, for the window manager: a window that keeps its size and whose task
+    /// did not take it in time asks for it once more. Never for an overlay window.
+    pub fn held_change(&mut self) -> Option<bool> {
+        let held = self.follow.held() && !self.overlay;
+        (std::mem::replace(&mut self.told_held, held) != held).then_some(held)
     }
 
     /// The window's content may have changed size, or whether it holds its size may have

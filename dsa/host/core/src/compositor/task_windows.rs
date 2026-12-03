@@ -1638,6 +1638,19 @@ impl TaskWindows {
         request.into_iter().collect()
     }
 
+    /// The task's window keeps the size the desktop gave it from now on (`held`: it is
+    /// maximised, snapped or full screen), or takes its frames' size again. A window that
+    /// keeps its size and whose task did not take it within
+    /// [`SETTLE`] asks for it once more ([`Self::tick`]).
+    pub fn window_held(&mut self, task_id: i32, held: bool) {
+        if !self.has_window(task_id) {
+            return;
+        }
+        if let Some(sizing) = self.sizes.get_mut(&task_id) {
+            sizing.set_held(held);
+        }
+    }
+
     /// The task's window is on a monitor of `dpi` now. Returns what the window must hear (the
     /// scale it shows its task at until the task draws at that monitor's density, or for good
     /// for a task that keeps its density). The density itself is asked for when the move ends
@@ -1713,7 +1726,9 @@ impl TaskWindows {
     }
 
     /// Time has passed: the windows whose task did not take the size they asked for take the
-    /// task's size instead.
+    /// task's size instead. A window that keeps the size the desktop gave it ([`Self::window_held`])
+    /// asks for it once more first ([`Self::reconfigures`] sends the request), and takes the
+    /// task's size only if the second request goes unanswered too.
     pub fn tick(&mut self, now: Instant) -> Vec<WindowChange> {
         let mut changes = Vec::new();
         // A guest that did not give a task its start size in time: its window opens at the
@@ -1742,6 +1757,12 @@ impl TaskWindows {
             }
             let scale = sizing.scale();
             let tick = sizing.tick(now);
+            if let Some((width, height)) = sizing.take_given_up() {
+                self.notes.push(format!(
+                    "task {task_id}: Android did not take {width}x{height}, its window's size, \
+                     though asked twice; the task is reconfigured at the size it has"
+                ));
+            }
             if sizing.scale() != scale {
                 // A window that waited for its task's new density in vain shows it 1:1.
                 rescaled.push(*task_id);
@@ -1901,6 +1922,18 @@ impl TaskWindows {
             requests.extend(sizing.settle(now));
             // The guest's display grew under a window it was too small for.
             requests.extend(sizing.limit_grown(now));
+            // A window that keeps its size asks once more for the size its task did not take.
+            if let Some(retry) = sizing.retry() {
+                if let TaskRequest::Resize { width, height, .. } = retry {
+                    self.notes.push(format!(
+                        "task {task_id}: Android did not take {width}x{height} within {} s; its \
+                         window keeps that size (maximised, snapped or full screen), so it is \
+                         asked once more",
+                        SETTLE.as_secs()
+                    ));
+                }
+                requests.push(retry);
+            }
             requests.extend(sizing.reconfigure(now));
         }
         requests
@@ -2742,6 +2775,85 @@ mod tests {
         windows.apply(&TaskEvent::Updated(task(1, "Clock", 700, 1000)));
         windows.user_closed(1);
         assert_eq!(windows.reconfigures(now), vec![]);
+    }
+
+    #[test]
+    fn fr4_a_maximised_window_whose_task_did_not_take_its_size_asks_for_it_once_more() {
+        let resize = |(width, height), live| TaskRequest::Resize {
+            task_id: 1,
+            width,
+            height,
+            live,
+        };
+        // A task window of 1270x1009 that the user maximises to 2880x1704, whose task Android
+        // does not give that size within SETTLE.
+        let maximised = |now| {
+            let mut windows = TaskWindows::new();
+            windows.apply(&TaskEvent::Updated(task(1, "Clock", 1270, 1009)));
+            windows.window_held(1, true);
+            assert_eq!(
+                windows.window_resized(1, (2880, 1704), now),
+                vec![resize((2880, 1704), true)]
+            );
+            assert_eq!(windows.reconfigures(now), vec![]);
+            windows
+        };
+        let now = Instant::now();
+        let again = now + SETTLE;
+
+        // The window keeps its size, and Android is asked for it once more.
+        let mut windows = maximised(now);
+        assert_eq!(windows.tick(again), vec![]);
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), true)]
+        );
+        assert_eq!(windows.reconfigures(again), vec![]);
+        // Android takes it this time: the task is reconfigured at the window's size.
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 2880, 1704)));
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), false)]
+        );
+        assert_eq!(windows.reconfigures(again + SETTLE), vec![]);
+
+        // Unanswered a second time, it ends as it did before: the window is given the task's
+        // size and the task is reconfigured at it, and nothing more is asked.
+        let mut windows = maximised(now);
+        windows.tick(again);
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((2880, 1704), true)]
+        );
+        assert!(windows
+            .tick(again + SETTLE)
+            .contains(&WindowChange::Resize {
+                task_id: 1,
+                width: 1270,
+                height: 1009
+            }));
+        assert_eq!(
+            windows.reconfigures(again + SETTLE),
+            vec![resize((1270, 1009), false)]
+        );
+        assert_eq!(windows.tick(again + SETTLE * 2), vec![]);
+        assert_eq!(windows.reconfigures(again + SETTLE * 2), vec![]);
+
+        // A window that does not keep its size takes its task's at once, as before.
+        let mut windows = TaskWindows::new();
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 1270, 1009)));
+        windows.window_held(1, true);
+        windows.window_held(1, false);
+        windows.window_resized(1, (2880, 1704), now);
+        assert!(windows.tick(again).contains(&WindowChange::Resize {
+            task_id: 1,
+            width: 1270,
+            height: 1009
+        }));
+        assert_eq!(
+            windows.reconfigures(again),
+            vec![resize((1270, 1009), false)]
+        );
     }
 
     #[test]
