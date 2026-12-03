@@ -1507,6 +1507,9 @@ impl UserAndroid for WithProgramStatus {
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         UserAndroid::widgets(&*self.android)
     }
+    fn announce_widgets(&self, ids: &[i32]) {
+        UserAndroid::announce_widgets(&*self.android, ids)
+    }
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         UserAndroid::widget_providers(&*self.android)
     }
