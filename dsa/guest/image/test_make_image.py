@@ -1978,6 +1978,79 @@ class ImageLayoutTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_image.modify(source, root / "modified.zip", gnss_hal=root / "dsa-gnss")
 
+    def test_fr26_dsa_bluetooth_hal_is_installed_lazily_with_the_bluetooth_features(self):
+        # Apps see the host's Bluetooth through DSA's HAL: it is installed in the place of
+        # Cuttlefish's (com.google.cf.bt) on every supported Android and both architectures,
+        # labelled for the platform's Bluetooth HAL domain, started only when the stack asks for
+        # it, and the image declares the Bluetooth features again.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for major in supported["supported_majors"]:
+            for arch in ["x86_64", "arm64"]:
+                with self.subTest(android=major, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / "target-files.zip"
+                    bluetooth = root / "dsa-bluetooth"
+                    bluetooth.write_bytes(b"\x7fELF bluetooth")
+                    channeld = root / "dsa-channeld"
+                    channeld.write_bytes(b"\x7fELF channeld")
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                        archive.writestr("VENDOR/apex/com.google.cf.bt.apex", b"apex")
+                        archive.writestr("META/apexkeys.txt", 'name="com.google.cf.bt.apex" public_key="a"\n')
+                        archive.writestr("META/vendor_filesystem_config.txt",
+                                         "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                        archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                         "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                    modified = root / "modified.zip"
+                    make_image.modify(source, modified, channeld=channeld, bluetooth_hal=bluetooth, arch=arch)
+                    with zipfile.ZipFile(modified) as archive:
+                        names = archive.namelist()
+                        self.assertNotIn("VENDOR/apex/com.google.cf.bt.apex", names)
+                        self.assertNotIn("cf.bt", archive.read("META/apexkeys.txt").decode())
+                        self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), b"\x7fELF bluetooth")
+                        rc = archive.read("VENDOR/etc/init/dsa-bluetooth.rc").decode()
+                        self.assertIn("service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth", rc)
+                        self.assertIn("interface aidl android.hardware.bluetooth.IBluetoothHci/default", rc)
+                        self.assertIn("    disabled\n", rc)
+                        self.assertIn("    oneshot\n", rc)
+                        manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-bluetooth.xml").decode()
+                        self.assertIn("<name>android.hardware.bluetooth</name>", manifest)
+                        self.assertIn("<version>1</version>", manifest)
+                        self.assertIn("<fqname>IBluetoothHci/default</fqname>", manifest)
+                        fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
+                        self.assertIn("vendor/bin/hw/dsa-bluetooth 0 2000 755 capabilities=0x0", fs_config)
+                        self.assertIn("vendor/etc/init/dsa-bluetooth.rc 0 0 644 capabilities=0x0", fs_config)
+                        self.assertIn("vendor/etc/vintf/manifest/dsa-bluetooth.xml 0 0 644 capabilities=0x0",
+                                      fs_config)
+                        contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
+                        self.assertIn("/vendor/bin/hw/dsa-bluetooth u:object_r:hal_bluetooth_default_exec:s0",
+                                      contexts)
+                        policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                        self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
+                                      policy)
+                        self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        features = archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode()
+                        for feature in make_image.BLUETOOTH_FEATURES:
+                            self.assertNotIn(f'<unavailable-feature name="{feature}" />', features)
+                        # The other withdrawn features stay withdrawn.
+                        self.assertIn('<unavailable-feature name="android.hardware.nfc" />', features)
+
+    def test_fr26_the_bluetooth_hal_needs_the_channel_daemon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+            with self.assertRaises(ValueError):
+                make_image.modify(source, root / "modified.zip", bluetooth_hal=root / "dsa-bluetooth")
+
+    def test_fr26_the_bluetooth_hal_is_declared_once(self):
+        # servicemanager refuses a VINTF-stable service no manifest declares; the HAL's fragment
+        # declares what it registers.
+        self.assertEqual(make_image.DSA_SERVED_INSTANCES["VENDOR/bin/hw/dsa-bluetooth"],
+                         ("aidl", "android.hardware.bluetooth", "IBluetoothHci", "default"))
+        self.assertIn("com.google.cf.bt", make_image.REMOVED_APEXES)
+
     def test_pr4_the_codec_hal_is_installed_with_its_decoders_and_policy(self):
         # The host decodes the guest's video on its GPU: the image carries the codec HAL, the
         # list of its decoders, its service's label, and keeps codec buffers out of pools.
@@ -3895,7 +3968,21 @@ class SettingsWithoutBluetoothTests(unittest.TestCase):
         self.assertEqual(make_image.edit_settings_apk(apk, "Settings.apk"), apk)
         self.assertEqual(self.modified_settings({}), self.apk({}))
 
-    def test_fr1_check_image_rejects_a_sound_screen_that_needs_bluetooth(self):
+    def test_fr26_settings_keeps_its_bluetooth_screens_with_the_bluetooth_hal(self):
+        # With DSA's Bluetooth HAL the Bluetooth service runs, so the controllers that crashed
+        # Settings without it stay; without the HAL they still go.
+        settings = self.apk({"res/xml/sound_settings.xml": compiled_xml(SOUND_SCREEN)})
+        controllers = set(make_image.SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH["res/xml/sound_settings.xml"])
+        for bluetooth, kept in [(True, True), (False, False)]:
+            with self.subTest(bluetooth=bluetooth):
+                edited = make_image.edit_settings_apk(settings, "Settings.apk", bluetooth=bluetooth)
+                with zipfile.ZipFile(io.BytesIO(edited)) as apk:
+                    xml = apk.read("res/xml/sound_settings.xml")
+                _, left = make_image.remove_xml_elements(xml, "controller", controllers)
+                self.assertEqual(bool(left), kept)
+
+    def test_fr26_check_image_takes_settings_with_its_bluetooth_screens(self):
+        # The images carry the Bluetooth HAL, so Settings' Bluetooth screens are no fault.
         check_script = Path(__file__).with_name("check-image.py")
         settings = self.apk({"res/xml/sound_settings.xml": compiled_xml(SOUND_SCREEN)})
         with tempfile.TemporaryDirectory() as tmp:
@@ -3906,20 +3993,47 @@ class SettingsWithoutBluetoothTests(unittest.TestCase):
             keys_dir.mkdir()
             (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
             (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr("SYSTEM_EXT/priv-app/Settings/Settings.apk", settings)
+            output = subprocess.run(
+                [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                capture_output=True,
+                text=True,
+            ).stdout
+        self.assertNotIn("crash Settings", output)
+        self.assertNotIn(MEDIA_OUTPUT, output)
+
+    def test_fr26_check_image_rejects_an_image_without_the_bluetooth_hal(self):
+        check_script = Path(__file__).with_name("check-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
             outputs = []
-            for apk in [settings, make_image.edit_settings_apk(settings, "Settings.apk")]:
+            for rc in [None, "service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth\n    class hal\n"]:
                 with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
                     archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
                     archive.writestr("META/apkcerts.txt", "")
-                    archive.writestr("SYSTEM_EXT/priv-app/Settings/Settings.apk", apk)
+                    archive.writestr("VENDOR/etc/permissions/dsa-unavailable-features.xml",
+                                     (Path(make_image.__file__).parent / "unavailable-features.xml").read_bytes())
+                    if rc is not None:
+                        archive.writestr("VENDOR/bin/hw/dsa-bluetooth", b"\x7fELF")
+                        archive.writestr("VENDOR/etc/init/dsa-bluetooth.rc", rc)
                 outputs.append(subprocess.run(
                     [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
                     capture_output=True,
                     text=True,
                 ).stdout)
-        self.assertIn("crash Settings without the Bluetooth service", outputs[0])
-        self.assertIn(MEDIA_OUTPUT, outputs[0])
-        self.assertNotIn("crash Settings", outputs[1])
+        self.assertIn("VENDOR/bin/hw/dsa-bluetooth is missing from the image", outputs[0])
+        self.assertIn("android.hardware.bluetooth is still withdrawn", outputs[0])
+        # Started at boot, it would hold memory while no app uses Bluetooth.
+        self.assertIn("would run while no app uses Bluetooth", outputs[1])
 
     def test_fr1_compiled_xml_that_is_not_xml_is_refused(self):
         with self.assertRaises(ValueError):
@@ -4045,32 +4159,15 @@ class SettingsWithoutBluetoothTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_image.edit_dex(dex, {ACCESSIBILITY_ON_ATTACH: ("skip call", FRAGMENT_USE)})
 
-    def test_fr1_check_image_rejects_settings_code_that_needs_bluetooth(self):
-        check_script = Path(__file__).with_name("check-image.py")
+    def test_fr26_settings_code_keeps_its_bluetooth_calls_with_the_bluetooth_hal(self):
+        # The Bluetooth adapter is there, so the calls Settings made into it stay as they are.
         settings = self.apk({"classes2.dex": settings_dex()})
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            img_dir = root / "image"
-            img_dir.mkdir()
-            keys_dir = root / "keys"
-            keys_dir.mkdir()
-            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
-            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
-            outputs = []
-            for apk in [settings, make_image.edit_settings_apk(settings, "Settings.apk")]:
-                with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
-                    archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
-                    archive.writestr("META/apkcerts.txt", "")
-                    archive.writestr("SYSTEM_EXT/priv-app/Settings/Settings.apk", apk)
-                outputs.append(subprocess.run(
-                    [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
-                    capture_output=True,
-                    text=True,
-                ).stdout)
-        self.assertIn("crashes Settings without the Bluetooth adapter", outputs[0])
-        self.assertIn(AUDIO_SHARING_SUPPORTED, outputs[0])
-        self.assertIn(ACCESSIBILITY_ON_ATTACH, outputs[0])
-        self.assertNotIn("crashes Settings", outputs[1])
+        edited = make_image.edit_settings_apk(settings, "Settings.apk", bluetooth=True)
+        with zipfile.ZipFile(io.BytesIO(edited)) as apk:
+            dex = apk.read("classes2.dex")
+        _, left = make_image.edit_dex(dex, make_image.SETTINGS_CODE_WITHOUT_BLUETOOTH)
+        self.assertIn(AUDIO_SHARING_SUPPORTED, left)
+        self.assertIn(ACCESSIBILITY_ON_ATTACH, left)
 
     def assert_dex_is_sealed(self, dex):
         self.assertEqual(dex[12:32], hashlib.sha1(dex[32:]).digest())

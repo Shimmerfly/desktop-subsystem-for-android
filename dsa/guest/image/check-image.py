@@ -10,8 +10,9 @@ when Settings' pages would open with their large title folded, when the trace sc
 a default app (dsa/apps) is missing, has another package name than the AOSP one it takes, was
 built from another pin or other patches than dsa/apps has, or sits beside the AOSP app it
 replaces, when
-Settings still has the preferences or code that crash it without Bluetooth, or still shows the
-emergency gesture or calls into an app the image leaves out, when the window
+Settings still shows the emergency gesture or calls into an app the image leaves out, when
+DSA's Bluetooth HAL is missing, would start before Android's stack asks for it, or the image
+still withdraws the Bluetooth features, when the window
 manager would not give a freeform window its status bar inset, when the
 package manager would refuse a multiArch app with arm64-v8a code only while ARM translation is
 on, or services.jar stores its dex unaligned, when the framework overlay's status bar heights
@@ -193,27 +194,17 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             z.read("SYSTEM/etc/init/wifi.rc").decode(), re.MULTILINE):
         problems.append("wifi.rc still sets up a kernel trace instance when boot completes, which "
                         "holds lmkd past its watchdog and gets a just-opened app killed")
-    # Without the Bluetooth service, these controllers take Settings down when their screen opens.
+    # The image carries DSA's Bluetooth HAL, so Settings keeps its Bluetooth screens; the calls
+    # into apps the image leaves out still go.
     for name in names:
         if not name.endswith(make_image.SETTINGS_APK):
             continue
         with zipfile.ZipFile(io.BytesIO(z.read(name))) as apk:
             files = set(apk.namelist())
-            for xml, controllers in make_image.SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH.items():
-                if xml not in files:
-                    continue
-                _, left = make_image.remove_xml_elements(apk.read(xml), "controller", set(controllers))
-                if left:
-                    problems.append(f"{name}:{xml} still has {', '.join(left)}, which crash Settings "
-                                    "without the Bluetooth service")
             for dex in sorted(f for f in files if re.fullmatch(r"classes\d*\.dex", f)):
                 content = apk.read(dex)
                 if content[:4] != b"dex\n":
                     continue
-                _, left = make_image.edit_dex(content, make_image.SETTINGS_CODE_WITHOUT_BLUETOOTH)
-                if left:
-                    problems.append(f"{name}:{dex} still has the code in {', '.join(sorted(set(left)))} "
-                                    "that crashes Settings without the Bluetooth adapter")
                 # Settings asks the emergency information app for the emergency gesture and
                 # SystemUI for the brightness slider; the image has neither app.
                 _, left = make_image.edit_dex(content, make_image.SETTINGS_CODE_WITHOUT_REMOVED_APPS)
@@ -627,6 +618,33 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     for apex in ["com.google.cf.gnss", "com.android.hardware.gnss"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve the GNSS HAL too")
+
+    # DSA's Bluetooth HAL: without it apps see no Bluetooth adapter. It is a lazy service, which
+    # runs only while Android's stack has the adapter on; started at boot, it would hold memory
+    # while no app uses Bluetooth.
+    if "VENDOR/bin/hw/dsa-bluetooth" not in names:
+        problems.append("VENDOR/bin/hw/dsa-bluetooth is missing from the image")
+    bluetooth_rc = "VENDOR/etc/init/dsa-bluetooth.rc"
+    if bluetooth_rc not in names:
+        problems.append(f"{bluetooth_rc} is missing, so servicemanager cannot start the Bluetooth HAL")
+    else:
+        rc = z.read(bluetooth_rc).decode()
+        if "interface aidl android.hardware.bluetooth.IBluetoothHci/default" not in rc or not re.search(
+                r"^\s+disabled\s*$", rc, re.MULTILINE):
+            problems.append("dsa-bluetooth.rc does not leave the Bluetooth HAL to start only when the "
+                            "stack asks for it, so it would run while no app uses Bluetooth")
+    bluetooth_manifest = "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml"
+    if bluetooth_manifest not in names:
+        problems.append(f"{bluetooth_manifest} is missing, so the Bluetooth HAL is not declared")
+    elif "<fqname>IBluetoothHci/default</fqname>" not in z.read(bluetooth_manifest).decode():
+        problems.append("dsa-bluetooth.xml does not declare IBluetoothHci/default")
+    if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-bluetooth" not in z.read("META/file_contexts.bin"):
+        problems.append("META/file_contexts.bin does not label dsa-bluetooth, so init refuses to start it")
+    for feature in make_image.BLUETOOTH_FEATURES:
+        if f'<unavailable-feature name="{feature}" />' in features:
+            problems.append(f"{feature} is still withdrawn, so apps see no Bluetooth adapter")
+    if "VENDOR/apex/com.google.cf.bt.apex" in names:
+        problems.append("com.google.cf.bt is still in the image and would serve the Bluetooth HAL too")
 
     # DSA's codec HAL: without it every video decodes on the guest's processors.
     if "VENDOR/bin/hw/dsa-codec2" not in names:
