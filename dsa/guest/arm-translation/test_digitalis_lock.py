@@ -37,9 +37,65 @@ class LockTests(unittest.TestCase):
         for version in self.lock["versions"]:
             translator = digitalis_lock.project(version, digitalis_lock.TRANSLATOR_PATH)
             self.assertTrue(translator["url"].startswith("https://github.com/DigitalisX64/"))
-            self.assertEqual(digitalis_lock.translator_version(version),
-                             f"{version['android_major']}-{translator['commit'][:12]}")
+            base = f"{version['android_major']}-{translator['commit'][:12]}"
+            self.assertEqual(digitalis_lock.translator_version(version, patches=HERE / "no-such-folder"), base)
+            self.assertRegex(digitalis_lock.translator_version(version),
+                             "^" + re.escape(base) + "(-dsa[0-9a-f]{8})?$")
             self.assertLessEqual(len(digitalis_lock.translator_version(version)), 64)
+
+    def test_fr25_the_package_version_names_the_patches_the_build_applies(self):
+        version = self.lock["versions"][0]
+        android = version["android"]
+        base = digitalis_lock.translator_version(version, patches=HERE / "no-such-folder")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / digitalis_lock.TRANSLATOR_PATH / android
+            folder.mkdir(parents=True)
+            patch = folder / "0001-a-change.patch"
+            patch.write_bytes(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+            patched = digitalis_lock.translator_version(version, patches=tmp)
+            self.assertRegex(patched, "^" + re.escape(base) + "-dsa[0-9a-f]{8}$")
+            self.assertLessEqual(len(patched), 64)
+            # A Windows checkout's line ends name the same build.
+            patch.write_bytes(patch.read_bytes().replace(b"\n", b"\r\n"))
+            self.assertEqual(digitalis_lock.translator_version(version, patches=tmp), patched)
+            # Any other patch is another build, so a release never takes an older build's
+            # package for this one.
+            patch.write_bytes(patch.read_bytes().replace(b"+b", b"+c"))
+            self.assertNotEqual(digitalis_lock.translator_version(version, patches=tmp), patched)
+            (folder / "0002-another.patch").write_bytes(b"diff --git a/y b/y\n")
+            self.assertEqual([p.name for _, p in digitalis_lock.patch_files(android, tmp)],
+                             ["0001-a-change.patch", "0002-another.patch"])
+
+    def test_fr25_patches_for_a_project_or_version_the_lock_lacks_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            digitalis_lock.check(self.lock, patches=tmp)
+            stray = Path(tmp) / "external/not-fetched/android17"
+            stray.mkdir(parents=True)
+            (stray / "0001-x.patch").write_text("diff --git a/x b/x\n")
+            with self.assertRaises(digitalis_lock.LockError):
+                digitalis_lock.check(self.lock, patches=tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            future = Path(tmp) / digitalis_lock.TRANSLATOR_PATH / "android99"
+            future.mkdir(parents=True)
+            (future / "0001-x.patch").write_text("diff --git a/x b/x\n")
+            with self.assertRaises(digitalis_lock.LockError):
+                digitalis_lock.check(self.lock, patches=tmp)
+
+    def test_fr25_the_translator_build_applies_dsa_s_patches_after_the_fetch(self):
+        workflow = (REPO / ".github/workflows/translator.yml").read_text()
+        fetch = workflow.index("fetch-source.py")
+        apply = workflow.index("dsa/guest/arm-translation/apply-patches.py")
+        build = workflow.index(".github/scripts/translator/build.sh")
+        self.assertLess(fetch, apply)
+        self.assertLess(apply, build)
+        full = (HERE / "build-digitalis.sh").read_text()
+        self.assertIn("apply-patches.py", full)
+        self.assertLess(full.index("checkout --force --detach \"$TRANSLATOR_REVISION\""), full.index("apply-patches.py"))
+        # A release looks for the build it takes by the package version, and warns when the
+        # patches changed after that build.
+        release = (REPO / ".github/workflows/release-image.yml").read_text()
+        self.assertIn("translator.yml dsa/guest/arm-translation/digitalis-lock.json dsa/guest/arm-translation/patches",
+                      release)
 
     def test_fr25_the_build_fetches_what_it_cannot_do_without(self):
         # The build system, the toolchain, the translator, bionic and the native bridge
@@ -90,9 +146,12 @@ class LockTests(unittest.TestCase):
                                          if p["path"] != digitalis_lock.TRANSLATOR_PATH]),
         ]:
             lock = {"versions": [copy.deepcopy(version)]}
+            # No patches: the lock holds one version only, and patches for the other would be
+            # refused for that alone.
+            digitalis_lock.check(lock, patches=HERE / "no-such-folder")
             change(lock["versions"][0])
             with self.assertRaises(digitalis_lock.LockError):
-                digitalis_lock.check(lock)
+                digitalis_lock.check(lock, patches=HERE / "no-such-folder")
             broken.append(lock)
         self.assertEqual(len(broken), 10)
 

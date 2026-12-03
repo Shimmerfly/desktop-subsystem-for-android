@@ -1119,6 +1119,18 @@ Il n'est ni affilié à Microsoft ou Google, ni approuvé ou parrainé par eux.<
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} a été retiré de votre bureau.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Créer une pile de widgets</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Choisissez un widget à ajouter à la pile. Il prend la taille de la pile.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Annuler</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} a été ajouté à la pile de widgets.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widgets</value>
   </data>
@@ -1848,7 +1860,7 @@ Pas encore disponible : il faut une modification du framework Android absente de
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Où va le plein écran demandé par une application, comme le bouton d'une vidéo.
-En plein écran, la barre de titre apparaît au bord supérieur.
+En plein écran, Alt affiche la barre de titre.
 Le choix de la page Applications l'emporte.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Le choix de la page Applications l'emporte.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Où s'affiche une application quand elle masque seulement ses barres, comme un fil de vidéos courtes.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Barre de titre au bord supérieur</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>En plein écran, afficher la barre de titre quand le pointeur atteint le haut de l'écran.
+Désactivé par défaut pour ne pas couvrir les jeux. Alt affiche toujours la barre de titre, et Échap la masque.
+Le choix de la page Applications l'emporte.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Barre de titre au bord supérieur</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Si le plein écran de cette application affiche la barre de titre quand le pointeur atteint le haut de l'écran. Alt l'affiche toujours, et Échap la masque.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Suivre le paramètre par défaut (Activé)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Suivre le paramètre par défaut (Désactivé)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Activé</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Désactivé</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Sur tout l'écran</value>
@@ -2734,5 +2772,86 @@ Les touches et la saisie vont toujours seulement à la fenêtre que vous utilise
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Jeu · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Manettes de jeu</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Manettes reconnues par Windows. Celles connectées à Android vont à l'app de la fenêtre que vous utilisez.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Aucune manette n'est connectée.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Les manettes sont lues une fois connecté à votre bureau.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Batterie : env. {0} %</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Filaire</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Sans fil</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Connexion inconnue</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Connecter à Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Test des entrées</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Boutons : {0}
+Stick gauche {1}, {2} · Stick droit {3}, {4}
+Gâchettes {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>aucun</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Vibrer</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Mappage du clavier vers le tactile</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Mappages des touches</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez
+Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Importer</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Exporter</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Supprimer</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Aucun jeu n'a encore de mappage des touches.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} commandes : {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Exporter le mappage des touches</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Importer un mappage des touches</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Mappages des touches DSA (*.json)</value>
   </data>
 </root>

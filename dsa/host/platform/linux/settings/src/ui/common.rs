@@ -21,6 +21,9 @@ pub struct Ctx {
     /// The app whose row the Apps page opens and brings into view the next time it lists the
     /// apps, as `--app` asks.
     pub focus_app: RefCell<Option<String>>,
+    /// The widget whose stack the next widget the Widgets page places joins, as a widget's
+    /// Create widget stack asks (`--stack-with`); 0 for none.
+    pub stack_with: std::cell::Cell<i32>,
 }
 
 pub type Shared = Rc<Ctx>;

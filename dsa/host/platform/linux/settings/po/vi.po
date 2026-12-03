@@ -546,6 +546,15 @@ msgstr "yêu cầu bạn thiết lập"
 msgid "Add to desktop"
 msgstr "Thêm vào desktop"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Chọn một tiện ích để thêm vào ngăn xếp. Tiện ích sẽ có kích thước của ngăn xếp."
+
+msgid "Add to stack"
+msgstr "Thêm vào ngăn xếp"
+
+msgid "{0} was added to the widget stack."
+msgstr "Đã thêm {0} vào ngăn xếp tiện ích."
+
 msgid "{0} is on your desktop."
 msgstr "{0} đã có trên desktop."
 

@@ -1119,6 +1119,18 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
   <data name="Widgets_Removed" xml:space="preserve">
     <value>已從您的桌面移除 {0}。</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>建立小工具堆疊</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>選擇要加入堆疊的小工具。它會調整為堆疊的大小。</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>已將 {0} 加入小工具堆疊。</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} 個小工具</value>
   </data>
@@ -1848,7 +1860,7 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>應用程式的全螢幕要求 (例如影片的全螢幕按鈕) 顯示的位置。
-在整個螢幕上時，標題列會在頂端邊緣出現。
+在整個螢幕上時，按 Alt 鍵會顯示標題列。
 「應用程式」頁面上的個別設定優先。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>應用程式只隱藏其列時 (例如短影片動態) 要顯示在何處。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全螢幕時，指標移到螢幕頂端邊緣就顯示標題列。
+預設為關閉，以免遮住遊戲。按 Alt 鍵一律會顯示標題列，按 Esc 鍵則隱藏。
+「應用程式」頁面上的個別設定優先。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>頂端邊緣的標題列</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>此應用程式全螢幕時，指標移到螢幕頂端邊緣是否顯示標題列。按 Alt 鍵一律會顯示，按 Esc 鍵則隱藏。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>依照預設值（開啟）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>依照預設值（關閉）</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>開啟</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>關閉</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>在整個螢幕上</value>
@@ -2734,5 +2772,86 @@ Android 會拒絕安裝。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>遊戲 · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>遊戲控制器</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows 偵測到的控制器。連線到 Android 的控制器會輸入到您正在使用的視窗的應用程式。</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>未連線遊戲控制器。</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>登入桌面後即可讀取控制器。</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>電量約 {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>有線</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>無線</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>藍牙</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>連線方式不明</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>連線到 Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>輸入測試</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>按鈕: {0}
+左搖桿 {1}, {2} · 右搖桿 {3}, {4}
+扳機 {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>震動</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>鍵盤觸控對應</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>按鍵對應</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。
+遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>匯入</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>匯出</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>刪除</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>還沒有遊戲設定按鍵對應。</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} 個控制項: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>匯出按鍵對應</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>匯入按鍵對應</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA 按鍵對應 (*.json)</value>
   </data>
 </root>

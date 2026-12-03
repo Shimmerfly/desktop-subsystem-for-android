@@ -7,9 +7,17 @@
 //! buffer; the fade and the window's size are `dsa_host_core::compositor::boot_splash`. Frames
 //! are paced by the compositor's frame callbacks, so none is drawn while the window is hidden,
 //! minimized or on another workspace, and none at all once the first frame stands still
-//! (animations turned off on the desktop). The window shows no words, not even a title;
-//! a screen reader hears "Starting Android..." from its frame on the accessibility bus. It
-//! stays until the app's window shows its first frame, then fades out over it.
+//! (animations turned off on the desktop). A screen reader hears "Starting Android..." from
+//! its frame on the accessibility bus. It stays until the app's window shows its first frame,
+//! then fades out over it.
+//!
+//! The animation fills the whole window from its top edge, so its centre is the window's
+//! centre (`boot_splash::layout`), and the window draws its title bar band over it, as a task
+//! window draws its decorations over its app ([`super::title_bar::TitleBar::paint`]): the
+//! app's icon and name from its desktop entry at the left, minimize and close at the right,
+//! in the tone the animation's background calls for. A press on the band moves the window, a
+//! press on the icon or a right click opens the desktop's window menu, and the buttons
+//! minimize and close it, by pointer and by touch.
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,21 +27,56 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, raster::Rasterizer, Frame, FrameStats};
 use dsa_host_core::compositor::boot_splash;
+use dsa_host_core::compositor::caption::{
+    scaled, title_bar_hit, CaptionButton, CaptionHit, CaptionLayout, CaptionState, CaptionTone,
+    TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
+};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
-use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+use wayland_client::protocol::wl_touch::{self, WlTouch};
+use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
+    self, ZxdgToplevelDecorationV1,
+};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
+use super::title_bar::{place_text, BandArt, CaptionIcon, TitleBar};
+
+/// `xdg_toplevel`'s `activated` state: the window has the focus.
+const ACTIVATED: u32 = 4;
+
 /// `xdg_toplevel`'s `suspended` state: the window is not seen at all.
 const SUSPENDED: u32 = 9;
+
+/// The left and right mouse buttons (`BTN_LEFT`, `BTN_RIGHT` of `linux/input-event-codes.h`).
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+
+/// What a press on the band asks the desktop for, done on the window's loop, which holds the
+/// toplevel and the seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BandAction {
+    /// Move the window, from the press with this serial.
+    Move(u32),
+    /// Open the window menu at this point (logical units), from the press with this serial.
+    Menu(u32, i32, i32),
+    Minimize,
+}
 
 /// The window shown while Android starts; it fades out and closes when dropped.
 pub struct StartingWindow {
@@ -78,6 +121,128 @@ struct State {
     closed: bool,
     frame_due: bool,
     dirty: bool,
+    /// Whether the window has the focus; the band is fainter while it does not.
+    active: bool,
+    /// The band as last drawn, in buffer pixels, for the pointer's hit tests.
+    band: Option<CaptionLayout>,
+    /// Where the pointer is over the window, in logical units, while it is.
+    pointer_at: Option<(f64, f64)>,
+    /// The caption button the pointer (or a touch) is over, and the one it presses.
+    hovered: Option<CaptionButton>,
+    pressed: Option<CaptionButton>,
+    /// Where the touch that presses is, in logical units.
+    touch_at: Option<(i32, (f64, f64))>,
+    /// What presses on the band asked for, for the loop to do.
+    actions: Vec<BandAction>,
+    cursor_shapes: Option<WpCursorShapeManagerV1>,
+    cursor_device: Option<WpCursorShapeDeviceV1>,
+    pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
+}
+
+impl State {
+    /// What the logical point (`x`, `y`) of the window is on: the band's icon, its drag area,
+    /// a caption button, or the animation.
+    fn hit(&self, (x, y): (f64, f64)) -> Option<TitleBarHit> {
+        let band = self.band.as_ref()?;
+        let scale = f64::from(self.scale.max(1));
+        let hit = title_bar_hit(
+            band,
+            (x * scale) as i32,
+            (y * scale) as i32,
+            &TitleBarMode::default(),
+        );
+        (hit != TitleBarHit::Window(CaptionHit::Client)).then_some(hit)
+    }
+
+    /// The button at `at`, if any.
+    fn button_at(&self, at: (f64, f64)) -> Option<CaptionButton> {
+        match self.hit(at)? {
+            TitleBarHit::Window(CaptionHit::Button(button)) => Some(button),
+            _ => None,
+        }
+    }
+
+    /// The pointer or a touch is over `at` now: the button under it lights up.
+    fn hover(&mut self, at: Option<(f64, f64)>) {
+        let button = at.and_then(|at| self.button_at(at));
+        if self.hovered != button {
+            self.hovered = button;
+            self.dirty = true;
+        }
+    }
+
+    /// A press at `at` (logical units), with `serial`: the left button or a touch (`menu`
+    /// false), or the right button.
+    fn press(&mut self, serial: u32, at: (f64, f64), menu: bool) {
+        let point = (at.0 as i32, at.1 as i32);
+        match self.hit(at) {
+            Some(TitleBarHit::SystemMenu) => self
+                .actions
+                .push(BandAction::Menu(serial, point.0, point.1)),
+            Some(TitleBarHit::Window(CaptionHit::Caption)) if menu => self
+                .actions
+                .push(BandAction::Menu(serial, point.0, point.1)),
+            Some(TitleBarHit::Window(CaptionHit::Caption)) => {
+                self.actions.push(BandAction::Move(serial))
+            }
+            Some(TitleBarHit::Window(CaptionHit::Button(button))) if !menu => {
+                self.pressed = Some(button);
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The press ends at `at`: a button pressed and let go over itself does its work.
+    fn release(&mut self, at: Option<(f64, f64)>) {
+        let Some(pressed) = self.pressed.take() else {
+            return;
+        };
+        self.dirty = true;
+        if at.and_then(|at| self.button_at(at)) != Some(pressed) {
+            return;
+        }
+        match pressed {
+            CaptionButton::Close => self.closed = true,
+            _ => self.actions.push(BandAction::Minimize),
+        }
+    }
+}
+
+/// The app's name and icon as its desktop entry gives them, for the band; empty when the
+/// entry cannot be read.
+fn app_name_and_icon(package: &str) -> (String, CaptionIcon) {
+    let Some(folders) = crate::shell::desktop_entry::Folders::from_env() else {
+        return (String::new(), CaptionIcon::default());
+    };
+    let path = folders
+        .applications
+        .join(crate::shell::desktop_entry::file_name(package));
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (String::new(), CaptionIcon::default());
+    };
+    let (name, icon) = crate::shell::desktop_entry::name_and_icon(&text);
+    let icon = icon
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|png| CaptionIcon::new(&png))
+        .unwrap_or_default();
+    (name.unwrap_or_default(), icon)
+}
+
+/// What the band was drawn from, so a frame that changes none of it draws it from its pixels.
+type BandKey = (CaptionLayout, CaptionState, CaptionTone);
+
+/// Draws `band` (premultiplied BGRA rows, `width` pixels wide) over the top rows of `frame`,
+/// premultiplied BGRA rows of the same width.
+fn draw_band_over(frame: &mut [u8], band: &[u8]) {
+    for (out, top) in frame.chunks_exact_mut(4).zip(band.chunks_exact(4)) {
+        let keep = 255 - u32::from(top[3]);
+        for channel in 0..4 {
+            let below = (u32::from(out[channel]) * keep + 127) / 255;
+            out[channel] = (u32::from(top[channel]) + below).min(255) as u8;
+        }
+    }
 }
 
 /// One `ARGB8888` buffer, mapped into this process.
@@ -210,14 +375,32 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         .bind(&qh, 1..=6, ())
         .map_err(|_| "the Wayland display has no xdg_wm_base".to_string())?;
 
+    // The pointer and touch the band answers, the decorations the window draws itself, and the
+    // pointer's shape over it; a desktop without one of them still shows the window.
+    let seat: Option<WlSeat> = globals.bind(&qh, 1..=7, ()).ok();
+    let decorations: Option<ZxdgDecorationManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let cursor_shapes: Option<WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+
     let (dark, reduce_motion) = crate::devices::settings::starting_look();
     let language = crate::interface_language::ui_language();
+    let (app_name, mut app_icon) = app_name_and_icon(package);
+    let text = crate::compositor::text::Text::load().ok();
+    let tone = boot_splash::title_bar_tone(boot_splash::background(dark));
     let surface = compositor.create_surface(&qh, ());
     let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_app_id(crate::shell::desktop_entry::app_id(package));
-    // No title: a decorated window shows no words. A screen reader hears what the window
-    // waits for from its frame on the accessibility bus instead.
+    // The window draws its own band over the animation, as a task window draws its
+    // decorations; a desktop that would draw its own title bar is asked not to.
+    let decoration = decorations.as_ref().map(|manager| {
+        let decoration = manager.get_toplevel_decoration(&toplevel, &qh, ());
+        decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+        decoration
+    });
+    if !app_name.is_empty() {
+        toplevel.set_title(app_name.clone());
+    }
+    // A screen reader hears what the window waits for from its frame on the accessibility bus.
     let access = announce(language);
     surface.commit();
 
@@ -230,7 +413,20 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         closed: false,
         frame_due: true,
         dirty: true,
+        active: true,
+        band: None,
+        pointer_at: None,
+        hovered: None,
+        pressed: None,
+        touch_at: None,
+        actions: Vec::new(),
+        cursor_shapes,
+        cursor_device: None,
+        pointer: None,
+        touch: None,
     };
+    let mut band_pixels: Option<(BandKey, Vec<u8>)> = None;
+    let mut title_text: Option<((u32, u32), Vec<u8>)> = None;
     let animation = match boot_animation::embedded() {
         Ok(animation) => Some(animation),
         Err(why) => {
@@ -316,6 +512,48 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
             let build = built.elapsed();
             let drawn = Instant::now();
             rasterizer.draw_into(&frame, &mut pixels);
+            // The band over the animation's top, at the height of a task window's title bar.
+            let layout =
+                boot_splash::layout(view, scaled(super::toplevel::CAPTION_AT_100, dpi), dpi)
+                    .title_bar;
+            state.band = Some(layout);
+            let caption = CaptionState {
+                hovered: state.hovered,
+                pressed: state.pressed,
+                maximized: false,
+                active: state.active,
+            };
+            let key = (layout, caption, tone);
+            if band_pixels.as_ref().map(|(at, _)| *at) != Some(key) {
+                let title = match (layout.title_rect(), text.as_ref()) {
+                    (Some((_, _, width, height)), Some(text)) => {
+                        if title_text.as_ref().map(|(size, _)| *size) != Some((width, height)) {
+                            let px = f64::from(scaled(TITLE_TEXT_AT_100, dpi));
+                            title_text = text
+                                .line(&app_name, px, Some(width))
+                                .map(|line| ((width, height), place_text(&line, width, height)));
+                        }
+                        title_text.as_ref().map(|(_, coverage)| coverage.as_slice())
+                    }
+                    _ => None,
+                };
+                let icon = app_icon.at(layout.icon).map(<[u8]>::to_vec);
+                let painted = TitleBar::default().paint(
+                    &layout,
+                    dpi,
+                    tone,
+                    &caption,
+                    BandArt {
+                        icon: icon.as_deref(),
+                        title,
+                        fill: None,
+                    },
+                );
+                band_pixels = Some((key, painted));
+            }
+            if let Some((_, band)) = &band_pixels {
+                draw_band_over(&mut pixels, band);
+            }
             target.write(&pixels, fade_left.unwrap_or(1.0));
             stats.add(build, drawn.elapsed());
             surface.set_buffer_scale(scale as i32);
@@ -355,6 +593,16 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         queue
             .dispatch_pending(&mut state)
             .map_err(|error| format!("a Wayland event could not be handled: {error}"))?;
+        for action in std::mem::take(&mut state.actions) {
+            match (action, seat.as_ref()) {
+                (BandAction::Move(serial), Some(seat)) => toplevel._move(seat, serial),
+                (BandAction::Menu(serial, x, y), Some(seat)) => {
+                    toplevel.show_window_menu(seat, serial, x, y)
+                }
+                (BandAction::Minimize, _) => toplevel.set_minimized(),
+                _ => {}
+            }
+        }
         if fade.is_some() {
             // The fade is stepped by time: a window that is not seen still goes.
             state.frame_due = true;
@@ -365,6 +613,19 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         super::session::log(&stats.faded_line(view, dpi, started.elapsed()));
     }
     access.close(ACCESS_KEY);
+    if let Some(device) = state.cursor_device.take() {
+        device.destroy();
+    }
+    // `release` came with version 3 of the seat; before it, they go with the connection.
+    if let Some(pointer) = state.pointer.take().filter(|p| p.version() >= 3) {
+        pointer.release();
+    }
+    if let Some(touch) = state.touch.take().filter(|t| t.version() >= 3) {
+        touch.release();
+    }
+    if let Some(decoration) = decoration {
+        decoration.destroy();
+    }
     toplevel.destroy();
     xdg.destroy();
     surface.destroy();
@@ -387,6 +648,142 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
+delegate_noop!(State: ignore ZxdgDecorationManagerV1);
+delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
+delegate_noop!(State: ignore WpCursorShapeManagerV1);
+delegate_noop!(State: ignore WpCursorShapeDeviceV1);
+
+impl Dispatch<WlSeat, ()> for State {
+    fn event(
+        state: &mut State,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<State>,
+    ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+        else {
+            return;
+        };
+        if capabilities.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+            let pointer = seat.get_pointer(qh, ());
+            if let Some(manager) = &state.cursor_shapes {
+                state.cursor_device = Some(manager.get_pointer(&pointer, qh, ()));
+            }
+            state.pointer = Some(pointer);
+        }
+        if capabilities.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
+            state.touch = Some(seat.get_touch(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        state: &mut State,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if let Some(device) = &state.cursor_device {
+                    device.set_shape(serial, Shape::Default);
+                }
+                state.pointer_at = Some((surface_x, surface_y));
+                state.hover(state.pointer_at);
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_at = Some((surface_x, surface_y));
+                state.hover(state.pointer_at);
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.pointer_at = None;
+                state.hover(None);
+                if state.pressed.take().is_some() {
+                    state.dirty = true;
+                }
+            }
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state: WEnum::Value(pressed),
+                ..
+            } => {
+                let Some(at) = state.pointer_at else {
+                    return;
+                };
+                match (pressed, button) {
+                    (wl_pointer::ButtonState::Pressed, BTN_LEFT) => state.press(serial, at, false),
+                    (wl_pointer::ButtonState::Pressed, BTN_RIGHT) => state.press(serial, at, true),
+                    (wl_pointer::ButtonState::Released, BTN_LEFT) => state.release(Some(at)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for State {
+    fn event(
+        state: &mut State,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        match event {
+            wl_touch::Event::Down {
+                serial, id, x, y, ..
+            } if state.touch_at.is_none() => {
+                state.touch_at = Some((id, (x, y)));
+                state.hover(Some((x, y)));
+                state.press(serial, (x, y), false);
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => {
+                if let Some((touch, at)) = state.touch_at.as_mut() {
+                    if *touch == id {
+                        *at = (x, y);
+                        state.hover(Some((x, y)));
+                    }
+                }
+            }
+            wl_touch::Event::Up { id, .. } => {
+                if let Some((touch, at)) = state.touch_at {
+                    if touch == id {
+                        state.touch_at = None;
+                        state.release(Some(at));
+                        state.hover(state.pointer_at);
+                    }
+                }
+            }
+            wl_touch::Event::Cancel => {
+                state.touch_at = None;
+                if state.pressed.take().is_some() {
+                    state.dirty = true;
+                }
+                state.hover(state.pointer_at);
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<WlBuffer, Arc<AtomicBool>> for State {
     fn event(
@@ -489,9 +886,17 @@ impl Dispatch<XdgToplevel, ()> for State {
                     state.asked = asked;
                     state.dirty = true;
                 }
-                let suspended = states
-                    .chunks_exact(4)
-                    .any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == SUSPENDED);
+                let has = |wanted: u32| {
+                    states
+                        .chunks_exact(4)
+                        .any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == wanted)
+                };
+                let suspended = has(SUSPENDED);
+                let active = has(ACTIVATED);
+                if active != state.active {
+                    state.active = active;
+                    state.dirty = true;
+                }
                 if state.suspended && !suspended {
                     state.frame_due = true;
                 }

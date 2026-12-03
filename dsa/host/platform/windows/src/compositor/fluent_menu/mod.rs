@@ -16,14 +16,14 @@
 //! tree (a Menu of MenuItems, so Narrator reads it) are in `window` and `automation`.
 
 #[cfg(windows)]
-mod automation;
+pub(crate) mod automation;
 #[cfg(windows)]
 mod window;
 
 #[cfg(windows)]
-pub(crate) use window::{blit, work_area};
+pub(crate) use window::{blit, work_area, WM_MENU_ACTION};
 #[cfg(windows)]
-pub use window::{row_art, show, Request};
+pub use window::{closed_by_key, forget_closed_by_key, row_art, show, Request};
 
 use super::fluent::{Argb, Canvas, MenuPalette};
 use super::widgets::{px_of_dip, ScreenRect};

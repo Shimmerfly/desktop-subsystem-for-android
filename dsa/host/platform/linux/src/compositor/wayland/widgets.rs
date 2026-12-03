@@ -273,6 +273,13 @@ impl State {
                     ..
                 } => self.open_widget_menu(widget_id, anchor, &entries),
                 Effect::Focus { widget_id } => self.focus_widget(widget_id, true),
+                Effect::PickWidget { stack_with } => {
+                    if let Err(why) = crate::compositor::session::open_widget_picker(stack_with) {
+                        log(&format!(
+                            "the widget picker for the stack of widget {stack_with} did not open: {why}"
+                        ));
+                    }
+                }
                 Effect::Log(line) => log(&line),
             }
         }
@@ -719,6 +726,22 @@ impl State {
                 self.widget_menu_pointer(position);
                 true
             }
+            None => false,
+        }
+    }
+
+    /// The wheel turned by `notches` (horizontal, vertical; positive is right and away from
+    /// the user) over the surface the pointer is on: on a widget stack it shows the next or the
+    /// previous widget. Returns whether that is a widget's.
+    pub(crate) fn widget_wheel(&mut self, notches: (f32, f32)) -> bool {
+        match self.widgets.pointer {
+            Some(On::Widget(widget_id)) => {
+                let delta = (notches.1 * 120.0).round() as i32;
+                self.widgets.desk.wheel(widget_id, delta);
+                self.widget_effects();
+                true
+            }
+            Some(On::Menu) => true,
             None => false,
         }
     }

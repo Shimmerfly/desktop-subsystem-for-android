@@ -1119,6 +1119,18 @@ Microsoft veya Google ile bağlantılı değildir; onlar tarafından onaylanmaz 
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} masaüstünüzden kaldırıldı.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Pencere öğesi yığını oluştur</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Yığına eklenecek bir pencere öğesi seçin. Öğe yığının boyutunu alır.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>İptal</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} pencere öğesi yığınına eklendi.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} pencere öğesi</value>
   </data>
@@ -1848,7 +1860,7 @@ Henüz kullanılamıyor: bu derlemede olmayan bir Android çerçeve değişikli�
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Uygulamanın tam ekran isteğinin (ör. videonun tam ekran düğmesi) nerede görüneceği.
-Tüm ekranda başlık çubuğu üst kenarda belirir.
+Tüm ekranda başlık çubuğunu Alt gösterir.
 Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Kısa video akışlarının yaptığı gibi bir uygulama yalnızca çubuklarını gizlediğinde nerede gösterileceği.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Üst kenarda başlık çubuğu</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Tam ekranda işaretçi ekranın üst kenarına geldiğinde başlık çubuğunu göster.
+Oyunları örtmemesi için varsayılan olarak kapalıdır. Alt başlık çubuğunu her zaman gösterir, Esc gizler.
+Uygulamalar sayfasındaki uygulama seçimi önceliklidir.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Üst kenarda başlık çubuğu</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Bu uygulamanın tam ekranında işaretçi ekranın üst kenarına geldiğinde başlık çubuğunun gösterilip gösterilmeyeceği. Alt onu her zaman gösterir, Esc gizler.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Varsayılanı izle (Açık)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Varsayılanı izle (Kapalı)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Açık</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Kapalı</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Tüm ekranda</value>
@@ -2734,5 +2772,86 @@ Tuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Oyun · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Oyun kumandaları</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows'un tanıdığı kumandalar. Android'e bağlananlar, kullandığınız penceredeki uygulamaya gider.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Bağlı oyun kumandası yok.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Kumandalar masaüstünüzde oturum açtığınızda okunur.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Pil yaklaşık %{0}</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Kablolu</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Kablosuz</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Bağlantı bilinmiyor</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Android'e bağla</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Giriş testi</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Düğmeler: {0}
+Sol çubuk {1}, {2} · Sağ çubuk {3}, {4}
+Tetikler {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>yok</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Titreşim</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Klavyeden dokunmaya eşleme</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Tuş eşlemeleri</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden
+Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>İçe aktar</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Dışa aktar</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Sil</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Henüz tuş eşlemesi olan oyun yok.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} denetim: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Tuş eşlemesini dışa aktar</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Tuş eşlemesi içe aktar</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA tuş eşlemeleri (*.json)</value>
   </data>
 </root>

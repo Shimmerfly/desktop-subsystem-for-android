@@ -121,6 +121,7 @@ use crate::tasks::{
 use crate::touch_gestures::TouchGesturesState;
 use crate::update::alerts::{self as update_alerts, UpdateAlert};
 use crate::widevine::{self, WidevinePackage, WidevineStatus};
+use crate::widget_stacks;
 use crate::widgets::{
     self, AppIcon, MemoryWidgetPlacements, Placement, PreviewSource, Widget, WidgetError,
     WidgetEvent, WidgetFrame, WidgetGallery, WidgetPlacements, WidgetPreview, WidgetProvider,
@@ -132,7 +133,9 @@ use crate::backup::{BackupReport, BackupService};
 use crate::passkeys::{CeremonyResult, PasskeyEvent};
 use crate::session::{KeyMintKeyState, RestoreOutcome};
 
+mod games;
 mod host_services;
+pub use games::GamepadList;
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -516,6 +519,12 @@ pub trait UserAndroid: Send + Sync {
     /// The widgets this Android hosts now, in ID order.
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         Vec::new()
+    }
+    /// Tells every watch of the widgets that the widgets `ids` are placed anew, as when Android
+    /// describes them again, so each reads their placements again: a change to a widget stack
+    /// moves widgets no window reported.
+    fn announce_widgets(&self, ids: &[i32]) {
+        let _ = ids;
     }
     /// The widgets the apps in this Android offer.
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
@@ -1125,6 +1134,9 @@ impl UserAndroid for Session {
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         Session::widgets(self)
     }
+    fn announce_widgets(&self, ids: &[i32]) {
+        Session::announce_widgets(self, ids)
+    }
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         Session::widget_providers(self, WIDGET_LIST_WAIT).map_err(widget_error)
     }
@@ -1696,6 +1708,8 @@ fn gamepad_from_wire(event: types::GamepadEvent) -> Option<GamepadEvent> {
             left_trigger: trigger(state.left_trigger),
             right_trigger: trigger(state.right_trigger),
         }),
+        // The list for the Games page, which the connection takes apart.
+        Event::Inventory(_) => return None,
     })
 }
 
@@ -2536,6 +2550,8 @@ pub struct HostApiService {
     touch_gestures: Mutex<HashMap<String, TouchGesturesState>>,
     /// What each user's window manager last said its graphics renderer runs on, by user.
     graphics: Mutex<HashMap<String, GraphicsState>>,
+    /// The controllers each user's window manager sees, for the Games page.
+    gamepad_hub: crate::gamepads::GamepadHub,
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -2581,6 +2597,7 @@ impl HostApiService {
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
+            gamepad_hub: crate::gamepads::GamepadHub::default(),
         }
     }
 
@@ -3495,8 +3512,21 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
+        // The window manager hears the user's choices first, before it gives Android any
+        // controller the user keeps away from it.
+        let (hub_id, commands) = self.gamepad_hub.join(&peer.user);
+        let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
+            self.controllers_not_in_android(&peer.user),
+        ));
         let mut connected: Vec<u32> = Vec::new();
-        loop {
+        let mut alive = send(&mut *connection, choices).is_ok();
+        while alive {
+            while let Ok(command) = commands.try_recv() {
+                if send(&mut *connection, games::hub_frame(command)).is_err() {
+                    alive = false;
+                    break;
+                }
+            }
             while let Ok(effect) = rumble.try_recv() {
                 if !connected.contains(&effect.pad_id) {
                     continue;
@@ -3506,10 +3536,15 @@ impl HostApiService {
                     strong: u32::from(effect.strong),
                     weak: u32::from(effect.weak),
                     duration_ms: effect.duration_ms,
+                    key: String::new(),
                 });
                 if send(&mut *connection, frame).is_err() {
+                    alive = false;
                     break;
                 }
+            }
+            if !alive {
+                break;
             }
             let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
                 Ok(frame) => frame,
@@ -3517,6 +3552,20 @@ impl HostApiService {
                 Err(_) => break,
             };
             match decode(&frame) {
+                Ok(Envelope {
+                    body:
+                        Some(Body::GamepadEvent(types::GamepadEvent {
+                            event: Some(types::gamepad_event::Event::Inventory(inventory)),
+                        })),
+                }) => {
+                    let list = inventory
+                        .controllers
+                        .iter()
+                        .take(crate::gamepads::MAX_PADS * 2)
+                        .map(crate::gamepads::GamepadReport::from_wire)
+                        .collect();
+                    self.gamepad_hub.report(&peer.user, list);
+                }
                 Ok(Envelope {
                     body: Some(Body::GamepadEvent(event)),
                 }) => {
@@ -3553,6 +3602,7 @@ impl HostApiService {
                 }
             }
         }
+        self.gamepad_hub.leave(&peer.user, hub_id);
         // The controllers go with the window manager that read them.
         for pad_id in connected {
             android.gamepad(GamepadEvent::Disconnected { pad_id });
@@ -4200,10 +4250,21 @@ impl HostApiService {
     /// The placements the service keeps for `user`. A broken store is logged and read as
     /// empty, so widgets still show, at default places.
     fn placements_of(&self, user: &str) -> std::collections::BTreeMap<i32, Placement> {
-        self.placements.all(user).unwrap_or_else(|why| {
+        let all = self.placements.all(user).unwrap_or_else(|why| {
             eprintln!("widgets: {why}; placing the widgets of {user} afresh");
             Default::default()
-        })
+        });
+        // A stack that lost widgets while nothing watched (Android forgot them) is made whole
+        // again: one left alone is a plain widget, and a stack always shows one.
+        let fixed = widget_stacks::normalized(&all);
+        for (widget_id, placement) in &fixed {
+            if all.get(widget_id) != Some(placement) {
+                if let Err(why) = self.placements.set(user, *widget_id, *placement) {
+                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+                }
+            }
+        }
+        fixed
     }
 
     /// The widget with its placement: the one kept for it, brought up to date with what the
@@ -4238,10 +4299,16 @@ impl HostApiService {
             }
             None => {
                 let others: Vec<Placement> = kept.values().copied().collect();
-                let placement = widgets::default_placement(&provider, &others);
-                if let Err(why) = self.placements.set(user, widget_id, placement) {
-                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
-                }
+                let first = widgets::default_placement(&provider, &others);
+                // Another request may have placed it meanwhile (a widget added to a stack);
+                // that placement stands.
+                let placement = self
+                    .placements
+                    .set_new(user, widget_id, first)
+                    .unwrap_or_else(|why| {
+                        eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+                        first
+                    });
                 kept.insert(widget_id, placement);
                 placement
             }
@@ -4354,6 +4421,9 @@ impl HostApiService {
                     }
                     WidgetEvent::Frame(frame) => frame_to_wire(frame),
                     WidgetEvent::Removed { widget_id } => {
+                        if let Ok(android) = self.androids.android(&peer.user) {
+                            self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
+                        }
                         if let Err(why) = self.placements.remove(&peer.user, widget_id) {
                             eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
                         }
@@ -4791,9 +4861,47 @@ impl HostApiService {
             "widgets: {} placed widget {widget_id} ({})",
             peer.user, add.provider
         );
-        response::Body::Widget(widget_to_wire(
-            self.placed(&peer.user, widget_id, provider, &mut kept),
-        ))
+        let placed = self.placed(&peer.user, widget_id, provider.clone(), &mut kept);
+        if add.stack_with <= 0 {
+            return response::Body::Widget(widget_to_wire(placed));
+        }
+        // Added for a widget stack: it joins, or, when it cannot take the stack's size, goes
+        // again, as the user did not ask for it on its own.
+        let mut providers: std::collections::BTreeMap<i32, WidgetProvider> =
+            android.widgets().into_iter().collect();
+        providers.entry(widget_id).or_insert(provider);
+        let joined = widget_stacks::arrange(
+            &kept,
+            &providers,
+            widget_id,
+            widget_stacks::StackChange::Join {
+                onto: add.stack_with,
+            },
+        );
+        match joined {
+            Ok(changes) => {
+                eprintln!(
+                    "widgets: widget {widget_id} joins the stack of widget {}",
+                    add.stack_with
+                );
+                let placed = Widget {
+                    placement: changes.get(&widget_id).copied().unwrap_or(placed.placement),
+                    ..placed
+                };
+                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
+                response::Body::Widget(widget_to_wire(placed))
+            }
+            Err(why) => {
+                eprintln!("widgets: {why}; removing widget {widget_id} again");
+                if let Err(gone) = self.placements.remove(&peer.user, widget_id) {
+                    eprintln!("widgets: the place of widget {widget_id} stays kept: {gone}");
+                }
+                if let Err(stays) = android.remove_widget(widget_id) {
+                    eprintln!("widgets: widget {widget_id} stays placed: {stays:?}");
+                }
+                error(ErrorCode::WidgetRefused, why.to_string())
+            }
+        }
     }
 
     fn remove_widget(&self, peer: &Peer, widget_id: i32) -> response::Body {
@@ -4809,6 +4917,7 @@ impl HostApiService {
                 format!("there is no widget {widget_id}"),
             );
         }
+        self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
         if let Err(why) = self.placements.remove(&peer.user, widget_id) {
             eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
         }
@@ -4887,10 +4996,9 @@ impl HostApiService {
         };
         let asked = place.placement.unwrap_or_default();
         let (width_dp, height_dp) = widgets::clamp_size(&provider, asked.width_dp, asked.height_dp);
-        let kept = self
-            .placements_of(&peer.user)
-            .get(&place.widget_id)
-            .copied();
+        let all = self.placements_of(&peer.user);
+        let kept = all.get(&place.widget_id).copied();
+        let stacked = kept.and_then(|kept| kept.stack);
         let placement = widgets::reported_placement(
             kept,
             Placement {
@@ -4899,9 +5007,39 @@ impl HostApiService {
                 width_dp,
                 height_dp,
                 resized: false,
+                stack: stacked,
             },
         );
-        if let Err(why) = self.placements.set(&peer.user, place.widget_id, placement) {
+        let mut drawn_at_this_size = vec![place.widget_id];
+        if let Some(slot) = stacked {
+            // The widget a stack shows takes its stack with it; a hidden one keeps the stack's
+            // place and size, whatever its window says.
+            let providers: std::collections::BTreeMap<i32, WidgetProvider> =
+                android.widgets().into_iter().collect();
+            let changes = widget_stacks::follow(&all, &providers, place.widget_id, placement);
+            let mut announce = Vec::new();
+            for (widget_id, changed) in &changes {
+                if let Err(why) = self.placements.set(&peer.user, *widget_id, *changed) {
+                    eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+                }
+                // The window that reported hears of its own placement only when the stack
+                // kept it to another size.
+                if *widget_id != place.widget_id
+                    || (changed.width_dp, changed.height_dp) != (width_dp, height_dp)
+                {
+                    announce.push(*widget_id);
+                }
+            }
+            if !announce.is_empty() {
+                android.announce_widgets(&announce);
+            }
+            if !slot.shown {
+                return response::Body::Done(types::Done {});
+            }
+            // Every widget of the stack is drawn at its size, the hidden ones too, so the one
+            // the stack shows next is ready at once.
+            drawn_at_this_size = widget_stacks::members(&all, slot.id);
+        } else if let Err(why) = self.placements.set(&peer.user, place.widget_id, placement) {
             eprintln!(
                 "widgets: the place of widget {} is not kept: {why}",
                 place.widget_id
@@ -4911,10 +5049,86 @@ impl HostApiService {
             return response::Body::Done(types::Done {});
         }
         let size = WidgetSize::of_pixels(place.width, place.height, place.density_dpi);
-        match android.resize_widget(place.widget_id, size) {
-            Ok(()) => response::Body::Done(types::Done {}),
-            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
-            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        for widget_id in drawn_at_this_size {
+            match android.resize_widget(widget_id, size) {
+                Ok(()) => {}
+                Err(TaskRequestError::NotRunning(why)) => return error(ErrorCode::NotRunning, why),
+                Err(TaskRequestError::Failed(why)) => return error(ErrorCode::Unavailable, why),
+            }
+        }
+        response::Body::Done(types::Done {})
+    }
+
+    /// Keeps the placements `changes` of `user`'s widgets and tells every watch of them.
+    fn keep_stack_changes(
+        &self,
+        user: &str,
+        android: &dyn UserAndroid,
+        changes: std::collections::BTreeMap<i32, Placement>,
+    ) {
+        for (widget_id, placement) in &changes {
+            if let Err(why) = self.placements.set(user, *widget_id, *placement) {
+                eprintln!("widgets: the place of widget {widget_id} is not kept: {why}");
+            }
+        }
+        let ids: Vec<i32> = changes.into_keys().collect();
+        if !ids.is_empty() {
+            android.announce_widgets(&ids);
+        }
+    }
+
+    /// Makes a change to a widget stack: its widgets' placements change, are kept, and every
+    /// watch of the widgets hears them.
+    fn arrange_widget_stack(
+        &self,
+        peer: &Peer,
+        arrange: types::ArrangeWidgetStack,
+    ) -> response::Body {
+        use widget_stacks::StackChange;
+        let change = match types::WidgetStackChange::try_from(arrange.change) {
+            Ok(types::WidgetStackChange::Join) => StackChange::Join {
+                onto: arrange.other,
+            },
+            Ok(types::WidgetStackChange::Show) => StackChange::Show,
+            Ok(types::WidgetStackChange::Move) => StackChange::Move {
+                to: u32::try_from(arrange.other).unwrap_or(0),
+            },
+            Ok(types::WidgetStackChange::TakeOut) => StackChange::TakeOut,
+            Ok(types::WidgetStackChange::Break) => StackChange::Break,
+            Ok(types::WidgetStackChange::Unspecified) | Err(_) => {
+                return error(
+                    ErrorCode::UnknownRequest,
+                    format!("{} is not a change to a widget stack", arrange.change),
+                )
+            }
+        };
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let providers: std::collections::BTreeMap<i32, WidgetProvider> =
+            android.widgets().into_iter().collect();
+        let all = self.placements_of(&peer.user);
+        match widget_stacks::arrange(&all, &providers, arrange.widget_id, change) {
+            Ok(changes) => {
+                eprintln!(
+                    "widgets: {} changes the stack of widget {}: {change:?}",
+                    peer.user, arrange.widget_id
+                );
+                self.keep_stack_changes(&peer.user, android.as_ref(), changes);
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => error(ErrorCode::WidgetRefused, why.to_string()),
+        }
+    }
+
+    /// Takes the removed widget `widget_id` out of its stack: the stack shows another, or is a
+    /// plain widget once one is left.
+    fn leave_stack_on_removal(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
+        let all = self.placements_of(user);
+        if all.get(&widget_id).is_some_and(|p| p.stack.is_some()) {
+            let changes = widget_stacks::after_removal(&all, widget_id);
+            self.keep_stack_changes(user, android, changes);
         }
     }
 
@@ -5638,6 +5852,13 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::ListGamepads(_)) => self.gamepads(peer, None),
+            Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(peer, Some(set)),
+            Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
+            Some(request::Body::ListKeyMaps(_)) => self.key_maps(peer, None),
+            Some(request::Body::SetKeyMap(set)) => {
+                self.key_maps(peer, Some(set.map.unwrap_or_default()))
+            }
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -5680,6 +5901,9 @@ impl HostApiService {
             }
             Some(request::Body::ListWidgets(_)) => self.list_widgets(peer),
             Some(request::Body::PlaceWidget(place)) => self.place_widget(peer, place),
+            Some(request::Body::ArrangeWidgetStack(arrange)) => {
+                self.arrange_widget_stack(peer, arrange)
+            }
             Some(request::Body::WidgetPointer(pointer)) => self.widget_pointer(peer, pointer),
             Some(request::Body::FreezeSession(_)) => match self.androids.android(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
@@ -5762,6 +5986,7 @@ impl HostApiService {
                         | request::Body::ListWidgets(_)
                         | request::Body::WatchWidgets(_)
                         | request::Body::PlaceWidget(_)
+                        | request::Body::ArrangeWidgetStack(_)
                         | request::Body::WidgetPointer(_)
                         | request::Body::WatchAccessibility(_)
                         | request::Body::WatchLog(_)
@@ -5798,6 +6023,11 @@ impl HostApiService {
                         | request::Body::ReportShare(_)
                         | request::Body::WatchAppAudio(_)
                         | request::Body::SetAppVolume(_)
+                        | request::Body::ListGamepads(_)
+                        | request::Body::SetGamepadAndroid(_)
+                        | request::Body::TestGamepadRumble(_)
+                        | request::Body::ListKeyMaps(_)
+                        | request::Body::SetKeyMap(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -7176,7 +7406,11 @@ impl HostApiService {
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             host_certificates: wanted.host_certificates,
-            app_full_screen: app_full_screen_from_wire(wanted.app_fullscreen, wanted.app_immersive),
+            app_full_screen: app_full_screen_from_wire(
+                wanted.app_fullscreen,
+                wanted.app_immersive,
+                wanted.app_top_edge_reveal,
+            ),
             // A client older than the setting sends none, which keeps what the user chose.
             vulkan_driver: if wanted.vulkan_driver.trim().is_empty() {
                 store
@@ -7269,7 +7503,8 @@ impl HostApiService {
                      {}, input trace {}, resize trace {}, developer mode {} (adb port {}, \
                      auto-connect {}), file sharing {} ({}), advanced networking {}, touch \
                      gestures off in task windows {}, image auto-restart {}, host certificates {}, \
-                     app full screen on the {} (bars hidden alone: on the {})",
+                     app full screen on the {} (bars hidden alone: on the {}), full screen \
+                     title bar at the top edge {}",
                     peer.user,
                     settings.render_gpu,
                     settings.vulkan_driver,
@@ -7293,7 +7528,8 @@ impl HostApiService {
                     on_off(settings.image_auto_restart),
                     on_off(settings.host_certificates),
                     settings.app_full_screen.fullscreen.name(),
-                    settings.app_full_screen.immersive.name()
+                    settings.app_full_screen.immersive.name(),
+                    on_off(settings.app_full_screen.top_edge_reveal)
                 );
                 if settings.root_elevation != machine.root_elevation {
                     // The switch is the computer's, so every user's Android follows it. The
@@ -7336,10 +7572,15 @@ impl HostApiService {
 
 /// The full screen choices for every app a local API message carries; a part left to the
 /// default is DSA's default for it.
-fn app_full_screen_from_wire(fullscreen: i32, immersive: i32) -> FullScreenDefaults {
+fn app_full_screen_from_wire(
+    fullscreen: i32,
+    immersive: i32,
+    top_edge_reveal: bool,
+) -> FullScreenDefaults {
     FullScreenDefaults {
         fullscreen: FullScreenPlace::from_wire(fullscreen),
         immersive: FullScreenPlace::from_wire(immersive),
+        top_edge_reveal,
     }
     .resolved()
 }
@@ -7390,6 +7631,7 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         host_certificates: settings.host_certificates,
         app_fullscreen: settings.app_full_screen.resolved().fullscreen.to_wire(),
         app_immersive: settings.app_full_screen.resolved().immersive.to_wire(),
+        app_top_edge_reveal: settings.app_full_screen.top_edge_reveal,
         imported_certificates: Vec::new(),
         touch_gestures_state: String::new(),
         touch_gestures_problem: String::new(),
@@ -7437,6 +7679,7 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
             app_full_screen: app_full_screen_from_wire(
                 settings.app_fullscreen,
                 settings.app_immersive,
+                settings.app_top_edge_reveal,
             ),
             // An older service sends none: its renderer chooses as `auto` does.
             vulkan_driver: crate::settings::normalise_vulkan_driver(&settings.vulkan_driver)
@@ -9243,9 +9486,23 @@ impl HostApiClient {
     /// Places a new widget of `provider` and returns it, waiting at most `timeout`, which
     /// includes the user setting the widget up when its app asks them to.
     pub fn add_widget(&mut self, provider: &str, timeout: Duration) -> Result<Widget, ClientError> {
+        self.add_widget_to_stack(provider, 0, timeout)
+    }
+
+    /// Places a new widget of `provider` as [`add_widget`](Self::add_widget) does, in the
+    /// widget stack of `stack_with` when it is above 0: the widget takes the stack's size and is
+    /// the one it shows. A widget that cannot take that size is removed again, and the error
+    /// says so.
+    pub fn add_widget_to_stack(
+        &mut self,
+        provider: &str,
+        stack_with: i32,
+        timeout: Duration,
+    ) -> Result<Widget, ClientError> {
         match self.exchange(
             request::Body::AddWidget(types::AddWidget {
                 provider: provider.to_string(),
+                stack_with,
             }),
             timeout,
         )? {
@@ -9311,6 +9568,33 @@ impl HostApiClient {
             height,
             density_dpi,
         }))
+    }
+
+    /// Makes `change` to the widget stack of `widget_id`. Every watch of the widgets hears the
+    /// widgets whose placement changed placed anew.
+    pub fn arrange_widget_stack(
+        &mut self,
+        widget_id: i32,
+        change: widget_stacks::StackChange,
+    ) -> Result<(), ClientError> {
+        use widget_stacks::StackChange;
+        let (change, other) = match change {
+            StackChange::Join { onto } => (types::WidgetStackChange::Join, onto),
+            StackChange::Show => (types::WidgetStackChange::Show, 0),
+            StackChange::Move { to } => (
+                types::WidgetStackChange::Move,
+                i32::try_from(to).unwrap_or(i32::MAX),
+            ),
+            StackChange::TakeOut => (types::WidgetStackChange::TakeOut, 0),
+            StackChange::Break => (types::WidgetStackChange::Break, 0),
+        };
+        self.done(request::Body::ArrangeWidgetStack(
+            types::ArrangeWidgetStack {
+                widget_id,
+                change: change as i32,
+                other,
+            },
+        ))
     }
 
     /// Passes pointer input in a widget's window to the caller's Android. `action` is one of
@@ -9619,23 +9903,18 @@ impl GamepadStream {
 
     /// The next rumble effect an app in the caller's Android played, waiting at most
     /// `timeout`. `Ok(None)` means none came in time; an error means the connection has ended.
+    /// What else the service sends (the user's choices, the Games page's test) is passed over;
+    /// [`GamepadStream::receive`] gives everything.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GamepadRumble>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::GamepadRumble(rumble)),
-            }) => Ok(Some(GamepadRumble {
-                pad_id: rumble.pad_id,
-                strong: rumble.strong.min(u32::from(u16::MAX)) as u16,
-                weak: rumble.weak.min(u32::from(u16::MAX)) as u16,
-                duration_ms: rumble.duration_ms,
-            })),
-            Ok(_) => Err(ClientError::Malformed("expected a rumble effect".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.receive(left)? {
+                None => return Ok(None),
+                Some(crate::gamepads::FromService::Rumble(rumble)) => return Ok(Some(rumble)),
+                Some(_) if left.is_zero() => return Ok(None),
+                Some(_) => {}
+            }
         }
     }
 }
@@ -10079,12 +10358,25 @@ fn preview_from_wire(preview: types::WidgetPreview) -> WidgetPreview {
 }
 
 fn placement_to_wire(placement: Placement) -> types::WidgetPlacement {
+    let slot = placement.stack.unwrap_or_default();
     types::WidgetPlacement {
         x: placement.x,
         y: placement.y,
         width_dp: placement.width_dp,
         height_dp: placement.height_dp,
+        stack: slot.id,
+        stack_order: slot.order,
+        stack_shown: slot.shown,
     }
+}
+
+/// The stack a placement from the wire names: none for stack 0.
+fn stack_from_wire(placement: &types::WidgetPlacement) -> Option<widget_stacks::StackSlot> {
+    (placement.stack > 0).then_some(widget_stacks::StackSlot {
+        id: placement.stack,
+        order: placement.stack_order,
+        shown: placement.stack_shown,
+    })
 }
 
 fn widget_to_wire(widget: Widget) -> types::Widget {
@@ -10106,6 +10398,7 @@ fn widget_from_wire(widget: types::Widget) -> Widget {
             width_dp: placement.width_dp,
             height_dp: placement.height_dp,
             resized: false,
+            stack: stack_from_wire(&placement),
         },
     }
 }

@@ -546,6 +546,15 @@ msgstr "kurulum yapmanızı ister"
 msgid "Add to desktop"
 msgstr "Masaüstüne ekle"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Yığına eklenecek bir pencere öğesi seçin. Öğe yığının boyutunu alır."
+
+msgid "Add to stack"
+msgstr "Yığına ekle"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} pencere öğesi yığınına eklendi."
+
 msgid "{0} is on your desktop."
 msgstr "{0} masaüstünüzde."
 

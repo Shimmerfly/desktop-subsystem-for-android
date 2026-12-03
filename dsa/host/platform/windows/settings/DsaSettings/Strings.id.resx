@@ -1119,6 +1119,18 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} telah dihapus dari desktop Anda.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Buat tumpukan widget</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Pilih widget untuk ditambahkan ke tumpukan. Ukurannya mengikuti tumpukan.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} ditambahkan ke tumpukan widget.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widget</value>
   </data>
@@ -1848,7 +1860,7 @@ Belum tersedia: fitur ini memerlukan perubahan framework Android yang tidak ada 
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>Tempat permintaan layar penuh aplikasi tampil, seperti tombol layar penuh video.
-Di seluruh layar, bilah judul muncul di tepi atas.
+Di seluruh layar, Alt menampilkan bilah judul.
 Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>Tempat aplikasi tampil saat hanya menyembunyikan bilahnya, seperti feed video pendek.</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>Dalam layar penuh, tampilkan bilah judul saat penunjuk mencapai tepi atas layar.
+Nonaktif secara bawaan agar tidak menutupi game. Alt selalu menampilkan bilah judul, dan Esc menyembunyikannya.
+Pilihan per aplikasi di halaman Aplikasi diutamakan.</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>Bilah judul di tepi atas</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>Apakah layar penuh aplikasi ini menampilkan bilah judul saat penunjuk mencapai tepi atas layar. Alt selalu menampilkannya, dan Esc menyembunyikannya.</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>Ikuti bawaan (Aktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>Ikuti bawaan (Nonaktif)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>Aktif</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>Nonaktif</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>Di seluruh layar</value>
@@ -2734,5 +2772,86 @@ Tombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan.</val
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>Pengontrol game</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Pengontrol yang dikenali Windows. Yang terhubung ke Android masuk ke aplikasi di jendela yang sedang Anda gunakan.</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>Tidak ada pengontrol game yang terhubung.</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>Pengontrol dibaca setelah Anda masuk ke desktop.</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>Baterai sekitar {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>Kabel</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>Nirkabel</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>Koneksi tidak diketahui</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Hubungkan ke Android</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>Uji input</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>Tombol: {0}
+Stik kiri {1}, {2} · Stik kanan {3}, {4}
+Pemicu {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>tidak ada</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>Getar</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>Pemetaan keyboard ke sentuhan</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>Pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih
+Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol.</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>Impor</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>Ekspor</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>Hapus</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>Belum ada game yang memiliki pemetaan tombol.</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>{0} kontrol: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>Ekspor pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>Impor pemetaan tombol</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>Pemetaan tombol DSA (*.json)</value>
   </data>
 </root>

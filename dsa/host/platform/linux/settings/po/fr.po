@@ -546,6 +546,15 @@ msgstr "vous demande de le configurer"
 msgid "Add to desktop"
 msgstr "Ajouter au bureau"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Choisissez un widget à ajouter à la pile. Il prend la taille de la pile."
+
+msgid "Add to stack"
+msgstr "Ajouter à la pile"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} a été ajouté à la pile de widgets."
+
 msgid "{0} is on your desktop."
 msgstr "{0} est sur votre bureau."
 

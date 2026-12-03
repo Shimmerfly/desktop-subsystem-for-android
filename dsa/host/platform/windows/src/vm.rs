@@ -89,6 +89,16 @@ impl GuestArch {
         self == GuestArch::Arm64
     }
 
+    /// When the VM reads its boot's files: x86_64's direct kernel boot reads them while HCS
+    /// starts the VM, and ARM64's firmware reads the folder from inside the guest once it runs.
+    pub fn boot_file_reads(self) -> dsa_host_core::boot_files::BootFileReads {
+        use dsa_host_core::boot_files::BootFileReads;
+        match self {
+            GuestArch::X86_64 => BootFileReads::AtStart,
+            GuestArch::Arm64 => BootFileReads::WhileRunning,
+        }
+    }
+
     /// The same architecture as the host core names it.
     pub fn core(self) -> dsa_host_core::image_files::GuestArch {
         match self {
@@ -96,6 +106,25 @@ impl GuestArch {
             GuestArch::Arm64 => dsa_host_core::image_files::GuestArch::Arm64,
         }
     }
+}
+
+/// The ARM64 kernel's view of its memory, for a VM HCS starts with `memory_mb` MiB.
+///
+/// HCS places the shared memory regions (decoded pictures, graphics memory and its grants
+/// table) right after the VM's RAM. On x86_64 the guest's memory map marks them reserved. The
+/// ARM64 guest's kernel took them for usable RAM: it allocated its first page tables at the top
+/// of them, and its first write to the grants table, which the guest may not write, ended the
+/// boot with an asynchronous SError in `paging_init` before the console was up.
+///
+/// `mem=` tells the kernel how much RAM it has, which is all of it: the kernel keeps the first
+/// `memory_mb` MiB of what the firmware described and leaves everything above, so the regions
+/// stay outside its RAM, as on x86_64 and as the guest's shared memory driver requires. Nothing
+/// is lost: ARM64's balloon driver has no memory hot-add, so the VM's RAM never grows past it.
+///
+/// `efi=debug` prints the firmware's memory map on the console at each boot. It is the only
+/// record of how the firmware describes the regions, which the console shows when a boot fails.
+pub fn arm64_ram_cmdline(memory_mb: u32) -> String {
+    format!("mem={memory_mb}M efi=debug")
 }
 
 const PIPE_PREFIX: &str = r"\\.\pipe\";
@@ -500,7 +529,7 @@ impl AndroidVmConfig {
                 }
             }
         }
-        let memory_mb = self.memory_mb - self.memory_mb % MEMORY_GRANULARITY_MB;
+        let memory_mb = self.hcs_memory_mb();
         if memory_mb < 512 {
             return Err(ConfigError(format!(
                 "{} MiB of memory is too little for Android (at least 512)",
@@ -529,6 +558,12 @@ impl AndroidVmConfig {
             }
         }
         Ok(memory_mb)
+    }
+
+    /// The memory HCS gives the VM at start, in MiB: the configured size rounded down to HCS's
+    /// granularity.
+    fn hcs_memory_mb(&self) -> u32 {
+        self.memory_mb - self.memory_mb % MEMORY_GRANULARITY_MB
     }
 
     /// The SDDL string that lets SYSTEM and [`socket_sids`](Self::socket_sids) use the VM's
@@ -565,6 +600,10 @@ impl AndroidVmConfig {
         cmdline.push_str(&dsa_host_core::memory::guest_boot_memory_cmdline(
             arch.core(),
         ));
+        if arch == GuestArch::Arm64 {
+            cmdline.push(' ');
+            cmdline.push_str(&arm64_ram_cmdline(self.hcs_memory_mb()));
+        }
         if self.pstore_disk.is_some() {
             cmdline.push(' ');
             cmdline.push_str(dsa_host_core::disk::pstore::KERNEL_CMDLINE);

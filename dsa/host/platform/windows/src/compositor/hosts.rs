@@ -87,10 +87,19 @@ pub fn pipe_name(session: u32) -> String {
 /// Opens DSA's settings (the settings app installed beside this window manager) on the Apps
 /// page at `package`, as the system menu's App info does. The settings app runs on its own;
 /// nothing waits for it.
-fn open_app_page(package: &str) -> Result<(), String> {
+pub(crate) fn open_app_page(package: &str) -> Result<(), String> {
     let program =
         crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
     dsa_host_core::links::open_app_page_with(&program, package)
+}
+
+/// Opens DSA's settings on the Widgets page as the picker of a widget that joins the stack of
+/// widget `stack_with`, as a widget's Create widget stack does. The settings app runs on its
+/// own; nothing waits for it.
+pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
+    let program =
+        crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
+    dsa_host_core::links::open_widget_picker_with(&program, stack_with)
 }
 
 /// What the other threads tell the manager.
@@ -133,6 +142,19 @@ static FOCUSED_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// Whether a task window is the active window.
 pub fn any_window_focused() -> bool {
     FOCUSED_WINDOWS.load(Ordering::Relaxed) > 0
+}
+
+/// Whether no task window is the active window, but the last one that was still shows an app
+/// that keeps its focus.
+static KEPT_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the game controllers reach Android now: a task window is the active window, or the
+/// last one was and its app keeps its focus.
+pub fn controllers_reach_android() -> bool {
+    dsa_host_core::gamepads::controllers_reach_android(
+        any_window_focused(),
+        KEPT_FOCUS.load(Ordering::Relaxed),
+    )
 }
 
 /// Starts each app's window program.
@@ -960,6 +982,8 @@ struct Manager {
     covers_checked: Instant,
     /// The task windows that are the active window.
     focused: std::collections::BTreeSet<i32>,
+    /// The task window that was the active window last, while it is known.
+    last_focused: Option<i32>,
     /// Whether a task window was the active window, as `fronts` was last told.
     front: bool,
     setup: ManagerSetup,
@@ -986,6 +1010,7 @@ pub fn manage(setup: ManagerSetup) {
         covers: CoverWatch::default(),
         covers_checked: Instant::now(),
         focused: std::collections::BTreeSet::new(),
+        last_focused: None,
         front: false,
         setup,
     };
@@ -994,7 +1019,12 @@ pub fn manage(setup: ManagerSetup) {
     let mut last_tick = Instant::now();
     while !manager.setup.stop.load(Ordering::Relaxed) {
         match manager.setup.events.recv_timeout(TICK) {
-            Ok(event) => manager.handle(event),
+            Ok(event) => {
+                manager.handle(event);
+                // A window that closed or an app's setting that changed may change whether the
+                // last active window keeps its focus.
+                manager.focus_changed();
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -1316,6 +1346,7 @@ impl Manager {
             FromHost::Focus { task_id, focused } => {
                 if focused {
                     self.focused.insert(task_id);
+                    self.last_focused = Some(task_id);
                 } else {
                     self.focused.remove(&task_id);
                 }
@@ -1357,6 +1388,11 @@ impl Manager {
     /// any is changes.
     fn focus_changed(&mut self) {
         FOCUSED_WINDOWS.store(self.focused.len(), Ordering::Relaxed);
+        let kept = self.focused.is_empty()
+            && self
+                .last_focused
+                .is_some_and(|task_id| self.windows.keeps_focus(task_id));
+        KEPT_FOCUS.store(kept, Ordering::Relaxed);
         let front = !self.focused.is_empty();
         if front != self.front {
             self.front = front;

@@ -1119,6 +1119,18 @@ Microsoft および Google とは提携しておらず、両社による承認�
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} をデスクトップから削除しました。</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>ウィジェットスタックを作成</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>スタックに追加するウィジェットを選んでください。スタックのサイズに合わせられます。</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} をウィジェットスタックに追加しました。</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>ウィジェット {0} 個</value>
   </data>
@@ -1848,7 +1860,7 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppFullScreenCard.Description" xml:space="preserve">
     <value>動画の全画面ボタンのような、アプリからの全画面表示の要求の表示先です。
-画面全体の場合、上端にタイトル バーが現れます。
+画面全体の場合、Alt キーでタイトル バーが現れます。
 [アプリ] ページでアプリごとに選んだ値が優先されます。</value>
   </data>
   <data name="AppImmersiveCard.Header" xml:space="preserve">
@@ -1856,6 +1868,32 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
   </data>
   <data name="AppImmersiveCard.Description" xml:space="preserve">
     <value>ショート動画のフィードのように、アプリがバーを隠すだけのときの表示先です。</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Header" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppTopEdgeRevealCard.Description" xml:space="preserve">
+    <value>全画面表示で、ポインターが画面の上端に触れたらタイトル バーを表示します。
+ゲームを覆わないよう、既定ではオフです。Alt キーでいつでもタイトル バーが現れ、Esc キーで消えます。
+[アプリ] ページでアプリごとに選んだ値が優先されます。</value>
+  </data>
+  <data name="AppsTopEdgeReveal.Name" xml:space="preserve">
+    <value>上端のタイトル バー</value>
+  </data>
+  <data name="AppsTopEdgeReveal.ToolTip" xml:space="preserve">
+    <value>このアプリの全画面表示で、ポインターが画面の上端に触れたときにタイトル バーを表示するかどうかを決めます。Alt キーでいつでも現れ、Esc キーで消えます。</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOn" xml:space="preserve">
+    <value>既定に従う (オン)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_DefaultOff" xml:space="preserve">
+    <value>既定に従う (オフ)</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_On" xml:space="preserve">
+    <value>オン</value>
+  </data>
+  <data name="Apps_TopEdgeReveal_Off" xml:space="preserve">
+    <value>オフ</value>
   </data>
   <data name="Display_FullScreen_Screen" xml:space="preserve">
     <value>画面全体</value>
@@ -2734,5 +2772,86 @@ Android はこれを拒否します。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>ゲーム · {0}</value>
+  </data>
+  <data name="GamesControllersHeader.Text" xml:space="preserve">
+    <value>ゲーム コントローラー</value>
+  </data>
+  <data name="GamesControllersIntro.Text" xml:space="preserve">
+    <value>Windows が認識しているコントローラーです。Android に接続したものは、使用中のウィンドウのアプリに届きます。</value>
+  </data>
+  <data name="GamesControllersNone.Text" xml:space="preserve">
+    <value>接続されているゲーム コントローラーはありません。</value>
+  </data>
+  <data name="GamesControllersUnwatched.Text" xml:space="preserve">
+    <value>デスクトップにサインインするとコントローラーを読み取ります。</value>
+  </data>
+  <data name="GamesController_Detail" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="GamesController_Battery" xml:space="preserve">
+    <value>バッテリー 約 {0}%</value>
+  </data>
+  <data name="GamesControllerLink_Wired" xml:space="preserve">
+    <value>有線</value>
+  </data>
+  <data name="GamesControllerLink_Wireless" xml:space="preserve">
+    <value>ワイヤレス</value>
+  </data>
+  <data name="GamesControllerLink_Bluetooth" xml:space="preserve">
+    <value>Bluetooth</value>
+  </data>
+  <data name="GamesControllerLink_Unknown" xml:space="preserve">
+    <value>接続方法不明</value>
+  </data>
+  <data name="GamesControllerAndroid.Text" xml:space="preserve">
+    <value>Android に接続</value>
+  </data>
+  <data name="GamesControllerTestHeader.Text" xml:space="preserve">
+    <value>入力テスト</value>
+  </data>
+  <data name="GamesControllerTest_Values" xml:space="preserve">
+    <value>ボタン: {0}
+左スティック {1}, {2} · 右スティック {3}, {4}
+トリガー {5}, {6}</value>
+  </data>
+  <data name="GamesControllerTest_NoButtons" xml:space="preserve">
+    <value>なし</value>
+  </data>
+  <data name="GamesControllerRumbleButton.Content" xml:space="preserve">
+    <value>振動</value>
+  </data>
+  <data name="GamesKeyMapHeader.Text" xml:space="preserve">
+    <value>キーボードのタッチ割り当て</value>
+  </data>
+  <data name="GamesKeyMapCard.Header" xml:space="preserve">
+    <value>キー割り当て</value>
+  </data>
+  <data name="GamesKeyMapCard.Description" xml:space="preserve">
+    <value>タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの
+キー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。</value>
+  </data>
+  <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
+    <value>インポート</value>
+  </data>
+  <data name="GamesKeyMapExportButton.Content" xml:space="preserve">
+    <value>エクスポート</value>
+  </data>
+  <data name="GamesKeyMapDeleteButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="GamesKeyMapNone.Text" xml:space="preserve">
+    <value>キー割り当てのあるゲームはまだありません。</value>
+  </data>
+  <data name="GamesKeyMap_Detail" xml:space="preserve">
+    <value>コントロール {0} 個: {1}</value>
+  </data>
+  <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
+    <value>キー割り当てのエクスポート</value>
+  </data>
+  <data name="GamesKeyMap_ImportTitle" xml:space="preserve">
+    <value>キー割り当てのインポート</value>
+  </data>
+  <data name="GamesKeyMap_FileFilter" xml:space="preserve">
+    <value>DSA キー割り当て (*.json)</value>
   </data>
 </root>

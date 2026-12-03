@@ -26,6 +26,9 @@
 //!     [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off]
 //!     [--keep-focus on|off] | <package> reset]
 //! dsa games [list | keep-focus on|off <package>... | select-all]
+//! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
+//! dsa keymap [list | show <package> | on|off <package> | delete <package> |
+//!     export <package> <file> | import <file>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
@@ -97,15 +100,21 @@
 //! window is visible, Android does not tell the app that it lost the focus, so a game that
 //! pauses when it loses the focus keeps running while the user works in another app's window.
 //! Keys and text still go only to the window that has the focus. Off by default.
+//! `--top-edge-reveal on|off|default` says whether the pointer at the top edge of the screen
+//! brings out the app's full screen title bar, or follows the `app-top-edge-reveal` setting for
+//! every app (off unless the user turned it on). Alt pressed and released brings the bar out
+//! either way.
 //! `reset` puts the app back to the defaults. With `--json` it prints `apps`, each with `package`, `fixed_size`, `start_size`
 //! (null for none, else `[width, height]`), `dpi_scaling`, `default_dpi_scaling` (what `auto`
 //! is for that app: `system` for an app on the built-in list, else `auto`, its own way),
-//! `fullscreen`, `immersive`, `below_title_bar` and `keep_focus`,
+//! `fullscreen`, `immersive`, `below_title_bar`, `keep_focus` and `top_edge_reveal` (`default`,
+//! `on` or `off`),
 //! `system_forced_available`, whether `system-forced` does what it says,
 //! `system_scaled_by_default`, the packages whose `auto` is `system`,
 //! `below_title_bar_by_default`, the packages that start below the title bar unless the user
 //! says otherwise (none for now), and `defaults`,
-//! the `fullscreen` and `immersive` choices every app without its own follows.
+//! the `fullscreen` and `immersive` choices and the `top_edge_reveal` switch every app without
+//! its own follows.
 //!
 //! `dsa games` lists the installed apps as the settings app's Games page does, games first (the
 //! apps whose Android category is game), each with whether it keeps its focus (`--keep-focus`
@@ -114,6 +123,9 @@
 //! every one is on already, as the page's Select all does. None of them starts Android: the
 //! list is the one the service keeps. With `--json` they print `apps`, each with `package`,
 //! `label`, `game`, `keep_focus` and `icon_png` (base64).
+//!
+//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps
+//! ([`game_controls`]).
 //!
 //! It acts on the Android of the user who runs it: the service learns that user from the
 //! operating system, so there is no option to name another one.
@@ -188,15 +200,19 @@
 //! `dsa widgets list` (or `dsa widgets`) lists the widgets the apps in Android offer, each by
 //! its provider (`package/class`), and the widgets placed on the desktop, each by its ID.
 //! `dsa widgets add <provider>` places one; when its app asks the user to set it up first, its
-//! setup shows in a window and the command waits for the user. `dsa widgets settings <id>`
+//! setup shows in a window and the command waits for the user. With `--stack-with <id>` the new
+//! widget joins the widget stack of that widget (which becomes one when it is in none), takes
+//! the stack's size and is the one it shows; a widget that cannot take that size is not kept,
+//! and the command says why. `dsa widgets settings <id>`
 //! opens the setup of a placed widget again, for a widget whose app offers one, and waits for
 //! the user in the same way. `dsa widgets remove <id>` removes one, with its window. Android
 //! is started first when it is not running. With `--json`, `list` prints `providers` (each
 //! with `provider`, `package`, `label`, `preview_png` in base64, its sizes in dp,
 //! `resize_mode`, `needs_configuration`, `reconfigurable` and `app`, the name of the app that
 //! offers it) and `widgets` (each with `id`, `provider`, `label`, `app` and its
-//! `placement`), `add` and `settings` print the widget, and `remove` prints `removed` with
-//! the widget's ID.
+//! `placement`, which has `stack`, with the stack's `id`, the widget's `order` in it and
+//! whether it is `shown`, for a widget in a stack), `add` and `settings` print the widget, and
+//! `remove` prints `removed` with the widget's ID.
 //!
 //! `dsa widgets list --by-app` lists the widgets grouped by the app that offers them, one
 //! entry per app in name order, without the widgets' previews, so an app with hundreds of
@@ -336,6 +352,10 @@
 //! `app-fullscreen` (`screen` by default) and `app-immersive` (`window` by default) say where
 //! every app's full screen shows, `screen` or `window`: a clear request, and an app hiding both
 //! its bars alone. An app's own choice (`dsa app-window --fullscreen`) wins over them.
+//! `app-top-edge-reveal` (off by default) brings out a full screen window's title bar when the
+//! pointer reaches the top edge of the screen; off, the pointer never does, as a game keeps it
+//! there, and Alt pressed and released still shows the bar and Esc hides it. An app's own
+//! choice (`dsa app-window --top-edge-reveal`) wins over it.
 //! `image-auto-restart` (on by default) restarts the user's running Android by itself into an
 //! Android image the service downloaded: at once while no app window is open, and otherwise
 //! after the desktop asks ([Restart now] or [Later], which waits until every window is closed);
@@ -495,8 +515,9 @@ use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
 use dsa_host_core::app_windows::{
-    starts_below_title_bar, AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
-    BELOW_TITLE_BAR_BY_DEFAULT, SYSTEM_SCALED_BY_DEFAULT,
+    starts_below_title_bar, top_edge_reveal_from_name, top_edge_reveal_name, AppWindowSettings,
+    DpiScaling, FullScreenDefaults, FullScreenPlace, BELOW_TITLE_BAR_BY_DEFAULT,
+    SYSTEM_SCALED_BY_DEFAULT,
 };
 use dsa_host_core::arm_translation::{self, google};
 use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, Playback};
@@ -537,6 +558,9 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
      [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off] \
      [--keep-focus on|off] | <package> reset] | \
      games [list | keep-focus on|off <package>... | select-all] | \
+     gamepads [list | watch | android <key> on|off | rumble <key>] | \
+     keymap [list | show <package> | on|off <package> | delete <package> | \
+     export <package> <file> | import <file>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open] | gapps [status | install [--progress] | remove] | \
@@ -550,6 +574,7 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
 
 pub mod desktop;
 pub mod device;
+pub mod game_controls;
 pub mod logs;
 
 /// What to ask the service.
@@ -631,6 +656,11 @@ pub enum Command {
     /// List the apps of the Games page, or turn keep focus on or off
     /// ([`Invocation::games`]).
     Games,
+    /// List the controllers, give one to Android or take it away, or test its rumble
+    /// ([`Invocation::gamepads`]).
+    Gamepads,
+    /// List, turn on or off, export or import the apps' key maps ([`Invocation::keymap`]).
+    KeyMap,
     /// Say where the host's file manager shows Android's shared storage.
     Files,
     /// Open Android's shared storage in the host's file manager.
@@ -677,8 +707,9 @@ pub enum AppWindowAction {
     /// Change one app's: whether its windows keep their size, the size they open at
     /// (`Some(None)` for the size Android gives the task), and how it follows its window to a
     /// monitor of another scale, where it shows a clear full screen request and its bars
-    /// hidden alone, whether it starts below the title bar, and whether it keeps its focus
-    /// while another app's window has it.
+    /// hidden alone, whether it starts below the title bar, whether it keeps its focus
+    /// while another app's window has it, and whether the pointer at the top edge brings out
+    /// its full screen title bar (`Some(None)` to follow the choice for every app).
     Set {
         package: String,
         fixed_size: Option<bool>,
@@ -688,6 +719,7 @@ pub enum AppWindowAction {
         immersive: Option<FullScreenPlace>,
         below_title_bar: Option<bool>,
         keep_focus: Option<bool>,
+        top_edge_reveal: Option<Option<bool>>,
     },
     /// Put one app's back to the defaults.
     Reset(String),
@@ -737,6 +769,20 @@ pub fn parse_full_screen_place(flag: &str, value: &str) -> Result<FullScreenPlac
         .ok_or_else(|| format!("{flag} is screen, window or default, not {value:?}"))
 }
 
+/// Whether an app's full screen title bar comes out at the top edge, as `dsa app-window
+/// --top-edge-reveal` takes it: `on`, `off`, or `default` to follow the `app-top-edge-reveal`
+/// setting for every app (`None`).
+pub fn parse_top_edge_reveal(value: &str) -> Result<Option<bool>, String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let lower = match lower.as_str() {
+        "true" | "yes" | "1" => "on",
+        "false" | "no" | "0" => "off",
+        other => other,
+    };
+    top_edge_reveal_from_name(lower)
+        .ok_or_else(|| format!("--top-edge-reveal is on, off or default, not {value:?}"))
+}
+
 /// What `dsa apps` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppsAction {
@@ -767,8 +813,9 @@ pub enum WidgetAction {
     ListByApp,
     /// Draw the previews of these widgets.
     Previews(Vec<String>),
-    /// Place a widget of this provider.
-    Add(String),
+    /// Place a widget of this provider, in the stack of the widget with this ID when it is
+    /// above 0.
+    Add(String, i32),
     /// Remove the widget with this ID.
     Remove(i32),
     /// Open the settings of the widget with this ID again.
@@ -825,6 +872,8 @@ pub enum Change {
     AppFullScreen(FullScreenPlace),
     /// Where every app that hides both its bars alone shows.
     AppImmersive(FullScreenPlace),
+    /// Whether every app's full screen title bar comes out at the top edge.
+    AppTopEdgeReveal(bool),
     ImageAutoRestart(bool),
     HostCertificates(bool),
     RootElevation(bool),
@@ -864,6 +913,7 @@ impl Change {
             "touch-gestures-off" => switch().map(Change::TouchGesturesOff),
             "app-fullscreen" => parse_full_screen_place(name, value).map(Change::AppFullScreen),
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
+            "app-top-edge-reveal" => switch().map(Change::AppTopEdgeReveal),
             "image-auto-restart" => switch().map(Change::ImageAutoRestart),
             "host-certificates" => switch().map(Change::HostCertificates),
             "adb-port" => match value.parse::<u16>() {
@@ -878,7 +928,7 @@ impl Change {
                  image-updates, input-trace, resize-trace, root-elevation, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
-                 image-auto-restart, host-certificates, vulkan-driver and \
+                 app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
                  device.<field>"
             )),
         }
@@ -1039,6 +1089,10 @@ pub struct Invocation {
     pub app_window: Option<AppWindowAction>,
     /// What to do with the Games page's apps, for `dsa games`.
     pub games: Option<GamesAction>,
+    /// What to do with the controllers, for `dsa gamepads`.
+    pub gamepads: Option<game_controls::GamepadsAction>,
+    /// What to do with the key maps, for `dsa keymap`.
+    pub keymap: Option<game_controls::KeyMapAction>,
     /// Print the answer as JSON.
     pub json: bool,
     /// Print each step of `dsa install` as it happens.
@@ -1111,6 +1165,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut background = None;
     let mut app_window: Option<AppWindowAction> = None;
     let mut games: Option<GamesAction> = None;
+    let mut game_words: Vec<String> = Vec::new();
     let mut json = false;
     let mut yes = false;
     let mut android = None;
@@ -1134,6 +1189,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "logcat" if command.is_none() => command = Some(Command::Logcat),
             "app-window" if command.is_none() => command = Some(Command::AppWindow),
             "games" if command.is_none() => command = Some(Command::Games),
+            "gamepads" if command.is_none() => command = Some(Command::Gamepads),
+            "keymap" if command.is_none() => command = Some(Command::KeyMap),
+            word if matches!(command, Some(Command::Gamepads) | Some(Command::KeyMap))
+                && !word.starts_with("--") =>
+            {
+                game_words.push(word.to_string());
+            }
             "list" if command == Some(Command::Games) && games.is_none() => {
                 games = Some(GamesAction::List);
             }
@@ -1184,7 +1246,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 _ => return Err("dsa app-window reset follows the app's package".into()),
             },
             flag @ ("--fixed-size" | "--start-size" | "--dpi-scaling" | "--fullscreen"
-            | "--immersive" | "--below-title-bar" | "--keep-focus")
+            | "--immersive" | "--below-title-bar" | "--keep-focus"
+            | "--top-edge-reveal")
                 if command == Some(Command::AppWindow) =>
             {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -1197,9 +1260,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     mut immersive,
                     mut below_title_bar,
                     mut keep_focus,
+                    mut top_edge_reveal,
                 ) = match app_window.take() {
                     Some(AppWindowAction::Show(package)) => {
-                        (package, None, None, None, None, None, None, None)
+                        (package, None, None, None, None, None, None, None, None)
                     }
                     Some(AppWindowAction::Set {
                         package,
@@ -1210,6 +1274,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         immersive,
                         below_title_bar,
                         keep_focus,
+                        top_edge_reveal,
                     }) => (
                         package,
                         fixed_size,
@@ -1219,6 +1284,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         immersive,
                         below_title_bar,
                         keep_focus,
+                        top_edge_reveal,
                     ),
                     _ => return Err(format!("dsa app-window {flag} follows the app's package")),
                 };
@@ -1231,6 +1297,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     "--fixed-size" => fixed_size = Some(on_or_off(value)?),
                     "--below-title-bar" => below_title_bar = Some(on_or_off(value)?),
                     "--keep-focus" => keep_focus = Some(on_or_off(value)?),
+                    "--top-edge-reveal" => {
+                        top_edge_reveal = Some(parse_top_edge_reveal(value)?);
+                    }
                     "--start-size" => start_size = Some(parse_start_size(value)?),
                     "--dpi-scaling" => dpi_scaling = Some(parse_dpi_scaling(value)?),
                     "--fullscreen" => fullscreen = Some(parse_full_screen_place(flag, value)?),
@@ -1245,6 +1314,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     immersive,
                     below_title_bar,
                     keep_focus,
+                    top_edge_reveal,
                 });
             }
             "apps" if command.is_none() => command = Some(Command::Apps),
@@ -1632,7 +1702,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                          such as com.example.clock/.ClockWidget"
                     ));
                 }
-                widgets = Some(WidgetAction::Add(provider.clone()));
+                let stack_with = if args.next_if(|arg| *arg == "--stack-with").is_some() {
+                    let id = args.next().ok_or(
+                        "--stack-with needs the ID of a placed widget; dsa widgets list shows them",
+                    )?;
+                    id.parse()
+                        .ok()
+                        .filter(|id: &i32| *id > 0)
+                        .ok_or_else(|| format!("a widget's ID is a number above 0, not {id:?}"))?
+                } else {
+                    0
+                };
+                widgets = Some(WidgetAction::Add(provider.clone(), stack_with));
             }
             verb @ ("remove" | "settings")
                 if command == Some(Command::Widgets) && widgets.is_none() =>
@@ -1824,6 +1905,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         }
     }
     let games = (command == Command::Games).then(|| games.unwrap_or(GamesAction::List));
+    let gamepads = match command {
+        Command::Gamepads => Some(game_controls::parse_gamepads(&game_words)?),
+        _ => None,
+    };
+    let keymap = match command {
+        Command::KeyMap => Some(game_controls::parse_keymap(&game_words)?),
+        _ => None,
+    };
     let background =
         (command == Command::Background).then(|| background.unwrap_or(BackgroundAction::List));
     if command == Command::Install && file.is_none() {
@@ -1912,6 +2001,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         background,
         app_window,
         games,
+        gamepads,
+        keymap,
         json,
         progress,
         log_filter,
@@ -2070,6 +2161,11 @@ pub fn widget_json(widget: &Widget) -> Value {
             "y": widget.placement.y,
             "width_dp": widget.placement.width_dp,
             "height_dp": widget.placement.height_dp,
+            "stack": widget.placement.stack.map(|slot| json!({
+                "id": slot.id,
+                "order": slot.order,
+                "shown": slot.shown,
+            })),
         },
     })
 }
@@ -2131,7 +2227,7 @@ fn widgets(
     if invocation.endpoint.is_none()
         && matches!(
             action,
-            WidgetAction::Add(_) | WidgetAction::Remove(_) | WidgetAction::Settings(_)
+            WidgetAction::Add(..) | WidgetAction::Remove(_) | WidgetAction::Settings(_)
         )
     {
         ensure_window_manager()?;
@@ -2182,10 +2278,11 @@ fn widgets(
                 describe_previews(&previews)
             })
         }
-        WidgetAction::Add(provider) => {
+        WidgetAction::Add(provider, stack_with) => {
             let widget = client
-                .add_widget(
+                .add_widget_to_stack(
                     &provider,
+                    stack_with,
                     dsa_host_core::host_api::WIDGET_ADD_WAIT + Duration::from_secs(10),
                 )
                 .map_err(|e| format!("the widget was not placed: {e}"))?;
@@ -2682,6 +2779,7 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
         "keep_focus": app.keep_focus,
+        "top_edge_reveal": top_edge_reveal_name(app.top_edge_reveal),
     })
 }
 
@@ -2753,6 +2851,12 @@ fn describe_app_window(app: &AppWindowSettings) -> String {
     if app.keep_focus {
         line.push_str(", keeps its focus while another app's window has it");
     }
+    // An app that follows the choice for every app says nothing more.
+    match app.top_edge_reveal {
+        Some(true) => line.push_str(", full screen title bar at the top edge"),
+        Some(false) => line.push_str(", no full screen title bar at the top edge"),
+        None => {}
+    }
     line
 }
 
@@ -2789,6 +2893,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             immersive,
             below_title_bar,
             keep_focus,
+            top_edge_reveal,
         } => {
             let current = apps
                 .into_iter()
@@ -2802,6 +2907,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
                 immersive: immersive.unwrap_or(current.immersive),
                 below_title_bar: below_title_bar.or(current.below_title_bar),
                 keep_focus: keep_focus.unwrap_or(current.keep_focus),
+                top_edge_reveal: top_edge_reveal.unwrap_or(current.top_edge_reveal),
                 ..current
             };
             let now = client
@@ -2825,6 +2931,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             "defaults": {
                 "fullscreen": every_app.fullscreen.name(),
                 "immersive": every_app.immersive.name(),
+                "top_edge_reveal": every_app.top_edge_reveal,
             },
         })
         .to_string()
@@ -3079,6 +3186,7 @@ pub fn settings_json(report: &SettingsReport) -> Value {
         "touch_gestures_off": report.settings.touch_gestures_off,
         "app_fullscreen": report.settings.app_full_screen.fullscreen.name(),
         "app_immersive": report.settings.app_full_screen.immersive.name(),
+        "app_top_edge_reveal": report.settings.app_full_screen.top_edge_reveal,
         "image_auto_restart": report.settings.image_auto_restart,
         "host_certificates": report.settings.host_certificates,
         "imported_certificates": report.imported_certificates.iter().map(|certificate| json!({
@@ -3950,6 +4058,10 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             describe_full_screen_place(settings.app_full_screen.fullscreen),
             describe_full_screen_place(settings.app_full_screen.immersive)
         ),
+        format!(
+            "A full screen title bar at the top edge of the screen: {} (app-top-edge-reveal)",
+            on_off(settings.app_full_screen.top_edge_reveal)
+        ),
     ];
     // Only Windows 11 has such gestures. Hidden where the window manager found none, as the
     // settings app hides it.
@@ -4291,6 +4403,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::TouchGesturesOff(on) => wanted.touch_gestures_off = *on,
             Change::AppFullScreen(place) => wanted.app_full_screen.fullscreen = *place,
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,
+            Change::AppTopEdgeReveal(on) => wanted.app_full_screen.top_edge_reveal = *on,
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
@@ -6233,6 +6346,20 @@ pub fn run_with_starter(
         Command::Background => return background(invocation, client),
         Command::AppWindow => return app_window(invocation, client),
         Command::Games => return games(invocation, client),
+        Command::Gamepads => {
+            let action = invocation
+                .gamepads
+                .clone()
+                .unwrap_or(game_controls::GamepadsAction::List);
+            return game_controls::gamepads(invocation, client, action);
+        }
+        Command::KeyMap => {
+            let action = invocation
+                .keymap
+                .clone()
+                .unwrap_or(game_controls::KeyMapAction::List);
+            return game_controls::keymap(invocation, client, action);
+        }
         Command::Open | Command::Share => {
             return open_file(invocation, client, connector);
         }

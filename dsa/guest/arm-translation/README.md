@@ -73,11 +73,23 @@ and the package takes ICU, BoringSSL and SQLite from the pinned arm64 image of t
 Android version. Everything the native bridge replaces (libc, the linker, the proxied
 libraries) is built.
 
+DSA's own changes to the translator are patches in `patches/<project>/<android>/`, which the
+workflow applies right after the fetch (`apply-patches.py`), each exactly or the build stops.
+The package version then ends in `-dsa` and a hash of every patch (`17-abefbe2b1600-dsa1a2b3c4d`),
+so a build with other patches has another version, and a release never takes a package built
+before the patches changed. Each patch begins with what it changes and why.
+
+| Patch | Why |
+|---|---|
+| `0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch` | The interpreter computed SHA512H and SHA512H2 wrongly. OpenSSL runs one to decide whether to use them, so every SHA-512 an ARM app's bundled OpenSSL made was wrong, and SQLCipher databases failed to open ("file is not a database") |
+| `0002-name-the-host-function-in-bad-proxy-lines.patch` | Digitalis' `BAD proxy PRE-EXTRACT` debug line gave only an address; it now names the host function and its library |
+
 | File | What it is |
 |---|---|
 | `digitalis-lock.json` | The pins: per version, the Digitalis manifest and AOSP superproject commits, and every project the build fetches |
 | `digitalis_lock.py` | Reads and checks the lock |
 | `update-lock.py` | Moves the lock to the newest commits of each branch, or pins projects added to it (`--missing`) |
+| `apply-patches.py` | Applies the patches for one version to a fetched tree or a full Digitalis checkout (`--check` only tries them) |
 | `assemble-digitalis.py` | Lists the files the build makes, takes libraries from the pinned images, and assembles the bundle |
 | `make-package.py` | Turns a translator's bundle into a package (needs `mkfs.erofs`) |
 | `build-digitalis.sh` | Builds the same pins in a full Digitalis tree, in Digitalis' own container. It needs a full AOSP build's disk and hours |

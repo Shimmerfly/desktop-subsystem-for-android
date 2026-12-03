@@ -374,6 +374,9 @@ struct State {
     /// While a window that grew shows its last frame in place, or one that shrank shows it
     /// cropped: since when, whether that has been logged, and which of the two.
     in_place_since: Option<(Instant, bool, Reshape)>,
+    /// When the window last began to hold the size the desktop gives it, for the log line that
+    /// says how its frame of a new size came before the window took that size.
+    held_since: Option<Instant>,
     /// The part of the window the frame's visual was last cut to, while a shrunk window shows
     /// its last frame cropped.
     frame_clip: Option<Area>,
@@ -544,6 +547,7 @@ impl WindowPresenter {
                 captured: None,
                 placed: None,
                 in_place_since: None,
+                held_since: None,
                 frame_clip: None,
                 title_bar_colour: None,
             }),
@@ -965,6 +969,23 @@ impl WindowPresenter {
                 note(self.logger.as_deref(), &why);
             }
         }
+        // The app's frame of the new size can come before the window takes that size (a
+        // maximise whose animation holds the window's own resize back): it is shown as it is,
+        // and the window waits for nothing.
+        if state.follow.answered_before_view(view) {
+            let shown = state.follow.shown().unwrap_or_default();
+            let held_for = state
+                .held_since
+                .map_or_else(|| "unknown".to_string(), |since| millis(since.elapsed()));
+            note(
+                self.logger.as_deref(),
+                &format!(
+                    "task {}: window {}x{} took its size with the app's frame of it already \
+                     shown: frame={}x{}, held_for={} ms",
+                    self.task_id, view.0, view.1, shown.0, shown.1, held_for
+                ),
+            );
+        }
         let took_frame = state.follow.view_taken(view);
         // An in-place frame the new size replaced ends here, before a new one starts.
         self.note_in_place_end(&mut state);
@@ -1031,6 +1052,7 @@ impl WindowPresenter {
             return;
         }
         state.follow.set_held(held);
+        state.held_since = held.then(Instant::now);
         if let Some(region) = state.kept_region.take().filter(|_| held) {
             let started = Instant::now();
             match self.present_back_buffer(&mut state, region) {

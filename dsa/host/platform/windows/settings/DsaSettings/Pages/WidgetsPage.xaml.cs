@@ -87,6 +87,8 @@ public partial class WidgetsPage : Page
         }
     }
 
+    private void OnCancelStack(object sender, RoutedEventArgs e) => ViewModel.StackWith = 0;
+
     private async void OnRemove(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: int id })

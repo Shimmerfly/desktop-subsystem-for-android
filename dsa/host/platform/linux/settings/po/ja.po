@@ -546,6 +546,15 @@ msgstr "配置時に設定を求めます"
 msgid "Add to desktop"
 msgstr "デスクトップに追加"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "スタックに追加するウィジェットを選んでください。スタックのサイズに合わせられます。"
+
+msgid "Add to stack"
+msgstr "スタックに追加"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} をウィジェットスタックに追加しました。"
+
 msgid "{0} is on your desktop."
 msgstr "{0} をデスクトップに置きました。"
 

@@ -546,6 +546,15 @@ msgstr "需要您进行设置"
 msgid "Add to desktop"
 msgstr "添加到桌面"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "选择要加入堆叠的小组件。它会调整为堆叠的大小。"
+
+msgid "Add to stack"
+msgstr "加入堆叠"
+
+msgid "{0} was added to the widget stack."
+msgstr "已将 {0} 加入小组件堆叠。"
+
 msgid "{0} is on your desktop."
 msgstr "{0} 已放到桌面上。"
 

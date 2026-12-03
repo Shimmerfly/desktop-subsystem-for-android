@@ -3602,6 +3602,30 @@ impl Session {
         WidgetWatch { current, events }
     }
 
+    /// Tells every watch of the widgets that the widgets `ids` the agent hosts are placed anew,
+    /// as when the agent describes them again, so each reads their placements again. One the
+    /// agent does not host is left out.
+    pub fn announce_widgets(&self, ids: &[i32]) {
+        let mut hub = self
+            .shared
+            .widgets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let placed: Vec<Widget> = ids
+            .iter()
+            .filter_map(|id| {
+                hub.widgets.get(id).map(|(provider, _)| Widget {
+                    widget_id: *id,
+                    provider: provider.clone(),
+                    placement: Placement::default(),
+                })
+            })
+            .collect();
+        for widget in placed {
+            hub.publish(WidgetEvent::Placed(widget));
+        }
+    }
+
     /// The widgets the agent hosts now, in ID order.
     pub fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         self.shared

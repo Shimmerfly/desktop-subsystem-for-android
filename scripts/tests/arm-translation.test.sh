@@ -11,3 +11,4 @@ cd "$repo_root"
 uv run dsa/guest/arm-translation/test_make_package.py
 uv run dsa/guest/arm-translation/test_digitalis_lock.py
 uv run dsa/guest/arm-translation/test_assemble_digitalis.py
+uv run dsa/guest/arm-translation/test_translator_patches.py

@@ -431,3 +431,56 @@ fn av1_access(data: &[u8], reduced: &mut bool) -> Access {
     }
     Access::Unknown
 }
+
+/// Parameter sets found inside a picture's packet, as an Annex B byte stream of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineParameterSets {
+    /// The parameter set NAL units, each after a four-byte start code, in stream order.
+    pub data: Vec<u8>,
+    /// They hold a sequence's sets and a picture's (H.264 SPS and PPS, HEVC VPS, SPS and
+    /// PPS): everything a decoder needs to start at the key frame they came with, so they
+    /// replace the configuration the stream had before.
+    pub complete: bool,
+}
+
+/// The parameter sets an H.264 or HEVC packet carries in its own bytes, when it carries any.
+///
+/// Some apps never send their parameter sets as codec configuration: Firefox puts the SPS and
+/// PPS in front of the first key frame after its decoder starts or is flushed, in the same
+/// packet, and sends later key frames without them. A decoder opened again later is given
+/// these, or it could never decode that stream's next key frame. VP9 and AV1 have none to
+/// find: their frames carry what they need.
+pub fn inline_parameter_sets(codec: Codec, data: &[u8]) -> Option<InlineParameterSets> {
+    let (sequence, picture): (&[u8], &[u8]) = match codec {
+        // SPS, SPS extension, subset SPS; PPS.
+        Codec::H264 => (&[7, 13, 15], &[8]),
+        // VPS, SPS; PPS.
+        Codec::Hevc => (&[32, 33], &[34]),
+        Codec::Vp9 | Codec::Av1 => return None,
+    };
+    let kind = |unit: &[u8]| match codec {
+        Codec::Hevc => (unit[0] >> 1) & 0x3f,
+        _ => unit[0] & 0x1f,
+    };
+    let mut out = Vec::new();
+    let (mut has_sequence, mut has_picture) = (false, false);
+    for unit in nal_units(data) {
+        let kind = kind(unit);
+        let is_sequence = sequence.contains(&kind);
+        let is_picture = picture.contains(&kind);
+        if !is_sequence && !is_picture {
+            continue;
+        }
+        has_sequence |= is_sequence;
+        has_picture |= is_picture;
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(unit);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(InlineParameterSets {
+        data: out,
+        complete: has_sequence && has_picture,
+    })
+}
