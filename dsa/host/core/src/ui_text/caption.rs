@@ -31,7 +31,7 @@ pub fn loading_status(language: UiLanguage, loading: bool) -> Option<&'static st
 }
 
 /// What the window shown while an app waits for Android to start says of itself (its
-/// accessible name), in `language`. The window shows the DSA logo and no words, so a screen
+/// accessible name), in `language`. The window shows the boot animation and no words, so a screen
 /// reader still hears why the app has not opened yet.
 pub fn starting_android(language: UiLanguage) -> &'static str {
     match language {

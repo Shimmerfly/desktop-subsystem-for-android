@@ -1051,6 +1051,11 @@ pub struct WidgetProviders {
 pub struct AddWidget {
     #[prost(string, tag = "1")]
     pub provider: ::prost::alloc::string::String,
+    /// Above 0: the new widget joins the stack of this widget (which becomes a stack when it is in
+    /// none), takes the stack's size and is the one it shows. When the new widget cannot take that
+    /// size, it is removed again and the answer is ERROR_CODE_WIDGET_REFUSED with the reason.
+    #[prost(int32, tag = "2")]
+    pub stack_with: i32,
 }
 /// Removes a widget: Android forgets it, its window closes, and its place is forgotten.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1081,6 +1086,16 @@ pub struct WidgetPlacement {
     pub width_dp: u32,
     #[prost(uint32, tag = "4")]
     pub height_dp: u32,
+    /// The widget stack the widget is in, 0 for none. The widgets of one stack share one place
+    /// and one size, and the stack shows one of them at a time.
+    #[prost(uint32, tag = "5")]
+    pub stack: u32,
+    /// Its place in its stack, from 0.
+    #[prost(uint32, tag = "6")]
+    pub stack_order: u32,
+    /// Whether it is the widget its stack shows. A widget in no stack is always shown.
+    #[prost(bool, tag = "7")]
+    pub stack_shown: bool,
 }
 /// One widget placed on the caller's desktop.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1163,6 +1178,19 @@ pub struct PlaceWidget {
     pub height: u32,
     #[prost(uint32, tag = "5")]
     pub density_dpi: u32,
+}
+/// Changes the widget stack of `widget_id`. The service keeps the new placements, and every
+/// watch of the widgets hears each widget whose placement changed placed anew. The answer is
+/// Done, or ERROR_CODE_WIDGET_REFUSED with the reason: a widget that cannot take the stack's
+/// size, or a change that needs a stack the widget is not in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ArrangeWidgetStack {
+    #[prost(int32, tag = "1")]
+    pub widget_id: i32,
+    #[prost(enumeration = "WidgetStackChange", tag = "2")]
+    pub change: i32,
+    #[prost(int32, tag = "3")]
+    pub other: i32,
 }
 /// Pointer input in a widget's window, in the pixels the widget is drawn at.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
@@ -3423,7 +3451,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -3629,6 +3657,8 @@ pub mod request {
         SetCaptionCompat(super::SetCaptionCompat),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
+        #[prost(message, tag = "741")]
+        ArrangeWidgetStack(super::ArrangeWidgetStack),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4391,6 +4421,51 @@ impl WidgetPreviewSource {
             "WIDGET_PREVIEW_SOURCE_LAYOUT" => Some(Self::Layout),
             "WIDGET_PREVIEW_SOURCE_IMAGE" => Some(Self::Image),
             "WIDGET_PREVIEW_SOURCE_ICON" => Some(Self::Icon),
+            _ => None,
+        }
+    }
+}
+/// A change to a widget stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WidgetStackChange {
+    Unspecified = 0,
+    /// The widget joins the stack of the widget `other` names (which becomes a stack when it is
+    /// in none), takes the stack's size and is the one it shows.
+    Join = 1,
+    /// The stack shows the widget.
+    Show = 2,
+    /// The widget moves to the place `other` names in its stack, from 0.
+    Move = 3,
+    /// The widget leaves its stack and is placed on the desktop on its own.
+    TakeOut = 4,
+    /// The widget's stack breaks up: each of its widgets is placed on its own.
+    Break = 5,
+}
+impl WidgetStackChange {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WIDGET_STACK_CHANGE_UNSPECIFIED",
+            Self::Join => "WIDGET_STACK_CHANGE_JOIN",
+            Self::Show => "WIDGET_STACK_CHANGE_SHOW",
+            Self::Move => "WIDGET_STACK_CHANGE_MOVE",
+            Self::TakeOut => "WIDGET_STACK_CHANGE_TAKE_OUT",
+            Self::Break => "WIDGET_STACK_CHANGE_BREAK",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WIDGET_STACK_CHANGE_UNSPECIFIED" => Some(Self::Unspecified),
+            "WIDGET_STACK_CHANGE_JOIN" => Some(Self::Join),
+            "WIDGET_STACK_CHANGE_SHOW" => Some(Self::Show),
+            "WIDGET_STACK_CHANGE_MOVE" => Some(Self::Move),
+            "WIDGET_STACK_CHANGE_TAKE_OUT" => Some(Self::TakeOut),
+            "WIDGET_STACK_CHANGE_BREAK" => Some(Self::Break),
             _ => None,
         }
     }

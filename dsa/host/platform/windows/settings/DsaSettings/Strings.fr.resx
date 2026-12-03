@@ -1119,6 +1119,18 @@ Il n'est ni affilié à Microsoft ou Google, ni approuvé ou parrainé par eux.<
   <data name="Widgets_Removed" xml:space="preserve">
     <value>{0} a été retiré de votre bureau.</value>
   </data>
+  <data name="WidgetsStackBar.Title" xml:space="preserve">
+    <value>Créer une pile de widgets</value>
+  </data>
+  <data name="WidgetsStackBar.Message" xml:space="preserve">
+    <value>Choisissez un widget à ajouter à la pile. Il prend la taille de la pile.</value>
+  </data>
+  <data name="WidgetsStackCancel.Content" xml:space="preserve">
+    <value>Annuler</value>
+  </data>
+  <data name="Widgets_AddedToStack" xml:space="preserve">
+    <value>{0} a été ajouté à la pile de widgets.</value>
+  </data>
   <data name="Widgets_Count" xml:space="preserve">
     <value>{0} widgets</value>
   </data>

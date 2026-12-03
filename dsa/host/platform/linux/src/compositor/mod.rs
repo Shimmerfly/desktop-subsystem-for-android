@@ -16,7 +16,6 @@
 #[cfg(target_os = "linux")]
 pub mod dmabuf_read;
 pub mod frames;
-pub mod starting_logo;
 pub mod title_bar;
 pub mod toplevel;
 pub mod widget_menu;

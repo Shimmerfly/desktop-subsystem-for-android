@@ -806,7 +806,7 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
         path: setup.host_api.clone(),
     };
     // The wait runs on a thread of its own, so the main thread keeps the starting window
-    // (the DSA logo, breathing) responsive while Android starts.
+    // (the boot animation) responsive while Android starts.
     let (waiting_tx, waiting_rx) = channel::<()>();
     let worker = std::thread::Builder::new()
         .name("dsa-app-window-starting".into())

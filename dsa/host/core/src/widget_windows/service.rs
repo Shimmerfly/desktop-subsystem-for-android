@@ -61,6 +61,13 @@ pub enum WindowReport {
     Remove { widget_id: i32 },
     /// The user chose Widget settings in the window's menu: the widget's setup opens again.
     Reconfigure { widget_id: i32 },
+    /// The user changed the widget's stack: switched it, dropped the widget on another, or
+    /// chose a change in its edit menu. The service keeps the stacks and tells every window
+    /// whose widget it moved.
+    Stack {
+        widget_id: i32,
+        change: crate::widget_stacks::StackChange,
+    },
 }
 
 /// What a widget window reports when its widget `widget_id` sits at `widget` on the screen
@@ -174,6 +181,12 @@ fn send_reports(
             WindowReport::Reconfigure { widget_id } => {
                 settings(widget_id);
                 Ok(())
+            }
+            WindowReport::Stack { widget_id, change } => {
+                log(&format!(
+                    "widget {widget_id}: its stack changes: {change:?}"
+                ));
+                client.arrange_widget_stack(widget_id, change)
             }
         };
         match result {

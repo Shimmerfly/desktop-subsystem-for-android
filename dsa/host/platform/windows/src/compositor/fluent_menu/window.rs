@@ -16,7 +16,7 @@
 //! level's window, which acts on the deepest level. Each window stays drawn as active, so
 //! DWM keeps its acrylic rather than the flat color of an inactive window.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 
@@ -69,7 +69,7 @@ const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 const SETTLE_TIMER: usize = 1;
 
 /// The message UI Automation's calls post to the first level's window.
-pub(super) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
+pub(crate) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
 
 /// A menu to show.
 pub struct Request<'a> {
@@ -122,6 +122,20 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// Whether the last menu on this thread was dismissed with a key (Esc or Alt).
+    static CLOSED_BY_KEY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the last menu shown on this thread was dismissed with a key (Esc or Alt) rather
+/// than by a press, so its owner can tell a key that closes everything from a click.
+pub fn closed_by_key() -> bool {
+    CLOSED_BY_KEY.with(Cell::get)
+}
+
+/// Forgets how the last menu closed, before an owner shows something that may not be a
+/// menu (a widget's card), so a key that closed an earlier menu is not read again.
+pub fn forget_closed_by_key() {
+    CLOSED_BY_KEY.with(|c| c.set(false));
 }
 
 /// Runs `f` on the open menu. None when no menu is open, or when the session is already in
@@ -161,6 +175,7 @@ pub fn show(request: Request<'_>) -> Option<u32> {
     if busy {
         return None;
     }
+    CLOSED_BY_KEY.with(|c| c.set(false));
     let class = register_class();
     let theme = read_theme();
     let mut pointer = POINT { x: 0, y: 0 };
@@ -773,6 +788,9 @@ fn keyed(vk: u16, alt: bool) {
         }
     })
     .unwrap_or(Outcome::Nothing);
+    if outcome == Outcome::Dismiss {
+        CLOSED_BY_KEY.with(|c| c.set(true));
+    }
     apply(outcome);
 }
 

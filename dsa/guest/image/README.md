@@ -613,6 +613,13 @@ and only computers on the pre-release channel read the list that names pre-relea
 
 ## Releasing
 
+Before a release, run the Image test with `android: all` on the commit to release. A
+Development build makes the newest Android's image for one architecture only, so a change
+that breaks an older Android release or the other architecture shows up nowhere else
+before the release run. The release run makes all four images and lets each one finish,
+so it still reports every image's problem in one run, but each failed run costs the time
+of the whole build.
+
 The Image release workflow (`.github/workflows/release-image.yml`, run by hand) makes
 every image in `inputs.json` with the project's keys and the kernel it builds, publishes
 each as the GitHub release `android-<version>`, and publishes the signed list the service

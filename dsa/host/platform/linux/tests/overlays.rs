@@ -257,6 +257,11 @@ const PROBE_PACKAGE: &str = "io.github.thisisthepy.dsa.armprobe";
 const PROBE_ACTIVITY: &str = "io.github.thisisthepy.dsa.armprobe/android.app.NativeActivity";
 const PROBE_TAG: &str = "DsaArmProbe";
 const PROBE_LINE: &str = "DSA ARM probe ran as arm64";
+/// What the probe logs, before [PROBE_LINE], once SHA-1, SHA-256, SHA-512, HMAC-SHA512,
+/// PBKDF2-HMAC-SHA512 and AES-256-CBC through the ARMv8 crypto instructions all gave their
+/// known answers, and what it logs for each one that did not.
+const PROBE_CRYPTO_OK: &str = "DSA ARM probe crypto ok";
+const PROBE_CRYPTO_WRONG: &str = "DSA ARM probe crypto wrong:";
 /// How long the probe may take from its start to its line: a first translation is slow.
 const PROBE_WAIT: Duration = Duration::from_secs(60);
 /// How long the probe keeps running after its line before the log is read, so a crash just
@@ -1271,7 +1276,8 @@ fn crash_lines(log: &str) -> Vec<&str> {
 
 /// What is wrong with an ARM app's start, given what `dumpsys package` says of the probe and
 /// the log from its start on: it must be installed for arm64-v8a, its ARM64 code must have
-/// logged [PROBE_LINE], and no process may have crashed.
+/// logged [PROBE_LINE] and [PROBE_CRYPTO_OK] with no [PROBE_CRYPTO_WRONG] line, and no process
+/// may have crashed.
 fn arm_app_problems(dump: &str, log: &str) -> Vec<String> {
     let mut problems = Vec::new();
     match primary_abi(dump) {
@@ -1287,6 +1293,20 @@ fn arm_app_problems(dump: &str, log: &str) -> Vec<String> {
             line.trim()
         ));
     }
+    let wrong: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains(PROBE_CRYPTO_WRONG))
+        .collect();
+    for line in &wrong {
+        let what = line
+            .split_once(PROBE_CRYPTO_WRONG)
+            .map_or(*line, |(_, what)| what)
+            .trim();
+        problems.push(format!(
+            "the translator computed a cryptographic function wrongly for an ARM app, so every \
+             app that bundles OpenSSL (SQLCipher databases among them) gets wrong digests or keys: {what}"
+        ));
+    }
     if !log.contains(PROBE_LINE) {
         problems.push(format!(
             "the ARM probe's ARM64 code never ran: its line ({PROBE_LINE:?}) is not in the log{}",
@@ -1296,6 +1316,10 @@ fn arm_app_problems(dump: &str, log: &str) -> Vec<String> {
                 ", and a process crashed"
             }
         ));
+    } else if wrong.is_empty() && !log.contains(PROBE_CRYPTO_OK) {
+        problems.push(format!(
+            "the ARM probe ran but never said its crypto checks passed ({PROBE_CRYPTO_OK:?} is not in the log)"
+        ));
     }
     problems
 }
@@ -1304,7 +1328,8 @@ fn arm_app_problems(dump: &str, log: &str) -> Vec<String> {
 fn fr25_an_arm_app_the_translator_aborts_as_it_starts_is_found() {
     let dump = "Packages:\n  Package [io.github.thisisthepy.dsa.armprobe] (1a2b3c):\n    primaryCpuAbi=arm64-v8a\n    secondaryCpuAbi=null\n";
     assert_eq!(primary_abi(dump), Some("arm64-v8a"));
-    let ran = "11-10 10:00:01.000  2001  2001 I DsaArmProbe: DSA ARM probe ran as arm64 in process 2001 (333328333350000)\n";
+    let ran = "11-10 10:00:00.900  2001  2001 I DsaArmProbe: DSA ARM probe crypto ok (12 checks)\n\
+               11-10 10:00:01.000  2001  2001 I DsaArmProbe: DSA ARM probe ran as arm64 in process 2001 (333328333350000)\n";
     assert_eq!(arm_app_problems(dump, ran), Vec::<String>::new());
 
     // What v0.2.1 did to every ARM app, APKPure's here: the exec region library was not at
@@ -1325,6 +1350,35 @@ fn fr25_an_arm_app_the_translator_aborts_as_it_starts_is_found() {
     let x86 = dump.replace("primaryCpuAbi=arm64-v8a", "primaryCpuAbi=x86_64");
     assert_eq!(arm_app_problems(&x86, ran).len(), 1);
     assert_eq!(arm_app_problems("", ran).len(), 1);
+}
+
+#[test]
+fn fr25_an_arm_app_s_crypto_the_translator_computes_wrongly_is_found() {
+    let dump = "Packages:\n  Package [io.github.thisisthepy.dsa.armprobe] (1a2b3c):\n    primaryCpuAbi=arm64-v8a\n";
+    let ran = "11-10 10:00:01.000  2001  2001 I DsaArmProbe: DSA ARM probe ran as arm64 in process 2001 (333328333350000)\n";
+    // Issue #1076 on the pinned translator: SHA512H and SHA512H2 were wrong, so everything
+    // built on SHA-512 was.
+    let wrong = "11-10 10:00:00.800  2001  2001 E DsaArmProbe: DSA ARM probe crypto wrong: SHA-512 (SHA512H/SHA512H2/SHA512SU0/SHA512SU1) of \"abc\" gave 1234, expected ddaf\n\
+                 11-10 10:00:00.850  2001  2001 E DsaArmProbe: DSA ARM probe crypto wrong: PBKDF2-HMAC-SHA512 (instructions, 4096 rounds) gave 5678, expected d197\n\
+                 11-10 10:00:00.900  2001  2001 E DsaArmProbe: DSA ARM probe crypto: 2 of 12 checks wrong\n";
+    let problems = arm_app_problems(dump, &format!("{wrong}{ran}"));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("SHA-512 (SHA512H/SHA512H2/SHA512SU0/SHA512SU1) of \"abc\" gave 1234")
+    );
+    assert!(problems[1].contains("PBKDF2-HMAC-SHA512"));
+    assert!(problems.iter().all(|p| !p.contains("DsaArmProbe")));
+    // A probe that ran without saying its checks passed (an older probe, or one cut short)
+    // is not taken as a pass.
+    let problems = arm_app_problems(dump, ran);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains(PROBE_CRYPTO_OK));
+    // All right: nothing.
+    let ok = "11-10 10:00:00.900  2001  2001 I DsaArmProbe: DSA ARM probe crypto ok (12 checks)\n";
+    assert_eq!(
+        arm_app_problems(dump, &format!("{ok}{ran}")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]

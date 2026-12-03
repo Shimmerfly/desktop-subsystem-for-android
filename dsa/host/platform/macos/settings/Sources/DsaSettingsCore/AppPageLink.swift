@@ -25,6 +25,20 @@ public enum AppPageLink {
             && url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
     }
 
+    /// The widget a widget picker link names, `dsa-settings://widgets?stack-with=12`, which a
+    /// widget's Create widget stack opens: the widget the user places joins that widget's
+    /// stack. Nil for any other link and for an ID that is no widget's (a number above 0).
+    public static func stackWith(of url: URL) -> Int? {
+        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "widgets",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let value = items.first(where: { $0.name == "stack-with" })?.value,
+              let id = Int(value), id > 0
+        else {
+            return nil
+        }
+        return id
+    }
+
     /// Whether `name` is an Android package name: two or more dot-separated parts, each a
     /// letter followed by letters, digits and underscores.
     public static func isPackage(_ name: String) -> Bool {

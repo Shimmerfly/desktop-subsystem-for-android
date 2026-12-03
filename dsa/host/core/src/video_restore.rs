@@ -97,6 +97,32 @@ impl Restore {
         }
     }
 
+    /// The decoder is about to take a picture's packet that carries parameter sets in its own
+    /// bytes (`sets`, from [`crate::video_keyframe::inline_parameter_sets`]); call it before
+    /// [`decoded`](Self::decoded) for that packet. They become the stream's configuration, as
+    /// if the guest had sent them as codec configuration, so a decoder opened again later is
+    /// given them: an app that sends its parameter sets only in front of its first key frame
+    /// (Firefox) never sends them again, and its later key frames cannot be decoded without
+    /// them. A complete set replaces what came before; a partial one (a PPS alone) joins it.
+    /// The packet itself is kept as [`decoded`](Self::decoded) says, sets and all.
+    pub fn inline_configuration(&mut self, sets: Packet, complete: bool) {
+        if complete {
+            self.config.clear();
+            self.config_bytes = 0;
+        }
+        self.config_open = false;
+        if self.config.iter().any(|kept| kept.data == sets.data) {
+            // A stream that repeats its sets with every key frame keeps them once.
+            return;
+        }
+        if self.config_bytes + sets.data.len() > MAX_CONFIG_BYTES {
+            // Not parameter sets a decoder needs kept: what the stream had stays.
+            return;
+        }
+        self.config_bytes += sets.data.len();
+        self.config.push(sets);
+    }
+
     /// The decoder took `packet`, which is `access` to a decoder that starts at it.
     pub fn decoded(&mut self, packet: &Packet, access: Access) {
         self.config_open = false;

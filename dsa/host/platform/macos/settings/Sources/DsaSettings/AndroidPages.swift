@@ -343,6 +343,13 @@ struct WidgetsPage: View {
             }
             BannerSection(shown: vm.error != nil, kind: .error, title: T("WidgetsErrorBar.Title"), message: vm.error ?? "")
             BannerSection(shown: vm.message != nil, kind: .success, title: T("WidgetsDoneBar.Title"), message: vm.message ?? "")
+            // Opened by a widget's Create widget stack: the widget chosen joins its stack.
+            BannerSection(shown: vm.isPickingForStack, kind: .info, title: T("WidgetsStackBar.Title"), message: T("WidgetsStackBar.Message"))
+            if vm.isPickingForStack {
+                Section {
+                    Button(T("WidgetsStackCancel.Content")) { vm.stackWith = 0 }
+                }
+            }
             Section {
                 if vm.hasNoPlaced {
                     Text(T("WidgetsPlacedNone.Text")).foregroundStyle(.secondary)

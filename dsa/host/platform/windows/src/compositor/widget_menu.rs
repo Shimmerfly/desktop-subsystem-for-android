@@ -21,7 +21,9 @@
 
 pub use dsa_host_core::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,
-    MenuChoice, MenuText, SizeChoice, SizeName, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS, SIZE,
+    stack_items, stack_position, stack_refused, MenuChoice, MenuText, SizeChoice, SizeName,
+    StackEdit, APP_INFO, CREATE_STACK, EDIT_STACK, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS,
+    SIZE, STACK_BREAK, STACK_EARLIER, STACK_LATER, STACK_TAKE_OUT,
 };
 use dsa_host_core::widgets::{Placement, WidgetProvider};
 
@@ -50,15 +52,7 @@ pub fn entries(
     placement: &Placement,
     settings: bool,
 ) -> Vec<MenuEntry> {
-    let sizes: Vec<MenuEntry> = sizes
-        .iter()
-        .zip(FIRST_SIZE..)
-        .map(|(size, id)| {
-            let item = MenuItem::new(id, size_label(text, size));
-            let item = item.with_access_key(size_key(size.name));
-            MenuEntry::Item(item.with_check(is_current(size, placement)))
-        })
-        .collect();
+    let sizes = size_entries(text, sizes, placement);
     let can_size = sizes.len() > 1;
     let remove = MenuItem::new(REMOVE, text.remove).with_glyph(glyph::UNPIN);
     let mut out = Vec::with_capacity(6);
@@ -84,6 +78,71 @@ pub fn entries(
     out
 }
 
+/// The menu's entries as [`entries`] makes them, with Create widget stack before the separator
+/// (chosen with K), and for a widget shown at place `index` of a stack of `count` (`stack`),
+/// Edit stack (opened with E) with the stack's changes ([`stack_entries`]).
+pub fn entries_with_stack(
+    text: &MenuText,
+    sizes: &[SizeChoice],
+    placement: &Placement,
+    settings: bool,
+    stack: Option<(usize, usize)>,
+) -> Vec<MenuEntry> {
+    let mut out = entries(text, sizes, placement, settings);
+    let at = out
+        .iter()
+        .position(|entry| matches!(entry, MenuEntry::Separator))
+        .unwrap_or(out.len());
+    let create = MenuItem::new(CREATE_STACK, text.create_stack).with_glyph(glyph::ADD_TO);
+    let mut added = vec![MenuEntry::Item(create.with_access_key('K'))];
+    if let Some((count, index)) = stack {
+        let edit = MenuItem::new(EDIT_STACK, text.edit_stack).with_glyph(glyph::EDIT);
+        added.push(MenuEntry::Item(
+            edit.with_access_key('E')
+                .with_submenu(stack_entries(text, index, count)),
+        ));
+    }
+    out.splice(at..at, added);
+    out
+}
+
+/// The changes to a stack of `count` whose widget shown is at place `index`, as the items of
+/// Edit stack: move left and right, take out, unstack. The widget's card opens them on its own
+/// when its Edit stack is chosen.
+pub fn stack_entries(text: &MenuText, index: usize, count: usize) -> Vec<MenuEntry> {
+    stack_items(text, index, count)
+        .into_iter()
+        .map(|(command, label)| {
+            let glyph = match command {
+                STACK_EARLIER => glyph::CHEVRON_LEFT,
+                STACK_LATER => glyph::CHEVRON_RIGHT,
+                STACK_TAKE_OUT => glyph::REMOVE,
+                _ => glyph::VIEW_ALL,
+            };
+            MenuEntry::Item(MenuItem::new(command, label).with_glyph(glyph))
+        })
+        .collect()
+}
+
+/// The sizes the widget allows, as the items of Resize: the one it is at now checked, each
+/// chosen with the first letter of its English name. The widget's card opens them on its own
+/// when its Resize is chosen.
+pub fn size_entries(
+    text: &MenuText,
+    sizes: &[SizeChoice],
+    placement: &Placement,
+) -> Vec<MenuEntry> {
+    sizes
+        .iter()
+        .zip(FIRST_SIZE..)
+        .map(|(size, id)| {
+            let item = MenuItem::new(id, size_label(text, size));
+            let item = item.with_access_key(size_key(size.name));
+            MenuEntry::Item(item.with_check(is_current(size, placement)))
+        })
+        .collect()
+}
+
 /// The menu's words in the user's display language.
 #[cfg(windows)]
 pub fn display_text() -> MenuText {
@@ -100,10 +159,11 @@ pub fn show(
     keyboard: bool,
     provider: &WidgetProvider,
     placement: &Placement,
+    stack: Option<(usize, usize)>,
 ) -> Option<MenuChoice> {
     let text = display_text();
     let sizes = size_choices(provider);
-    let entries = entries(&text, &sizes, placement, provider.reconfigurable);
+    let entries = entries_with_stack(&text, &sizes, placement, provider.reconfigurable, stack);
     let name = menu_name(&text, provider);
     let chosen = super::fluent_menu::show(super::fluent_menu::Request {
         owner: window,
@@ -139,6 +199,7 @@ mod tests {
             width_dp,
             height_dp,
             resized: false,
+            stack: None,
         }
     }
 
@@ -169,6 +230,49 @@ mod tests {
         assert!(size_choices(&capped)
             .iter()
             .all(|c| c.width_dp <= 200 && c.height_dp <= 120));
+    }
+
+    #[test]
+    fn fr12_the_widget_menu_offers_create_widget_stack_and_the_stacks_changes() {
+        use crate::compositor::fluent_menu::MenuEntry;
+        let text = menu_text(UiLanguage::Korean);
+        let sizes = size_choices(&clock());
+        let ids = |entries: &[MenuEntry]| -> Vec<u32> {
+            entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    MenuEntry::Item(item) => Some(item.id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let plain = entries_with_stack(&text, &sizes, &at(180, 110), false, None);
+        let plain_ids = ids(&plain);
+        assert!(plain_ids.contains(&CREATE_STACK));
+        assert!(!plain_ids.contains(&EDIT_STACK));
+        assert_eq!(plain_ids.last(), Some(&REMOVE));
+        // The first of three: it moves right, not left.
+        let stacked = entries_with_stack(&text, &sizes, &at(180, 110), false, Some((3, 0)));
+        let Some(MenuEntry::Item(edit)) = stacked
+            .iter()
+            .find(|e| matches!(e, MenuEntry::Item(item) if item.id == EDIT_STACK))
+        else {
+            panic!("no Edit stack");
+        };
+        assert_eq!(edit.label, "스택 편집");
+        assert_eq!(
+            ids(&edit.submenu),
+            vec![STACK_LATER, STACK_TAKE_OUT, STACK_BREAK]
+        );
+        assert_eq!(
+            choice_of(STACK_BREAK, &sizes),
+            Some(MenuChoice::Stack(StackEdit::Break))
+        );
+        assert_eq!(
+            choice_of(CREATE_STACK, &sizes),
+            Some(MenuChoice::CreateStack)
+        );
+        assert_eq!(ids(&stacked).last(), Some(&REMOVE));
     }
 
     #[test]

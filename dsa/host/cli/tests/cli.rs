@@ -3061,8 +3061,31 @@ fn fr12_dsa_widgets_is_parsed() {
         parse(&args("widgets add com.example.clock/.ClockWidget"))
             .unwrap()
             .widgets,
-        Some(WidgetAction::Add("com.example.clock/.ClockWidget".into()))
+        Some(WidgetAction::Add(
+            "com.example.clock/.ClockWidget".into(),
+            0
+        ))
     );
+    // Create widget stack: the widget picked joins the stack of widget 12.
+    assert_eq!(
+        parse(&args(
+            "widgets add com.example.clock/.ClockWidget --stack-with 12 --json"
+        ))
+        .unwrap()
+        .widgets,
+        Some(WidgetAction::Add(
+            "com.example.clock/.ClockWidget".into(),
+            12
+        ))
+    );
+    assert!(parse(&args(
+        "widgets add com.example.clock/.ClockWidget --stack-with 0"
+    ))
+    .is_err());
+    assert!(parse(&args(
+        "widgets add com.example.clock/.ClockWidget --stack-with"
+    ))
+    .is_err());
     assert_eq!(
         parse(&args("widgets remove 12")).unwrap().widgets,
         Some(WidgetAction::Remove(12))
@@ -3097,6 +3120,7 @@ fn fr12_widgets_watch_prints_one_json_line_per_change_with_the_app_name() {
             width_dp: 180,
             height_dp: 110,
             resized: false,
+            stack: None,
         },
     };
     let first: serde_json::Value = serde_json::from_str(&dsa_cli::widgets_now_line(

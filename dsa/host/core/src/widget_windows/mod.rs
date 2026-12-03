@@ -19,12 +19,15 @@
 //! A long press anywhere on the widget edits it as Android's home screen does: a finger or a
 //! pen held on it, or the mouse's left button held, for [`geometry::HOLD_TO_MOVE`] without
 //! moving past the drag threshold. Android's press is cancelled then, so the long press never
-//! also clicks. The widget lifts: its image, at its own size, rises a little over a soft
-//! shadow, with a border in the accent color around it and a handle on each edge it may be
-//! resized along ([`geometry::edit_layout`]). Dragging on moves it; letting go without moving
-//! opens its menu under it (Widget settings, Resize, Remove). While it is edited, dragging it
-//! moves it, a click on it opens the menu again, its handles and edges resize it within what
-//! the widget allows ([`geometry::edit_hit_test`]), and Esc, a click anywhere else, or the end
+//! also clicks. The widget stays where it is, at its own size and in its own colors, with no
+//! shadow, inside a frame of four white corner brackets joined by thin lines a little outside
+//! its edges, as a phone's home screen frames a widget it picked up
+//! ([`geometry::edit_layout`], [`paint::draw_edited`]). Dragging on moves it; letting go without moving opens its card
+//! under it ([`card`]): the app's name with an info button, and its actions (Widget settings,
+//! Resize, Create widget stack, Edit stack, Remove from home). While it is edited, dragging it
+//! moves it (dropped on another widget, it joins that widget's stack), a click on it opens the
+//! card again, its corner brackets and edges resize it within what the widget allows
+//! ([`geometry::edit_hit_test`]), and Esc, a click anywhere else, or the end
 //! of a move or a resize ends the edit. The window is also resized by its edges when it is
 //! not edited ([`geometry::hit_test`]). While it is resized, its size goes to Android when the
 //! drag pauses and when it ends ([`gesture::ResizeReports`]), and its last image shows
@@ -36,16 +39,21 @@
 //! - [`geometry`]: where the parts of a widget window are, at a monitor's scale.
 //! - [`gesture`]: what a press is doing, and when a resize passes its size on.
 //! - [`menu`]: what the widget's menu offers.
+//! - [`card`]: the card a long press opens under the widget: its parts, where it goes, and its
+//!   picture.
 //! - [`keyboard`]: moving and resizing a widget with the arrow keys after the menu's Move or
 //!   Size, and the keys that open the menu (the menu key, Shift+F10, Enter, Space).
 //! - [`service`]: the commands and reports between the windows and the service, and the watch.
 //! - [`desk`]: the widget windows' behaviour for a host that draws them itself (Linux, macOS):
 //!   everything but the windows themselves, which the host makes and moves as it is told.
 //! - [`paint`]: their pictures, drawn on the CPU.
+//! - [`stack`]: a widget stack's window: switching it with the wheel, a swipe or the arrows,
+//!   its position dots, and dropping a widget on it.
 //!
-//! The Windows host keeps its own window procedure and its Fluent drawing, on top of the same
-//! geometry, gestures, menu and watch.
+//! The Windows host keeps its own window procedure, its Fluent menu and the text of the card,
+//! on top of the same geometry, gestures, menu, card, pictures and watch.
 
+pub mod card;
 pub mod desk;
 pub mod geometry;
 pub mod gesture;
@@ -53,6 +61,7 @@ pub mod keyboard;
 pub mod menu;
 pub mod paint;
 pub mod service;
+pub mod stack;
 
 pub use geometry::*;
 pub use gesture::*;

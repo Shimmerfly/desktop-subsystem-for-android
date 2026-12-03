@@ -273,6 +273,56 @@ fn fr27_the_host_architecture_picks_the_guest_architecture() {
 }
 
 #[test]
+fn fr27_an_arm64_boot_folder_stays_while_the_vm_runs() {
+    use dsa_host_core::boot_files::BootFileReads;
+    // ARM64's firmware reads the kernel and the initrd from the folder once the VM runs; an
+    // empty folder left the VM running without a kernel.
+    assert_eq!(
+        GuestArch::Arm64.boot_file_reads(),
+        BootFileReads::WhileRunning
+    );
+    // x86_64's direct kernel boot has read its files by the time the VM runs.
+    assert_eq!(GuestArch::X86_64.boot_file_reads(), BootFileReads::AtStart);
+}
+
+#[test]
+fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
+    // HCS places the shared memory right after the VM's RAM. The ARM64 kernel took it for
+    // RAM and faulted writing its page tables into the grants table; told its RAM (the size
+    // HCS gives, rounded down to 2 MiB), it leaves everything above alone.
+    let mut shared = arm64_config();
+    shared.graphics_region =
+        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    let doc = arm64_document(&shared);
+    assert_eq!(
+        doc["VirtualMachine"]["ComputeTopology"]["Memory"]["SizeInMB"],
+        4096
+    );
+    let options = doc["VirtualMachine"]["Chipset"]["Uefi"]["BootThis"]["OptionalData"]
+        .as_str()
+        .unwrap();
+    let words: Vec<&str> = options.split_whitespace().collect();
+    let mem: Vec<&&str> = words.iter().filter(|w| w.starts_with("mem=")).collect();
+    assert_eq!(mem, [&"mem=4096M"], "{options}");
+    // The firmware's memory map goes to the console, the record of how it described the
+    // regions.
+    assert!(words.contains(&"efi=debug"), "{options}");
+    // The same with no shared memory, so the console's header, written before the regions
+    // are made or dropped, records the command line every attempt boots with.
+    assert_eq!(
+        arm64_config().full_kernel_cmdline_for(GuestArch::Arm64),
+        shared.full_kernel_cmdline_for(GuestArch::Arm64)
+    );
+    // x86_64's firmware marks the regions reserved, and its RAM is not capped.
+    let x86 = config().full_kernel_cmdline_for(GuestArch::X86_64);
+    assert!(
+        !x86.split_whitespace()
+            .any(|w| w.starts_with("mem=") || w == "efi=debug"),
+        "{x86}"
+    );
+}
+
+#[test]
 fn fr27_an_arm64_vm_boots_the_kernels_efi_stub_from_its_boot_folder() {
     let doc = arm64_document(&arm64_config());
     let chipset = &doc["VirtualMachine"]["Chipset"];

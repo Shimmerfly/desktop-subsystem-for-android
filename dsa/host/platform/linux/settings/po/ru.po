@@ -546,6 +546,15 @@ msgstr "запросит настройку"
 msgid "Add to desktop"
 msgstr "Добавить на рабочий стол"
 
+msgid "Choose a widget to add to the stack. It takes the stack's size."
+msgstr "Выберите виджет для стопки. Он примет размер стопки."
+
+msgid "Add to stack"
+msgstr "Добавить в стопку"
+
+msgid "{0} was added to the widget stack."
+msgstr "{0} добавлен в стопку виджетов."
+
 msgid "{0} is on your desktop."
 msgstr "{0} на рабочем столе."
 

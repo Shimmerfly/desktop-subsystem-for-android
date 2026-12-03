@@ -5,14 +5,17 @@
 //! that fails reports the console's last lines.
 //!
 //! Each boot's secret reaches the guest as a bootconfig appended to a copy of the image's
-//! initrd. The copy exists only while the VM starts: the VM has read it by the time it runs,
-//! and it is deleted then. The user's device identity, when they changed it, travels in the
+//! initrd. The copy exists only while the VM may read it (see `dsa_host_core::boot_files`): on
+//! x86_64 the VM has read it by the time it runs, and it is deleted then; on ARM64 the VM's
+//! firmware reads it from the boot's folder after the VM has started, so the folder stays until
+//! the VM has stopped. The user's device identity, when they changed it, travels in the
 //! same copy, as a property file in an archive between the image's initrd and the bootconfig.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use dsa_host_core::boot_files::BootFilesKeeper;
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
 use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
@@ -58,8 +61,10 @@ pub struct AndroidVmLauncher {
     console: Option<ConsoleCapture>,
     /// What the last finished boot's console says, for a start that failed.
     console_report: Option<String>,
-    /// Where each boot's initrd, with its secret, is written while the VM starts.
+    /// Where each boot's initrd, with its secret, is written while the VM may read it.
     boot_dir: PathBuf,
+    /// The running boot's files, for as long as its VM may read them.
+    boot_files: BootFilesKeeper<BootFiles>,
     /// The user's own folder the Android disk is in, when it is in one: its folders are held
     /// and the disk checked while the VM is let into it (see `crate::safe_fs`).
     user_root: Option<PathBuf>,
@@ -200,7 +205,8 @@ impl Drop for TransientDir {
 }
 
 /// One boot's files: the initrd with the boot's secret and, on ARM64, the folder the VM's
-/// firmware boots from. Everything is removed when this is dropped.
+/// firmware boots from. Everything is removed when this is dropped, which the launcher does
+/// once the VM may no longer read them (`dsa_host_core::boot_files`).
 pub struct BootFiles {
     // Dropped in this order: the initrd, then the folder that may hold it.
     initrd: TransientFile,
@@ -300,6 +306,7 @@ impl AndroidVmLauncher {
             console: None,
             console_report: None,
             boot_dir: crate::paths::MachineRoot::default_location().tmp(),
+            boot_files: BootFilesKeeper::new(GuestArch::HOST.boot_file_reads()),
             prerequisite: None,
             data_disk: None,
             log_signs: Arc::new(Mutex::new(BootSigns::default())),
@@ -733,8 +740,6 @@ impl GuestLauncher for AndroidVmLauncher {
                 }
             }
         }
-        // Removed on every way out of this function: by then the VM has read them or will
-        // never run.
         let mut more = self
             .bootconfig
             .as_mut()
@@ -775,6 +780,8 @@ impl GuestLauncher for AndroidVmLauncher {
         // The console is kept from here, so a boot whose files cannot be prepared is still
         // in the log with its reason.
         config.console_pipe = self.begin_console(&config);
+        // Removed when this function returns if the VM did not start, since nothing reads them
+        // then, and otherwise once the VM may no longer read them (`self.boot_files`).
         let boot = prepare_boot(
             GuestArch::HOST,
             &mut config,
@@ -846,6 +853,8 @@ impl GuestLauncher for AndroidVmLauncher {
             if let Some(networking) = &mut self.networking {
                 networking.detach();
             }
+        } else {
+            self.boot_files.started(boot);
         }
         started
     }
@@ -858,6 +867,7 @@ impl GuestLauncher for AndroidVmLauncher {
             if let Some(networking) = &mut self.networking {
                 networking.detach();
             }
+            self.boot_files.stopped();
             return Ok(());
         };
         // A VM that has already exited (it died during boot, or crashed) only needs its handle
@@ -884,6 +894,8 @@ impl GuestLauncher for AndroidVmLauncher {
         self.shared_memory.clear();
         self.picture_section = None;
         self.graphics_sections = None;
+        // Nothing reads the boot's files any more.
+        self.boot_files.stopped();
         // The VM is gone, so its end of the console pipe closes and the rest is read.
         self.end_console(CONSOLE_DRAIN);
         // Its network goes with it.
