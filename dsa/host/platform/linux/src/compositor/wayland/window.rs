@@ -316,6 +316,9 @@ impl State {
                 task_id,
                 mode,
                 resizable,
+                // This host has no keyboard way to bring a full screen title bar out yet, so
+                // it keeps the top edge reveal whatever the user's setting says.
+                ..
             } => {
                 let work = self.work_area();
                 let Some(window) = self.windows.get_mut(task_id) else {
