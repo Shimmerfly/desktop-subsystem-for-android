@@ -725,6 +725,13 @@ pub fn starts_below_title_bar(window: Option<&AppWindow>, by_default: bool) -> b
     window.map_or(by_default, |window| window.below_title_bar)
 }
 
+/// Whether an app's "Draw in the title bar" switch shows on: the app's own setting, or, for an
+/// app the user chose nothing for, whether it is on DSA's built-in list of apps that draw in the
+/// title bar (`by_default`, Firefox).
+pub fn draws_in_title_bar(window: Option<&AppWindow>, by_default: bool) -> bool {
+    window.map_or(by_default, |window| window.title_bar_contract)
+}
+
 /// What an app's "Run as ARM" switch shows: whether it is on, whether it can be changed, and
 /// what its row says under its title.
 #[derive(Debug, Clone, PartialEq, Eq)]

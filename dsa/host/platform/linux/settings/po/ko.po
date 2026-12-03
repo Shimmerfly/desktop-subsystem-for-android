@@ -453,6 +453,12 @@ msgstr "제목 표시줄 아래에서 시작"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "위쪽 바가 제목 표시줄에 눌리거나 가려지는 앱을 위한 설정입니다.\n앱이 제목 표시줄 뒤가 아니라 그 아래에서 시작합니다.\n앱 창을 다음에 열 때부터 적용됩니다."
 
+msgid "Draw in the title bar"
+msgstr "제목 표시줄에 그리기"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "브라우저처럼 위쪽에 탭이나 도구 모음이 있는 앱을 위한 설정입니다.\n앱의 위쪽 바가 제목 표시줄로 올라가고, 그 빈 곳을 끌면 창이 옮겨집니다.\n앱 창을 다음에 열 때부터 적용됩니다."
+
 msgid "Window size when it opens"
 msgstr "열릴 때의 창 크기"
 
