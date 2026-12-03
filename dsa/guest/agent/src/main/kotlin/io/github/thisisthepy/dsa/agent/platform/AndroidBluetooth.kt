@@ -87,17 +87,29 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
             null
         } ?: return false
         return try {
-            val started = if (device.le) {
-                remote.createBond(BluetoothDevice.TRANSPORT_LE)
-            } else {
-                remote.createBond()
-            }
+            val started = if (device.le) bondOverLe(remote) else remote.createBond()
             if (started) asked += device.address
             started
         } catch (e: SecurityException) {
             log.warn("bluetooth: the agent may not bond with ${device.address}", e)
             false
         }
+    }
+
+    /**
+     * Bonds with [remote] over LE. `createBond(int transport)` is a system API the public SDK
+     * the agent compiles against does not show, so it is found at run time; the agent is a
+     * privileged system app and may call it. Without it the bond falls back to the transport
+     * Android picks itself.
+     */
+    private fun bondOverLe(remote: BluetoothDevice): Boolean {
+        val withTransport = try {
+            BluetoothDevice::class.java.getMethod("createBond", Int::class.javaPrimitiveType)
+        } catch (e: NoSuchMethodException) {
+            log.warn("bluetooth: this Android has no createBond(transport); bonding on its own transport", e)
+            return remote.createBond()
+        }
+        return withTransport.invoke(remote, BluetoothDevice.TRANSPORT_LE) as Boolean
     }
 
     override fun usesBluetooth(packageName: String): Boolean {
