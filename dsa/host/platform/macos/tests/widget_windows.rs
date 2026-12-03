@@ -18,7 +18,8 @@ use dsa_host_core::widget_windows::{
 };
 use dsa_host_core::widgets::WidgetProvider;
 use dsa_host_macos::wm::widget_panels::{
-    desk_point, dpi_of_backing, look, menu_items, panel_frame, MenuItem,
+    desk_point, dpi_of_backing, look, menu_closed_by_key, menu_items, panel_frame, MenuItem,
+    EVENT_KEY_DOWN,
 };
 use dsa_protocol::control::PointerAction;
 
@@ -224,7 +225,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
 
     // Widget settings opens its setup in Android again.
     let command = *tag as u32;
-    windows.with(|desk| desk.menu_closed(widget_id, Some(command), false));
+    windows.with(|desk| desk.menu_closed(widget_id, Some(command), false, false));
     until("the widget's settings reaching Android", || {
         !android.widget_reconfigures.lock().unwrap().is_empty()
     });
@@ -265,9 +266,24 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     windows.with(|desk| desk.down(widget_id, (60, 60), Button::Primary, false, now));
     windows.with(|desk| desk.tick(now + Duration::from_millis(600)));
     windows.with(|desk| desk.up(widget_id, (60 + margin, 60 + margin), Button::Primary));
-    windows.with(|desk| desk.menu_closed(widget_id, None, false));
+    windows.with(|desk| desk.menu_closed(widget_id, None, false, false));
     windows.with(|desk| desk.key(widget_id, Key::Escape));
     assert!(!windows.with(|desk| desk.window(widget_id).unwrap().editing()));
+
+    // Esc on the menu of a widget being edited closes the menu and ends the edit with it, as
+    // the panel tells the desk: one Esc leaves no frame on the desktop. The menu opened at 4 s
+    // and Escape went down at 5 s, with no button held.
+    let by_key = menu_closed_by_key(0, Some((EVENT_KEY_DOWN, 5.0)), 4.0, false);
+    assert!(by_key);
+    windows.with(|desk| desk.down(widget_id, (60, 60), Button::Primary, false, now));
+    windows.with(|desk| desk.tick(now + Duration::from_millis(600)));
+    windows.with(|desk| desk.up(widget_id, (60 + margin, 60 + margin), Button::Primary));
+    assert!(windows.with(|desk| desk.window(widget_id).unwrap().editing()));
+    windows.with(|desk| desk.menu_closed(widget_id, None, false, by_key));
+    assert!(
+        !windows.with(|desk| desk.window(widget_id).unwrap().editing()),
+        "Esc that closed the menu ends the edit"
+    );
 
     stop.store(true, Ordering::Relaxed);
     syncing.join().unwrap();
@@ -331,7 +347,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
         })
         .expect("a Large size");
     let before = android.widget_sizes.lock().unwrap().len();
-    windows.with(|desk| desk.menu_closed(widget_id, Some(large), false));
+    windows.with(|desk| desk.menu_closed(widget_id, Some(large), false, false));
     until("the new size reaching Android", || {
         android.widget_sizes.lock().unwrap().len() > before
     });
@@ -356,6 +372,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
         desk.menu_closed(
             widget_id,
             Some(dsa_host_core::widget_windows::menu::REMOVE),
+            false,
             false,
         )
     });
