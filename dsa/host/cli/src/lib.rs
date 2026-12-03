@@ -24,7 +24,7 @@
 //! dsa background [list | open <package> | stop <package>]
 //! dsa app-window [<package> [--fixed-size on|off] [--start-size <width>x<height>|auto]
 //!     [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off]
-//!     [--keep-focus on|off] | <package> reset]
+//!     [--title-bar-contract on|off] [--keep-focus on|off] | <package> reset]
 //! dsa games [list | keep-focus on|off <package>... | select-all]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
@@ -93,6 +93,12 @@
 //! unified title bar, the app's content begins under the band and the band takes the app's own
 //! bar color. It is for an app whose top bar is squeezed or hidden under the title bar, is off
 //! by default, and counts from the next time a window of the app opens.
+//! `--title-bar-contract on|off` lets the app draw in the title bar: its tasks are treated as if
+//! the app had asked for a transparent caption bar background, so its top bar, such as a
+//! browser's tab strip, moves up under the title bar and the empty space there drags the window.
+//! It is on by default for the apps of the built-in list (Firefox) and off for the others,
+//! `--below-title-bar on` wins over it, and it counts from the next time a window of the app
+//! opens.
 //! `--keep-focus on|off` keeps the app's focus while another app's window has it: while its
 //! window is visible, Android does not tell the app that it lost the focus, so a game that
 //! pauses when it loses the focus keeps running while the user works in another app's window.
@@ -100,11 +106,12 @@
 //! `reset` puts the app back to the defaults. With `--json` it prints `apps`, each with `package`, `fixed_size`, `start_size`
 //! (null for none, else `[width, height]`), `dpi_scaling`, `default_dpi_scaling` (what `auto`
 //! is for that app: `system` for an app on the built-in list, else `auto`, its own way),
-//! `fullscreen`, `immersive`, `below_title_bar` and `keep_focus`,
+//! `fullscreen`, `immersive`, `below_title_bar`, `title_bar_contract` and `keep_focus`,
 //! `system_forced_available`, whether `system-forced` does what it says,
 //! `system_scaled_by_default`, the packages whose `auto` is `system`,
 //! `below_title_bar_by_default`, the packages that start below the title bar unless the user
-//! says otherwise (none for now), and `defaults`,
+//! says otherwise (none for now), `title_bar_contract_by_default`, the packages that draw in the
+//! title bar unless the user says otherwise (Firefox), and `defaults`,
 //! the `fullscreen` and `immersive` choices every app without its own follows.
 //!
 //! `dsa games` lists the installed apps as the settings app's Games page does, games first (the
@@ -499,8 +506,9 @@ use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
 use dsa_host_core::app_windows::{
-    starts_below_title_bar, AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
-    BELOW_TITLE_BAR_BY_DEFAULT, SYSTEM_SCALED_BY_DEFAULT,
+    draws_in_title_bar, starts_below_title_bar, AppWindowSettings, DpiScaling, FullScreenDefaults,
+    FullScreenPlace, BELOW_TITLE_BAR_BY_DEFAULT, SYSTEM_SCALED_BY_DEFAULT,
+    TITLE_BAR_CONTRACT_BY_DEFAULT,
 };
 use dsa_host_core::arm_translation::{self, google};
 use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, Playback};
@@ -539,7 +547,7 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
      background [list | open <package> | stop <package>] | \
      app-window [<package> [--fixed-size on|off] [--start-size <w>x<h>|auto] \
      [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off] \
-     [--keep-focus on|off] | <package> reset] | \
+     [--title-bar-contract on|off] [--keep-focus on|off] | <package> reset] | \
      games [list | keep-focus on|off <package>... | select-all] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
@@ -681,8 +689,8 @@ pub enum AppWindowAction {
     /// Change one app's: whether its windows keep their size, the size they open at
     /// (`Some(None)` for the size Android gives the task), and how it follows its window to a
     /// monitor of another scale, where it shows a clear full screen request and its bars
-    /// hidden alone, whether it starts below the title bar, and whether it keeps its focus
-    /// while another app's window has it.
+    /// hidden alone, whether it starts below the title bar, whether it draws in the title bar,
+    /// and whether it keeps its focus while another app's window has it.
     Set {
         package: String,
         fixed_size: Option<bool>,
@@ -691,6 +699,7 @@ pub enum AppWindowAction {
         fullscreen: Option<FullScreenPlace>,
         immersive: Option<FullScreenPlace>,
         below_title_bar: Option<bool>,
+        title_bar_contract: Option<bool>,
         keep_focus: Option<bool>,
     },
     /// Put one app's back to the defaults.
@@ -1188,8 +1197,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 }
                 _ => return Err("dsa app-window reset follows the app's package".into()),
             },
-            flag @ ("--fixed-size" | "--start-size" | "--dpi-scaling" | "--fullscreen"
-            | "--immersive" | "--below-title-bar" | "--keep-focus")
+            flag @ ("--fixed-size"
+            | "--start-size"
+            | "--dpi-scaling"
+            | "--fullscreen"
+            | "--immersive"
+            | "--below-title-bar"
+            | "--title-bar-contract"
+            | "--keep-focus")
                 if command == Some(Command::AppWindow) =>
             {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -1201,10 +1216,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     mut fullscreen,
                     mut immersive,
                     mut below_title_bar,
+                    mut title_bar_contract,
                     mut keep_focus,
                 ) = match app_window.take() {
                     Some(AppWindowAction::Show(package)) => {
-                        (package, None, None, None, None, None, None, None)
+                        (package, None, None, None, None, None, None, None, None)
                     }
                     Some(AppWindowAction::Set {
                         package,
@@ -1214,6 +1230,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         fullscreen,
                         immersive,
                         below_title_bar,
+                        title_bar_contract,
                         keep_focus,
                     }) => (
                         package,
@@ -1223,6 +1240,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         fullscreen,
                         immersive,
                         below_title_bar,
+                        title_bar_contract,
                         keep_focus,
                     ),
                     _ => return Err(format!("dsa app-window {flag} follows the app's package")),
@@ -1235,6 +1253,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 match flag {
                     "--fixed-size" => fixed_size = Some(on_or_off(value)?),
                     "--below-title-bar" => below_title_bar = Some(on_or_off(value)?),
+                    "--title-bar-contract" => title_bar_contract = Some(on_or_off(value)?),
                     "--keep-focus" => keep_focus = Some(on_or_off(value)?),
                     "--start-size" => start_size = Some(parse_start_size(value)?),
                     "--dpi-scaling" => dpi_scaling = Some(parse_dpi_scaling(value)?),
@@ -1249,6 +1268,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     fullscreen,
                     immersive,
                     below_title_bar,
+                    title_bar_contract,
                     keep_focus,
                 });
             }
@@ -2703,6 +2723,7 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "fullscreen": app.fullscreen.name(),
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
+        "title_bar_contract": draws_in_title_bar(&app.package_name, Some(app)),
         "keep_focus": app.keep_focus,
     })
 }
@@ -2772,6 +2793,15 @@ fn describe_app_window(app: &AppWindowSettings) -> String {
     if starts_below_title_bar(&app.package_name, Some(app)) {
         line.push_str(", starts below the title bar");
     }
+    // Where the app's top bar goes is said when it draws in the title bar, and for an app on
+    // the built-in list either way.
+    let draws = draws_in_title_bar(&app.package_name, Some(app));
+    let by_default = TITLE_BAR_CONTRACT_BY_DEFAULT.contains(&app.package_name.as_str());
+    if draws {
+        line.push_str(", draws its top bar in the title bar");
+    } else if by_default {
+        line.push_str(", keeps its top bar below the title bar");
+    }
     if app.keep_focus {
         line.push_str(", keeps its focus while another app's window has it");
     }
@@ -2810,6 +2840,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             fullscreen,
             immersive,
             below_title_bar,
+            title_bar_contract,
             keep_focus,
         } => {
             let current = apps
@@ -2823,6 +2854,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
                 fullscreen: fullscreen.unwrap_or(current.fullscreen),
                 immersive: immersive.unwrap_or(current.immersive),
                 below_title_bar: below_title_bar.or(current.below_title_bar),
+                title_bar_contract: title_bar_contract.or(current.title_bar_contract),
                 keep_focus: keep_focus.unwrap_or(current.keep_focus),
                 ..current
             };
@@ -2844,6 +2876,8 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             "system_scaled_by_default": SYSTEM_SCALED_BY_DEFAULT,
             // The apps that start below the title bar without the user's saying so.
             "below_title_bar_by_default": BELOW_TITLE_BAR_BY_DEFAULT,
+            // The apps that draw in the title bar without the user's saying so.
+            "title_bar_contract_by_default": TITLE_BAR_CONTRACT_BY_DEFAULT,
             "defaults": {
                 "fullscreen": every_app.fullscreen.name(),
                 "immersive": every_app.immersive.name(),
