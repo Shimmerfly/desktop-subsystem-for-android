@@ -179,6 +179,28 @@ class HostRequestsTest {
     }
 
     @Test
+    fun fr22_the_apps_with_the_title_bar_contract_forced_are_handed_back() {
+        val frame = { packages: List<String> ->
+            Envelope.newBuilder()
+                .setCaptionCompat(
+                    io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
+                        .addBelowTitleBar("com.example.player")
+                        .addAllTitleBarContract(packages),
+                )
+                .build().toByteArray()
+        }
+        assertEquals(
+            RequestResult.CaptionCompat(setOf("com.example.player"), emptySet(), setOf("org.mozilla.firefox")),
+            requests.handle(frame(listOf("org.mozilla.firefox", "", "org.mozilla.firefox"))),
+        )
+        // The user turned it off for every app: an empty list is a list too.
+        assertEquals(
+            RequestResult.CaptionCompat(setOf("com.example.player"), emptySet(), emptySet()),
+            requests.handle(frame(emptyList())),
+        )
+    }
+
+    @Test
     fun fr22_the_reach_of_a_windows_icon_and_buttons_is_handed_back_with_its_height() {
         reported += 3
         val frame = Envelope.newBuilder()

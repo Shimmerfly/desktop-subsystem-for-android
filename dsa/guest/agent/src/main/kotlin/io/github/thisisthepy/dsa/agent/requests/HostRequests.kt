@@ -245,13 +245,15 @@ sealed interface RequestResult {
     data class FullScreen(val taskId: Int, val inWindow: Boolean) : RequestResult
 
     /**
-     * The apps whose tasks start below the title bar, as the host's user chose for each, and
-     * the apps that keep their focus while another app's window has it ([keepFocus], "keep
-     * game focus").
+     * The apps whose tasks start below the title bar, as the host's user chose for each, the
+     * apps that keep their focus while another app's window has it ([keepFocus], "keep game
+     * focus"), and the apps whose tasks draw in the title bar as if they had asked for a
+     * transparent caption bar background ([titleBarContract]).
      */
     data class CaptionCompat(
         val belowTitleBar: Set<String>,
         val keepFocus: Set<String> = emptySet(),
+        val titleBarContract: Set<String> = emptySet(),
     ) : RequestResult
 
     /** A resize or density for a task the host was never told about. */
@@ -309,6 +311,7 @@ class HostRequests(
             Envelope.BodyCase.CAPTION_COMPAT -> RequestResult.CaptionCompat(
                 envelope.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,

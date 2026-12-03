@@ -43,6 +43,33 @@ class CaptionInsetsTest {
     }
 
     @Test
+    fun fr22_a_task_with_the_contract_forced_is_given_no_band_but_its_band_is_known() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val at = TaskBounds(100, 40, 900, 1040)
+
+        // Expected before its app was known, the band is given; once the task is known to have
+        // the contract forced, it is taken away, so the app's top bar moves to the window's top.
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262))
+        assertEquals(listOf(7 to TaskBounds(-reach, 40, reach, 98)), actions.captionInsets)
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), forced = setOf(7))
+        assertEquals(7 to null, actions.captionInsets.last())
+        // The window's own height gives it nothing either, but the band's place is known.
+        insets.setHeight(7, 60, at, startWidth = 48, endWidth = 138)
+        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), forced = setOf(7))
+        assertEquals(2, actions.captionInsets.size)
+        assertEquals(TaskBounds(100, 40, 900, 100), insets.bandOf(7, at))
+        // Its controls are what it is given, clipped to the band between the icon and the
+        // buttons, relative to the task.
+        assertEquals(
+            listOf(TaskBounds(48, 0, 300, 60), TaskBounds(600, 0, 662, 60)),
+            insets.controls(7, at, true, listOf(TaskBounds(120, 40, 400, 100), TaskBounds(700, 40, 850, 100), TaskBounds(100, 200, 900, 300))),
+        )
+        // A window that fills the screen has no band.
+        insets.setHeight(7, 0, at)
+        assertEquals(null, insets.bandOf(7, at))
+    }
+
+    @Test
     fun fr22_an_ended_task_is_forgotten_and_a_task_without_a_height_gets_nothing() {
         insets.update(mapOf(3 to TaskBounds(0, 0, 400, 300)))
         assertTrue(actions.captionInsets.isEmpty())

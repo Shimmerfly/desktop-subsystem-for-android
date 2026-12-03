@@ -41,6 +41,14 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
  * asks for a transparent caption, so the caption bar inset of every such task carries one
  * bounding rectangle over the whole band, which tells the app the host takes all of it.
  *
+ * A task whose app has the title bar contract forced ([update]'s `forced`, [TitleBarContract])
+ * gets no top inset at all: no status bar and no caption bar source. Such an app never asked to
+ * draw its own title bar, so it lays its top bar out below its system bar insets, the caption
+ * bar's among them, and Android gives a visible caption bar source's whole height as a top
+ * inset (InsetsSource.calculateInsets), so any band given here would keep its top bar below the
+ * title bar. Its bounding rectangles cannot go either: they reach an app only with a caption bar
+ * source. The band's place is still known ([bandOf]), so its controls can be found there.
+ *
  * The host can only say how high the band is once it has opened the task's window, which is
  * after the task's app has started and laid out its first screen. Many apps read their status
  * bar inset when a screen is created and never again (YouTube's home screen, for one), so a
@@ -92,6 +100,9 @@ class CaptionInsets(
     /** The tasks whose apps start below the title bar. */
     private val below = HashSet<Int>()
 
+    /** The tasks whose apps have the title bar contract forced, which get no inset. */
+    private val forced = HashSet<Int>()
+
     /** What each task was last given; null once its inset was removed. */
     private val applied = HashMap<Int, Given?>()
     private var warned = false
@@ -124,12 +135,17 @@ class CaptionInsets(
      * [opaque] holds the tasks whose apps start below the title bar: their band is given as a
      * caption bar inset the framework consumes, with no status bar inset, the expected band
      * included, so such an app never lays out a screen under the band.
+     *
+     * [forced] holds the tasks whose apps have the title bar contract forced: they are given no
+     * inset, and one given before (an expected band, while the task's app was not known yet)
+     * is taken away, so the app's top bar starts at the window's top edge under the band.
      */
     fun update(
         bounds: Map<Int, TaskBounds>,
         appDrawn: Set<Int> = emptySet(),
         awaiting: Map<Int, Int> = emptyMap(),
         opaque: Set<Int> = emptySet(),
+        forced: Set<Int> = emptySet(),
     ) {
         bands.keys.retainAll(bounds.keys)
         expected.keys.retainAll(bounds.keys)
@@ -139,6 +155,8 @@ class CaptionInsets(
         drawing.addAll(appDrawn intersect bounds.keys)
         below.clear()
         below.addAll(opaque intersect bounds.keys)
+        this.forced.clear()
+        this.forced.addAll(forced intersect bounds.keys)
         for (taskId in bounds.keys) {
             val density = awaiting[taskId]
             // Back in a window: the 0 of its full screen goes, until the host speaks again.
@@ -169,6 +187,18 @@ class CaptionInsets(
     }
 
     /**
+     * The title bar band over task [taskId] at [bounds], in display pixels: as wide as the task
+     * and as high as the host said, or as the band it is expected to have before the host says.
+     * Null while the task has no band (it fills the screen, or nothing is known of it). It is
+     * known whether or not the task was given an inset for it.
+     */
+    fun bandOf(taskId: Int, bounds: TaskBounds): TaskBounds? {
+        val band = bands[taskId] ?: expected[taskId] ?: return null
+        if (band.height <= 0 || bounds.isEmpty()) return null
+        return TaskBounds(bounds.left, bounds.top, bounds.right, bounds.top + band.height)
+    }
+
+    /**
      * The band a task drawing at [densityDpi] is expected to have before the host says: the
      * host's last height, when the task drew at this density then, else the framework's status
      * bar at this density.
@@ -186,6 +216,7 @@ class CaptionInsets(
         val given = when {
             band == null || band.height <= 0 -> null
             taskId in below -> opaqueBand(bounds, band.height)
+            taskId in forced -> null
             else -> given(bounds, band, taskId in drawing)
         }
         if (taskId in applied && applied[taskId] == given) return

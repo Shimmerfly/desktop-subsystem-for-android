@@ -1300,6 +1300,182 @@ class AgentTest {
         assertTrue(taskUpdates().last { it.taskId == 2 }.belowTitleBar)
     }
 
+    /** The host's lists: the apps that start below the title bar, and those that draw in it. */
+    private fun captionLists(below: List<String> = emptyList(), drawIn: List<String> = emptyList()) = Envelope.newBuilder()
+        .setCaptionCompat(
+            io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
+                .addAllBelowTitleBar(below)
+                .addAllTitleBarContract(drawIn),
+        )
+        .build().toByteArray()
+
+    /** The host's window over task [taskId] draws a title bar [height] pixels high. */
+    private fun titleBar(taskId: Int, height: Int, startWidth: Int, endWidth: Int) = Envelope.newBuilder()
+        .setSetTaskCaption(
+            io.github.thisisthepy.dsa.control.v1.SetTaskCaption.newBuilder()
+                .setTaskId(taskId)
+                .setHeight(height)
+                .setStartWidth(startWidth)
+                .setEndWidth(endWidth),
+        )
+        .build().toByteArray()
+
+    private fun startedWith(service: io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility): Agent {
+        locator.up = daemon
+        val agent = Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            editor = { editor },
+            inputMethods = { hostInputMethodSelected++ },
+            accessibility = service,
+            clock = { scheduler.now },
+        )
+        agent.start()
+        scheduler.runDue()
+        return agent
+    }
+
+    @Test
+    fun fr22_a_task_with_the_contract_forced_gets_no_top_inset_and_draws_its_own_title_bar() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        started()
+        // The host says which apps draw in the title bar before any of them runs.
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        tasks.change(
+            listOf(
+                appTask(1, packageName = "org.mozilla.firefox", densityDpi = 262),
+                appTask(2, packageName = "com.example.notes", densityDpi = 262),
+            ),
+        )
+        scheduler.runDue()
+
+        // Firefox's task is told to the host as one that draws its own title bar, and it is
+        // given no band at all, so its tab strip starts at the window's top edge.
+        val firefox = taskUpdates().last { it.taskId == 1 }
+        assertTrue(firefox.transparentCaption)
+        assertFalse(firefox.belowTitleBar)
+        assertTrue(actions.captionInsets.none { it.first == 1 && it.second != null })
+        // Nor once its window says how high its title bar is.
+        daemon.deliver(titleBar(1, 58, 70, 200))
+        scheduler.runDue()
+        assertTrue(actions.captionInsets.none { it.first == 1 && it.second != null })
+        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        // The other app keeps its band under the unified title bar.
+        assertTrue(actions.captionInsets.any { it.first == 2 && it.second != null })
+        assertFalse(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+    }
+
+    @Test
+    fun fr22_the_forced_contract_is_settled_when_a_task_starts() {
+        val first = appTask(1, packageName = "org.mozilla.firefox")
+        tasks.running = listOf(first)
+        started()
+        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+
+        // Turned on while Firefox is open: its task keeps the insets it started with.
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        tasks.change(listOf(first.copy(label = "Firefox, another page")))
+        scheduler.runDue()
+        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+
+        // Its next task draws in the title bar.
+        tasks.change(listOf(appTask(2, packageName = "org.mozilla.firefox")))
+        scheduler.runDue()
+        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+    }
+
+    @Test
+    fun fr22_below_the_title_bar_and_the_apps_own_request_win_over_the_forced_contract() {
+        started()
+        daemon.deliver(
+            captionLists(
+                below = listOf("com.example.player"),
+                drawIn = listOf("com.example.player", "com.android.chrome"),
+            ),
+        )
+        scheduler.runDue()
+        tasks.change(
+            listOf(
+                appTask(1, packageName = "com.example.player"),
+                appTask(2, packageName = "com.android.chrome").copy(transparentCaption = true),
+            ),
+        )
+        scheduler.runDue()
+
+        // The player starts below the title bar, as the user's other switch says.
+        val player = taskUpdates().last { it.taskId == 1 }
+        assertTrue(player.belowTitleBar)
+        assertFalse(player.transparentCaption)
+        // Chrome asks for the transparent caption itself: it gets the contract's band with the
+        // bounding rectangles of the icon and the caption buttons, as it always has.
+        daemon.deliver(titleBar(2, 31, 48, 138))
+        scheduler.runDue()
+        val chrome = actions.captionInsets.indexOfLast { it.first == 2 }
+        assertTrue(actions.captionInsets[chrome].second != null)
+        assertEquals(2, actions.captionBoundingRects[chrome].size)
+        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+    }
+
+    @Test
+    fun fr22_the_clickable_nodes_in_the_band_are_the_controls_of_a_forced_task() {
+        val service = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility()
+        startedWith(service)
+        daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
+        scheduler.runDue()
+        tasks.change(listOf(appTask(1, packageName = "org.mozilla.firefox", bounds = TaskBounds(100, 50, 1100, 750))))
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        assertTrue("no band is known yet, so nothing is read", !service.on)
+
+        // Firefox's tab strip as its nodes give it: two tabs and the new tab button that can be
+        // clicked, the tab counter at the right end, in a row that cannot; the page below.
+        fun node(key: String, left: Int, right: Int, top: Int = 0, bottom: Int = 31, clickable: Boolean = true, visible: Boolean = true) =
+            io.github.thisisthepy.dsa.agent.accessibility.FakeNode(
+                key,
+                io.github.thisisthepy.dsa.agent.accessibility.NodeInfo(
+                    bounds = TaskBounds(at.left + left, at.top + top, at.left + right, at.top + bottom),
+                    clickable = clickable,
+                    visible = visible,
+                ),
+            )
+        val firstTab = node("tab1", 60, 260)
+        val secondTab = node("tab2", 264, 464)
+        val newTab = node("new tab", 468, 508)
+        val counter = node("tab counter", 820, 870)
+        val scrolledAway = node("tab3", 900, 1000, visible = false)
+        val strip = node("strip", 0, 1000, clickable = false).apply { children = listOf(firstTab, secondTab, newTab, counter, scrolledAway) }
+        val page = node("page", 0, 1000, top = 31, bottom = 700)
+        service.windows[1] = listOf(node("root", 0, 1000, bottom = 700, clickable = false).apply { children = listOf(strip, page) })
+
+        // The window's title bar: 31 pixels high, its icon 48 pixels in, its buttons 138.
+        daemon.deliver(titleBar(1, 31, 48, 138))
+        scheduler.advance(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityExport.CAPTION_INTERVAL_MILLIS)
+
+        // The service is on, and the controls are the pressable nodes in the band, less the
+        // caption buttons; the strip's empty space, the page and a hidden tab are not.
+        assertTrue(service.on)
+        fun controls() = taskUpdates().last { it.taskId == 1 }.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) }
+        assertEquals(
+            listOf(listOf(60, 0, 260, 31), listOf(264, 0, 464, 31), listOf(468, 0, 508, 31), listOf(820, 0, 862, 31)),
+            controls(),
+        )
+
+        // A tab closes: the space it leaves drags the window after the next read.
+        strip.children = listOf(firstTab, newTab.apply { info = info.copy(bounds = TaskBounds(at.left + 264, at.top, at.left + 304, at.top + 31)) }, counter)
+        service.onEvent!!.invoke(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.ANY)
+        scheduler.advance(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityExport.CAPTION_INTERVAL_MILLIS * 2)
+        assertEquals(
+            listOf(listOf(60, 0, 260, 31), listOf(264, 0, 304, 31), listOf(820, 0, 862, 31)),
+            controls(),
+        )
+
+        // Firefox closes: nothing is read any more, and the service goes off.
+        tasks.change(emptyList())
+        scheduler.runDue()
+        assertFalse(service.on)
+    }
+
     @Test
     fun fr22_a_windowed_task_gets_no_bottom_inset() {
         actions.statusBarHeights = mapOf(262 to 39)

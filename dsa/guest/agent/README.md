@@ -49,7 +49,12 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   container transaction's inset sources, given again whenever the task's top edge moves.
   `CaptionCompat` names the apps the user set to start below the title bar: a task of one of
   them gets no status bar inset and a caption bar inset the framework consumes for the app,
-  settled when the task starts, and is reported with `below_title_bar`. Its `keep_focus` names
+  settled when the task starts, and is reported with `below_title_bar`. Its
+  `title_bar_contract` names the apps that draw in the title bar (Firefox by default): a task
+  of one of them, settled when it starts, gets no top inset, so its top bar starts under the
+  band, and is reported as drawing its own title bar, with its controls in the band read from
+  its accessibility nodes (the agent's accessibility service is on while such a task is open).
+  Its `keep_focus` names
   the apps the user set to keep game focus: the agent gives them to the framework (the window
   manager's `dsa-keep-focus` command), which then does not tell such an app that it lost the
   focus to another app's window while its task stays visible. Keys and text still go only to
