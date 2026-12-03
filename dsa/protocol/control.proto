@@ -156,7 +156,10 @@ message TaskUpdated {
   // controls, which take the pointer, relative to the task's top left corner in guest
   // display pixels. They are what the app asked the system to keep its gestures out of
   // (View.setSystemGestureExclusionRects) inside the band, less the host's buttons and icon.
-  // The rest of the band drags the window.
+  // For a task of an app the host forces the title bar contract on (CaptionCompat's
+  // `title_bar_contract`), which marks no controls of its own, they are the parts of the band
+  // where its accessibility nodes can be pressed (clicked, long clicked, checked or typed in),
+  // less the host's buttons and icon. The rest of the band drags the window.
   repeated Rect caption_interactive = 24;
   // Whether the task has somewhere to go back to: its top activity is not the first one of
   // the task (it holds more than one activity). The host's window then shows a back button
@@ -243,6 +246,19 @@ message OverlayWindow {
 // with, because an app may read its insets once per screen. The host sends it when it
 // connects and whenever the list changes.
 //
+// title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+// caption bar background (WindowInsetsController's
+// APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+// built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+// host's title bar. A task of one of these packages gets no top inset at all (no status bar
+// and no caption bar source), because an app that does not draw its own title bar pads its top
+// bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+// source's whole height as a top inset. The agent reports the task with `transparent_caption`
+// set, and its `caption_interactive` are the parts of the band its accessibility nodes can be
+// pressed in, since such an app marks no controls of its own there. A task in
+// `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+// caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+//
 // keep_focus: the apps the user set to keep game focus. While a task of one of these
 // packages stays resumed (its window is visible), its app is not told that it lost the focus
 // to another app's window: no onTopResumedActivityChanged(false) and no
@@ -254,6 +270,7 @@ message OverlayWindow {
 message CaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
+  repeated string title_bar_contract = 3;
 }
 
 // How a task's app asks to fill the screen.

@@ -261,9 +261,13 @@ message SetTaskCaption {
 // the tasks that start after it. keep_focus: the packages whose AppWindowSettings.keep_focus
 // is on, which Android does not tell that they lost the focus to another app's window while
 // their task stays visible. That list replaces the one before too, and counts at once.
+// title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
+// tasks draw their top bar under the window's title bar as if they had asked for a
+// transparent caption bar background. It counts for the tasks that start after it.
 message SetCaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
+  repeated string title_bar_contract = 3;
 }
 
 // Where a task's window shows a clear full screen request of its app: asks the caller's
@@ -3027,6 +3031,13 @@ message AppWindowSettings {
   // that pauses when it loses the focus keeps running while the user works in another app's
   // window. Keys and text still go only to the window that has the focus. Off by default.
   bool keep_focus = 9;
+  // Whether the app draws in the title bar: its tasks are treated as if the app had asked for a
+  // transparent caption bar background, so its top bar, such as a browser's tab strip, moves
+  // up under the window's title bar, and the empty space there drags the window. Unless the
+  // user chose, it is what the host's built-in list says (on for Firefox); the value here is
+  // always the one that works, the list included. It counts from the next time a window of
+  // the app opens.
+  bool title_bar_contract = 10;
 }
 
 // Where a window shows an app that asks to fill the screen.
