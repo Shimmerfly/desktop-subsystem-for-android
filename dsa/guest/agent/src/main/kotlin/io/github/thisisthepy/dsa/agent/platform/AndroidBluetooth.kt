@@ -185,6 +185,19 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
         )
     }
 
+    override fun followState(changed: () -> Unit) {
+        val states = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                changed()
+            }
+        }
+        context.registerReceiver(
+            states,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            Context.RECEIVER_EXPORTED,
+        )
+    }
+
     private companion object {
         const val SETTINGS = "com.android.settings"
         const val LEGACY_PERMISSION = "android.permission.BLUETOOTH"

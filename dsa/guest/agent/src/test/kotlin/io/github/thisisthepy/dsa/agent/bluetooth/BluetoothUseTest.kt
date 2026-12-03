@@ -34,13 +34,26 @@ class BluetoothUseTest {
         override fun present() = true
         override fun enabled() = on
         override fun ready() = on
+        var stateChanged: (() -> Unit)? = null
+        // Android reports every change of the adapter, the agent's own too.
         override fun enable(): Boolean {
             on = true
+            stateChanged?.invoke()
             return true
         }
         override fun disable(): Boolean {
             on = false
+            stateChanged?.invoke()
             return true
+        }
+
+        /** The system turns the adapter on by itself, as it does at boot when it was left on. */
+        fun systemTurnsOn() {
+            on = true
+            stateChanged?.invoke()
+        }
+        override fun followState(changed: () -> Unit) {
+            stateChanged = changed
         }
         override fun keepScanningOff() {
             scanningKeptOff = true
@@ -194,6 +207,55 @@ class BluetoothUseTest {
         connected = true
         use.connected()
         assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr26_the_adapter_the_system_turns_on_after_start_goes_off_while_no_app_uses_it() {
+        // At boot the system's enable is still in its low energy states, which read as off,
+        // when the agent starts, so the first look finds nothing to turn off.
+        use.start()
+        assertFalse(port.on)
+        port.systemTurnsOn()
+        advance(0)
+        assertFalse("an adapter no app uses goes off", port.on)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun fr26_the_adapter_the_system_turns_on_while_an_app_uses_it_stays_on() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        port.systemTurnsOn()
+        advance(0)
+        assertTrue(port.on)
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        advance(0)
+        assertTrue(port.on)
+    }
+
+    @Test
+    fun fr26_the_adapter_the_system_turns_on_within_the_grace_stays_on_until_it_ends() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        use.tasks(emptySet())
+        port.disable()
+        advance(1_000)
+        port.systemTurnsOn()
+        advance(0)
+        assertTrue("an app reopened at once finds it on", port.on)
+        advance(BluetoothUse.GRACE_MS)
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun fr26_an_adapter_turned_on_while_the_host_radio_is_off_goes_off() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_OFF)
+        port.systemTurnsOn()
+        advance(0)
+        assertFalse(port.on)
     }
 
     @Test
