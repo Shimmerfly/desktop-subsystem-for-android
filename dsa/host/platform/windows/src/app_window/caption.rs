@@ -650,6 +650,10 @@ pub struct CaptionWindow {
     /// is at the top edge: it then has no resize edges, and its middle button leaves full
     /// screen, drawn as Restore.
     full_screen: Cell<bool>,
+    /// Whether the title bar may be drawn now, as the window says from its mode and reveal
+    /// (`caption_on_screen` in the core): off while a window that fills its monitor hides it,
+    /// so a new title, tone, band colour or activation does not bring it back.
+    on_screen: Cell<bool>,
     /// Where the window says which tone its glyphs take and why, once per change.
     log: RefCell<Option<CaptionLog>>,
 }
@@ -691,6 +695,7 @@ impl CaptionWindow {
             tracking: Cell::new(false),
             drawn: RefCell::new(None),
             full_screen: Cell::new(false),
+            on_screen: Cell::new(true),
             log: RefCell::new(None),
         }
     }
@@ -745,6 +750,15 @@ impl CaptionWindow {
     pub fn set_full_screen(&self, full_screen: bool) {
         self.full_screen.set(full_screen);
         self.drawn.replace(None);
+    }
+
+    /// Whether the title bar may be drawn now (`true`), or waits while the window hides it
+    /// (`false`): every paint asked for meanwhile draws nothing, and the next one after it
+    /// comes back draws it whole.
+    pub fn set_on_screen(&self, on_screen: bool) {
+        if self.on_screen.replace(on_screen) != on_screen {
+            self.drawn.replace(None);
+        }
     }
 
     /// Takes the title bar away, as a full screen window does once the pointer leaves it. The
@@ -1092,6 +1106,10 @@ impl CaptionWindow {
         // app's own colour is not known yet.
         let opaque_rest = (palette.rest >> 24 != 0).then_some(palette.rest);
         presenter.set_title_bar_colour(self.fill().or(opaque_rest));
+        // A full screen window that hides its title bar draws nothing until it comes out.
+        if !self.on_screen.get() {
+            return;
+        }
         // The icon is chosen again each time the band may have changed under it.
         let icon = self.icon_pixels(layout.icon, &palette);
         let now = Some((
