@@ -191,6 +191,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   8 dp on each side of the circle. aapt2 builds it the same way as the framework overlay.
   The overlay names what it replaces in a resource map (`android:resourcesMap`), which makes
   the framework rewrite its layouts' ids and attributes to Settings' own.
+- A static overlay of SettingsProvider (`/vendor/overlay/DsaSettingsProviderOverlay.apk`)
+  sets `def_bluetooth_on` to false, so a fresh data partition starts with Bluetooth off. AOSP
+  starts it on, and the Bluetooth service turns the adapter on at every boot while that
+  setting is on, so the Bluetooth app and the guest's Bluetooth HAL ran while no app used
+  Bluetooth. The agent turns the adapter on while an app that uses Bluetooth is open, and off
+  after it closes. SettingsProvider declares no overlayable sets; the overlay sits above
+  Cuttlefish's own SettingsProvider overlay, which leaves `def_bluetooth_on` as it is.
 - The screens Android draws itself have one design: Settings, Files (DocumentsUI), the
   permission screens and dialogs (PermissionController), the install dialogs
   (PackageInstaller), the share sheet (IntentResolver), and the framework's dialogs and

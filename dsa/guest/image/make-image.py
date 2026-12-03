@@ -1771,6 +1771,11 @@ def design_overlay_resources(apk):
             extra = ' translatable="false"' if kind == "string" else ""
             lines.append(f'<{kind} name="{name}"{extra}>{text}</{kind}>')
         return {"res/values/dsa.xml": resources_xml(lines)}, {key: key for key in GAPPS_FRAMEWORK_OVERLAY}
+    if apk == SETTINGS_PROVIDER_OVERLAY_APK:
+        return ({"res/values/dsa.xml": resources_xml(
+            [f'<bool name="{key.split("/", 1)[1]}">{str(value).lower()}</bool>'
+             for key, value in SETTINGS_PROVIDER_DEFAULTS.items()])},
+            {key: key for key in SETTINGS_PROVIDER_DEFAULTS})
     raise ValueError(f"{apk} is not one of the design's overlays")
 
 
@@ -6063,6 +6068,16 @@ GAPPS_FRAMEWORK_OVERLAY = {
     "bool/config_enableGeocoderOverlay": False,
     "string/config_geocoderProviderPackageName": GAPPS_GEOCODER_PACKAGE,
 }
+# The settings a fresh data partition starts with, which SettingsProvider takes from its own
+# resources the first time it runs. Bluetooth starts off: AOSP's default is on, and the
+# Bluetooth service turns on at every boot whose setting is on, which keeps the Bluetooth app
+# (about 13 MiB, and more in swap) and the guest's Bluetooth HAL running while no app uses
+# Bluetooth. The agent turns the adapter on while an app that uses Bluetooth is open, and off
+# again after it closes, which keeps the setting off from then on.
+SETTINGS_PROVIDER_OVERLAY_APK = "DsaSettingsProviderOverlay.apk"
+SETTINGS_PROVIDER_DEFAULTS = {
+    "bool/def_bluetooth_on": False,
+}
 # The host window's title bar is Android's status bar (see SERVICES_INSETS_CODE): many apps
 # take the status bar's height from the framework's resources (getIdentifier("status_bar_height",
 # "dimen", "android"), or SystemBarUtils' status_bar_height_default) rather than from their
@@ -6263,6 +6278,12 @@ SYSTEM_OVERLAYS = [
      "priority": 101, "required_property": ("ro.boot.dsa.gapps", "on"),
      "without": "with Google Play installed, apps' address lookups still go to DSA's geocoder instead of "
                 "Google's"},
+    # SettingsProvider declares no overlayable sets. Cuttlefish's own overlay of it has priority 1
+    # and leaves def_bluetooth_on as it is; this one is above it.
+    {"apk": SETTINGS_PROVIDER_OVERLAY_APK, "package": "io.github.thisisthepy.dsa.overlay.settingsprovider",
+     "target": "com.android.providers.settings", "target_apk": "/priv-app/SettingsProvider/SettingsProvider.apk",
+     "without": "a fresh Android turns Bluetooth on at every boot, and the Bluetooth app and HAL run while no "
+                "app uses Bluetooth"},
 ]
 SYSTEM_OVERLAY_FILES = [overlay["apk"] for overlay in SYSTEM_OVERLAYS]
 # The overlays built from a resource map (design_overlay_resources): the design's, and the
