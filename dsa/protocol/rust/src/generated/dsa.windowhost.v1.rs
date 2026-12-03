@@ -453,6 +453,11 @@ pub struct SetWindowMode {
     /// Whether the user may resize the window: off when the user's settings for the app say so.
     #[prost(bool, tag = "3")]
     pub resizable: bool,
+    /// Whether the window, while it fills its monitor, shows its title bar when the pointer
+    /// reaches the top edge, as the user's settings for the app say. Off, only Alt pressed and
+    /// released brings it out there, and Esc takes it away.
+    #[prost(bool, tag = "4")]
+    pub top_edge_reveal: bool,
 }
 /// Window manager to window host: the window opened for task `task_id` shows task
 /// `shown_task_id` from now on. After a GPU reset an app's task can end and the app start
@@ -994,7 +999,8 @@ pub enum WindowMode {
     /// An ordinary window with a title bar, which the user moves and resizes.
     Normal = 0,
     /// The window covers its whole monitor, as the app asked and the user's setting says, or as
-    /// the user's F11 chose. Its title bar shows only while the pointer is at the top edge.
+    /// the user's F11 chose. Its title bar is hidden; Alt pressed and released shows it, and so
+    /// does the pointer at the top edge while SetWindowMode.top_edge_reveal is on.
     Fullscreen = 1,
     /// The app went into picture-in-picture: a small window that stays above the others.
     PictureInPicture = 2,
