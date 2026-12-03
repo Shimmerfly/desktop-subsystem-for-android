@@ -1143,6 +1143,9 @@ impl Main {
                 self.shown.reported(task_id, shown);
                 self.after_changes();
             }
+            // A maximised or full screen window keeps the size the compositor gave it, and
+            // asks for it once more when its task did not take it in time.
+            FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
             FromHost::Caption { task_id, band } => {
                 let requests = self.windows.window_caption(task_id, band);
                 self.requests(requests);

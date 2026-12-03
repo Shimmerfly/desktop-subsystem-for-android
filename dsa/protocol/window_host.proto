@@ -267,6 +267,17 @@ message WindowShown {
   bool shown = 2;
 }
 
+// Window host to window manager: the task's window keeps the size the desktop gave it
+// (`held`: it is maximised, snapped or full screen) whatever size Android gives its task, or
+// takes the size of its task's frames again. A window that keeps its size ignores the window
+// manager's resizes, so the window manager asks Android for the window's size once more
+// rather than fall back to the size the task kept. A window that opens does not keep its
+// size until it says so.
+message WindowHeld {
+  int32 task_id = 1;
+  bool held = 2;
+}
+
 // Window host to window manager: the task's window draws its title bar over the top
 // `height` client pixels, where the app's content continues underneath. Sent when the window
 // opens and whenever the height changes (a move to a monitor of another scale, a change of
@@ -624,5 +635,6 @@ message Envelope {
     SetOverlay set_overlay = 66;
     SurfaceCall surface_call = 67;
     SurfaceAnswer surface_answer = 68;
+    WindowHeld window_held = 69;
   }
 }

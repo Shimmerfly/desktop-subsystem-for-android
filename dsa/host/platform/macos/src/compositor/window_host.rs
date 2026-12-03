@@ -450,10 +450,22 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
 /// Task `task_id`'s window may have a new size: it shows a frame kept for it.
 fn window_view_changed(state: &mut State, task_id: i32) {
     let State {
-        windows, textures, ..
+        windows,
+        textures,
+        reports,
+        ..
     } = state;
     if let Some(window) = windows.get_mut(&task_id) {
         window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
+        report_held(reports.as_ref(), task_id, window);
+    }
+}
+
+/// Tells the window manager when the window starts or stops keeping the size it was given
+/// (zoomed or in full screen).
+fn report_held(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow) {
+    if let (Some(held), Some(reports)) = (window.held_change(), reports) {
+        report(reports, FromHost::Held { task_id, held });
     }
 }
 
@@ -535,7 +547,11 @@ fn handle(message: ToHost) {
             // shows at the top edge, so the top edge reveal setting has nothing to turn off.
             ..
         } => STATE.with(|state| {
-            if let Some(window) = state.borrow_mut().windows.get_mut(&task_id) {
+            let mut state = state.borrow_mut();
+            let State {
+                windows, reports, ..
+            } = &mut *state;
+            if let Some(window) = windows.get_mut(&task_id) {
                 if mode == WindowMode::Overlay {
                     // An app overlay window: borderless, above the others, and never resized
                     // by the user or sent to full screen.
@@ -546,6 +562,7 @@ fn handle(message: ToHost) {
                 window.set_picture_in_picture(mode == WindowMode::PictureInPicture);
                 window.set_full_screen(mode == WindowMode::Fullscreen);
                 window.view_changed(&|_| None);
+                report_held(reports.as_ref(), task_id, window);
             }
         }),
         ToHost::Overlay {
