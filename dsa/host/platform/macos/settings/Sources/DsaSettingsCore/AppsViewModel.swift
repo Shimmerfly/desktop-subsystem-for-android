@@ -163,6 +163,9 @@ public struct AppWindowSetting: Equatable, Sendable {
     /// Whether the app starts below the title bar instead of drawing into it. Off from a dsa
     /// that does not name it.
     public var belowTitleBar = false
+    /// Whether the app draws its top bar, such as a browser's tab strip, in the title bar. Off
+    /// from a dsa that does not name it.
+    public var titleBarContract = false
 
     public static func standard(_ package: String) -> AppWindowSetting {
         AppWindowSetting(package: package, fixedSize: false, startWidth: nil, startHeight: nil)
@@ -259,7 +262,8 @@ public final class AppsService {
                                                  dpiScaling: DpiScaling.read(app["dpi_scaling"].string),
                                                  fullScreen: FullScreenPlace.read(app["fullscreen"].string),
                                                  immersive: FullScreenPlace.read(app["immersive"].string),
-                                                 belowTitleBar: app.bool("below_title_bar"))
+                                                 belowTitleBar: app.bool("below_title_bar"),
+                                                 titleBarContract: app.bool("title_bar_contract"))
         }
         return settings
     }
@@ -274,14 +278,16 @@ public final class AppsService {
     /// is System: DSA's built-in list of apps that break when their density changes while they
     /// run. A dsa that does not say counts as one whose Android cannot, and with no such list.
     /// `belowTitleBarByDefault` is the apps that start below the title bar unless the user
-    /// chose otherwise; none from a dsa that does not name the list.
+    /// chose otherwise, and `titleBarContractByDefault` the apps that draw in it unless the user
+    /// chose otherwise (Firefox); none from a dsa that does not name the list.
     public func windowSettingsList() async throws
         -> (apps: [String: AppWindowSetting], systemForcedAvailable: Bool, systemScaledByDefault: Set<String>,
-            belowTitleBarByDefault: Set<String>) {
+            belowTitleBarByDefault: Set<String>, titleBarContractByDefault: Set<String>) {
         let json = try await service.runJson(["app-window"])
         let listed = Set(json["system_scaled_by_default"].items.compactMap(\.string).filter { !$0.isEmpty })
         let below = Set(json["below_title_bar_by_default"].items.compactMap(\.string).filter { !$0.isEmpty })
-        return (AppsService.readWindowSettings(json), json.bool("system_forced_available"), listed, below)
+        let contract = Set(json["title_bar_contract_by_default"].items.compactMap(\.string).filter { !$0.isEmpty })
+        return (AppsService.readWindowSettings(json), json.bool("system_forced_available"), listed, below, contract)
     }
 
     /// Starts `package` below the title bar (`on`) or lets it draw into it, and returns the
@@ -294,6 +300,19 @@ public final class AppsService {
         }
         var plain = AppWindowSetting.standard(package)
         plain.belowTitleBar = on
+        return plain
+    }
+
+    /// Lets `package` draw its top bar in the title bar (`on`) or keeps it below, and returns
+    /// the app's window settings as the service now has them. Its other window settings stay as
+    /// they are.
+    public func setTitleBarContract(_ package: String, _ on: Bool) async throws -> AppWindowSetting {
+        let json = try await service.runJson(["app-window", package, "--title-bar-contract", on ? "on" : "off"])
+        if let now = AppsService.readWindowSettings(json)[package] {
+            return now
+        }
+        var plain = AppWindowSetting.standard(package)
+        plain.titleBarContract = on
         return plain
     }
 
@@ -313,8 +332,9 @@ public final class AppsService {
     }
 
     /// Replaces the window settings of one app, and returns them as the service now has them.
-    /// Whether the app starts below the title bar is not sent, so an app the user never chose
-    /// for keeps following DSA's own list; `setBelowTitleBar` changes it.
+    /// Whether the app starts below the title bar or draws in it is not sent, so an app the user
+    /// never chose for keeps following DSA's own lists; `setBelowTitleBar` and
+    /// `setTitleBarContract` change them.
     public func setWindowSetting(_ setting: AppWindowSetting) async throws -> AppWindowSetting {
         let json = try await service.runJson([
             "app-window", setting.package,
@@ -391,6 +411,8 @@ public struct AppRow: Equatable, Identifiable, Sendable {
     public var startSizeIndex: Int
     /// Whether the app starts below the title bar instead of drawing into it.
     public var belowTitleBar = false
+    /// Whether the app draws its top bar, such as a browser's tab strip, in the title bar.
+    public var titleBarContract = false
     /// Where the app's scaling choice is among `dpiScalingChoices`, and, while it is System
     /// (forced) and not available yet, why it works like System, in the user's language.
     public var dpiScalingIndex = 0
@@ -440,6 +462,8 @@ public final class AppsViewModel: ObservableObject {
     @Published public private(set) var systemScaledByDefault: Set<String> = []
     /// The apps DSA starts below the title bar unless the user chose otherwise.
     @Published public private(set) var belowTitleBarByDefault: Set<String> = []
+    /// The apps DSA lets draw in the title bar unless the user chose otherwise (Firefox).
+    @Published public private(set) var titleBarContractByDefault: Set<String> = []
     /// Where every app without its own choice shows a clear full screen request and its bars
     /// hidden alone, as indexes of `defaultFullScreenPlaces`.
     @Published public private(set) var fullScreenDefaultIndex = 0
@@ -601,10 +625,11 @@ public final class AppsViewModel: ObservableObject {
     }
 
     /// The window settings of an app the user chose nothing for: plain, and below the title
-    /// bar when the app is on DSA's built-in list.
+    /// bar, or drawing in it, when the app is on DSA's built-in list for that.
     private func standardOf(_ package: String) -> AppWindowSetting {
         var setting = AppWindowSetting.standard(package)
         setting.belowTitleBar = belowTitleBarByDefault.contains(package)
+        setting.titleBarContract = titleBarContractByDefault.contains(package)
         return setting
     }
 
@@ -634,6 +659,7 @@ public final class AppsViewModel: ObservableObject {
             uninstallTip: app.systemApp ? text.get("Apps_SystemTip") : nil,
             resizable: !window.fixedSize, startSizeIndex: startSizeIndex(window),
             belowTitleBar: window.belowTitleBar,
+            titleBarContract: window.titleBarContract,
             dpiScalingIndex: DpiScaling.allCases.firstIndex(of: window.dpiScaling) ?? 0,
             dpiScalingTip: dpiScalingTip(window),
             dpiScalingChoices: dpiScalingChoices(for: app.package),
@@ -727,6 +753,7 @@ public final class AppsViewModel: ObservableObject {
                 systemForcedAvailable = list.systemForcedAvailable
                 systemScaledByDefault = list.systemScaledByDefault
                 belowTitleBarByDefault = list.belowTitleBarByDefault
+                titleBarContractByDefault = list.titleBarContractByDefault
                 let defaults = try await service.fullScreenDefaults()
                 fullScreenDefaultIndex = AppsViewModel.defaultFullScreenPlaces.firstIndex(of: defaults.fullScreen) ?? 0
                 immersiveDefaultIndex = AppsViewModel.defaultFullScreenPlaces.firstIndex(of: defaults.immersive) ?? 1
@@ -735,6 +762,7 @@ public final class AppsViewModel: ObservableObject {
                 systemForcedAvailable = false
                 systemScaledByDefault = []
                 belowTitleBarByDefault = []
+                titleBarContractByDefault = []
             }
             return nil
         }
@@ -776,6 +804,16 @@ public final class AppsViewModel: ObservableObject {
             return
         }
         await changeWindow { try await service.setBelowTitleBar(package, on) }
+    }
+
+    /// Lets the app draw its top bar, such as a browser's tab strip, in the title bar, or keeps
+    /// it below. The app's window follows it the next time it opens. Choosing what the app has
+    /// already sends nothing.
+    public func setTitleBarContract(_ package: String, _ on: Bool) async {
+        if windowOf(package).titleBarContract == on {
+            return
+        }
+        await changeWindow { try await service.setTitleBarContract(package, on) }
     }
 
     /// Opens the app's windows at the start size at `index` of `startSizeChoices`.

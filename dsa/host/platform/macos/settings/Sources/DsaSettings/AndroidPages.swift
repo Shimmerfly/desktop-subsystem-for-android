@@ -151,6 +151,18 @@ struct AppRowView: View {
                 .disabled(vm.isBusy)
                 .accessibilityLabel(name("AppsBelowTitleBar.Content"))
         }
+        // For an app whose top bar belongs in the title bar row, such as a browser's tabs: the
+        // app draws in the title bar.
+        OptionRow(title: T("AppsTitleBarContract.Content"), detail: firstLine(T("AppsTitleBarContract.ToolTip"))) {
+            Toggle(T("AppsTitleBarContract.Content"), isOn: Binding(
+                get: { row.titleBarContract },
+                set: { value in Task { await vm.setTitleBarContract(row.package, value) } }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .help(T("AppsTitleBarContract.ToolTip"))
+                .disabled(vm.isBusy)
+                .accessibilityLabel(name("AppsTitleBarContract.Content"))
+        }
         OptionRow(title: T("AppsStartSize.Name"), detail: T("AppsStartSize.ToolTip")) {
             Picker(T("AppsStartSize.Name"), selection: Binding(
                 get: { row.startSizeIndex },
