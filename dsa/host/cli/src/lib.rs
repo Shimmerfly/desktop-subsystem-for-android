@@ -26,6 +26,9 @@
 //!     [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off]
 //!     [--keep-focus on|off] | <package> reset]
 //! dsa games [list | keep-focus on|off <package>... | select-all]
+//! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
+//! dsa keymap [list | show <package> | on|off <package> | delete <package> |
+//!     export <package> <file> | import <file>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
@@ -120,6 +123,9 @@
 //! every one is on already, as the page's Select all does. None of them starts Android: the
 //! list is the one the service keeps. With `--json` they print `apps`, each with `package`,
 //! `label`, `game`, `keep_focus` and `icon_png` (base64).
+//!
+//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps
+//! ([`game_controls`]).
 //!
 //! It acts on the Android of the user who runs it: the service learns that user from the
 //! operating system, so there is no option to name another one.
@@ -552,6 +558,9 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
      [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off] \
      [--keep-focus on|off] | <package> reset] | \
      games [list | keep-focus on|off <package>... | select-all] | \
+     gamepads [list | watch | android <key> on|off | rumble <key>] | \
+     keymap [list | show <package> | on|off <package> | delete <package> | \
+     export <package> <file> | import <file>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open] | gapps [status | install [--progress] | remove] | \
@@ -565,6 +574,7 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
 
 pub mod desktop;
 pub mod device;
+pub mod game_controls;
 pub mod logs;
 
 /// What to ask the service.
@@ -646,6 +656,11 @@ pub enum Command {
     /// List the apps of the Games page, or turn keep focus on or off
     /// ([`Invocation::games`]).
     Games,
+    /// List the controllers, give one to Android or take it away, or test its rumble
+    /// ([`Invocation::gamepads`]).
+    Gamepads,
+    /// List, turn on or off, export or import the apps' key maps ([`Invocation::keymap`]).
+    KeyMap,
     /// Say where the host's file manager shows Android's shared storage.
     Files,
     /// Open Android's shared storage in the host's file manager.
@@ -1074,6 +1089,10 @@ pub struct Invocation {
     pub app_window: Option<AppWindowAction>,
     /// What to do with the Games page's apps, for `dsa games`.
     pub games: Option<GamesAction>,
+    /// What to do with the controllers, for `dsa gamepads`.
+    pub gamepads: Option<game_controls::GamepadsAction>,
+    /// What to do with the key maps, for `dsa keymap`.
+    pub keymap: Option<game_controls::KeyMapAction>,
     /// Print the answer as JSON.
     pub json: bool,
     /// Print each step of `dsa install` as it happens.
@@ -1146,6 +1165,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut background = None;
     let mut app_window: Option<AppWindowAction> = None;
     let mut games: Option<GamesAction> = None;
+    let mut game_words: Vec<String> = Vec::new();
     let mut json = false;
     let mut yes = false;
     let mut android = None;
@@ -1169,6 +1189,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "logcat" if command.is_none() => command = Some(Command::Logcat),
             "app-window" if command.is_none() => command = Some(Command::AppWindow),
             "games" if command.is_none() => command = Some(Command::Games),
+            "gamepads" if command.is_none() => command = Some(Command::Gamepads),
+            "keymap" if command.is_none() => command = Some(Command::KeyMap),
+            word if matches!(command, Some(Command::Gamepads) | Some(Command::KeyMap))
+                && !word.starts_with("--") =>
+            {
+                game_words.push(word.to_string());
+            }
             "list" if command == Some(Command::Games) && games.is_none() => {
                 games = Some(GamesAction::List);
             }
@@ -1878,6 +1905,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         }
     }
     let games = (command == Command::Games).then(|| games.unwrap_or(GamesAction::List));
+    let gamepads = match command {
+        Command::Gamepads => Some(game_controls::parse_gamepads(&game_words)?),
+        _ => None,
+    };
+    let keymap = match command {
+        Command::KeyMap => Some(game_controls::parse_keymap(&game_words)?),
+        _ => None,
+    };
     let background =
         (command == Command::Background).then(|| background.unwrap_or(BackgroundAction::List));
     if command == Command::Install && file.is_none() {
@@ -1966,6 +2001,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         background,
         app_window,
         games,
+        gamepads,
+        keymap,
         json,
         progress,
         log_filter,
@@ -6309,6 +6346,20 @@ pub fn run_with_starter(
         Command::Background => return background(invocation, client),
         Command::AppWindow => return app_window(invocation, client),
         Command::Games => return games(invocation, client),
+        Command::Gamepads => {
+            let action = invocation
+                .gamepads
+                .clone()
+                .unwrap_or(game_controls::GamepadsAction::List);
+            return game_controls::gamepads(invocation, client, action);
+        }
+        Command::KeyMap => {
+            let action = invocation
+                .keymap
+                .clone()
+                .unwrap_or(game_controls::KeyMapAction::List);
+            return game_controls::keymap(invocation, client, action);
+        }
         Command::Open | Command::Share => {
             return open_file(invocation, client, connector);
         }

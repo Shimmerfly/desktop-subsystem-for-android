@@ -133,7 +133,9 @@ use crate::backup::{BackupReport, BackupService};
 use crate::passkeys::{CeremonyResult, PasskeyEvent};
 use crate::session::{KeyMintKeyState, RestoreOutcome};
 
+mod games;
 mod host_services;
+pub use games::GamepadList;
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -1706,6 +1708,8 @@ fn gamepad_from_wire(event: types::GamepadEvent) -> Option<GamepadEvent> {
             left_trigger: trigger(state.left_trigger),
             right_trigger: trigger(state.right_trigger),
         }),
+        // The list for the Games page, which the connection takes apart.
+        Event::Inventory(_) => return None,
     })
 }
 
@@ -2546,6 +2550,8 @@ pub struct HostApiService {
     touch_gestures: Mutex<HashMap<String, TouchGesturesState>>,
     /// What each user's window manager last said its graphics renderer runs on, by user.
     graphics: Mutex<HashMap<String, GraphicsState>>,
+    /// The controllers each user's window manager sees, for the Games page.
+    gamepad_hub: crate::gamepads::GamepadHub,
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -2591,6 +2597,7 @@ impl HostApiService {
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
+            gamepad_hub: crate::gamepads::GamepadHub::default(),
         }
     }
 
@@ -3505,8 +3512,21 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
+        // The window manager hears the user's choices first, before it gives Android any
+        // controller the user keeps away from it.
+        let (hub_id, commands) = self.gamepad_hub.join(&peer.user);
+        let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
+            self.controllers_not_in_android(&peer.user),
+        ));
         let mut connected: Vec<u32> = Vec::new();
-        loop {
+        let mut alive = send(&mut *connection, choices).is_ok();
+        while alive {
+            while let Ok(command) = commands.try_recv() {
+                if send(&mut *connection, games::hub_frame(command)).is_err() {
+                    alive = false;
+                    break;
+                }
+            }
             while let Ok(effect) = rumble.try_recv() {
                 if !connected.contains(&effect.pad_id) {
                     continue;
@@ -3516,10 +3536,15 @@ impl HostApiService {
                     strong: u32::from(effect.strong),
                     weak: u32::from(effect.weak),
                     duration_ms: effect.duration_ms,
+                    key: String::new(),
                 });
                 if send(&mut *connection, frame).is_err() {
+                    alive = false;
                     break;
                 }
+            }
+            if !alive {
+                break;
             }
             let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
                 Ok(frame) => frame,
@@ -3527,6 +3552,20 @@ impl HostApiService {
                 Err(_) => break,
             };
             match decode(&frame) {
+                Ok(Envelope {
+                    body:
+                        Some(Body::GamepadEvent(types::GamepadEvent {
+                            event: Some(types::gamepad_event::Event::Inventory(inventory)),
+                        })),
+                }) => {
+                    let list = inventory
+                        .controllers
+                        .iter()
+                        .take(crate::gamepads::MAX_PADS * 2)
+                        .map(crate::gamepads::GamepadReport::from_wire)
+                        .collect();
+                    self.gamepad_hub.report(&peer.user, list);
+                }
                 Ok(Envelope {
                     body: Some(Body::GamepadEvent(event)),
                 }) => {
@@ -3563,6 +3602,7 @@ impl HostApiService {
                 }
             }
         }
+        self.gamepad_hub.leave(&peer.user, hub_id);
         // The controllers go with the window manager that read them.
         for pad_id in connected {
             android.gamepad(GamepadEvent::Disconnected { pad_id });
@@ -5812,6 +5852,13 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::ListGamepads(_)) => self.gamepads(peer, None),
+            Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(peer, Some(set)),
+            Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
+            Some(request::Body::ListKeyMaps(_)) => self.key_maps(peer, None),
+            Some(request::Body::SetKeyMap(set)) => {
+                self.key_maps(peer, Some(set.map.unwrap_or_default()))
+            }
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -5976,6 +6023,11 @@ impl HostApiService {
                         | request::Body::ReportShare(_)
                         | request::Body::WatchAppAudio(_)
                         | request::Body::SetAppVolume(_)
+                        | request::Body::ListGamepads(_)
+                        | request::Body::SetGamepadAndroid(_)
+                        | request::Body::TestGamepadRumble(_)
+                        | request::Body::ListKeyMaps(_)
+                        | request::Body::SetKeyMap(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -9851,23 +9903,18 @@ impl GamepadStream {
 
     /// The next rumble effect an app in the caller's Android played, waiting at most
     /// `timeout`. `Ok(None)` means none came in time; an error means the connection has ended.
+    /// What else the service sends (the user's choices, the Games page's test) is passed over;
+    /// [`GamepadStream::receive`] gives everything.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GamepadRumble>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::GamepadRumble(rumble)),
-            }) => Ok(Some(GamepadRumble {
-                pad_id: rumble.pad_id,
-                strong: rumble.strong.min(u32::from(u16::MAX)) as u16,
-                weak: rumble.weak.min(u32::from(u16::MAX)) as u16,
-                duration_ms: rumble.duration_ms,
-            })),
-            Ok(_) => Err(ClientError::Malformed("expected a rumble effect".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.receive(left)? {
+                None => return Ok(None),
+                Some(crate::gamepads::FromService::Rumble(rumble)) => return Ok(Some(rumble)),
+                Some(_) if left.is_zero() => return Ok(None),
+                Some(_) => {}
+            }
         }
     }
 }

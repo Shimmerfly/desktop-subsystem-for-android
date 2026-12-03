@@ -542,6 +542,15 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
             )));
             return;
         }
+        // The app's key map, which the task windows turn keys into touches by.
+        super::key_mapping::start(
+            &setup.package,
+            setup.accessibility.clone(),
+            setup.input.clone(),
+            key_map_frame,
+            message_window as isize,
+            setup.logger.clone(),
+        );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
                 open: HashMap::new(),
@@ -572,6 +581,11 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            // A key or button the app's key map takes is neither translated into a
+            // character nor seen by the window.
+            if super::key_mapping::intercept(&message) {
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -618,6 +632,10 @@ unsafe extern "system" fn message_window_proc(
             PostQuitMessage(0);
             0
         }
+        _ if message == super::key_mapping::map_changed_message() => {
+            super::key_mapping::map_arrived();
+            0
+        }
         WM_TIMER => {
             UI.with(|ui| {
                 // Commands whose wake-up could not be posted are taken here.
@@ -641,6 +659,20 @@ unsafe extern "system" fn message_window_proc(
 unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
     data.as_ref()
+}
+
+/// Where a task window's task frame is, for its key map.
+///
+/// # Safety
+///
+/// `hwnd` is a task window of this thread.
+unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
+    let data = window_data(hwnd)?;
+    let (task_size, in_client) = data.pointer.frame_in(super::pointer::client_size(hwnd));
+    Some(super::key_mapping::TaskFrame {
+        task_size,
+        in_client,
+    })
 }
 
 /// The registered message dsa tap sends before a press it injects through the local API.
@@ -698,8 +730,16 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
+        // The key map's touches lift when the window loses the keyboard.
+        if message == WM_KILLFOCUS {
+            super::key_mapping::focus_lost(hwnd as isize);
+        }
         // The Android items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
+            if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
+                super::key_mapping::toggle_editor(hwnd as isize);
+                return 0;
+            }
             // How the move or size loop that may follow starts: an edge drag is the size
             // command only, whatever WM_SIZING Windows sends inside a title bar move.
             let command = (wparam & 0xfff0) as u32;
@@ -1085,6 +1125,8 @@ unsafe extern "system" fn task_window_proc(
             // Sends WM_SIZE, where the window takes a new size with its frame. A size it chose
             // and did not get no longer holds frames back.
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
+            // The key map's hints and editor follow the window.
+            super::key_mapping::window_moved(hwnd as isize);
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -2462,9 +2504,13 @@ impl Ui {
                     }
                     ToHost::ImeEditor { task_id, editor } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
+                            let takes_text = editor.kind.takes_text();
                             if let Some(data) = window_data(*hwnd) {
                                 data.ime.editor_changed(editor);
                             }
+                            // Typing into a text field of the game turns its key map off until
+                            // the field loses the focus.
+                            super::key_mapping::text_field(*hwnd as isize, takes_text);
                         }
                     }
                     ToHost::Mode {
@@ -2628,6 +2674,9 @@ impl Ui {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&task_id);
         let hwnd = self.open.remove(&task_id);
+        if let Some(hwnd) = hwnd {
+            super::key_mapping::window_closed(hwnd as isize);
+        }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
 
@@ -2723,6 +2772,7 @@ impl Ui {
             data.ime.attach(hwnd);
         }
         window_marks::mark_task(hwnd as isize, task_id);
+        super::key_mapping::window_opened(hwnd as isize, task_id);
         // The Android window menu, under Windows' own items.
         system_menu::apply(hwnd, self.new_window);
         // The app's icon, when it changed after the program was made.
