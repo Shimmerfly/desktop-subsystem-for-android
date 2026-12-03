@@ -521,6 +521,53 @@ fn fr26_bluetooth_advertisements_reach_the_guest_while_it_scans() {
 }
 
 #[test]
+fn fr26_bluetooth_a_late_report_from_an_earlier_stacks_scan_is_dropped() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    let scan_le = Body::BluetoothScan(control::BluetoothScan {
+        le: true,
+        classic: false,
+    });
+    let wait_for_scan = |bridge: &mut BluetoothBridge| {
+        let deadline = Instant::now() + WAIT;
+        while fake.world().scan_sink.is_none() {
+            assert!(Instant::now() < deadline);
+            bridge.wait(Duration::from_millis(10));
+        }
+        fake.world().scan_sink.take().unwrap()
+    };
+    bridge.from_guest(scan_le.clone());
+    let earlier = wait_for_scan(&mut bridge);
+    // The stack stops and a new one starts and scans; the radio stays in use throughout.
+    seen.extend(bridge.from_guest(using(true, false)));
+    seen.extend(bridge.from_guest(using(true, true)));
+    bridge.from_guest(scan_le);
+    let later = wait_for_scan(&mut bridge);
+    let advertisement = |rssi| HostEvent::Advertisement {
+        address: SENSOR,
+        address_type: AddressType::Random,
+        rssi,
+        data: vec![0x02, 0x01, 0x06],
+        scan_response: false,
+        connectable: true,
+    };
+    earlier(advertisement(-70));
+    later(advertisement(-50));
+    let first = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothAdvertisement(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        first.rssi, -50,
+        "the earlier scan's report reached the guest"
+    );
+    seen.extend(bridge.wait(Duration::from_millis(50)));
+    assert!(!seen
+        .iter()
+        .any(|b| matches!(b, Body::BluetoothAdvertisement(_))));
+}
+
+#[test]
 fn fr26_bluetooth_gatt_reads_writes_and_notifications_pass_through() {
     let fake = Fake::default();
     let (mut bridge, mut seen) = running(&fake);

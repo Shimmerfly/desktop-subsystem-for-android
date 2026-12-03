@@ -93,6 +93,14 @@ enum LinkKind {
 /// A job for a connection's thread.
 type Job = Box<dyn FnOnce() + Send>;
 
+/// A GATT request's way to the host: the connection's GATT link, what the handle is on it, and
+/// the connection's queue of calls.
+struct GattRoute {
+    gatt: Arc<dyn GattLink>,
+    target: HandleTarget,
+    jobs: Sender<Job>,
+}
+
 struct Link {
     address: Address,
     kind: LinkKind,
@@ -507,11 +515,7 @@ impl BluetoothBridge {
     }
 
     /// The connection's GATT link and what a handle on it is, or why not.
-    fn gatt_target(
-        &self,
-        link: u32,
-        handle: u32,
-    ) -> Result<(Arc<dyn GattLink>, HandleTarget, Sender<Job>), Outcome> {
+    fn gatt_route(&self, link: u32, handle: u32) -> Result<GattRoute, Outcome> {
         let Some(found) = self.links.get(&link) else {
             return Err(Outcome::NotFound);
         };
@@ -519,7 +523,11 @@ impl BluetoothBridge {
             return Err(Outcome::NotFound);
         };
         let target = table.target(handle).ok_or(Outcome::NotFound)?;
-        Ok((Arc::clone(gatt), target, found.jobs.clone()))
+        Ok(GattRoute {
+            gatt: Arc::clone(gatt),
+            target,
+            jobs: found.jobs.clone(),
+        })
     }
 
     fn gatt_read(&mut self, read: control::BluetoothGattRead) -> Vec<Body> {
@@ -527,7 +535,7 @@ impl BluetoothBridge {
         if let Some((outcome, _)) = self.refused() {
             return Self::gatt_error(request_id, outcome, 0);
         }
-        let (gatt, target, jobs) = match self.gatt_target(read.link, read.handle) {
+        let GattRoute { gatt, target, jobs } = match self.gatt_route(read.link, read.handle) {
             Ok(found) => found,
             Err(outcome) => return Self::gatt_error(request_id, outcome, 0),
         };
@@ -573,7 +581,7 @@ impl BluetoothBridge {
         if write.value.len() > MAX_VALUE {
             return Self::gatt_error(request_id, Outcome::Refused, ATT_INVALID_LENGTH);
         }
-        let (gatt, target, jobs) = match self.gatt_target(write.link, write.handle) {
+        let GattRoute { gatt, target, jobs } = match self.gatt_route(write.link, write.handle) {
             Ok(found) => found,
             Err(outcome) => return Self::gatt_error(request_id, outcome, 0),
         };
@@ -821,12 +829,15 @@ impl BluetoothBridge {
     fn took(&mut self, inner: Inner, out: &mut Vec<Body>) {
         let current = self.generation;
         match inner {
-            // The adapter's watch lasts as long as the host's Bluetooth, across stacks; the
-            // scans' reports are dropped once the scan stops.
-            Inner::Host(_, event) => {
+            // The adapter's watch lasts as long as the host's Bluetooth, across stacks, so its
+            // changes count whatever generation they carry. A scan belongs to one stack: its
+            // reports are dropped once the scan stops, and so are those that come late from a
+            // scan an earlier stack started, after a new stack began scanning.
+            Inner::Host(generation, event) => {
                 if self.host.is_none() {
                     return;
                 }
+                let stale = generation != current;
                 match event {
                     HostEvent::AdapterChanged => self.read_adapter(Vec::new()),
                     HostEvent::Advertisement {
@@ -837,7 +848,7 @@ impl BluetoothBridge {
                         scan_response,
                         connectable,
                     } => {
-                        if !self.scan_le || data.len() > MAX_ADVERTISING_DATA {
+                        if stale || !self.scan_le || data.len() > MAX_ADVERTISING_DATA {
                             return;
                         }
                         out.push(Body::BluetoothAdvertisement(
@@ -852,7 +863,7 @@ impl BluetoothBridge {
                         ));
                     }
                     HostEvent::Found { device, rssi } => {
-                        if !self.scan_classic {
+                        if stale || !self.scan_classic {
                             return;
                         }
                         out.push(Body::BluetoothFound(control::BluetoothFound {

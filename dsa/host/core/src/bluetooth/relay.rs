@@ -121,7 +121,7 @@ impl Relay {
 
     /// What the guest last said it uses.
     pub fn using(&self) -> control::BluetoothUse {
-        self.using.clone()
+        self.using
     }
 
     /// A new client's watch of the guest's Bluetooth. Messages go to the first client still
@@ -133,7 +133,7 @@ impl Relay {
         let first = self.servers.is_empty();
         if first && (self.using.radio || self.using.hal) {
             let _ = tx.send(control::Envelope {
-                body: Some(Body::BluetoothUse(self.using.clone())),
+                body: Some(Body::BluetoothUse(self.using)),
             });
         }
         self.servers.push((self.next_id, tx));
@@ -180,7 +180,7 @@ impl Relay {
         }
         if self.using.radio || self.using.hal {
             let using = control::Envelope {
-                body: Some(Body::BluetoothUse(self.using.clone())),
+                body: Some(Body::BluetoothUse(self.using)),
             };
             let told = self
                 .servers
@@ -199,7 +199,7 @@ impl Relay {
         let mut told = Vec::new();
         match &body {
             Body::BluetoothUse(using) => {
-                self.using = using.clone();
+                self.using = *using;
                 if !using.hal {
                     // The stack stopped: what it had open is gone with it.
                     self.links.clear();
@@ -435,7 +435,7 @@ impl Relay {
             self.using = control::BluetoothUse::default();
             if let Some((_, tx)) = self.servers.first() {
                 let _ = tx.send(control::Envelope {
-                    body: Some(Body::BluetoothUse(self.using.clone())),
+                    body: Some(Body::BluetoothUse(self.using)),
                 });
             }
         }

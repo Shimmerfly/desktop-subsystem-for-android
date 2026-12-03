@@ -882,7 +882,7 @@ impl HostBluetooth for WindowsBluetooth {
         {
             return Ok(());
         }
-        let outcome = if status == DevicePairingResultStatus::NoSupportedPairingKindFound
+        let outcome = if status == DevicePairingResultStatus::NoSupportedProfiles
             || status == DevicePairingResultStatus::NotReadyToPair
             || status == DevicePairingResultStatus::Failed
         {

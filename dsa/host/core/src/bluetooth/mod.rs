@@ -584,16 +584,18 @@ pub fn sdp_rfcomm_channel(list: &[u8]) -> Option<u8> {
     rfcomm_in(&element, 0)
 }
 
-/// One SDP data element: its type and its value, or its children for a sequence.
-enum SdpElement<'a> {
+/// One SDP data element: its type and its value, or its children for a sequence. Only
+/// unsigned integers, UUIDs and sequences matter for finding an RFCOMM channel, so every other
+/// type is kept as `Other` without its value.
+enum SdpElement {
     Uint(u64),
     Uuid(Uuid),
-    Sequence(Vec<SdpElement<'a>>),
-    Other(&'a [u8]),
+    Sequence(Vec<SdpElement>),
+    Other,
 }
 
 /// Reads one data element from the front of `data`; the element and the bytes after it.
-fn sdp_element(data: &[u8]) -> Option<(SdpElement<'_>, &[u8])> {
+fn sdp_element(data: &[u8]) -> Option<(SdpElement, &[u8])> {
     let (&header, rest) = data.split_first()?;
     let kind = header >> 3;
     let (len, rest) = match header & 0x07 {
@@ -623,7 +625,7 @@ fn sdp_element(data: &[u8]) -> Option<(SdpElement<'_>, &[u8])> {
                 SdpElement::Uuid(Uuid::from_short(u16::from_be_bytes([value[2], value[3]])))
             }
             16 => SdpElement::Uuid(Uuid::from_bytes(value)?),
-            _ => SdpElement::Other(value),
+            _ => SdpElement::Other,
         },
         6 | 7 => {
             let mut children = Vec::new();
@@ -635,12 +637,12 @@ fn sdp_element(data: &[u8]) -> Option<(SdpElement<'_>, &[u8])> {
             }
             SdpElement::Sequence(children)
         }
-        _ => SdpElement::Other(value),
+        _ => SdpElement::Other,
     };
     Some((element, after))
 }
 
-fn rfcomm_in(element: &SdpElement<'_>, depth: usize) -> Option<u8> {
+fn rfcomm_in(element: &SdpElement, depth: usize) -> Option<u8> {
     let SdpElement::Sequence(children) = element else {
         return None;
     };
