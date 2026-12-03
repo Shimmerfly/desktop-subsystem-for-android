@@ -56,8 +56,8 @@ const ATT_CCCD_IMPROPERLY_CONFIGURED: u32 = 0xfd;
 enum Inner {
     Host(u64, HostEvent),
     Adapter(u64, AdapterState, Vec<Body>),
-    Connected(u64, u32, PendingLink, Result<LinkKind, Failure>),
-    Out(u64, Body),
+    Connected(u64, u32, PendingLink, Box<Result<LinkKind, Failure>>),
+    Out(u64, Box<Body>),
     Subscribed(
         u64,
         u32,
@@ -443,7 +443,12 @@ impl BluetoothBridge {
                         })
                 }
             };
-            let _ = tx.send(Inner::Connected(generation, link, pending, result));
+            let _ = tx.send(Inner::Connected(
+                generation,
+                link,
+                pending,
+                Box::new(result),
+            ));
         };
         if !self.call("dsa-bluetooth-connect", call) {
             return fail(Outcome::Failed, "too many Bluetooth calls are running");
@@ -550,7 +555,7 @@ impl BluetoothBridge {
                 let (tx, generation) = (self.tx.clone(), self.generation);
                 let job: Job = Box::new(move || {
                     let answer = Self::gatt_answer(request_id, gatt.read(target));
-                    let _ = tx.send(Inner::Out(generation, answer));
+                    let _ = tx.send(Inner::Out(generation, Box::new(answer)));
                 });
                 if jobs.send(job).is_err() {
                     return Self::gatt_error(request_id, Outcome::Unreachable, 0);
@@ -640,10 +645,8 @@ impl BluetoothBridge {
                     let result = gatt
                         .write(target, &value, with_response)
                         .map(|()| Vec::new());
-                    let _ = tx.send(Inner::Out(
-                        generation,
-                        Self::gatt_answer(request_id, result),
-                    ));
+                    let answer = Self::gatt_answer(request_id, result);
+                    let _ = tx.send(Inner::Out(generation, Box::new(answer)));
                 });
                 if jobs.send(job).is_err() {
                     return Self::gatt_error(request_id, Outcome::Unreachable, 0);
@@ -756,7 +759,7 @@ impl BluetoothBridge {
                     outcome: failure.outcome.to_control() as i32,
                     detail: cut(&failure.detail, MAX_DETAIL),
                 });
-                let _ = tx.send(Inner::Out(generation, answer));
+                let _ = tx.send(Inner::Out(generation, Box::new(answer)));
             }
         };
         if !self.call("dsa-bluetooth-pair", call) {
@@ -788,7 +791,7 @@ impl BluetoothBridge {
         let address = request.address & 0xffff_ffff_ffff;
         let (tx, generation) = (self.tx.clone(), self.generation);
         let call = move || {
-            let _ = tx.send(Inner::Out(generation, answer(host.name(address))));
+            let _ = tx.send(Inner::Out(generation, Box::new(answer(host.name(address)))));
         };
         if !self.call("dsa-bluetooth-name", call) {
             return vec![answer(Err(Failure::new(Outcome::Failed, "busy")))];
@@ -882,7 +885,7 @@ impl BluetoothBridge {
                     return;
                 }
                 self.connecting = self.connecting.saturating_sub(1);
-                match result {
+                match *result {
                     Ok(kind) => {
                         let (services, attributes, name) = match &kind {
                             LinkKind::Le { table, name, .. } => {
@@ -952,7 +955,7 @@ impl BluetoothBridge {
             }
             Inner::Out(generation, body) => {
                 if generation == current {
-                    out.push(body);
+                    out.push(*body);
                 }
             }
             Inner::Subscribed(generation, link, key, subscription, request_id, result) => {
