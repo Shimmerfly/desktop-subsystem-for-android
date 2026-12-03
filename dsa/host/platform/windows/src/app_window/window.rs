@@ -59,7 +59,7 @@ use dsa_host_core::compositor::grown_window::ScreenRect;
 use dsa_host_core::compositor::task_windows::fit_within;
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
-    picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
+    caption_on_screen, picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
 use dsa_host_core::compositor::window_monitor::{
     placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
@@ -1771,6 +1771,8 @@ unsafe fn show_revealed(
     if data.revealed.replace(revealed) == revealed {
         return;
     }
+    data.caption
+        .set_on_screen(caption_on_screen(data.shown_mode.get(), revealed));
     if revealed {
         data.caption.paint(hwnd, presenter);
     } else {
@@ -2231,6 +2233,10 @@ unsafe fn apply_mode(hwnd: HWND, data: &WindowData, mode: WindowMode) {
     data.revealed.set(false);
     data.revealed_by_keys.set(false);
     data.caption.set_full_screen(mode == WindowMode::Fullscreen);
+    // Hidden, nothing that comes after (the first frame's band colour, a new tone or title,
+    // the window's activation) draws the bar again, however the window came to fill its
+    // monitor: F11, or the app asking for it as its window opens.
+    data.caption.set_on_screen(caption_on_screen(mode, false));
     let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     match previous {
         WindowMode::Fullscreen => {
