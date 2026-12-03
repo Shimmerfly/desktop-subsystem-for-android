@@ -71,11 +71,12 @@ pub fn serve(
     stop: Arc<AtomicBool>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
+    // This thread stays in the multithreaded apartment while it serves, so the apartment, and
+    // the Bluetooth objects made in it, outlast the short calls made on other threads.
+    let _com = Apartment::enter();
     let log: Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
-    let make: Make = Arc::new(|| {
-        let _com = Apartment::enter();
-        WindowsBluetooth::open().map(|host| Arc::new(host) as Arc<dyn HostBluetooth>)
-    });
+    let make: Make =
+        Arc::new(|| WindowsBluetooth::open().map(|host| Arc::new(host) as Arc<dyn HostBluetooth>));
     server::serve(&mut *connector, BUILD, make, &stop, log);
 }
 
