@@ -154,6 +154,7 @@ pub mod ime;
 pub mod input;
 pub mod input_relay;
 pub mod input_trace;
+pub mod key_map;
 pub mod keymint_root;
 pub mod keys;
 pub mod language;

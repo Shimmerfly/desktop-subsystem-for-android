@@ -3309,14 +3309,14 @@ pub struct SystemSettings {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchGamepads {}
 /// A controller changed, on a connection that carries the controllers (WatchGamepads).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GamepadEvent {
-    #[prost(oneof = "gamepad_event::Event", tags = "1, 2, 3")]
+    #[prost(oneof = "gamepad_event::Event", tags = "1, 2, 3, 4")]
     pub event: ::core::option::Option<gamepad_event::Event>,
 }
 /// Nested message and enum types in `GamepadEvent`.
 pub mod gamepad_event {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Event {
         #[prost(message, tag = "1")]
         Connected(super::GamepadConnected),
@@ -3324,6 +3324,8 @@ pub mod gamepad_event {
         Disconnected(super::GamepadDisconnected),
         #[prost(message, tag = "3")]
         State(super::GamepadState),
+        #[prost(message, tag = "4")]
+        Inventory(super::GamepadInventory),
     }
 }
 /// A controller was connected.
@@ -3369,7 +3371,7 @@ pub struct GamepadState {
 }
 /// An app plays a rumble effect on a controller (both strengths 0 stops it), on a connection
 /// that carries the controllers.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GamepadRumble {
     #[prost(uint32, tag = "1")]
     pub pad_id: u32,
@@ -3381,6 +3383,160 @@ pub struct GamepadRumble {
     /// How long it lasts, in milliseconds; 0 until the next one.
     #[prost(uint32, tag = "4")]
     pub duration_ms: u32,
+    /// Set when the rumble is the settings app's test rather than an app's: the controller with
+    /// this key (GamepadReport.key), whether Android has it or not. pad_id is then 0.
+    #[prost(string, tag = "5")]
+    pub key: ::prost::alloc::string::String,
+}
+/// One controller the host sees, whether Android has it or not, as the Games page lists it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GamepadReport {
+    /// Names the controller while it stays connected to the computer, and keeps the user's
+    /// choice (SetGamepadAndroid) after that: the platform's own stable name for it, such as
+    /// "xinput:1" or a device's identifier.
+    #[prost(string, tag = "1")]
+    pub key: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// Which of the host's interfaces reads it, as the platform names it ("XInput", "GameInput").
+    #[prost(string, tag = "3")]
+    pub interface_name: ::prost::alloc::string::String,
+    #[prost(enumeration = "GamepadLink", tag = "4")]
+    pub link: i32,
+    /// The battery's charge from 0 to 100, or -1 when the controller has no battery the host can
+    /// read (a wired controller, or one that does not say).
+    #[prost(sint32, tag = "5")]
+    pub battery_percent: i32,
+    /// Whether it can rumble.
+    #[prost(bool, tag = "6")]
+    pub rumble: bool,
+    /// Whether the user gives it to Android (SetGamepadAndroid). On by default.
+    #[prost(bool, tag = "7")]
+    pub android: bool,
+    /// The pad ID Android knows it by.
+    #[prost(uint32, tag = "8")]
+    pub pad_id: u32,
+    /// Its buttons, sticks and triggers now, read whether Android has it or not, for the input
+    /// test.
+    #[prost(message, optional, tag = "9")]
+    pub state: ::core::option::Option<GamepadState>,
+}
+/// Every controller the host sees, sent by the window manager on a connection that carries
+/// the controllers (WatchGamepads, inside a GamepadEvent) when one comes or goes, its battery
+/// changes, or, at most a few dozen times a second, its state changes. The service keeps the
+/// latest for ListGamepads.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GamepadInventory {
+    #[prost(message, repeated, tag = "1")]
+    pub controllers: ::prost::alloc::vec::Vec<GamepadReport>,
+}
+/// What the user chose for the controllers, sent by the service on a connection that carries
+/// the controllers when it starts and each time the choice changes: the keys of the
+/// controllers that are not given to Android. A controller Android has is disconnected from it
+/// when its key comes in this list, and connected again when it leaves it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GamepadChoices {
+    #[prost(string, repeated, tag = "1")]
+    pub not_in_android: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Lists the controllers the caller's window manager sees, whether Android has them or not.
+/// The service answers Gamepads.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListGamepads {}
+/// Gives Android a controller, or takes it away, and keeps the choice. The service answers
+/// Gamepads, with the choice made.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetGamepadAndroid {
+    #[prost(string, tag = "1")]
+    pub key: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub android: bool,
+}
+/// Runs a controller's motors for a moment, for the Games page's test. The service answers
+/// Done, or ERROR_CODE_UNAVAILABLE when no window manager of the caller's reads controllers.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TestGamepadRumble {
+    #[prost(string, tag = "1")]
+    pub key: ::prost::alloc::string::String,
+    /// From 0 to 65535.
+    #[prost(uint32, tag = "2")]
+    pub strong: u32,
+    #[prost(uint32, tag = "3")]
+    pub weak: u32,
+    /// At most 2000.
+    #[prost(uint32, tag = "4")]
+    pub duration_ms: u32,
+}
+/// The answer to ListGamepads and SetGamepadAndroid.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Gamepads {
+    #[prost(message, repeated, tag = "1")]
+    pub controllers: ::prost::alloc::vec::Vec<GamepadReport>,
+    /// Whether a window manager of the caller's reads the controllers now. False when none
+    /// does, as before the user signs in to their desktop; the list is then empty.
+    #[prost(bool, tag = "2")]
+    pub watched: bool,
+}
+/// One control of a key map. Positions and sizes are fractions of the window's client area
+/// (0 to 1), so a control touches the same place whatever the window's size or its monitor's
+/// scale: x and dx of the width, y and dy of the height, the radius of the smaller side.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyControl {
+    #[prost(enumeration = "KeyControlKind", tag = "1")]
+    pub kind: i32,
+    /// The keys, as Android key codes (android.view.KeyEvent.KEYCODE_*): one for every kind but
+    /// JOYSTICK, which takes four in the order up, left, down, right. Empty when a mouse button
+    /// works the control.
+    #[prost(uint32, repeated, tag = "2")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+    /// A mouse button in place of a key, for every kind but JOYSTICK: the bit of
+    /// PointerEvent.buttons (2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+    #[prost(uint32, tag = "3")]
+    pub mouse_button: u32,
+    #[prost(float, tag = "4")]
+    pub x: f32,
+    #[prost(float, tag = "5")]
+    pub y: f32,
+    /// A joystick's reach, and the size of every control's mark on the window.
+    #[prost(float, tag = "6")]
+    pub radius: f32,
+    /// A swipe's distance and direction.
+    #[prost(float, tag = "7")]
+    pub dx: f32,
+    #[prost(float, tag = "8")]
+    pub dy: f32,
+    /// A repeat's time between taps, in milliseconds (at least 20).
+    #[prost(uint32, tag = "9")]
+    pub interval_ms: u32,
+}
+/// The user's key map for one app: keys and mouse buttons that touch its windows.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyMap {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// Whether the map is on for the app. Off by default; a shortcut turns it on and off while
+    /// the user plays.
+    #[prost(bool, tag = "2")]
+    pub on: bool,
+    #[prost(message, repeated, tag = "3")]
+    pub controls: ::prost::alloc::vec::Vec<KeyControl>,
+}
+/// Lists the caller's key maps. The service answers KeyMaps.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListKeyMaps {}
+/// Replaces the caller's key map for one app; a map with no controls that is off removes it.
+/// The service answers KeyMaps with every map as it is now, or ERROR_CODE_INVALID_SETTING for a
+/// map it cannot take (a package name or a control out of range).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetKeyMap {
+    #[prost(message, optional, tag = "1")]
+    pub map: ::core::option::Option<KeyMap>,
+}
+/// The caller's key maps, one for each app that has one.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyMaps {
+    #[prost(message, repeated, tag = "1")]
+    pub maps: ::prost::alloc::vec::Vec<KeyMap>,
 }
 /// The user's window settings for one app.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3467,7 +3623,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -3675,6 +3831,16 @@ pub mod request {
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
         ArrangeWidgetStack(super::ArrangeWidgetStack),
+        #[prost(message, tag = "760")]
+        ListGamepads(super::ListGamepads),
+        #[prost(message, tag = "761")]
+        SetGamepadAndroid(super::SetGamepadAndroid),
+        #[prost(message, tag = "762")]
+        TestGamepadRumble(super::TestGamepadRumble),
+        #[prost(message, tag = "763")]
+        ListKeyMaps(super::ListKeyMaps),
+        #[prost(message, tag = "764")]
+        SetKeyMap(super::SetKeyMap),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3683,7 +3849,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -3759,6 +3925,10 @@ pub mod response {
         Widevine(super::Widevine),
         #[prost(message, tag = "740")]
         WidgetPreviews(super::WidgetPreviews),
+        #[prost(message, tag = "760")]
+        Gamepads(super::Gamepads),
+        #[prost(message, tag = "763")]
+        KeyMaps(super::KeyMaps),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -3766,7 +3936,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 620, 470, 471, 640, 641, 660"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -3848,6 +4018,8 @@ pub mod envelope {
         GamepadEvent(super::GamepadEvent),
         #[prost(message, tag = "301")]
         GamepadRumble(super::GamepadRumble),
+        #[prost(message, tag = "302")]
+        GamepadChoices(super::GamepadChoices),
         #[prost(message, tag = "620")]
         LanguageServiceFrame(super::LanguageServiceFrame),
         #[prost(message, tag = "470")]
@@ -5216,6 +5388,86 @@ impl ErrorCode {
             "ERROR_CODE_INSTALL_REFUSED" => Some(Self::InstallRefused),
             "ERROR_CODE_WIDGET_REFUSED" => Some(Self::WidgetRefused),
             "ERROR_CODE_DATA_WOULD_BE_LOST" => Some(Self::DataWouldBeLost),
+            _ => None,
+        }
+    }
+}
+/// How a controller is linked to the computer, as far as the host can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum GamepadLink {
+    Unknown = 0,
+    /// A cable.
+    Wired = 1,
+    /// A wireless adapter of its own, or a wireless link the host cannot name.
+    Wireless = 2,
+    Bluetooth = 3,
+}
+impl GamepadLink {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unknown => "GAMEPAD_LINK_UNKNOWN",
+            Self::Wired => "GAMEPAD_LINK_WIRED",
+            Self::Wireless => "GAMEPAD_LINK_WIRELESS",
+            Self::Bluetooth => "GAMEPAD_LINK_BLUETOOTH",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "GAMEPAD_LINK_UNKNOWN" => Some(Self::Unknown),
+            "GAMEPAD_LINK_WIRED" => Some(Self::Wired),
+            "GAMEPAD_LINK_WIRELESS" => Some(Self::Wireless),
+            "GAMEPAD_LINK_BLUETOOTH" => Some(Self::Bluetooth),
+            _ => None,
+        }
+    }
+}
+/// What one control of a key map does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum KeyControlKind {
+    Unspecified = 0,
+    /// The key touches the point once: down when the key goes down, up at once.
+    Tap = 1,
+    /// The key holds a touch at the point for as long as it is down.
+    Hold = 2,
+    /// Four keys (up, left, down, right) hold a touch that moves from the centre toward the
+    /// direction they make together, as far as the radius; all up lifts it.
+    Joystick = 3,
+    /// The key swipes from the point by (dx, dy), and lifts.
+    Swipe = 4,
+    /// The key taps the point again and again, every interval, for as long as it is down.
+    Repeat = 5,
+}
+impl KeyControlKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "KEY_CONTROL_KIND_UNSPECIFIED",
+            Self::Tap => "KEY_CONTROL_KIND_TAP",
+            Self::Hold => "KEY_CONTROL_KIND_HOLD",
+            Self::Joystick => "KEY_CONTROL_KIND_JOYSTICK",
+            Self::Swipe => "KEY_CONTROL_KIND_SWIPE",
+            Self::Repeat => "KEY_CONTROL_KIND_REPEAT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "KEY_CONTROL_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "KEY_CONTROL_KIND_TAP" => Some(Self::Tap),
+            "KEY_CONTROL_KIND_HOLD" => Some(Self::Hold),
+            "KEY_CONTROL_KIND_JOYSTICK" => Some(Self::Joystick),
+            "KEY_CONTROL_KIND_SWIPE" => Some(Self::Swipe),
+            "KEY_CONTROL_KIND_REPEAT" => Some(Self::Repeat),
             _ => None,
         }
     }

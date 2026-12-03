@@ -508,3 +508,142 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     follower.join().unwrap();
 }
+
+#[test]
+fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_when_given() {
+    let android = Arc::new(Following::default());
+    let (connector, _service) = service(Arc::clone(&android));
+    let pads = FakePads::default();
+    let held = GamepadState {
+        pad_id: 0,
+        buttons: buttons::B | buttons::DPAD_DOWN,
+        left_x: 1234,
+        left_y: -32768,
+        right_x: 32767,
+        right_y: 7,
+        left_trigger: 200,
+        right_trigger: 0,
+    };
+    pads.now.lock().unwrap().push((pad(), held));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let follower = {
+        let (mut source, stop) = (pads.clone(), Arc::clone(&stop));
+        let mut connector = connector.clone();
+        thread::spawn(move || {
+            dsa_host_core::gamepads::follow(
+                &mut connector,
+                "test",
+                &mut source,
+                &|| true,
+                &stop,
+                &|_: &str| {},
+            )
+        })
+    };
+    assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
+
+    // The Games page lists it, with its live state as the controller reports it.
+    let mut page = connector.clone();
+    let list = wait_for(
+        || {
+            HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
+                .unwrap()
+                .gamepads()
+                .unwrap()
+                .controllers
+        },
+        1,
+    );
+    assert!(list[0].android);
+    assert_eq!(list[0].details.key, "pad:0");
+    assert_eq!(list[0].state, held);
+
+    // Taken away: Android hears it go, and the choice is kept.
+    let mut client = HostApiClient::connect(&mut page, "settings", WAIT).unwrap();
+    let after = client.set_gamepad_android("pad:0", false).unwrap();
+    assert!(!after.controllers[0].android);
+    let events = wait_for(
+        || {
+            let events = android.gamepads.lock().unwrap().clone();
+            if events.contains(&GamepadEvent::Disconnected { pad_id: 0 }) {
+                events
+            } else {
+                Vec::new()
+            }
+        },
+        1,
+    );
+    assert!(events.contains(&GamepadEvent::Disconnected { pad_id: 0 }));
+    assert!(!client.gamepads().unwrap().controllers[0].android);
+
+    // Given back: it is connected again.
+    client.set_gamepad_android("pad:0", true).unwrap();
+    let count = events.len();
+    let again = wait_for(
+        || {
+            let events = android.gamepads.lock().unwrap().clone();
+            if events[count..].contains(&GamepadEvent::Connected(pad())) {
+                events
+            } else {
+                Vec::new()
+            }
+        },
+        1,
+    );
+    assert!(again[count..].contains(&GamepadEvent::Connected(pad())));
+
+    // The test rumble runs the controller's motors for a moment.
+    client
+        .test_gamepad_rumble("pad:0", 40000, 9000, 50)
+        .unwrap();
+    let motors = wait_for(|| pads.motors.lock().unwrap().clone(), 2);
+    assert_eq!(motors, vec![(0, 40000, 9000), (0, 0, 0)]);
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    follower.join().unwrap();
+    // With no window manager, the page lists nothing and says so.
+    let gone = wait_for(
+        || {
+            let list = HostApiClient::connect(&mut connector.clone(), "settings", WAIT)
+                .unwrap()
+                .gamepads()
+                .unwrap();
+            if list.watched {
+                Vec::new()
+            } else {
+                vec![list]
+            }
+        },
+        1,
+    );
+    assert!(gone[0].controllers.is_empty());
+    assert!(client.test_gamepad_rumble("pad:0", 1, 1, 10).is_err());
+}
+
+#[test]
+fn fr44_key_maps_are_kept_by_the_service_and_a_bad_one_is_refused() {
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    let android = Arc::new(Following::default());
+    let (mut connector, _service) = service(android);
+    let mut client = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    assert!(client.key_maps().unwrap().is_empty());
+    let map = KeyMap {
+        package_name: "com.example.game".into(),
+        on: true,
+        controls: vec![KeyControl {
+            keys: vec![dsa_host_core::keys::keycode::SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.75, 0.5)
+        }],
+    };
+    assert_eq!(client.set_key_map(&map).unwrap(), vec![map.clone()]);
+    let mut again = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    assert_eq!(again.key_maps().unwrap(), vec![map.clone()]);
+    let mut outside = map.clone();
+    outside.controls[0].x = 3.0;
+    assert!(again.set_key_map(&outside).is_err());
+    // Off and empty: the map goes.
+    assert!(again
+        .set_key_map(&KeyMap::empty("com.example.game"))
+        .unwrap()
+        .is_empty());
+}
