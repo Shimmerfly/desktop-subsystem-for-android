@@ -29,6 +29,7 @@ use dsa_protocol::control::{
     WidgetFrame, WidgetList, WidgetPointer, WidgetProvider, WidgetProviders, WidgetReconfigured,
     WidgetUpdated,
 };
+use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUse};
 use dsa_protocol::control::{
     CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
 };
@@ -652,6 +653,29 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 id: 0,
                 enabled: false,
                 duration_ms: 80,
+            })),
+        ),
+        (
+            "bluetooth_use_hal",
+            wrap(Body::BluetoothUse(BluetoothUse {
+                radio: false,
+                hal: true,
+            })),
+        ),
+        (
+            "bluetooth_gatt_value",
+            wrap(Body::BluetoothGattValue(BluetoothGattValue {
+                link: 1,
+                handle: 3,
+                value: vec![0x57],
+                indication: false,
+            })),
+        ),
+        (
+            "bluetooth_rfcomm_data",
+            wrap(Body::BluetoothRfcommData(BluetoothRfcommData {
+                stream: 2,
+                data: b"AT".to_vec(),
             })),
         ),
         (
