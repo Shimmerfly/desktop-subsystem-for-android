@@ -155,13 +155,15 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
         // at once. PackageManager's listener for that is a system call, outside the SDK.
         try {
             val listenerClass = Class.forName("android.content.pm.PackageManager\$OnPermissionsChangedListener")
-            val listener = java.lang.reflect.Proxy.newProxyInstance(
-                listenerClass.classLoader,
-                arrayOf(listenerClass),
-            ) { _, method, _ ->
-                if (method.name == "onPermissionsChanged") permissionsChanged()
-                null
-            }
+            // PermissionManager keeps each listener as a key of an ArrayMap, which asks it for
+            // its hashCode (listenerProxy answers it). Android calls
+            // onPermissionsChanged(uid, deviceId), which the proxy takes in place of the
+            // interface's default method, as well as the older onPermissionsChanged(uid).
+            val listener = listenerProxy(
+                listenerClass,
+                "onPermissionsChanged",
+                "the agent's Bluetooth permission listener",
+            ) { permissionsChanged() }
             PackageManager::class.java
                 .getMethod("addOnPermissionsChangeListener", listenerClass)
                 .invoke(context.packageManager, listener)
