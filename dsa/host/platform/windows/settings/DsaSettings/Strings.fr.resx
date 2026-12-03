@@ -1773,6 +1773,14 @@ Chacune a une icône dans la zone de notification de la barre des tâches. Arrê
 L'app démarre sous la barre de titre au lieu de dessiner derrière elle.
 S'applique à la prochaine ouverture de la fenêtre de l'app.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Dessiner dans la barre de titre</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Pour les apps avec des onglets ou une barre d'outils en haut, comme un navigateur.
+La barre supérieure de l'app monte dans la barre de titre, et faire glisser son espace vide déplace la fenêtre.
+S'applique à la prochaine ouverture de la fenêtre de l'app.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>La taille d'ouverture des fenêtres de cette application</value>
   </data>

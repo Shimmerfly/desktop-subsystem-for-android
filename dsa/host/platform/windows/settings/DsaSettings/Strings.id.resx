@@ -1773,6 +1773,14 @@ Masing-masing memiliki ikon di area pemberitahuan bilah tugas. Menghentikan apli
 Aplikasi dimulai di bawah bilah judul, bukan menggambar di belakangnya.
 Berlaku saat jendela aplikasi dibuka berikutnya.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Gambar di bilah judul</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Untuk aplikasi dengan tab atau bilah alat di bagian atas, seperti browser.
+Bilah atas aplikasi naik ke bilah judul, dan menyeret ruang kosongnya memindahkan jendela.
+Berlaku saat jendela aplikasi dibuka berikutnya.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>Ukuran saat jendela aplikasi ini dibuka</value>
   </data>

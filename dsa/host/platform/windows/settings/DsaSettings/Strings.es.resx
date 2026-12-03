@@ -1773,6 +1773,14 @@ Cada una tiene un icono en el área de notificación de la barra de tareas. Dete
 La app empieza debajo de la barra de título en lugar de dibujar detrás de ella.
 Se aplica la próxima vez que se abra la ventana de la app.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Dibujar en la barra de título</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Para las apps con pestañas o una barra de herramientas arriba, como un navegador.
+La barra superior de la app sube a la barra de título, y arrastrar su espacio vacío mueve la ventana.
+Se aplica la próxima vez que se abra la ventana de la app.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>El tamaño con el que se abren las ventanas de esta aplicación</value>
   </data>

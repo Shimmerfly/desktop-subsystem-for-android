@@ -103,6 +103,14 @@ public partial class AppsPage : Page
         }
     }
 
+    private async void OnTitleBarContract(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton { Tag: string package } toggle)
+        {
+            await ViewModel.SetTitleBarContractAsync(package, toggle.IsChecked == true);
+        }
+    }
+
     private async void OnRunAsArm(object sender, RoutedEventArgs e)
     {
         if (sender is ToggleButton { Tag: string package } toggle)

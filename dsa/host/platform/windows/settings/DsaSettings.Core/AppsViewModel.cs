@@ -165,14 +165,16 @@ public sealed record FullScreenChoice(string Label, FullScreenPlace Place);
 /// Android scales an app the System (forced) way yet, and the apps whose automatic choice is
 /// System: DSA's built-in list of apps that break when their density changes while they run.
 /// <paramref name="BelowTitleBarByDefault"/> is the apps that start below the title bar unless
-/// the user chose otherwise. <paramref name="DefaultFullScreen"/> and
+/// the user chose otherwise, and <paramref name="TitleBarContractByDefault"/> the apps that draw
+/// in the title bar unless the user chose otherwise. <paramref name="DefaultFullScreen"/> and
 /// <paramref name="DefaultImmersive"/> are where every app without its own choice shows a clear
 /// full screen request and its bars hidden alone.</summary>
 public sealed record WindowSettingsList(IReadOnlyDictionary<string, AppWindowSetting> Apps, bool SystemForcedAvailable,
     IReadOnlySet<string>? SystemScaledByDefault = null,
     IReadOnlySet<string>? BelowTitleBarByDefault = null,
     FullScreenPlace DefaultFullScreen = FullScreenPlace.Screen,
-    FullScreenPlace DefaultImmersive = FullScreenPlace.Window);
+    FullScreenPlace DefaultImmersive = FullScreenPlace.Window,
+    IReadOnlySet<string>? TitleBarContractByDefault = null);
 
 /// <summary>A scaling choice the Apps page offers: what the list shows, the choice, and
 /// whether it does what it says yet.</summary>
@@ -181,12 +183,14 @@ public sealed record DpiScalingChoice(string Label, DpiScaling Scaling, bool Ava
 /// <summary>The user's window settings for one app, as dsa app-window reports them: whether
 /// its windows keep their size, the size they open at in density-independent pixels (null for
 /// the size Android gives the task), how its windows follow a monitor of another scale, and
-/// whether the app starts below the title bar instead of drawing behind it.</summary>
+/// whether the app starts below the title bar instead of drawing behind it, and whether its top
+/// bar, such as a browser's tab strip, is drawn up in the title bar.</summary>
 public sealed record AppWindowSetting(string Package, bool FixedSize, int? StartWidth, int? StartHeight,
     DpiScaling DpiScaling = DpiScaling.Auto,
     FullScreenPlace FullScreen = FullScreenPlace.Default,
     FullScreenPlace Immersive = FullScreenPlace.Default,
-    bool BelowTitleBar = false)
+    bool BelowTitleBar = false,
+    bool TitleBarContract = false)
 {
     public static AppWindowSetting Default(string package) => new(package, false, null, null);
 
@@ -396,7 +400,8 @@ public sealed class AppsService
         return new WindowSettingsList(ReadWindowSettings(json), forced,
             Packages(json, "system_scaled_by_default"), Packages(json, "below_title_bar_by_default"),
             DefaultPlace(defaults, "fullscreen", FullScreenPlace.Screen),
-            DefaultPlace(defaults, "immersive", FullScreenPlace.Window));
+            DefaultPlace(defaults, "immersive", FullScreenPlace.Window),
+            Packages(json, "title_bar_contract_by_default"));
     }
 
     /// <summary>A place the choice for every app names; <paramref name="builtin"/> for none,
@@ -449,7 +454,7 @@ public sealed class AppsService
                 var fullScreen = FullScreenPlaces.Parse(String(app, "fullscreen"));
                 var immersive = FullScreenPlaces.Parse(String(app, "immersive"));
                 settings[package] = new AppWindowSetting(package, Bool(app, "fixed_size"), width, height, scaling,
-                    fullScreen, immersive, Bool(app, "below_title_bar"));
+                    fullScreen, immersive, Bool(app, "below_title_bar"), Bool(app, "title_bar_contract"));
             }
         }
         return settings;
@@ -467,8 +472,20 @@ public sealed class AppsService
             : AppWindowSetting.Default(package) with { BelowTitleBar = on };
     }
 
+    /// <summary>Lets <paramref name="package"/> draw its top bar in the title bar
+    /// (<paramref name="on"/>) or keeps it below, and returns the app's window settings as the
+    /// service now has them. Its other window settings stay as they are.</summary>
+    public async Task<AppWindowSetting> SetTitleBarContractAsync(string package, bool on)
+    {
+        var json = await RunJsonAsync("app-window", package, "--title-bar-contract", on ? "on" : "off")
+            .ConfigureAwait(true);
+        return ReadWindowSettings(json).TryGetValue(package, out var now)
+            ? now
+            : AppWindowSetting.Default(package) with { TitleBarContract = on };
+    }
+
     /// <summary>Replaces the window settings of one app, and returns them as the service now
-    /// has them. Whether the app starts below the title bar is not sent, so an app the user
+    /// has them. Whether the app starts below the title bar or draws in it is not sent, so an app the user
     /// never chose for keeps following DSA's own list; <see cref="SetBelowTitleBarAsync"/>
     /// changes it.</summary>
     public async Task<AppWindowSetting> SetWindowSettingAsync(AppWindowSetting setting)
@@ -565,7 +582,8 @@ public sealed record AppRow(
     string? RootGroupNote = null,
     IReadOnlyList<DpiScalingChoice>? DpiScalingChoices = null,
     bool BelowTitleBar = false,
-    bool IsExpanded = false)
+    bool IsExpanded = false,
+    bool TitleBarContract = false)
 {
     public bool NoIcon => Icon is null;
 
@@ -606,6 +624,7 @@ public sealed class AppsViewModel : ObservableObject
     private bool _systemForcedAvailable;
     private IReadOnlySet<string> _systemScaledByDefault = new HashSet<string>();
     private IReadOnlySet<string> _belowTitleBarByDefault = new HashSet<string>();
+    private IReadOnlySet<string> _titleBarContractByDefault = new HashSet<string>();
     private FullScreenPlace _defaultFullScreen = FullScreenPlace.Screen;
     private FullScreenPlace _defaultImmersive = FullScreenPlace.Window;
     private string _search = "";
@@ -822,9 +841,17 @@ public sealed class AppsViewModel : ObservableObject
     /// user chose otherwise.</summary>
     public bool BelowTitleBarByDefault(string package) => _belowTitleBarByDefault.Contains(package);
 
+    /// <summary>Whether DSA lets <paramref name="package"/> draw in the title bar unless the
+    /// user chose otherwise (DSA's built-in list: Firefox).</summary>
+    public bool TitleBarContractByDefault(string package) => _titleBarContractByDefault.Contains(package);
+
     /// <summary>The window settings of an app the user chose nothing for.</summary>
     private AppWindowSetting DefaultOf(string package) =>
-        AppWindowSetting.Default(package) with { BelowTitleBar = BelowTitleBarByDefault(package) };
+        AppWindowSetting.Default(package) with
+        {
+            BelowTitleBar = BelowTitleBarByDefault(package),
+            TitleBarContract = TitleBarContractByDefault(package),
+        };
 
     /// <summary>The window settings of <paramref name="package"/>.</summary>
     public AppWindowSetting WindowOf(string package) =>
@@ -886,7 +913,8 @@ public sealed class AppsViewModel : ObservableObject
             RootGroupNoteOf(app),
             DpiScalingChoicesOf(app.Package),
             WindowOf(app.Package).BelowTitleBar,
-            _expanded.Contains(app.Package));
+            _expanded.Contains(app.Package),
+            WindowOf(app.Package).TitleBarContract);
     }
 
     /// <summary>The root levels the page offers, in the order of <see cref="RootLevel"/>.</summary>
@@ -974,6 +1002,7 @@ public sealed class AppsViewModel : ObservableObject
             _systemForcedAvailable = list.SystemForcedAvailable;
             _systemScaledByDefault = list.SystemScaledByDefault ?? new HashSet<string>();
             _belowTitleBarByDefault = list.BelowTitleBarByDefault ?? new HashSet<string>();
+            _titleBarContractByDefault = list.TitleBarContractByDefault ?? new HashSet<string>();
             _defaultFullScreen = Placed(list.DefaultFullScreen, FullScreenPlace.Screen);
             _defaultImmersive = Placed(list.DefaultImmersive, FullScreenPlace.Window);
         }
@@ -983,6 +1012,7 @@ public sealed class AppsViewModel : ObservableObject
             _systemForcedAvailable = false;
             _systemScaledByDefault = new HashSet<string>();
             _belowTitleBarByDefault = new HashSet<string>();
+            _titleBarContractByDefault = new HashSet<string>();
         }
         return null;
     }, reload: false);
@@ -1020,6 +1050,14 @@ public sealed class AppsViewModel : ObservableObject
         WindowOf(package).BelowTitleBar == on
             ? Task.CompletedTask
             : ChangeWindowAsync(() => _service.SetBelowTitleBarAsync(package, on));
+
+    /// <summary>Lets the app draw its top bar, such as a browser's tab strip, in the title bar,
+    /// or keeps it below: the app's window follows it the next time it opens. Choosing what the
+    /// app has already sends nothing.</summary>
+    public Task SetTitleBarContractAsync(string package, bool on) =>
+        WindowOf(package).TitleBarContract == on
+            ? Task.CompletedTask
+            : ChangeWindowAsync(() => _service.SetTitleBarContractAsync(package, on));
 
     /// <summary>Opens the app's windows at the start size at <paramref name="index"/> of
     /// <see cref="StartSizeChoices"/>.</summary>

@@ -430,6 +430,67 @@ public class AppWindowSettingsTests
     }
 
     [Fact]
+    public async Task Fr30_the_title_bar_contract_switch_is_read_and_changed()
+    {
+        // The reader stands for an app on DSA's built-in list (Firefox, in DSA itself).
+        var cli = new FakeCli()
+            .Answer("apps list --json", List)
+            .Answer("app-window --json", "{\"apps\":[],\"title_bar_contract_by_default\":[\"com.example.reader\"]}")
+            .Answer("app-window com.example.reader --fixed-size on --start-size auto --dpi-scaling auto --fullscreen default --immersive default --json",
+                "{\"apps\":[{\"package\":\"com.example.reader\",\"fixed_size\":true,\"start_size\":null,\"title_bar_contract\":true}]}")
+            .Answer("app-window com.example.reader --title-bar-contract off --json",
+                "{\"apps\":[{\"package\":\"com.example.reader\",\"fixed_size\":true,\"start_size\":null,\"title_bar_contract\":false}]}")
+            .Answer("app-window com.example.notes --title-bar-contract on --json",
+                "{\"apps\":[{\"package\":\"com.example.notes\",\"fixed_size\":false,\"start_size\":null,\"title_bar_contract\":true}]}");
+        var vm = Make(cli);
+        await vm.RefreshAsync();
+        await vm.LoadWindowSettingsAsync();
+        Assert.False(vm.HasError, vm.Error);
+        // An app on the list, with no choice of the user's, shows as on; any other app as off.
+        Assert.True(vm.TitleBarContractByDefault("com.example.reader"));
+        Assert.True(vm.Rows.Single(r => r.Package == "com.example.reader").TitleBarContract);
+        Assert.False(vm.TitleBarContractByDefault("com.example.notes"));
+        Assert.False(vm.Rows.Single(r => r.Package == "com.example.notes").TitleBarContract);
+
+        // Changing another window setting never sends the switch, so the app keeps following the list.
+        await vm.SetResizableAsync("com.example.reader", false);
+        Assert.False(vm.HasError, vm.Error);
+        Assert.DoesNotContain("--title-bar-contract", cli.Calls[^1]);
+        Assert.True(vm.Rows.Single(r => r.Package == "com.example.reader").TitleBarContract);
+
+        // The user's choice wins over the list, and the app's other settings stay.
+        await vm.SetTitleBarContractAsync("com.example.reader", false);
+        Assert.False(vm.HasError, vm.Error);
+        Assert.Equal("app-window com.example.reader --title-bar-contract off --json", cli.Calls[^1]);
+        Assert.Equal("Apps_WindowChanged", vm.Message);
+        var reader = vm.Rows.Single(r => r.Package == "com.example.reader");
+        Assert.False(reader.TitleBarContract);
+        Assert.False(reader.Resizable);
+        // Choosing what the app has already sends nothing.
+        var calls = cli.Calls.Count;
+        await vm.SetTitleBarContractAsync("com.example.reader", false);
+        Assert.Equal(calls, cli.Calls.Count);
+
+        // An app off the list is turned on by the user.
+        await vm.SetTitleBarContractAsync("com.example.notes", true);
+        Assert.False(vm.HasError, vm.Error);
+        Assert.Equal("app-window com.example.notes --title-bar-contract on --json", cli.Calls[^1]);
+        Assert.True(vm.Rows.Single(r => r.Package == "com.example.notes").TitleBarContract);
+    }
+
+    [Fact]
+    public async Task Fr30_a_dsa_that_names_no_title_bar_contract_list_lets_no_app_draw_in_the_title_bar()
+    {
+        var vm = Make(new FakeCli()
+            .Answer("apps list --json", List)
+            .Answer("app-window --json", "{\"apps\":[]}"));
+        await vm.RefreshAsync();
+        await vm.LoadWindowSettingsAsync();
+        Assert.False(vm.HasError, vm.Error);
+        Assert.All(vm.Rows, row => Assert.False(row.TitleBarContract));
+    }
+
+    [Fact]
     public async Task Fr30_a_dsa_that_names_no_below_title_bar_list_starts_no_app_below_the_title_bar()
     {
         var vm = Make(new FakeCli()

@@ -1773,6 +1773,14 @@ Android 的設定會顯示裝置名稱與晶片。型號名稱只顯示在這裡
 應用程式會從標題列下方開始顯示，而不是繪製在標題列後方。
 下次開啟該應用程式的視窗時生效。</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>在標題列中繪製</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>適用於頂端有索引標籤或工具列的應用程式，例如瀏覽器。
+應用程式的頂端列會移到標題列中，拖曳其空白處即可移動視窗。
+下次開啟該應用程式的視窗時生效。</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>此應用程式視窗開啟時的大小</value>
   </data>

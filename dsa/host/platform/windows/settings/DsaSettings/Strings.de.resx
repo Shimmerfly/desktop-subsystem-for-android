@@ -1773,6 +1773,14 @@ Jede hat ein Symbol im Infobereich der Taskleiste. Wenn Sie eine App beenden, en
 Die App beginnt unter der Titelleiste, statt dahinter zu zeichnen.
 Gilt ab dem nächsten Öffnen des App-Fensters.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>In der Titelleiste zeichnen</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Für Apps mit Tabs oder einer Symbolleiste oben, etwa einen Browser.
+Die obere Leiste der App rückt in die Titelleiste, und Ziehen an ihren leeren Stellen verschiebt das Fenster.
+Gilt ab dem nächsten Öffnen des App-Fensters.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>Die Größe, in der sich die Fenster dieser App öffnen</value>
   </data>

@@ -188,6 +188,21 @@
                                                                  AutomationProperties.HelpText="{l:Text AppsBelowTitleBar.ToolTip}" />
                                             </l:OptionRow>
                                         </Border>
+                                        <!-- For an app whose top bar belongs in the title bar row, such as
+                                             a browser's tabs: the app draws in the title bar. -->
+                                        <Border Style="{StaticResource AppOption}">
+                                            <l:OptionRow>
+                                                <StackPanel>
+                                                    <TextBlock Text="{l:Text AppsTitleBarContract.Content}" Style="{StaticResource CardTitle}" />
+                                                    <TextBlock Text="{l:Text AppsTitleBarContract.ToolTip, FirstLine=True}" Style="{StaticResource CardDescription}" />
+                                                </StackPanel>
+                                                <ui:ToggleSwitch Tag="{Binding Package}"
+                                                                 IsChecked="{Binding TitleBarContract, Mode=OneWay}" Click="OnTitleBarContract"
+                                                                 ToolTip="{l:Text AppsTitleBarContract.ToolTip}"
+                                                                 AutomationProperties.Name="{l:ItemName AppsTitleBarContract.Content}"
+                                                                 AutomationProperties.HelpText="{l:Text AppsTitleBarContract.ToolTip}" />
+                                            </l:OptionRow>
+                                        </Border>
                                         <Border Style="{StaticResource AppOption}">
                                             <l:OptionRow>
                                                 <StackPanel>
