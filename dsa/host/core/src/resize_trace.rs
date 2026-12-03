@@ -29,6 +29,18 @@ pub const TAG: &str = "resize-trace";
 /// The environment variable that turns on the per-stage lines: any value but empty or `0`.
 pub const DETAIL_ENV: &str = "DSA_RESIZE_TRACE";
 
+/// The stage of a live request for a task's size, which the task takes without being
+/// reconfigured.
+pub const REQUEST_STAGE: &str = "wm.request";
+
+/// The stage of the request (not live) that ends a change of a task's size: the end of a drag,
+/// or the reconfiguring of a task for a size it was given live. It is most often the size the
+/// last live request asked for, so it has a stage of its own. A live request of another size
+/// starts a new change, so the request that ends it is logged even at the size the last
+/// change ended at ([`ResizeTrace::stage`]): a task that did not take a size and is
+/// reconfigured at the one it kept is the case to see.
+pub const REQUEST_END_STAGE: &str = "wm.request_end";
+
 /// The shortest gap between two summary lines of one task.
 pub const SUMMARY_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -127,7 +139,9 @@ impl ResizeTrace {
     }
 
     /// The line for `stage` of the resize of `task_id` to `size`, or `None` when detail is
-    /// off or this stage was last logged at the same size.
+    /// off or this stage was last logged at the same size. A [`REQUEST_STAGE`] of a size other
+    /// than the last [`REQUEST_END_STAGE`] logged starts a new change of size, so the next
+    /// [`REQUEST_END_STAGE`] is logged whatever its size.
     pub fn stage(
         &mut self,
         task_id: i32,
@@ -139,6 +153,14 @@ impl ResizeTrace {
     ) -> Option<String> {
         if !self.detailed {
             return None;
+        }
+        if stage == REQUEST_STAGE
+            && self
+                .stages
+                .get(&(task_id, REQUEST_END_STAGE))
+                .is_some_and(|ended| *ended != size)
+        {
+            self.stages.remove(&(task_id, REQUEST_END_STAGE));
         }
         if self.stages.insert((task_id, stage), size) == Some(size) {
             return None;
@@ -415,6 +437,23 @@ mod tests {
         assert!(trace
             .stage(7, "app.present", (800, 600), "", start, ms(0))
             .is_some());
+    }
+
+    #[test]
+    fn fr4_the_request_that_ends_a_size_change_is_traced_after_a_live_request_of_another_size() {
+        let start = Instant::now();
+        let mut trace = ResizeTrace::new(true, start);
+        let mut stage = |stage, size| trace.stage(15, stage, size, "", start, ms(0));
+        assert!(stage(REQUEST_STAGE, (1270, 1009)).is_some());
+        assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_some());
+        // A maximise asks for another size live; Android does not take it, and the task is
+        // reconfigured at the size it kept. That end is the line to see.
+        assert!(stage(REQUEST_STAGE, (2880, 1704)).is_some());
+        assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_some());
+        // The same end again, with no live request of another size between, is not.
+        assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_none());
+        assert!(stage(REQUEST_STAGE, (1270, 1009)).is_some());
+        assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_none());
     }
 
     #[test]

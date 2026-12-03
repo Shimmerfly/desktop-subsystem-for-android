@@ -270,6 +270,19 @@ pub struct WindowShown {
     #[prost(bool, tag = "2")]
     pub shown: bool,
 }
+/// Window host to window manager: the task's window keeps the size the desktop gave it
+/// (`held`: it is maximised, snapped or full screen) whatever size Android gives its task, or
+/// takes the size of its task's frames again. A window that keeps its size ignores the window
+/// manager's resizes, so the window manager asks Android for the window's size once more
+/// rather than fall back to the size the task kept. A window that opens does not keep its
+/// size until it says so.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowHeld {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub held: bool,
+}
 /// Window host to window manager: the task's window draws its title bar over the top
 /// `height` client pixels, where the app's content continues underneath. Sent when the window
 /// opens and whenever the height changes (a move to a monitor of another scale, a change of
@@ -646,7 +659,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -724,6 +737,8 @@ pub mod envelope {
         SurfaceCall(super::SurfaceCall),
         #[prost(message, tag = "68")]
         SurfaceAnswer(super::SurfaceAnswer),
+        #[prost(message, tag = "69")]
+        WindowHeld(super::WindowHeld),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

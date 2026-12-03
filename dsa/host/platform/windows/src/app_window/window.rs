@@ -371,6 +371,8 @@ struct WindowData {
     /// screen) and shows a frame of another size in its middle, rather than take the size of
     /// the frames Android draws for it ([`size_is_held`]).
     held: Cell<bool>,
+    /// Whether the window manager was last told the window keeps its size ([`report_held`]).
+    reported_held: Cell<bool>,
     /// The cursor of the editor focused in the task, as the window manager last said, in the
     /// window's pixels at its scale; the input method gets it where the window shows it.
     ime_cursor: Cell<Option<ImeCursor>>,
@@ -867,6 +869,8 @@ unsafe extern "system" fn task_window_proc(
                     if data.held.get() {
                         place_ime_cursor(hwnd, data);
                     }
+                    // A maximise or a restore changes whether the window keeps its size.
+                    report_held(hwnd, data);
                     // The buttons stay at the right end, and a maximized window's middle
                     // button restores it. A window taking the rectangle of a new monitor scale
                     // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
@@ -1535,6 +1539,24 @@ unsafe fn set_held(hwnd: HWND, data: &WindowData, held: bool) {
         presenter.set_held(held);
     }
     place_ime_cursor(hwnd, data);
+    report_held(hwnd, data);
+}
+
+/// Tells the window manager whether the window keeps the size the desktop gave it, when that
+/// changed: maximised or holding its size ([`apply_size`] ignores the sizes it is given then).
+/// The window manager then asks Android for the window's size once more when the task did not
+/// take it in time, rather than give the window the task's size.
+unsafe fn report_held(hwnd: HWND, data: &WindowData) {
+    if !data.reporting.get() {
+        return;
+    }
+    let held = IsZoomed(hwnd) != 0 || data.held.get();
+    if data.reported_held.replace(held) != held {
+        (data.report)(FromHost::Held {
+            task_id: data.task_id,
+            held,
+        });
+    }
 }
 
 /// Gives the input method the editor's cursor where the window shows it. The window manager
@@ -2731,6 +2753,7 @@ impl Ui {
             traced_size: Cell::new((0, 0)),
             sizing: Cell::new(false),
             held: Cell::new(false),
+            reported_held: Cell::new(false),
             ime_cursor: Cell::new(None),
             following: Cell::new(false),
             mode: Cell::new(ModeState::new()),

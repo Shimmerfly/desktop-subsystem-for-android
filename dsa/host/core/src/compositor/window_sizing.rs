@@ -708,6 +708,18 @@ pub struct WindowSizing {
     /// Whether the guest's display grew while the window was larger than the task could be,
     /// so the task is to be asked for more of the window ([`limit_grown`](Self::limit_grown)).
     limit_grew: bool,
+    /// Whether the window keeps the size the desktop gave it (maximised, snapped or full
+    /// screen) and ignores the sizes it is given ([`set_held`](Self::set_held)).
+    held: bool,
+    /// Whether the size last asked of the guest was asked a second time, by a window that keeps
+    /// its size and whose task did not take it within [`SETTLE`] ([`tick`](Self::tick)).
+    retried: bool,
+    /// The size to ask of the guest once more, until the window manager takes the request
+    /// ([`retry`](Self::retry)).
+    retry: Option<(u32, u32)>,
+    /// The size a window that keeps its size asked of the guest twice in vain, until the window
+    /// manager takes it to log ([`take_given_up`](Self::take_given_up)).
+    given_up: Option<(u32, u32)>,
 }
 
 /// The most task pixels, in either direction, by which the size a desktop gives a window for
@@ -767,7 +779,54 @@ impl WindowSizing {
             late_echo: None,
             rescaled_in_drag: false,
             limit_grew: false,
+            held: false,
+            retried: false,
+            retry: None,
+            given_up: None,
         }
+    }
+
+    /// The window keeps the size the desktop gave it from now on (`held`: it is maximised,
+    /// snapped or full screen), or takes its frames' size again. A window that keeps its size
+    /// ignores a size it is given, so when its task does not take the window's size within
+    /// [`SETTLE`] the guest is asked for it once more rather than the window being given the
+    /// task's size ([`tick`](Self::tick)).
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Asks the guest for `size` from `now`: a new size, which a window that keeps its size
+    /// may ask for a second time.
+    fn ask(&mut self, size: (u32, u32), now: Instant) {
+        self.asked = Some((size, now));
+        self.retried = false;
+    }
+
+    /// Returns the request that asks the guest once more, live, for the size of a window that
+    /// keeps its size, when its task did not take it within [`SETTLE`] ([`tick`](Self::tick)).
+    /// The task is reconfigured for it once it has taken it, as for the first request
+    /// ([`reconfigure`](Self::reconfigure)).
+    pub fn retry(&mut self) -> Option<TaskRequest> {
+        let size = self.retry.take()?;
+        self.reconfigure = true;
+        Some(TaskRequest::Resize {
+            task_id: self.task_id,
+            width: size.0,
+            height: size.1,
+            live: true,
+        })
+    }
+
+    /// The size a window that keeps its size asked of the guest twice without its task taking
+    /// it, once, when [`tick`](Self::tick) gave it up. The window manager logs it.
+    pub fn take_given_up(&mut self) -> Option<(u32, u32)> {
+        self.given_up.take()
+    }
+
+    /// Whether a size the task did not take within [`SETTLE`] is asked once more rather than
+    /// given up: the window keeps its size, and the size was asked only once.
+    fn retries(&self) -> bool {
+        self.held && !self.retried
     }
 
     /// How the task follows its window's monitor now.
@@ -969,7 +1028,7 @@ impl WindowSizing {
         let size = clamp_size(self.view, self.max);
         let current = self.asked.map(|(size, _)| size).unwrap_or(self.guest);
         if size != current {
-            self.asked = Some((size, now));
+            self.ask(size, now);
             self.reconfigure = true;
             requests.push(TaskRequest::Resize {
                 task_id: self.task_id,
@@ -1027,7 +1086,7 @@ impl WindowSizing {
         if size == current {
             return None;
         }
-        self.asked = Some((size, now));
+        self.ask(size, now);
         if self.dragging {
             self.resized_live = true;
         } else {
@@ -1053,9 +1112,13 @@ impl WindowSizing {
             return None;
         }
         if let Some((_, since)) = self.asked {
-            if now.saturating_duration_since(since) < SETTLE {
+            // A window that keeps its size asks once more instead ([`tick`](Self::tick)).
+            if now.saturating_duration_since(since) < SETTLE || self.retries() {
                 return None;
             }
+        }
+        if self.retry.is_some() {
+            return None;
         }
         self.reconfigure = false;
         Some(TaskRequest::Resize {
@@ -1082,7 +1145,7 @@ impl WindowSizing {
         if size == current {
             return None;
         }
-        self.asked = Some((size, now));
+        self.ask(size, now);
         self.reconfigure = true;
         Some(TaskRequest::Resize {
             task_id: self.task_id,
@@ -1140,7 +1203,7 @@ impl WindowSizing {
             let current = self.asked.map(|(size, _)| size).unwrap_or(self.guest);
             if beyond_rescale_rounding(size, current) {
                 self.pass(size);
-                self.asked = Some((size, now));
+                self.ask(size, now);
                 return Some(TaskRequest::Resize {
                     task_id: self.task_id,
                     width: size.0,
@@ -1160,7 +1223,7 @@ impl WindowSizing {
             // recreated; it is reconfigured at that size afterwards
             // ([`reconfigure`](Self::reconfigure)).
             self.pass(size);
-            self.asked = Some((size, now));
+            self.ask(size, now);
             self.reconfigure = true;
             return Some(TaskRequest::Resize {
                 task_id: self.task_id,
@@ -1171,7 +1234,7 @@ impl WindowSizing {
         }
         if !std::mem::take(&mut self.resized_live) {
             if let Some((size, _)) = self.asked {
-                self.asked = Some((size, now));
+                self.ask(size, now);
             }
             return None;
         }
@@ -1180,6 +1243,7 @@ impl WindowSizing {
         // A task that has the size already reports the same bounds after it is
         // reconfigured, if it reports at all, so there is nothing to wait for.
         self.asked = (size != self.guest).then_some((size, now));
+        self.retried = false;
         Some(TaskRequest::Resize {
             task_id: self.task_id,
             width: size.0,
@@ -1315,6 +1379,13 @@ impl WindowSizing {
     /// taken the size the host asked for within [`SETTLE`]: the window then shows the task
     /// at the size it has, 1:1, rather than wait for a size that never comes.
     ///
+    /// A window that keeps the size the desktop gave it ([`set_held`](Self::set_held)) ignores
+    /// a size it is given, so it would keep showing the task's old frame in its corner. Its
+    /// task is asked for the window's size once more instead ([`retry`](Self::retry)), and
+    /// the window keeps its size. Only when the second request also goes unanswered for
+    /// [`SETTLE`] does the window go back to the size the task has, as any other window does:
+    /// a guest that cannot give the task that size is not asked for it every [`SETTLE`].
+    ///
     /// A window shown scaled since the end of a move, whose task has not reported the new
     /// density within [`SETTLE`], shows it 1:1 again, without changing its size.
     pub fn tick(&mut self, now: Instant) -> Option<(u32, u32)> {
@@ -1331,9 +1402,18 @@ impl WindowSizing {
                 self.passed.clear();
             }
         }
-        let (_, since) = self.asked?;
+        let (size, since) = self.asked?;
         if self.dragging || now.saturating_duration_since(since) < SETTLE {
             return None;
+        }
+        if self.retries() {
+            self.retried = true;
+            self.asked = Some((size, now));
+            self.retry = Some(size);
+            return None;
+        }
+        if self.retried {
+            self.given_up = Some(size);
         }
         self.asked = None;
         let shown = window_size_of(self.guest, self.scale(), &[self.view]);

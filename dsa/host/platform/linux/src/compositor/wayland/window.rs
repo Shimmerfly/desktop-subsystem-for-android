@@ -878,6 +878,7 @@ impl Dispatch<XdgToplevel, i32> for State {
                         Reported::Dragging(dragging) => FromHost::Dragging { task_id, dragging },
                         Reported::Focus(focused) => FromHost::Focus { task_id, focused },
                         Reported::Shown(shown) => FromHost::Shown { task_id, shown },
+                        Reported::Held(held) => FromHost::Held { task_id, held },
                     };
                     state.report(report);
                 }

@@ -41,6 +41,9 @@ pub enum Reported {
     Focus(bool),
     /// The window was hidden, or shown again.
     Shown(bool),
+    /// The window keeps the size the compositor gives it (maximised or full screen), or
+    /// stopped keeping it.
+    Held(bool),
 }
 
 /// One task window.
@@ -230,6 +233,10 @@ impl Toplevel {
         }
         if states.resizing && !before.resizing {
             reported.push(Reported::Dragging(true));
+        }
+        let held = |states: States| states.maximized || states.fullscreen;
+        if held(states) != held(before) {
+            reported.push(Reported::Held(held(states)));
         }
         if logical.0 > 0 && logical.1 > 0 {
             let size = self.to_pixels(logical);
@@ -464,6 +471,29 @@ mod tests {
             },
         );
         assert_eq!(window.caption_layout().resize_border, 0);
+    }
+
+    #[test]
+    fn fr4_a_maximized_or_full_screen_window_reports_that_it_keeps_its_size() {
+        let mut window = window();
+        let maximized = States {
+            maximized: true,
+            ..States::default()
+        };
+        assert_eq!(
+            window.configure((0, 0), maximized),
+            vec![Reported::Held(true)]
+        );
+        assert_eq!(window.configure((0, 0), maximized), vec![]);
+        let fullscreen = States {
+            fullscreen: true,
+            ..States::default()
+        };
+        assert_eq!(window.configure((0, 0), fullscreen), vec![]);
+        assert_eq!(
+            window.configure((0, 0), States::default()),
+            vec![Reported::Held(false)]
+        );
     }
 
     #[test]
