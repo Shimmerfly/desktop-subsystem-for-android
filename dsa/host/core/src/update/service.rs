@@ -1370,6 +1370,19 @@ impl UserAndroid for UpdatingAndroid {
     fn language_server_gone(&self, server: u64) {
         UserAndroid::language_server_gone(&*self.session, server)
     }
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        UserAndroid::serve_bluetooth(&*self.session)
+    }
+    fn bluetooth_answer(
+        &self,
+        server: u64,
+        envelope: dsa_protocol::control::Envelope,
+    ) -> Result<(), String> {
+        UserAndroid::bluetooth_answer(&*self.session, server, envelope)
+    }
+    fn bluetooth_server_gone(&self, server: u64) {
+        UserAndroid::bluetooth_server_gone(&*self.session, server)
+    }
     fn watch_background(&self) -> Option<BackgroundWatch> {
         UserAndroid::watch_background(&*self.session)
     }
