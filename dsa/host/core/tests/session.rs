@@ -2946,6 +2946,7 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
         Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -2957,6 +2958,7 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
         .request(TaskRequest::CaptionCompat {
             below_title_bar: vec!["com.example.player".into()],
             keep_focus: Vec::new(),
+            title_bar_contract: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -2967,9 +2969,48 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
     );
     // The same list again is not news; an emptied one is.
     session
-        .caption_compat(vec!["com.example.player".into()], Vec::new())
+        .caption_compat(vec!["com.example.player".into()], Vec::new(), Vec::new())
         .unwrap();
-    session.caption_compat(Vec::new(), Vec::new()).unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
+    assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
+}
+
+#[test]
+fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_on_each_change() {
+    let compat = |packages: &[&str]| {
+        Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
+        })
+    };
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    // Said before the guest runs: told as soon as it connects, so Firefox's first task already
+    // starts with its top bar under the title bar.
+    session
+        .request(TaskRequest::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: vec!["org.mozilla.firefox".into()],
+        })
+        .unwrap();
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    assert_eq!(
+        next_caption_compat(&mut daemon),
+        compat(&["org.mozilla.firefox"])
+    );
+    // The same list again is not news; the user turning Firefox off is.
+    session
+        .caption_compat(Vec::new(), Vec::new(), vec!["org.mozilla.firefox".into()])
+        .unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
 
@@ -2982,6 +3023,7 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
                 .iter()
                 .map(|package| package.to_string())
                 .collect(),
+            title_bar_contract: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -2992,6 +3034,7 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
         .request(TaskRequest::CaptionCompat {
             below_title_bar: Vec::new(),
             keep_focus: vec!["com.ustwo.monumentvalley".into()],
+            title_bar_contract: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3002,9 +3045,15 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
     );
     // The same lists again are not news; turning the app off is.
     session
-        .caption_compat(Vec::new(), vec!["com.ustwo.monumentvalley".into()])
+        .caption_compat(
+            Vec::new(),
+            vec!["com.ustwo.monumentvalley".into()],
+            Vec::new(),
+        )
         .unwrap();
-    session.caption_compat(Vec::new(), Vec::new()).unwrap();
+    session
+        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
 

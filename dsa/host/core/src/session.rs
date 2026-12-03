@@ -2702,19 +2702,22 @@ impl Session {
             .map_err(|_| SessionError::Gone)
     }
 
-    /// Says which apps start below the title bar, and which keep their focus while another
-    /// app's window has it (`keep_focus`), as the user chose for each. The session keeps the
-    /// latest word in every state; the guest is told now if it is up, and each time it
-    /// connects, so a task that starts has its insets settled before its first screen.
+    /// Says which apps start below the title bar, which keep their focus while another app's
+    /// window has it (`keep_focus`), and which draw in the title bar (`title_bar_contract`), as
+    /// the user chose for each over DSA's built-in list. The session keeps the latest word in
+    /// every state; the guest is told now if it is up, and each time it connects, so a task
+    /// that starts has its insets settled before its first screen.
     pub fn caption_compat(
         &self,
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
     ) -> Result<(), SessionError> {
         self.commands
             .send(Command::CaptionCompat(control::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
             }))
             .map_err(|_| SessionError::Gone)
     }
@@ -3474,7 +3477,8 @@ impl Session {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => return self.caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+            } => return self.caption_compat(below_title_bar, keep_focus, title_bar_contract),
             TaskRequest::Launch { package_name } => Body::LaunchApp(control::LaunchApp {
                 package_name,
                 new_window: false,

@@ -433,10 +433,14 @@ pub enum TaskRequest {
     /// With it, the apps that keep their focus while another app's window has it
     /// (`keep_focus`, "keep game focus"): while a task of one of them stays visible, Android
     /// does not tell its app that it lost the focus. That list replaces the one before too,
-    /// and counts at once.
+    /// and counts at once. And the apps that draw in the title bar (`title_bar_contract`):
+    /// a task of one of them is treated as if its app had asked for a transparent caption bar
+    /// background, gets no top inset, and has its controls in the band found from its
+    /// accessibility nodes. That list counts when a task starts, as the first does.
     CaptionCompat {
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
     },
     /// The user closed the task's window; the agent ends the task.
     Close { task_id: i32 },
@@ -520,9 +524,12 @@ impl TaskRequest {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
             } => format!(
-                "start the tasks of {} apps below the title bar, and keep the focus of {} apps",
+                "start the tasks of {} apps below the title bar, let {} apps draw in the title \
+                 bar, and keep the focus of {} apps",
                 below_title_bar.len(),
+                title_bar_contract.len(),
                 keep_focus.len()
             ),
             TaskRequest::Launch { package_name } => format!("launch {package_name}"),

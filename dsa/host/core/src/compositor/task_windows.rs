@@ -19,8 +19,8 @@ use super::window_sizing::{
     ScalingMode, WindowSizing, BASE_DENSITY, DENSITY_AT_BASE_DPI, SETTLE,
 };
 use crate::app_windows::{
-    below_title_bar_packages, full_screen_place, keep_focus_packages, AppWindowSettings,
-    DpiScaling, FullScreenDefaults, FullScreenPlace,
+    below_title_bar_packages, full_screen_place, keep_focus_packages, title_bar_contract_packages,
+    AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
 };
 use crate::tasks::{Bounds, Task, TaskEvent, TaskOrientation, TaskRequest};
 
@@ -470,9 +470,10 @@ pub struct TaskWindows {
     /// Whether the user's window settings were read yet. Until then nothing is known of which
     /// apps start below the title bar, and the guest is told nothing.
     app_windows_known: bool,
-    /// The apps the guest was last told start below the title bar, and those it was told keep
-    /// their focus; `None` when it must be told again.
-    told_below_title_bar: Option<(Vec<String>, Vec<String>)>,
+    /// The apps the guest was last told start below the title bar, those it was told keep
+    /// their focus, and those it was told draw in the title bar; `None` when it must be told
+    /// again.
+    told_below_title_bar: Option<(Vec<String>, Vec<String>, Vec<String>)>,
     /// Where every app without its own choice shows its full screen.
     fullscreen_defaults: FullScreenDefaults,
     /// Whether each task was last told to keep a clear full screen request inside its window.
@@ -1773,8 +1774,9 @@ impl TaskWindows {
         requests
     }
 
-    /// The request that tells the guest which apps start below the title bar and which keep
-    /// their focus while another app's window has it ("keep game focus"), when the user's
+    /// The request that tells the guest which apps start below the title bar, which draw in it
+    /// (DSA's built-in list with the user's choices over it), and which keep their focus while
+    /// another app's window has it ("keep game focus"), when the user's
     /// settings say other lists than the guest was last told. The guest settles a task's
     /// insets when the task starts, so it hears the lists before any window asks for them;
     /// empty lists are told too, since the guest may hold older ones.
@@ -1783,7 +1785,11 @@ impl TaskWindows {
             return None;
         }
         let apps: Vec<AppWindowSettings> = self.app_windows.values().cloned().collect();
-        let lists = (below_title_bar_packages(&apps), keep_focus_packages(&apps));
+        let lists = (
+            below_title_bar_packages(&apps),
+            keep_focus_packages(&apps),
+            title_bar_contract_packages(&apps),
+        );
         if self.told_below_title_bar.as_ref() == Some(&lists) {
             return None;
         }
@@ -1791,6 +1797,7 @@ impl TaskWindows {
         Some(TaskRequest::CaptionCompat {
             below_title_bar: lists.0,
             keep_focus: lists.1,
+            title_bar_contract: lists.2,
         })
     }
 
@@ -2179,6 +2186,7 @@ mod tests {
         let compat = |packages: &[&str]| TaskRequest::CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
+            title_bar_contract: vec!["org.mozilla.firefox".to_string()],
         };
         let app = |package: &str, below: bool| AppWindowSettings {
             package_name: package.into(),
@@ -2228,6 +2236,7 @@ mod tests {
                 .iter()
                 .map(|package| package.to_string())
                 .collect(),
+            title_bar_contract: vec!["org.mozilla.firefox".to_string()],
         };
         let app = |package: &str, keep_focus: bool| AppWindowSettings {
             package_name: package.into(),
@@ -2272,6 +2281,93 @@ mod tests {
             windows.reconfigures(now),
             vec![compat(&["com.ustwo.monumentvalley"])]
         );
+    }
+
+    #[test]
+    fn fr22_the_guest_is_told_which_apps_have_the_title_bar_contract_forced() {
+        let now = Instant::now();
+        let compat = |packages: &[&str]| TaskRequest::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
+        };
+        let app = |package: &str, contract: Option<bool>| AppWindowSettings {
+            package_name: package.into(),
+            fixed_size: true,
+            title_bar_contract: contract,
+            ..AppWindowSettings::default()
+        };
+        let mut windows = TaskWindows::new();
+        // Nothing is said before the user's settings were read, not even the built-in list.
+        assert!(windows.reconfigures(now).is_empty());
+        // With no choice made, the built-in list goes: Firefox draws in the title bar.
+        windows.set_app_windows(&[]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![compat(&["org.mozilla.firefox"])]
+        );
+        assert!(windows.reconfigures(now).is_empty());
+        // The user's choice wins: on for another browser, off for Firefox.
+        windows.set_app_windows(&[
+            app("org.example.browser", Some(true)),
+            app("org.mozilla.firefox", Some(false)),
+        ]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![compat(&["org.example.browser"])]
+        );
+        // An empty list is told too: the guest holds the one before.
+        windows.set_app_windows(&[app("org.mozilla.firefox", Some(false))]);
+        assert_eq!(windows.reconfigures(now), vec![compat(&[])]);
+        assert!(windows.reconfigures(now).is_empty());
+        // A new watch and a service that came back are told again.
+        windows.sync(&[]);
+        assert_eq!(windows.reconfigures(now), vec![compat(&[])]);
+        windows.reset();
+        assert_eq!(windows.reconfigures(now), vec![compat(&[])]);
+    }
+
+    #[test]
+    fn fr22_a_window_of_a_task_with_the_contract_forced_is_app_drawn_with_its_nodes_as_controls() {
+        // The guest reports a forced task as one whose app asked for the transparent caption,
+        // with the pressable nodes in the band as its controls: the window treats it exactly so.
+        let mut windows = TaskWindows::new();
+        let mut firefox = task(1, "Firefox", 1280, 800);
+        firefox.transparent_caption = true;
+        let tab = Bounds {
+            left: 48,
+            top: 0,
+            right: 300,
+            bottom: 31,
+        };
+        let new_tab = Bounds {
+            left: 300,
+            top: 0,
+            right: 340,
+            bottom: 31,
+        };
+        firefox.caption_interactive = vec![tab, new_tab];
+        assert!(windows
+            .apply(&TaskEvent::Updated(firefox.clone()))
+            .contains(&WindowChange::CaptionMode {
+                task_id: 1,
+                below: false,
+                app_drawn: true,
+                interactive: vec![tab, new_tab],
+            }));
+        // A tab closed: the space it left drags the window.
+        firefox.caption_interactive = vec![Bounds {
+            left: 48,
+            right: 88,
+            ..new_tab
+        }];
+        assert!(windows
+            .apply(&TaskEvent::Updated(firefox))
+            .iter()
+            .any(|change| matches!(
+                change,
+                WindowChange::CaptionMode { interactive, .. } if interactive.len() == 1
+            )));
     }
 
     #[test]
@@ -3609,13 +3705,15 @@ mod tests {
             ..task(1, "Notes", 720, 1280)
         };
         windows.apply(&TaskEvent::Updated(app.clone()));
-        // 400 x 300 dp at 320 dpi. The guest also hears that no app starts below the title bar.
+        // 400 x 300 dp at 320 dpi. The guest also hears that no app starts below the title bar,
+        // and that the built-in list's apps draw in it.
         assert_eq!(
             windows.reconfigures(Instant::now()),
             vec![
                 TaskRequest::CaptionCompat {
                     below_title_bar: Vec::new(),
                     keep_focus: Vec::new(),
+                    title_bar_contract: vec!["org.mozilla.firefox".to_string()],
                 },
                 TaskRequest::Resize {
                     task_id: 1,
@@ -3753,6 +3851,7 @@ mod tests {
                 TaskRequest::CaptionCompat {
                     below_title_bar: Vec::new(),
                     keep_focus: Vec::new(),
+                    title_bar_contract: vec!["org.mozilla.firefox".to_string()],
                 },
                 TaskRequest::SetFullScreen {
                     task_id: 1,

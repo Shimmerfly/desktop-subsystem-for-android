@@ -5775,6 +5775,7 @@ impl HostApiService {
                 TaskRequest::CaptionCompat {
                     below_title_bar: compat.below_title_bar,
                     keep_focus: compat.keep_focus,
+                    title_bar_contract: compat.title_bar_contract,
                 },
             ),
             Some(request::Body::SetTaskCaption(caption)) => self.request(
@@ -8550,16 +8551,18 @@ impl HostApiClient {
         }))
     }
 
-    /// Tells the caller's Android which apps start below the title bar, and which keep their
-    /// focus while another app's window has it.
+    /// Tells the caller's Android which apps start below the title bar, which keep their focus
+    /// while another app's window has it, and which draw in the title bar.
     pub fn set_caption_compat(
         &mut self,
         below_title_bar: &[String],
         keep_focus: &[String],
+        title_bar_contract: &[String],
     ) -> Result<(), ClientError> {
         self.done(request::Body::SetCaptionCompat(types::SetCaptionCompat {
             below_title_bar: below_title_bar.to_vec(),
             keep_focus: keep_focus.to_vec(),
+            title_bar_contract: title_bar_contract.to_vec(),
         }))
     }
 
@@ -8638,7 +8641,8 @@ impl HostApiClient {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => self.set_caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+            } => self.set_caption_compat(below_title_bar, keep_focus, title_bar_contract),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
             TaskRequest::StopApp { package_name } => self.stop_app(package_name),
