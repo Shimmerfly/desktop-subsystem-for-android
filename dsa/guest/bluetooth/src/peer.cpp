@@ -1064,6 +1064,9 @@ void Controller::sdp(Link& link, Channel& channel, const Bytes& pdu) {
         record.attributes[0x0000] = sdpUint32(record.handle);
         record.attributes[0x0001] = sdpSequence(sdpUuid(service.uuid));
         record.uuids.push_back(service.uuid);
+        // Every service is reached over L2CAP, so a search for L2CAP finds even those the guest
+        // may not open, and Android learns what the device is.
+        record.uuids.push_back(uuidOf(0x0100));
         if (service.channel != 0) {
             Bytes l2cap = sdpSequence(sdpUuid(uuidOf(0x0100)));
             Bytes rfcomm = sdpUuid(uuidOf(0x0003));
@@ -1071,7 +1074,6 @@ void Controller::sdp(Link& link, Channel& channel, const Bytes& pdu) {
             Bytes protocols = l2cap;
             putBytes(protocols, sdpSequence(rfcomm));
             record.attributes[0x0004] = sdpSequence(protocols);
-            record.uuids.push_back(uuidOf(0x0100));
             record.uuids.push_back(uuidOf(0x0003));
         }
         record.attributes[0x0005] = sdpSequence(sdpUuid(uuidOf(0x1002)));
