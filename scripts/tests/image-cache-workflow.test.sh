@@ -12,7 +12,7 @@ key="$(step "Name the image's inputs")"
 for input in "'dsa/guest/image/**'" "'dsa/guest/framework/**'" "'dsa/guest/*/*.rc'" "'dsa/guest/*/*.xml'" \
     "'dsa/android-versions.json'" "'!dsa/guest/**/__pycache__/**'" '.scratch/guest-graphics' \
     '.scratch/channeld' '.scratch/hwcomposer' '.scratch/codec2' '.scratch/audio' '.scratch/sensors' \
-    '.scratch/camera' '.scratch/power-hal' '.scratch/gnss-hal' '.scratch/agent' \
+    '.scratch/camera' '.scratch/power-hal' '.scratch/gnss-hal' '.scratch/bluetooth-hal' '.scratch/agent' \
     '.scratch/build-tools/aapt2' '.scratch/arm-translation' "sed 's/^/argument: /' .scratch/image-args" \
     'sgdisk --version' 'qemu-img --version' '$ImageOS'; do
   grep -Fq -- "$input" <<<"$key" || { echo "the image's cache key does not name $input"; exit 1; }

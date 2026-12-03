@@ -470,6 +470,19 @@ pub trait UserAndroid: Send + Sync {
     fn language_server_gone(&self, server: u64) {
         let _ = server;
     }
+    /// Serves this Android's Bluetooth from now on. `None` when it takes none from the host.
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        None
+    }
+    /// A message of client `server`'s for this Android's Bluetooth.
+    fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        let _ = (server, envelope);
+        Err("this Android takes no Bluetooth from the host".into())
+    }
+    /// Client `server` no longer serves this Android's Bluetooth.
+    fn bluetooth_server_gone(&self, server: u64) {
+        let _ = server;
+    }
     /// The user's host system settings, which this Android follows: its time zone, languages,
     /// regional format, theme and accent color.
     fn set_system_settings(&self, settings: SystemSettings) {
@@ -1024,6 +1037,15 @@ impl UserAndroid for Session {
     }
     fn language_server_gone(&self, server: u64) {
         Session::language_server_gone(self, server)
+    }
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        Some(Session::serve_bluetooth(self))
+    }
+    fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        Session::bluetooth_answer(self, server, envelope)
+    }
+    fn bluetooth_server_gone(&self, server: u64) {
+        Session::bluetooth_server_gone(self, server)
     }
     fn set_system_settings(&self, settings: SystemSettings) {
         Session::set_system_settings(self, settings)
@@ -2039,6 +2061,76 @@ fn carry_language(
     }
 }
 
+/// How often a connection that serves Bluetooth looks for the Android's next message.
+const BLUETOOTH_POLL: Duration = Duration::from_millis(5);
+
+/// Carries the Bluetooth of `android` between it and the client on `connection`, until either
+/// goes away.
+fn carry_bluetooth(
+    connection: &mut dyn Connection,
+    peer: &Peer,
+    android: &dyn UserAndroid,
+    served: &crate::bluetooth::relay::Served,
+) {
+    loop {
+        loop {
+            match served.requests.try_recv() {
+                Ok(request) => {
+                    let frame = Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+                        control: dsa_protocol::encode(&request),
+                    });
+                    if send(connection, frame).is_err() {
+                        return;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    connection.close();
+                    return;
+                }
+            }
+        }
+        let frame = match connection.recv(Some(BLUETOOTH_POLL)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => continue,
+            Err(_) => return,
+        };
+        let carried = match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::BluetoothServiceFrame(frame)),
+            }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+            Ok(_) => {
+                eprintln!(
+                    "local API: a client of {} sent something other than Bluetooth on a \
+                     connection that serves it; closing its connection",
+                    peer.user
+                );
+                connection.close();
+                return;
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match carried {
+            Ok(envelope) => {
+                if let Err(why) = android.bluetooth_answer(served.id, envelope) {
+                    eprintln!(
+                        "local API: a client of {} sent a Bluetooth message the host never \
+                         sends ({why}); closing its connection",
+                        peer.user
+                    );
+                    connection.close();
+                    return;
+                }
+            }
+            Err(why) => eprintln!(
+                "local API: a client of {} sent an unreadable frame on a connection that serves \
+                 Bluetooth ({why}); dropping it",
+                peer.user
+            ),
+        }
+    }
+}
+
 /// How long the service waits for the next piece of an APK a client sends. A client reads the
 /// file as it sends it, so a gap this long means it is stuck or gone.
 const APK_CHUNK_WAIT: Duration = Duration::from_secs(30);
@@ -2871,6 +2963,9 @@ impl HostApiService {
             }
             if let Some(request::Body::ServeLanguageServices(_)) = request.body {
                 return self.serve_language(connection, &peer, request.id);
+            }
+            if let Some(request::Body::ServeBluetooth(_)) = request.body {
+                return self.serve_bluetooth(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchGeocoding(_)) = request.body {
                 return self.watch_geocoding(connection, &peer, request.id);
@@ -3849,6 +3944,44 @@ impl HostApiService {
             carry_language(&mut *connection, peer, &*android, &served);
         }
         android.language_server_gone(served.id);
+    }
+
+    /// Answers a ServeBluetooth request, then passes the Bluetooth messages of the client's
+    /// Android to it and its messages to the Android, until the client goes away. What it had
+    /// not answered then fails in the Android, and what it had open is lost there. A frame that
+    /// cannot be read is dropped; one the host never sends closes the connection.
+    fn serve_bluetooth(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let served = match self.androids.android(&peer.user) {
+            Err(why) => Err(error(ErrorCode::Unavailable, why)),
+            Ok(android) => match android.serve_bluetooth() {
+                Some(served) => Ok((android, served)),
+                None => Err(error(
+                    ErrorCode::Unavailable,
+                    "this Android takes no Bluetooth from the host".into(),
+                )),
+            },
+        };
+        let (android, served) = match served {
+            Ok(served) => served,
+            Err(body) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(body),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_ok() {
+            carry_bluetooth(&mut *connection, peer, &*android, &served);
+        }
+        android.bluetooth_server_gone(served.id);
     }
 
     /// Answers a WatchNotifications request, then passes the notifications of the client's
@@ -5996,6 +6129,7 @@ impl HostApiService {
                         | request::Body::AnswerPinShortcut(_)
                         | request::Body::WatchLocation(_)
                         | request::Body::ServeLanguageServices(_)
+                        | request::Body::ServeBluetooth(_)
                         | request::Body::SetSystemSettings(_)
                         | request::Body::WatchGamepads(_)
                         | request::Body::ListAppWindowSettings(_)
@@ -8862,6 +8996,23 @@ impl HostApiClient {
         }
     }
 
+    /// Serves the Bluetooth of the caller's Android: the client hears each of its Bluetooth
+    /// messages, and sends the host's. The connection carries nothing else from here on, so the
+    /// client is used up.
+    pub fn serve_bluetooth(mut self) -> Result<BluetoothServiceStream, ClientError> {
+        match self.exchange(
+            request::Body::ServeBluetooth(types::ServeBluetooth {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(BluetoothServiceStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that Bluetooth is served".into(),
+            )),
+        }
+    }
+
     /// Gives the caller's Android the system settings of the caller's host session.
     pub fn set_system_settings(&mut self, settings: &SystemSettings) -> Result<(), ClientError> {
         self.done(request::Body::SetSystemSettings(types::SetSystemSettings {
@@ -9964,6 +10115,44 @@ impl LanguageServiceStream {
     pub fn send(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
         let frame = Body::LanguageServiceFrame(types::LanguageServiceFrame {
             control: dsa_protocol::encode(answer),
+        });
+        send(&mut *self.connection, frame).map_err(ClientError::Transport)
+    }
+}
+
+/// A connection that serves the Bluetooth of the caller's Android, from
+/// [`HostApiClient::serve_bluetooth`].
+pub struct BluetoothServiceStream {
+    connection: Box<dyn Connection>,
+}
+
+impl BluetoothServiceStream {
+    /// The Android's next Bluetooth message, waiting at most `timeout`. `Ok(None)` means none
+    /// came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
+        let frame = match self.connection.recv(Some(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::BluetoothServiceFrame(frame)),
+            }) => dsa_protocol::decode(&frame.control)
+                .map(Some)
+                .map_err(|error| ClientError::Malformed(error.to_string())),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected a Bluetooth message".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+
+    /// Sends a message to the Android. Nothing is awaited. An error means the connection has
+    /// ended, and a new one is needed.
+    pub fn send(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        let frame = Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+            control: dsa_protocol::encode(message),
         });
         send(&mut *self.connection, frame).map_err(ClientError::Transport)
     }

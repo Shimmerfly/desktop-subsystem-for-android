@@ -10,9 +10,9 @@ use dsa_guest_channeld::router::{
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AgentConnected, AppInfo, AuthProof, CaptionCompat, CloseTask, DisplaySize, Envelope, GuestBoot,
-    Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames,
-    TaskRemoved, TaskUpdated, TasksShown,
+    AgentConnected, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat, CloseTask,
+    DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind,
+    PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -997,4 +997,66 @@ fn nfr1_without_a_dax_source_the_memory_report_passes_unchanged() {
     }));
     router.from_guest(AGENT, report.clone()).unwrap();
     assert_eq!(host.try_recv().unwrap(), report);
+}
+
+const BLUETOOTH_HAL: Peer = Peer(900);
+
+fn bluetooth_use(radio: bool, hal: bool) -> Vec<u8> {
+    frame(Body::BluetoothUse(BluetoothUse { radio, hal }))
+}
+
+#[test]
+fn fr26_the_host_hears_what_the_agent_and_the_bluetooth_hal_use_together() {
+    let (router, host) = router();
+    router.subscribe(AGENT, Arc::new(Recorder::default()));
+    let hal = router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+
+    // An app that uses Bluetooth opens; then Android's stack starts.
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_use(false, true))
+        .unwrap();
+    assert_eq!(
+        apart_from_boot(&host),
+        vec![bluetooth_use(true, false), bluetooth_use(true, true)]
+    );
+
+    // A host that connects again learns it.
+    router.host_connected();
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(true, true)]);
+
+    // The HAL exits once the stack lets it go: the host lets go of what it ran for it.
+    assert!(router.remove(hal));
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(true, false)]);
+
+    // The last app closes: nothing uses Bluetooth, and a host that connects hears nothing.
+    router
+        .from_guest(AGENT, bluetooth_use(false, false))
+        .unwrap();
+    assert_eq!(apart_from_boot(&host), vec![bluetooth_use(false, false)]);
+    router.host_connected();
+    assert!(apart_from_boot(&host).is_empty());
+}
+
+#[test]
+fn fr26_bluetooth_data_from_the_host_reaches_only_the_processes_that_use_bluetooth() {
+    let (router, _host) = router();
+    let composer = Arc::new(Recorder::default());
+    let hal = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, composer.clone());
+    router.subscribe(BLUETOOTH_HAL, hal.clone());
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_use(false, true))
+        .unwrap();
+    let value = frame(Body::BluetoothGattValue(BluetoothGattValue {
+        link: 1,
+        handle: 3,
+        value: vec![87],
+        indication: false,
+    }));
+    router.from_host(&value);
+    assert_eq!(hal.frames(), vec![value]);
+    assert!(composer.frames().is_empty());
 }

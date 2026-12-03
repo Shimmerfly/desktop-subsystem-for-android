@@ -2317,5 +2317,236 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.WidgetPreviews getWidgetPreviews();
 
+  /**
+   * <code>.dsa.control.v1.BluetoothUse bluetooth_use = 800;</code>
+   * @return Whether the bluetoothUse field is set.
+   */
+  boolean hasBluetoothUse();
+  /**
+   * <code>.dsa.control.v1.BluetoothUse bluetooth_use = 800;</code>
+   * @return The bluetoothUse.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothUse getBluetoothUse();
+
+  /**
+   * <code>.dsa.control.v1.HostBluetoothAdapter host_bluetooth_adapter = 801;</code>
+   * @return Whether the hostBluetoothAdapter field is set.
+   */
+  boolean hasHostBluetoothAdapter();
+  /**
+   * <code>.dsa.control.v1.HostBluetoothAdapter host_bluetooth_adapter = 801;</code>
+   * @return The hostBluetoothAdapter.
+   */
+  io.github.thisisthepy.dsa.control.v1.HostBluetoothAdapter getHostBluetoothAdapter();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothScan bluetooth_scan = 802;</code>
+   * @return Whether the bluetoothScan field is set.
+   */
+  boolean hasBluetoothScan();
+  /**
+   * <code>.dsa.control.v1.BluetoothScan bluetooth_scan = 802;</code>
+   * @return The bluetoothScan.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothScan getBluetoothScan();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertisement bluetooth_advertisement = 803;</code>
+   * @return Whether the bluetoothAdvertisement field is set.
+   */
+  boolean hasBluetoothAdvertisement();
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertisement bluetooth_advertisement = 803;</code>
+   * @return The bluetoothAdvertisement.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothAdvertisement getBluetoothAdvertisement();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothFound bluetooth_found = 804;</code>
+   * @return Whether the bluetoothFound field is set.
+   */
+  boolean hasBluetoothFound();
+  /**
+   * <code>.dsa.control.v1.BluetoothFound bluetooth_found = 804;</code>
+   * @return The bluetoothFound.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothFound getBluetoothFound();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothConnect bluetooth_connect = 805;</code>
+   * @return Whether the bluetoothConnect field is set.
+   */
+  boolean hasBluetoothConnect();
+  /**
+   * <code>.dsa.control.v1.BluetoothConnect bluetooth_connect = 805;</code>
+   * @return The bluetoothConnect.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothConnect getBluetoothConnect();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothConnected bluetooth_connected = 806;</code>
+   * @return Whether the bluetoothConnected field is set.
+   */
+  boolean hasBluetoothConnected();
+  /**
+   * <code>.dsa.control.v1.BluetoothConnected bluetooth_connected = 806;</code>
+   * @return The bluetoothConnected.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothConnected getBluetoothConnected();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothDisconnect bluetooth_disconnect = 807;</code>
+   * @return Whether the bluetoothDisconnect field is set.
+   */
+  boolean hasBluetoothDisconnect();
+  /**
+   * <code>.dsa.control.v1.BluetoothDisconnect bluetooth_disconnect = 807;</code>
+   * @return The bluetoothDisconnect.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothDisconnect getBluetoothDisconnect();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkLost bluetooth_link_lost = 808;</code>
+   * @return Whether the bluetoothLinkLost field is set.
+   */
+  boolean hasBluetoothLinkLost();
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkLost bluetooth_link_lost = 808;</code>
+   * @return The bluetoothLinkLost.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothLinkLost getBluetoothLinkLost();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothGattRead bluetooth_gatt_read = 809;</code>
+   * @return Whether the bluetoothGattRead field is set.
+   */
+  boolean hasBluetoothGattRead();
+  /**
+   * <code>.dsa.control.v1.BluetoothGattRead bluetooth_gatt_read = 809;</code>
+   * @return The bluetoothGattRead.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothGattRead getBluetoothGattRead();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothGattWrite bluetooth_gatt_write = 810;</code>
+   * @return Whether the bluetoothGattWrite field is set.
+   */
+  boolean hasBluetoothGattWrite();
+  /**
+   * <code>.dsa.control.v1.BluetoothGattWrite bluetooth_gatt_write = 810;</code>
+   * @return The bluetoothGattWrite.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothGattWrite getBluetoothGattWrite();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothGattResult bluetooth_gatt_result = 811;</code>
+   * @return Whether the bluetoothGattResult field is set.
+   */
+  boolean hasBluetoothGattResult();
+  /**
+   * <code>.dsa.control.v1.BluetoothGattResult bluetooth_gatt_result = 811;</code>
+   * @return The bluetoothGattResult.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothGattResult getBluetoothGattResult();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothGattValue bluetooth_gatt_value = 812;</code>
+   * @return Whether the bluetoothGattValue field is set.
+   */
+  boolean hasBluetoothGattValue();
+  /**
+   * <code>.dsa.control.v1.BluetoothGattValue bluetooth_gatt_value = 812;</code>
+   * @return The bluetoothGattValue.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothGattValue getBluetoothGattValue();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommOpen bluetooth_rfcomm_open = 813;</code>
+   * @return Whether the bluetoothRfcommOpen field is set.
+   */
+  boolean hasBluetoothRfcommOpen();
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommOpen bluetooth_rfcomm_open = 813;</code>
+   * @return The bluetoothRfcommOpen.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothRfcommOpen getBluetoothRfcommOpen();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommOpened bluetooth_rfcomm_opened = 814;</code>
+   * @return Whether the bluetoothRfcommOpened field is set.
+   */
+  boolean hasBluetoothRfcommOpened();
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommOpened bluetooth_rfcomm_opened = 814;</code>
+   * @return The bluetoothRfcommOpened.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothRfcommOpened getBluetoothRfcommOpened();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommData bluetooth_rfcomm_data = 815;</code>
+   * @return Whether the bluetoothRfcommData field is set.
+   */
+  boolean hasBluetoothRfcommData();
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommData bluetooth_rfcomm_data = 815;</code>
+   * @return The bluetoothRfcommData.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothRfcommData getBluetoothRfcommData();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommClose bluetooth_rfcomm_close = 816;</code>
+   * @return Whether the bluetoothRfcommClose field is set.
+   */
+  boolean hasBluetoothRfcommClose();
+  /**
+   * <code>.dsa.control.v1.BluetoothRfcommClose bluetooth_rfcomm_close = 816;</code>
+   * @return The bluetoothRfcommClose.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothRfcommClose getBluetoothRfcommClose();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothPair bluetooth_pair = 817;</code>
+   * @return Whether the bluetoothPair field is set.
+   */
+  boolean hasBluetoothPair();
+  /**
+   * <code>.dsa.control.v1.BluetoothPair bluetooth_pair = 817;</code>
+   * @return The bluetoothPair.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothPair getBluetoothPair();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothPaired bluetooth_paired = 818;</code>
+   * @return Whether the bluetoothPaired field is set.
+   */
+  boolean hasBluetoothPaired();
+  /**
+   * <code>.dsa.control.v1.BluetoothPaired bluetooth_paired = 818;</code>
+   * @return The bluetoothPaired.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothPaired getBluetoothPaired();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothNameRequest bluetooth_name_request = 819;</code>
+   * @return Whether the bluetoothNameRequest field is set.
+   */
+  boolean hasBluetoothNameRequest();
+  /**
+   * <code>.dsa.control.v1.BluetoothNameRequest bluetooth_name_request = 819;</code>
+   * @return The bluetoothNameRequest.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothNameRequest getBluetoothNameRequest();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothName bluetooth_name = 820;</code>
+   * @return Whether the bluetoothName field is set.
+   */
+  boolean hasBluetoothName();
+  /**
+   * <code>.dsa.control.v1.BluetoothName bluetooth_name = 820;</code>
+   * @return The bluetoothName.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothName getBluetoothName();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

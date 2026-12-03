@@ -26,11 +26,13 @@
 //! Android on their default output device ([`audio`]), and records their default capture
 //! device for its microphone ([`microphone`]). It answers the text-to-speech engine, speech
 //! recognition service and spell checker of the user's Android with Windows' own
-//! ([`language`]).
+//! ([`language`]). It lends the computer's Bluetooth to the apps in the user's Android while
+//! they use it ([`bluetooth`]).
 
 pub mod adapter;
 pub mod audio;
 pub mod background;
+pub mod bluetooth;
 pub mod clipboard;
 pub mod committed;
 pub mod device_recovery;
@@ -192,6 +194,8 @@ pub struct Compositor {
     give_location: bool,
     /// Whether the user's Android speaks, recognises speech and checks spelling with Windows.
     serve_language: bool,
+    /// Whether the apps in the user's Android use the computer's Bluetooth.
+    serve_bluetooth: bool,
     /// Whether the address lookups of the user's Android are answered here, and what its apps
     /// share with the PC is shown in Windows' share window.
     host_services: bool,
@@ -357,6 +361,7 @@ impl Compositor {
             passkeys: true,
             give_location: true,
             serve_language: true,
+            serve_bluetooth: true,
             host_services: true,
             show_background: true,
             touch_gestures: touch_gestures::TouchGestureSetup::for_this_user(),
@@ -401,6 +406,7 @@ impl Compositor {
             passkeys: false,
             give_location: false,
             serve_language: false,
+            serve_bluetooth: false,
             host_services: false,
             show_background: false,
             touch_gestures: None,
@@ -542,6 +548,7 @@ impl Compositor {
         let clipboard_thread = self.start_clipboard(&stop);
         let location_thread = self.start_location(&stop);
         let language_thread = self.start_language(&stop);
+        let bluetooth_thread = self.start_bluetooth(&stop);
         let notifications_thread = self.start_notifications(&stop);
         let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&stop);
@@ -781,6 +788,9 @@ impl Compositor {
             let _ = thread.join();
         }
         if let Some(thread) = language_thread {
+            let _ = thread.join();
+        }
+        if let Some(thread) = bluetooth_thread {
             let _ = thread.join();
         }
         if let Some(thread) = notifications_thread {
@@ -1104,6 +1114,28 @@ impl Compositor {
                 note(
                     failed.as_deref(),
                     &format!("could not start the speech and spelling thread: {e}"),
+                )
+            })
+            .ok()
+    }
+
+    /// Starts lending the computer's Bluetooth to the user's Android, on a thread of its own
+    /// that ends with `stop`. Windows' Bluetooth is used only while Android uses Bluetooth.
+    fn start_bluetooth(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+        if !self.serve_bluetooth {
+            return None;
+        }
+        let connector = (self.local_api_connector)();
+        let stop = Arc::clone(stop);
+        let logger = self.logger.clone();
+        let failed = self.logger.clone();
+        thread::Builder::new()
+            .name("dsa-wm-bluetooth".into())
+            .spawn(move || bluetooth::serve(connector, stop, logger))
+            .map_err(|e| {
+                note(
+                    failed.as_deref(),
+                    &format!("could not start the Bluetooth thread: {e}"),
                 )
             })
             .ok()

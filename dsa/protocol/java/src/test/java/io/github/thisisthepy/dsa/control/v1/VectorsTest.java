@@ -407,6 +407,21 @@ public final class VectorsTest {
                         .setId(0)
                         .setDurationMs(80))
                 .build());
+        cases.put("bluetooth_use_hal", Envelope.newBuilder()
+                .setBluetoothUse(BluetoothUse.newBuilder()
+                        .setHal(true))
+                .build());
+        cases.put("bluetooth_gatt_value", Envelope.newBuilder()
+                .setBluetoothGattValue(BluetoothGattValue.newBuilder()
+                        .setLink(1)
+                        .setHandle(3)
+                        .setValue(ByteString.copyFrom(new byte[] {0x57})))
+                .build());
+        cases.put("bluetooth_rfcomm_data", Envelope.newBuilder()
+                .setBluetoothRfcommData(BluetoothRfcommData.newBuilder()
+                        .setStream(2)
+                        .setData(ByteString.copyFromUtf8("AT")))
+                .build());
         cases.put("location_request_active", Envelope.newBuilder()
                 .setLocationRequest(LocationRequest.newBuilder()
                         .setActive(true)

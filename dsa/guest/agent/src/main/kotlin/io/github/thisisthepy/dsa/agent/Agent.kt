@@ -42,6 +42,8 @@ import io.github.thisisthepy.dsa.agent.files.GuestDrag
 import io.github.thisisthepy.dsa.agent.geocode.GeocodeAnswer
 import io.github.thisisthepy.dsa.agent.geocode.GeocodeLookup
 import io.github.thisisthepy.dsa.agent.geocode.HostGeocoder
+import io.github.thisisthepy.dsa.agent.bluetooth.BluetoothPort
+import io.github.thisisthepy.dsa.agent.bluetooth.BluetoothUse
 import io.github.thisisthepy.dsa.agent.location.NetworkLocation
 import io.github.thisisthepy.dsa.agent.location.NetworkLocationSink
 import io.github.thisisthepy.dsa.agent.files.FileOpener
@@ -253,6 +255,8 @@ class Agent(
     /** The default display's windows, among them the apps' overlay windows the host shows. */
     private val overlayWindows: io.github.thisisthepy.dsa.agent.overlays.OverlaySource =
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
+    /** Android's Bluetooth adapter, which is on only while an app that uses it is open. */
+    bluetooth: BluetoothPort = BluetoothPort.NONE,
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -571,6 +575,14 @@ class Agent(
     )
     private val usedAppsCompile = UsedAppsCompile(appMemory, scheduler, log, clock, ownPackage)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
+    private val bluetoothUse = BluetoothUse(
+        send = { frame -> channel.send(frame) },
+        port = bluetooth,
+        log = log,
+        isConnected = { channel.connected },
+        schedule = { delay, work -> scheduler.postDelayed(delay, work) },
+        clock = clock,
+    )
     private val geocoder = HostGeocoder({ frame -> channel.send(frame) }, log, isConnected = { channel.connected }, scheduler)
     private val accessibilityExport = AccessibilityExport(
         accessibility,
@@ -603,6 +615,11 @@ class Agent(
         scheduler.post {
             agentThread = Thread.currentThread()
             backupRuns.start()
+            try {
+                bluetoothUse.start()
+            } catch (e: Exception) {
+                log.warn("could not take charge of Bluetooth; Android's adapter is left as it is", e)
+            }
             freeform.start()
             closedApps.configure()
             cachedProcesses?.start()
@@ -912,6 +929,7 @@ class Agent(
         hostCalls.connected()
         language.connected()
         networkLocation.connected()
+        bluetoothUse.connected()
         installed.resend()
         shortcutReporter.resend()
         pinRequests.disconnected()
@@ -1127,6 +1145,7 @@ class Agent(
         if (printer.handle(envelope)) return true
         if (language.handle(envelope)) return true
         if (networkLocation.handle(envelope)) return true
+        if (bluetoothUse.handle(envelope)) return true
         if (geocoder.handle(envelope)) return true
         if (appUninstaller.handle(envelope)) return true
         if (appReinstaller.handle(envelope)) return true
@@ -1364,6 +1383,12 @@ class Agent(
         // A task whose app left freeform goes back to its window when the host says so, and is
         // reported at its window's bounds from the start.
         val (running, windowing) = fullScreenHolds.apply(stacked)
+        // Bluetooth is on while an app that uses it has a window, connected or not.
+        try {
+            bluetoothUse.tasks(running.map { it.packageName }.toSet())
+        } catch (e: Exception) {
+            log.warn("following which open apps use Bluetooth failed", e)
+        }
         for (change in windowing) {
             val done = when (change) {
                 is WindowingChange.ToFreeform -> actions.setWindowingMode(change.taskId, change.bounds)

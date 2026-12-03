@@ -131,8 +131,6 @@ UNNEEDED_APPS = [
     "PhotoTable",
     "LiveWallpapersPicker",
     "WallpaperPicker",
-    # Bluetooth MIDI needs the Bluetooth stack, which has no controller here.
-    "BluetoothMidiService",
     # The secure element service is a persistent process, and no secure element exists here.
     "SecureElement",
     # The search widget lives on the launcher, which is removed.
@@ -158,8 +156,9 @@ REMOVED_APPS = SHELL_APPS + UNNEEDED_APPS
 
 # Vendor HALs whose devices a Hyper-V VM does not have: oemlock, UWB and Bluetooth talk to
 # the host over Cuttlefish's virtio consoles, and Thread needs a radio. They abort in a loop,
-# and system_server waits for the oemlock HAL, which their APEXes declare, forever. Without
-# its HAL the Bluetooth app aborts too, waiting for the controller, each time it restarts.
+# and system_server waits for the oemlock HAL, which their APEXes declare, forever. Cuttlefish's
+# Bluetooth HAL reaches a controller emulator on Cuttlefish's host; DSA's (BLUETOOTH_FILES)
+# takes its place and reaches the host's Bluetooth.
 # NFC and the radio interface layer reach Cuttlefish's NFC and modem simulators the same way.
 REMOVED_APEXES = [
     "com.google.cf.oemlock",
@@ -663,8 +662,9 @@ MEMORY_PROPS = {
 # load into memory of its own, and pure cost for the classes no process here ever uses. These
 # are the features a desktop guest has no device or app for: the modem's telephony (the radio
 # HAL and TeleService are removed), SIM and eSIM, SMS and MMS, IMS and carrier services, cars,
-# TV input, watches and wearables, NFC, the Bluetooth profiles (the guest has no controller),
-# and the lock screen's pattern and credential UI (there is no keyguard and no SystemUI). An
+# TV input, watches and wearables, NFC, the Bluetooth profiles (only the Bluetooth app and the
+# few apps that use Bluetooth load them, and the guest's audio stays with the host's), and the
+# lock screen's pattern and credential UI (there is no keyguard and no SystemUI). An
 # app that does use one loads the class the first time it does, as for any class not
 # preloaded, so nothing behaves differently. The telephony and Bluetooth classes apps reach in
 # ordinary code (TelephonyManager for the network's country, BluetoothAdapter to ask whether
@@ -1202,6 +1202,7 @@ DSA_SERVED_INSTANCES = {
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
     "VENDOR/bin/hw/dsa-health": ("aidl", "android.hardware.health", "IHealth", "default"),
     "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
+    "VENDOR/bin/hw/dsa-bluetooth": ("aidl", "android.hardware.bluetooth", "IBluetoothHci", "default"),
     "VENDOR/bin/hw/dsa-codec2": ("aidl", "android.hardware.media.c2", "IComponentStore", "default"),
     "VENDOR/bin/hw/dsa-sensors": ("aidl", "android.hardware.sensors", "ISensors", "default"),
     "VENDOR/bin/hw/dsa-camera": ("aidl", "android.hardware.camera.provider", "ICameraProvider", "internal/0"),
@@ -3151,15 +3152,21 @@ def edit_apk(data, name, code=None, controllers=None, dimensions=None, theme_att
     return out.getvalue()
 
 
-def edit_settings_apk(data, name):
-    """Settings.apk without the preferences, and the code, that need the Bluetooth service,
-    without the calls into apps the image leaves out (SETTINGS_CODE_WITHOUT_REMOVED_APPS),
+def edit_settings_apk(data, name, bluetooth=False):
+    """Settings.apk without the preferences, and the code, that need the Bluetooth service, when
+    the image has no Bluetooth HAL (`bluetooth` false), without the calls into apps the image
+    leaves out (SETTINGS_CODE_WITHOUT_REMOVED_APPS),
     without the Display page's brightness rows (SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS), and
     with its pages' large titles opening expanded or folded as the Settings overlay's theme
     says (SETTINGS_TITLE_EXPANDED). Its home list keeps Android's own freeform padding
     (SETTINGS_FREEFORM_WINDOW), and its other pages get the same room below their last row
     (SETTINGS_LIST_END, SETTINGS_CODE_LIST_END)."""
-    return edit_apk(data, name, code=SETTINGS_CODE, controllers=SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH,
+    if bluetooth:
+        code = {**SETTINGS_CODE_WITHOUT_REMOVED_APPS, **SETTINGS_CODE_LIST_END}
+        controllers = {}
+    else:
+        code, controllers = SETTINGS_CODE, SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH
+    return edit_apk(data, name, code=code, controllers=controllers,
                     dimensions=SETTINGS_LIST_END, theme_attributes=SETTINGS_TITLE_EXPANDED,
                     keys=SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS)
 
@@ -3876,6 +3883,34 @@ CUTTLEFISH_GNSS_FOLDERS = [
     "VENDOR/etc/init/",
     "VENDOR/etc/vintf/manifest/",
 ]
+# DSA's Bluetooth HAL (dsa/guest/bluetooth), a virtual controller that lends the host's
+# Bluetooth to Android's stack, in the place of Cuttlefish's (com.google.cf.bt, removed with the
+# other HALs a VM has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
+# service, started only while the adapter is on; bluetooth.cil lets it reach dsa-channeld. With
+# it the image declares the Bluetooth features again (BLUETOOTH_FEATURES), and Settings keeps
+# the screens it can only show with Bluetooth (edit_settings_apk).
+BLUETOOTH_DIR = REPO / "dsa/guest/bluetooth"
+BLUETOOTH_FILES = {
+    "VENDOR/bin/hw/dsa-bluetooth": None,
+    "VENDOR/etc/init/dsa-bluetooth.rc": BLUETOOTH_DIR / "dsa-bluetooth.rc",
+    "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml": BLUETOOTH_DIR / "dsa-bluetooth.xml",
+}
+BLUETOOTH_CONTEXT = "/vendor/bin/hw/dsa-bluetooth u:object_r:hal_bluetooth_default_exec:s0"
+# The features unavailable-features.xml withdraws only while the image has no Bluetooth HAL:
+# declared without one, system_server starts a Bluetooth stack that waits for a controller
+# forever.
+BLUETOOTH_FEATURES = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"]
+
+
+def unavailable_features(bluetooth=False):
+    """The features the image withdraws (unavailable-features.xml), the Bluetooth ones only
+    while it has no Bluetooth HAL."""
+    text = (HERE / "unavailable-features.xml").read_text()
+    if bluetooth:
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if not any(f'<unavailable-feature name="{f}" />' in line for f in BLUETOOTH_FEATURES))
+    return text.encode()
+
 # DSA's Codec 2.0 HAL (dsa/guest/codec2), whose video decoders decode on the host's GPU. It
 # runs in the vendor codec domain (mediacodec); codec2.cil lets it reach the host's video port
 # and map the buffers it writes pictures into. Its decoders are listed in
@@ -6614,7 +6649,7 @@ AGENT_FS_CONFIG = [
 
 def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power=False, codec2=False,
                                 audio=False, gnss=False, sensors=False,
-                                camera=False, keymint=False, dxg=None):
+                                camera=False, keymint=False, dxg=None, bluetooth=False):
     """Adds same_process_hal_file contexts for guest graphics libraries if not present, and
     opens the DRM cards to every graphics client. With `dxg`, the dxg drivers' target_files
     names, it labels them and /dev/dxg too.
@@ -6652,6 +6687,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-audio", AUDIO_CONTEXT))
     if gnss:
         entries.append((r"/vendor/bin/hw/dsa-gnss", GNSS_CONTEXT))
+    if bluetooth:
+        entries.append((r"/vendor/bin/hw/dsa-bluetooth", BLUETOOTH_CONTEXT))
     if keymint:
         entries.append((r"/vendor/bin/hw/dsa-keymint", KEYMINT_CONTEXT))
     if sensors:
@@ -6799,7 +6836,7 @@ def add_filesystem_config(fs_config_text, rules):
 
 def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=False, power=False,
                                     codec2=False, audio=False, gnss=False, sensors=False,
-                                    camera=False, keymint=False):
+                                    camera=False, keymint=False, bluetooth=False):
     """Adds filesystem configuration entries for the files DSA adds to vendor if not present."""
     lines = fs_config_text.splitlines()
     entries = [
@@ -6831,6 +6868,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
         ]
     for name in ((list(POWER_FILES) if power else []) + (list(CODEC2_FILES) if codec2 else [])
                  + (list(GNSS_FILES) if gnss else [])
+                 + (list(BLUETOOTH_FILES) if bluetooth else [])
                  + (list(SENSORS_FILES) if sensors else [])
                  + (list(CAMERA_FILES) if camera else [])):
         path = name.lower()
@@ -6861,6 +6899,7 @@ CHANNELD_POLICY = HERE / "sepolicy/channeld.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
+BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
 CAMERA_POLICY = HERE / "sepolicy/camera.cil"
@@ -7367,7 +7406,7 @@ def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_vers
 
 def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=None, channeld=None,
            agent=None, hwcomposer=None, framework_overlay=None, settings_overlay=None, power_hal=None,
-           codec2=None, audio=None, gnss_hal=None,
+           codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None,
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
            arch=None, uncompressed_erofs=False, dxg_drivers=None, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
@@ -7379,7 +7418,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     Cuttlefish's when `power_hal` names the folder that holds dsa-power and dsa-health, and
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
     and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
-    when `gnss_hal` names it, and DSA's sensors HAL in place of Cuttlefish's when `sensors`
+    when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
+    Bluetooth features it brings back, when `bluetooth_hal` names it, and DSA's sensors HAL in
+    place of Cuttlefish's when `sensors`
     names it, and DSA's camera HAL, which lends the host's cameras, in place of Cuttlefish's
     emulated cameras when `camera` names it, and the default ARM translation package's system
     image when `arm_translation` names the package's folder, and the patched framework's files
@@ -7450,6 +7491,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             for name, source in GNSS_FILES.items()
         }
     has_gnss = gnss_payloads is not None
+    bluetooth_payloads = None
+    if bluetooth_hal is not None:
+        if channeld is None:
+            raise ValueError("the Bluetooth HAL reaches the host through dsa-channeld; give --channeld too")
+        bluetooth_payloads = {
+            name: Path(bluetooth_hal).read_bytes() if source is None else source.read_bytes()
+            for name, source in BLUETOOTH_FILES.items()
+        }
+    has_bluetooth = bluetooth_payloads is not None
     sensors_payloads = None
     if sensors is not None:
         sensors_payloads = {
@@ -7470,7 +7520,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         graphics_payload, vulkan_payload, channeld_payload, agent_payload, hwcomposer_payload,
         overlay_payload, settings_overlay_payload, *design_payloads.values(),
         *(power_payloads or {}).values(), *(codec2_payloads or {}).values(),
-        audio_payload, *(gnss_payloads or {}).values(), *(sensors_payloads or {}).values(),
+        audio_payload, *(gnss_payloads or {}).values(), *(bluetooth_payloads or {}).values(),
+        *(sensors_payloads or {}).values(),
         *(camera_payloads or {}).values(), *(framework or {}).values(),
         *(dxg_payloads or {}).values(), *(default_apps_payloads or {}).values(),
     ])
@@ -7581,6 +7632,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if has_gnss:
                 # The GNSS HAL reaches the daemon.
                 plat_patched += "\n" + GNSS_POLICY.read_text()
+            if has_bluetooth:
+                # The Bluetooth HAL reaches the daemon.
+                plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
             if has_sensors:
                 # The sensors HAL reaches the host's sensor port.
                 plat_patched += "\n" + SENSORS_POLICY.read_text()
@@ -7634,7 +7688,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 text = update_plat_file_contexts(text)
             if name == "VENDOR/etc/selinux/vendor_file_contexts":
                 text = update_vendor_file_contexts(text, channeld_payload is not None, has_hwcomposer,
-                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                    dxg=dxg_payloads)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
@@ -7704,7 +7758,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 print(f"replacing {name} with the app built from dsa/apps", flush=True)
                 data = default_apps_payloads.pop(name)
                 if name.endswith(SETTINGS_APK):
-                    data = edit_settings_apk(data, name)
+                    data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
             else:
                 data = zin.read(name)
                 if name in PROP_FILES:
@@ -7732,7 +7786,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name == DXG_UEVENTD and dxg_payloads is not None:
                     data = add_dxg_ueventd_rule(data.decode()).encode()
                 elif name.endswith(SETTINGS_APK):
-                    data = edit_settings_apk(data, name)
+                    data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
                 elif name.endswith(tuple(BOOT_RECEIVER_FREE_APKS)):
                     data = edit_boot_receivers(data, name)
                 elif name == SERVICES_JAR:
@@ -7811,7 +7865,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                             text += f"{prefix}{DIRECT_MAPPED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
-                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint)
+                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
                         if overlay_payload is not None:
                             text = add_filesystem_config(text, FRAMEWORK_OVERLAY_FS_CONFIG)
                         if settings_overlay_payload is not None:
@@ -7832,7 +7886,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in ("VENDOR/etc/selinux/vendor_file_contexts", "META/vendor_file_contexts"):
                     data = update_vendor_file_contexts(data.decode(), channeld_payload is not None,
                                                        has_hwcomposer, has_power, codec2=has_codec2,
-                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                        dxg=dxg_payloads).encode()
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
@@ -7888,7 +7942,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
-        zout.writestr(UNAVAILABLE_FEATURES, (HERE / "unavailable-features.xml").read_bytes())
+        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth))
         if has_hwcomposer:
             zout.writestr(HWCOMPOSER_BINARY, hwcomposer_payload)
             zout.writestr(HWCOMPOSER_RC, (HWCOMPOSER_DIR / "dsa-hwcomposer.rc").read_bytes())
@@ -7913,6 +7967,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(AUDIO_RC, (AUDIO_DIR / "dsa-audio.rc").read_bytes())
         if has_gnss:
             for name, payload in gnss_payloads.items():
+                zout.writestr(name, payload)
+        if has_bluetooth:
+            for name, payload in bluetooth_payloads.items():
                 zout.writestr(name, payload)
         if has_sensors:
             for name, payload in sensors_payloads.items():
@@ -7963,7 +8020,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             replaced_vulkan_payload = True
         if "VENDOR/etc/selinux/vendor_file_contexts" not in names:
             contexts = update_vendor_file_contexts("", channeld_payload is not None, has_hwcomposer, has_power,
-                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint,
+                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth,
                                                    dxg=dxg_payloads)
             if widevine_hal:
                 contexts = with_widevine_file_contexts(contexts)
@@ -9890,6 +9947,9 @@ def main():
     parser.add_argument("--gnss-hal", type=Path,
                         help="DSA's GNSS HAL (dsa-gnss) built for the guest; it replaces Cuttlefish's "
                              "and gives the guest the host computer's location")
+    parser.add_argument("--bluetooth-hal", type=Path,
+                        help="DSA's Bluetooth HAL (dsa-bluetooth) built for the guest; it lends the "
+                             "host computer's Bluetooth to the apps, and brings the Bluetooth features back")
     parser.add_argument("--agent", type=Path,
                         help="the guest agent's APK (DsaAgent), unsigned or signed with any key; "
                         "the image signs it with the platform key")
@@ -9994,7 +10054,7 @@ def main():
     modify(target_files, modified, graphics_library=graphics_library, vulkan_driver=vulkan_driver,
            otatools=otatools, channeld=args.channeld, agent=args.agent, hwcomposer=args.hwcomposer,
            framework_overlay=framework_overlay, settings_overlay=settings_overlay, power_hal=args.power_hal,
-           codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal,
+           codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal, bluetooth_hal=args.bluetooth_hal,
            sensors=args.sensors, camera=args.camera, arm_translation=args.arm_translation,
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
            arch=args.arch, uncompressed_erofs=args.uncompressed_erofs,

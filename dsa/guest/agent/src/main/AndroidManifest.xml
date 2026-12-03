@@ -188,6 +188,18 @@
     -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!--
+      Turning Android's Bluetooth adapter on while an app that uses Bluetooth is open and off
+      after, bonding with the devices the host has paired, and confirming Android's side of a
+      pairing the host has already agreed to. The agent follows the apps' permissions to know
+      which use Bluetooth.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" />
+    <uses-permission android:name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS" />
 
     <!--
       The agent's own windows draw in software (hardwareAccelerated false), so it holds no GPU

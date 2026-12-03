@@ -169,6 +169,15 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     # Windows' share window, for what apps in the user's Android share with the PC.
     "ApplicationModel_DataTransfer",
+    # The computer's Bluetooth for the apps in the user's Android: the radio, the paired
+    # devices, low energy scans and GATT, RFCOMM sockets and pairing.
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Bluetooth_Rfcomm",
+    "Devices_Radios",
+    "Networking",
+    "Networking_Sockets",
 ] }
 
 [build-dependencies]
