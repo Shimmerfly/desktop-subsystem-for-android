@@ -1,0 +1,203 @@
+package io.github.thisisthepy.dsa.agent.bluetooth
+
+import io.github.thisisthepy.dsa.agent.RecordingLog
+import io.github.thisisthepy.dsa.agent.decode
+import io.github.thisisthepy.dsa.control.v1.BluetoothRadio
+import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.control.v1.HostBluetoothAdapter
+import io.github.thisisthepy.dsa.control.v1.HostBluetoothDevice
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Android's Bluetooth runs only while an app that uses it is open: the agent asks the host for
+ * its adapter, turns Android's on when the host's radio is on, bonds with the host's paired
+ * devices, and turns it off again a while after the last such app closes.
+ */
+class BluetoothUseTest {
+    private val log = RecordingLog()
+    private val sent = mutableListOf<Envelope>()
+    private var connected = true
+    private var now = 0L
+    private val delayed = mutableListOf<Pair<Long, () -> Unit>>()
+
+    private class FakePort : BluetoothPort {
+        var on = false
+        val users = mutableSetOf("com.example.scanner")
+        val bonded = mutableSetOf<String>()
+        val bondsStarted = mutableListOf<HostPaired>()
+        var confirm: ((String) -> Boolean)? = null
+        var permissionsChanged: (() -> Unit)? = null
+        var scanningKeptOff = false
+        override fun present() = true
+        override fun enabled() = on
+        override fun ready() = on
+        override fun enable(): Boolean {
+            on = true
+            return true
+        }
+        override fun disable(): Boolean {
+            on = false
+            return true
+        }
+        override fun keepScanningOff() {
+            scanningKeptOff = true
+        }
+        override fun bonded() = bonded.toSet()
+        override fun bonding() = false
+        override fun bond(device: HostPaired): Boolean {
+            bondsStarted += device
+            bonded += device.address
+            return true
+        }
+        override fun usesBluetooth(packageName: String) = packageName in users
+        override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) {
+            this.confirm = confirm
+            this.permissionsChanged = permissionsChanged
+        }
+    }
+
+    private val port = FakePort()
+    private val use = BluetoothUse(
+        send = { sent += decode(it); true },
+        port = port,
+        log = log,
+        isConnected = { connected },
+        schedule = { delay, work -> delayed += (now + delay) to work },
+        clock = { now },
+    )
+
+    private fun advance(millis: Long) {
+        now += millis
+        while (true) {
+            val due = delayed.filter { it.first <= now }
+            if (due.isEmpty()) return
+            delayed.removeAll(due)
+            due.forEach { it.second() }
+        }
+    }
+
+    private fun host(radio: BluetoothRadio, vararg paired: HostBluetoothDevice) {
+        use.handle(
+            Envelope.newBuilder().setHostBluetoothAdapter(
+                HostBluetoothAdapter.newBuilder().setRadio(radio).addAllPaired(paired.toList()),
+            ).build(),
+        )
+    }
+
+    private val headphones = HostBluetoothDevice.newBuilder()
+        .setAddress(0x001A7DDA7113L).setName("Headphones").setPaired(true).setClassic(true).build()
+    private val sensor = HostBluetoothDevice.newBuilder()
+        .setAddress(0xC47C8D6A3301uL.toLong()).setName("Sensor").setPaired(true).setLe(true).build()
+
+    private fun usesRadio(): List<Boolean> =
+        sent.filter { it.bodyCase == Envelope.BodyCase.BLUETOOTH_USE }.map { it.bluetoothUse.radio }
+
+    @Test
+    fun fr26_bluetooth_is_off_until_an_app_that_uses_it_opens() {
+        port.on = true
+        use.start()
+        assertFalse("an adapter Android kept on goes off", port.on)
+        assertTrue(port.scanningKeptOff)
+        use.tasks(setOf("com.example.notes"))
+        assertTrue(sent.isEmpty())
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun fr26_an_app_that_uses_bluetooth_turns_the_adapter_on_when_the_host_radio_is_on() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        assertEquals(listOf(true), usesRadio())
+        // Not before the host says its radio is on.
+        assertFalse(port.on)
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+    }
+
+    @Test
+    fun fr26_the_adapter_goes_off_a_while_after_the_last_app_closes() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        use.tasks(emptySet())
+        advance(BluetoothUse.GRACE_MS - 1)
+        assertTrue("an app reopened at once finds it on", port.on)
+        advance(1)
+        assertFalse(port.on)
+        assertEquals(listOf(true, false), usesRadio())
+    }
+
+    @Test
+    fun fr26_an_app_reopened_within_the_grace_keeps_the_adapter_on() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        use.tasks(emptySet())
+        advance(1_000)
+        use.tasks(setOf("com.example.scanner"))
+        advance(BluetoothUse.GRACE_MS)
+        assertTrue(port.on)
+    }
+
+    @Test
+    fun fr26_a_host_radio_that_is_off_or_denied_shows_as_an_adapter_that_is_off() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+        for (radio in listOf(BluetoothRadio.BLUETOOTH_RADIO_OFF, BluetoothRadio.BLUETOOTH_RADIO_DENIED,
+            BluetoothRadio.BLUETOOTH_RADIO_ABSENT)) {
+            host(radio)
+            assertFalse(radio.name, port.on)
+            host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+            assertTrue(radio.name, port.on)
+        }
+    }
+
+    @Test
+    fun fr26_the_hosts_paired_devices_become_androids_bonded_devices() {
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON, headphones, sensor)
+        advance(BluetoothUse.BOND_RETRY_MS)
+        advance(BluetoothUse.BOND_RETRY_MS)
+        assertEquals(
+            listOf(HostPaired("00:1A:7D:DA:71:13", le = false), HostPaired("C4:7C:8D:6A:33:01", le = true)),
+            port.bondsStarted,
+        )
+        // Android's side of those pairings is confirmed for the user; another device's is not.
+        assertTrue(port.confirm!!("00:1a:7d:da:71:13"))
+        assertFalse(port.confirm!!("11:22:33:44:55:66"))
+    }
+
+    @Test
+    fun fr26_an_app_granted_bluetooth_while_open_turns_it_on() {
+        port.users.clear()
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        assertTrue(usesRadio().isEmpty())
+        port.users += "com.example.scanner"
+        port.permissionsChanged!!()
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr26_a_host_that_connects_again_hears_an_app_uses_bluetooth() {
+        connected = false
+        use.start()
+        use.tasks(setOf("com.example.scanner"))
+        assertTrue(sent.isEmpty())
+        connected = true
+        use.connected()
+        assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr26_addresses_print_as_android_prints_them() {
+        assertEquals("00:1A:7D:DA:71:13", BluetoothUse.addressText(0x001A7DDA7113L))
+    }
+}

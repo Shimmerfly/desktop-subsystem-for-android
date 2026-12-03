@@ -1,0 +1,10 @@
+; Desktop Subsystem for Android (DSA)
+; The guest's Bluetooth HAL (/vendor/bin/hw/dsa-bluetooth) runs in the platform's Bluetooth HAL
+; domain, labelled by vendor_file_contexts, which already lets it serve
+; android.hardware.bluetooth.IBluetoothHci/default, and lets servicemanager start it when the
+; Bluetooth stack asks for it. It reaches the host through dsa-channeld's binder service: these
+; rules let it find the service and call it, and let the daemon call back its listener.
+
+(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))
+(allow hal_bluetooth_server dsa_channeld (binder (call transfer)))
+(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))

@@ -1,0 +1,105 @@
+# guest/bluetooth
+
+`dsa-bluetooth` is the guest's Bluetooth HAL (`android.hardware.bluetooth`, version 1). It is
+a virtual controller: it answers Android's Bluetooth stack over HCI itself, and turns what the
+stack asks of the radio into control messages, which the host does with its own Bluetooth.
+The host's adapter is never handed to the guest, so the host and its other Bluetooth devices
+keep it. It takes the place of Cuttlefish's Bluetooth HAL, which the image does not carry, and
+reaches the host through `dsa-channeld`'s binder service, as the GNSS HAL does.
+
+## What an app sees
+
+- `BluetoothAdapter.getDefaultAdapter()` is an adapter. It is on while an app that uses
+  Bluetooth is open and the host's Bluetooth is on; it is off when the host's Bluetooth is off,
+  absent, or denied to desktop apps in the host's privacy settings.
+- The devices paired with the host are Android's bonded devices. A device the host is
+  connected to (a pair of headphones, say) connects in Android as the device would to a phone.
+  Its sound stays on the host's output: A2DP, HFP and the other audio profiles stay with the
+  host, and the controller has no SCO or ISO.
+- A low energy scan finds what the host hears, with each advertisement's own data and signal.
+  An app connects, reads, writes and subscribes to notifications and indications through
+  Android's GATT API, as with a device near a phone.
+- BR/EDR device discovery finds what the host finds. An app connects to a device's RFCOMM
+  service (`createRfcommSocketToServiceRecord`), and the bytes go both ways unchanged.
+- An app that asks to pair (`createBond`) gets the host's own pairing prompt. Android's own
+  pairing then completes without asking again, because the agent confirms it for a device the
+  host has just paired.
+
+Android's runtime permissions (`BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`) work as on a phone: the
+stack checks them before anything reaches the controller.
+
+## How it works
+
+Over each connection the controller plays the remote device's side of what the stack speaks:
+
+- L2CAP signalling opens SDP and RFCOMM channels over BR/EDR, and refuses the others (AVDTP,
+  AVRCP, HID), which stay with the host. Over LE it carries ATT, SMP and LE signalling.
+- ATT answers from the device's GATT database, which the host read and numbered when it
+  connected. Declarations are answered here; values are read and written on the host, a long
+  value once, its blobs from what was read. Writing a characteristic's client configuration
+  turns its notifications or indications on on the host.
+- SMP plays the device's side of LE legacy pairing ("just works") once the host has paired.
+- SDP answers from the device's RFCOMM services as the host lists them. The audio profiles'
+  services are listed without an RFCOMM channel, so Android's own profiles never take them
+  from the host.
+- RFCOMM opens each channel as an RFCOMM connection on the host, with credit-based flow
+  control towards the stack.
+
+BR/EDR pairing goes the same way: the host pairs with its own prompt, then the controller
+completes secure simple pairing with the stack with a link key of its own, which only this
+controller ever checks.
+
+## When it runs
+
+Nothing of Bluetooth runs in the guest while no app uses it:
+
+1. The agent turns Android's adapter on while an app that uses Bluetooth (one granted
+   `BLUETOOTH_CONNECT` or `BLUETOOTH_SCAN`, or an older app that declares `BLUETOOTH`) has a
+   window open and the host says its radio is on, and off again shortly after the last such
+   window closes.
+2. While the adapter is off, the Bluetooth app (`com.android.bluetooth`) is not running, and
+   neither is this HAL: it is a lazy service, which servicemanager starts when the stack asks
+   for it as the adapter turns on, and which exits once the stack lets it go.
+3. `dsa-channeld` tells the host what the guest uses (`BluetoothUse`), and the host runs its
+   Bluetooth only while something does. When this HAL exits, the host lets go of its scans and
+   connections.
+
+## Measuring the memory it takes
+
+The idle memory must not grow, and the memory while Bluetooth runs is measured and recorded
+with the build and the PC it was read on. On an installed build, on the PC:
+
+1. With no app open, wait for Android to settle, then read the guest's memory with
+   `dsa memory --json` three times a minute apart, and run
+   `adb shell ps -A | grep -i bluetooth`: neither `com.android.bluetooth` nor
+   `dsa-bluetooth` is listed.
+2. Open an app that uses Bluetooth (a BLE scanner), start a scan, and read the memory the same
+   way, and `adb shell dumpsys meminfo com.android.bluetooth` and
+   `adb shell showmap $(pidof dsa-bluetooth)` for the two processes' PSS.
+3. Close the app, wait a minute, and read it again: it is back to the first reading, and
+   neither process is listed.
+
+Compare readings of the same image and the same host only. `scripts/memory-scenario.ps1
+-Music <package>` runs the same readings around an app of one's choosing.
+
+## Building and testing
+
+- `build.sh [scratch] [out]` fetches the pinned AIDL definition, binder headers and protobuf
+  runtime (`fetch.sh`) and builds the program with the NDK.
+- `test.sh` builds and runs the controller's rules on the build machine: its control messages
+  against the protocol vectors, the HCI it answers the stack's start with, LE scanning and
+  connections, GATT through ATT, pairing, SDP and RFCOMM, against a fake host.
+
+`make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
+label (`hal_bluetooth_default`), and declares the Bluetooth features again.
+`sepolicy/bluetooth.cil` lets it reach the daemon.
+
+## Checking on a running guest
+
+- With no app open, `adb shell getprop init.svc.vendor.dsa-bluetooth` is `stopped` (or empty
+  before its first start).
+- Opening a BLE scanner app turns the adapter on; `logcat -s dsa-bluetooth` shows `serving
+  android.hardware.bluetooth.IBluetoothHci/default` and `the stack started`, and the window
+  manager's log on the host shows `bluetooth: Android uses Bluetooth; the host's runs`.
+- Closing the app turns it off again; the window manager's log shows `bluetooth: Android uses
+  no Bluetooth; the host's is let go`.

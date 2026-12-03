@@ -2,7 +2,8 @@
 <!-- Desktop Subsystem for Android (DSA)
      Features the Cuttlefish build declares that a Hyper-V VM does not have. Without a
      Bluetooth controller, the Bluetooth stack aborts each time system_server starts it,
-     because no HCI HAL is declared. Bluetooth comes back as a host HAL. Without NFC and
+     because no HCI HAL is declared; make-image.py takes the two Bluetooth lines out when the
+     image carries DSA's Bluetooth HAL, which lends the host's Bluetooth. Without NFC and
      a modem, the NFC service and the phone process time out at every start, and each of
      their ANRs takes the CPU from the apps on screen. Device lock is a phone carrier's
      financing lock, which a desktop has no use for; without the feature, system_server does

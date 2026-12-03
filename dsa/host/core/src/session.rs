@@ -108,6 +108,11 @@
 //! The requests of the agent's text-to-speech engine, speech recognition service and spell
 //! checker go to the first [`Session::serve_language`] client, which answers them with the
 //! host's own services ([`crate::language`]); a request nobody serves fails at once.
+//!
+//! The guest's Bluetooth messages (what its processes use, and the requests of its Bluetooth
+//! HAL) go the same way to the first [`Session::serve_bluetooth`] client, which does them with
+//! the host's Bluetooth ([`crate::bluetooth`]); a request nobody serves fails at once, and a
+//! guest that wants the radio while nobody serves it is told there is none.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -136,6 +141,7 @@ use crate::background::{
     self, BackgroundApp, BackgroundCommand, BackgroundEvent, BackgroundHub, BackgroundWatch,
     MediaCommand, MediaSession,
 };
+use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
@@ -846,6 +852,8 @@ struct Shared {
     location: Mutex<LocationHub>,
     /// Who serves the guest's speech and spelling, and which of its requests each one has.
     language: Mutex<language::relay::Relay>,
+    /// Who serves the guest's Bluetooth, what the guest uses of it, and what it has open.
+    bluetooth: Mutex<bluetooth::relay::Relay>,
     /// Whether the user's developer mode is on, which each agent that connects is told.
     developer_mode: AtomicBool,
     /// Who reads the guest's log, its recent records, and the dumps and diagnostics under way.
@@ -1509,6 +1517,10 @@ impl Shared {
         self.language.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn bluetooth(&self) -> std::sync::MutexGuard<'_, bluetooth::relay::Relay> {
+        self.bluetooth.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// What the guest wants of the host's location now; every watcher hears a change.
     fn set_location(&self, wanted: Wanted) {
         self.location
@@ -1641,6 +1653,7 @@ impl Session {
             power_hint_watchers: Mutex::new(Vec::new()),
             location: Mutex::new(LocationHub::default()),
             language: Mutex::new(language::relay::Relay::new()),
+            bluetooth: Mutex::new(bluetooth::relay::Relay::new()),
             developer_mode: AtomicBool::new(false),
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
@@ -2985,6 +2998,37 @@ impl Session {
         let failures = self.shared.language().server_gone(server);
         for failure in failures {
             send_quietly(&self.shared, &self.commands, failure);
+        }
+    }
+
+    /// Serves the guest's Bluetooth from now on: its Bluetooth messages come to the returned
+    /// watch while no client that came before still serves them, starting with what the guest
+    /// uses now. The watch lasts across restarts of the guest. Each of the client's messages
+    /// goes back through [`Session::bluetooth_answer`], and [`Session::bluetooth_server_gone`]
+    /// says when the client has gone.
+    pub fn serve_bluetooth(&self) -> bluetooth::relay::Served {
+        self.shared.bluetooth().serve()
+    }
+
+    /// Passes a message of client `server`'s to the guest, if it is one the host sends and the
+    /// client serves the guest now. Anything the host never sends is an error, and reaches
+    /// nobody.
+    pub fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        let Some(body) = envelope.body else {
+            return Err("an empty message".into());
+        };
+        if let Some(answer) = self.shared.bluetooth().answer(server, body)? {
+            send_quietly(&self.shared, &self.commands, answer);
+        }
+        Ok(())
+    }
+
+    /// Client `server` no longer serves the guest's Bluetooth: what it had not answered fails
+    /// in the guest, and what it had open is lost there.
+    pub fn bluetooth_server_gone(&self, server: u64) {
+        let told = self.shared.bluetooth().server_gone(server);
+        for body in told {
+            send_quietly(&self.shared, &self.commands, body);
         }
     }
 
@@ -7702,6 +7746,36 @@ impl Worker {
             | Some(Body::SetAppVolume(_)) => {
                 eprintln!("control channel: dropping a request only the host sends");
             }
+            Some(
+                body @ (Body::BluetoothUse(_)
+                | Body::BluetoothScan(_)
+                | Body::BluetoothConnect(_)
+                | Body::BluetoothDisconnect(_)
+                | Body::BluetoothGattRead(_)
+                | Body::BluetoothGattWrite(_)
+                | Body::BluetoothRfcommOpen(_)
+                | Body::BluetoothRfcommData(_)
+                | Body::BluetoothRfcommClose(_)
+                | Body::BluetoothPair(_)
+                | Body::BluetoothNameRequest(_)),
+            ) => {
+                let replies = self.shared.bluetooth().from_guest(body);
+                for reply in replies {
+                    self.send_body(reply);
+                }
+            }
+            Some(Body::HostBluetoothAdapter(_))
+            | Some(Body::BluetoothAdvertisement(_))
+            | Some(Body::BluetoothFound(_))
+            | Some(Body::BluetoothConnected(_))
+            | Some(Body::BluetoothLinkLost(_))
+            | Some(Body::BluetoothGattResult(_))
+            | Some(Body::BluetoothGattValue(_))
+            | Some(Body::BluetoothRfcommOpened(_))
+            | Some(Body::BluetoothPaired(_))
+            | Some(Body::BluetoothName(_)) => {
+                eprintln!("control channel: dropping a Bluetooth message only the host sends");
+            }
             Some(Body::SensorList(_))
             | Some(Body::SensorActivate(_))
             | Some(Body::SensorReadings(_)) => {
@@ -7841,6 +7915,8 @@ impl Worker {
         self.shared.host_services_gone();
         // And what it asked of the host's speech and spelling.
         self.shared.language().guest_gone();
+        // And its Bluetooth, so the host lets go of what it ran for it.
+        self.shared.bluetooth().guest_gone();
         self.shared.set_guest_memory(None);
         self.shared.set_vm_memory_mb(None);
         // A dump or diagnostics under way gets no more from this guest.

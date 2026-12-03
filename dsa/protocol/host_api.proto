@@ -537,6 +537,25 @@ message LanguageServiceFrame {
   bytes control = 1;
 }
 
+// Turns the connection into the Bluetooth of the caller's Android: after the answer (Done),
+// the service sends a BluetoothServiceFrame for each Bluetooth message of the Android's
+// (BluetoothUse from its control daemon, and the requests of its Bluetooth HAL), and the client
+// answers with BluetoothServiceFrame messages of its own (HostBluetoothAdapter, the answers to
+// the requests, and what the host's Bluetooth reports), which the service passes to the
+// Android. The client runs the host's Bluetooth in the user's session, where the user's paired
+// devices, pairing prompt and privacy settings are, and only while the Android uses it. The
+// messages go to the first client still connected; when its connection ends, every request it
+// had not answered fails in the Android, and its links and RFCOMM connections are lost. The
+// connection lasts across restarts of the Android.
+message ServeBluetooth {}
+
+// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
+// serves Bluetooth. The service checks each one the client sends is a message the host sends
+// and passes it on unchanged, so the messages are defined once, where the Android reads them.
+message BluetoothServiceFrame {
+  bytes control = 1;
+}
+
 // A notification of the caller's Android, on a connection that watches them
 // (WatchNotifications). One with the key of an earlier one replaces it.
 message Notification {
@@ -3364,6 +3383,7 @@ message Request {
     TestGamepadRumble test_gamepad_rumble = 762;
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
+    ServeBluetooth serve_bluetooth = 800;
   }
 }
 
@@ -3456,5 +3476,6 @@ message Envelope {
     PasskeyCeremony passkey_ceremony = 640;
     PasskeyCeremonyWithdrawn passkey_ceremony_withdrawn = 641;
     AppAudio app_audio = 660;
+    BluetoothServiceFrame bluetooth_service_frame = 800;
   }
 }

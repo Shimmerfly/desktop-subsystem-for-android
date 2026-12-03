@@ -35,6 +35,7 @@ on:
   #     - "dsa/guest/camera/**"
   #     - "dsa/guest/power/**"
   #     - "dsa/guest/gnss/**"
+  #     - "dsa/guest/bluetooth/**"
   #     - "dsa/guest/aidl/**"
   #     - "dsa/guest/transport/**"
   #     - "dsa/guest/agent/**"
@@ -401,6 +402,32 @@ jobs:
         with:
           name: guest-gnss-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/build-gnss/dsa-gnss
+          if-no-files-found: error
+
+      # aidl comes from the runner's Android SDK build-tools.
+      - name: Build dsa-bluetooth for the guest
+        id: bluetooth
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+
+      - name: Verify the Bluetooth HAL links only the platform's C libraries
+        id: bluetooth-verify
+        if: ${{ !cancelled() && steps.bluetooth.outcome == 'success' }}
+        run: |
+          target=.scratch/build-bluetooth/dsa-bluetooth
+          readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
+          needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
+          echo "$target needs: $needed"
+          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
+
+      - name: Keep the Bluetooth HAL
+        if: ${{ !cancelled() && steps.bluetooth-verify.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-bluetooth/dsa-bluetooth
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
@@ -920,6 +947,16 @@ jobs:
         run: |
           uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
+      - name: Download the guest Bluetooth HAL
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-bluetooth-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/bluetooth-hal
+
+      - name: Check the Bluetooth HAL starts on the image
+        run: |
+          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+
       - name: Download the guest agent
         uses: actions/download-artifact@v4
         with:
@@ -988,13 +1025,15 @@ jobs:
           args+=(--camera .scratch/camera/dsa-camera)
           args+=(--power-hal .scratch/power-hal)
           args+=(--gnss-hal .scratch/gnss-hal/dsa-gnss)
+          args+=(--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth)
           args+=(--agent .scratch/agent/DsaAgent.apk)
           args+=(--default-apps .scratch/default-apps)
           args+=(--aapt2 .scratch/build-tools/aapt2)
           args+=(${{ steps.translator.outputs.args }})
           printf '%s\n' "${args[@]}" > .scratch/image-args
           programs=(.scratch/guest-graphics .scratch/channeld .scratch/hwcomposer .scratch/codec2 .scratch/audio
-                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/agent
+                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/bluetooth-hal
+                    .scratch/agent
                     .scratch/default-apps .scratch/build-tools/aapt2)
           [[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)
           {

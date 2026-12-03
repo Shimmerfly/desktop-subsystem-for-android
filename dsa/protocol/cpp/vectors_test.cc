@@ -410,6 +410,18 @@ std::map<std::string, v1::Envelope> Cases() {
     hint->set_id(0);
     hint->set_duration_ms(80);
   }
+  cases["bluetooth_use_hal"].mutable_bluetooth_use()->set_hal(true);
+  {
+    v1::BluetoothGattValue* value = cases["bluetooth_gatt_value"].mutable_bluetooth_gatt_value();
+    value->set_link(1);
+    value->set_handle(3);
+    value->set_value(std::string("W", 1));
+  }
+  {
+    v1::BluetoothRfcommData* data = cases["bluetooth_rfcomm_data"].mutable_bluetooth_rfcomm_data();
+    data->set_stream(2);
+    data->set_data("AT");
+  }
   {
     v1::LocationRequest* request = cases["location_request_active"].mutable_location_request();
     request->set_active(true);

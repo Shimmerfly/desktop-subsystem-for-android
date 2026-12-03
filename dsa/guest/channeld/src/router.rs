@@ -22,6 +22,12 @@
 //!   The host is told again each time it connects. When a process that wants a location
 //!   dies, the host is told what the others still want, and that none is wanted once none
 //!   of them is left, so it stops its location service.
+//! - The daemon keeps what each process uses of Bluetooth (`BluetoothUse`: the agent while an
+//!   app that uses Bluetooth is open, the Bluetooth HAL while Android's stack runs) and tells
+//!   the host what they use together, again each time it connects, and again when a process
+//!   that used it dies, so the host lets go of its Bluetooth once nothing uses it. The host's
+//!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
+//!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
 //!   guest has got (`GuestBoot`) each time it connects and on each change: whether Android has
 //!   finished booting, and whether the agent is connected, which ends when its process dies.
@@ -64,8 +70,8 @@ use std::time::Duration;
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
+    AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, BluetoothUse,
+    Envelope, FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
     HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
@@ -209,6 +215,8 @@ struct State {
     /// The interval each process that wants a location asked for, in milliseconds (0 lets
     /// the host choose), by its process ID, while it wants one.
     location_requests: BTreeMap<i32, u32>,
+    /// What each process that uses Bluetooth uses of it, by its process ID, while it does.
+    bluetooth_uses: BTreeMap<i32, BluetoothUse>,
 }
 
 impl State {
@@ -260,6 +268,35 @@ impl State {
         dsa_protocol::encode(&Envelope {
             body: Some(Body::LocationRequest(request)),
         })
+    }
+
+    /// Whether a process that used Bluetooth has no listener any longer; then forgets it.
+    fn bluetooth_left(&mut self) -> bool {
+        let before = self.bluetooth_uses.len();
+        let listeners = &self.listeners;
+        self.bluetooth_uses
+            .retain(|pid, _| listeners.iter().any(|s| s.peer.0 == *pid));
+        self.bluetooth_uses.len() != before
+    }
+
+    /// What the processes use of Bluetooth together, as the frame the host is told.
+    fn bluetooth_used(&self) -> Vec<u8> {
+        let using = BluetoothUse {
+            radio: self.bluetooth_uses.values().any(|u| u.radio),
+            hal: self.bluetooth_uses.values().any(|u| u.hal),
+        };
+        dsa_protocol::encode(&Envelope {
+            body: Some(Body::BluetoothUse(using)),
+        })
+    }
+
+    /// Hands `frame` to the listeners of the processes that use Bluetooth, and drops those
+    /// whose process is gone.
+    fn deliver_bluetooth(&mut self, frame: &[u8]) {
+        let users = &self.bluetooth_uses;
+        self.listeners.retain(|s| {
+            !users.contains_key(&s.peer.0) || s.listener.deliver(frame) != Delivery::Gone
+        });
     }
 
     /// Whether the agent's listener is gone, which ends its connection; then forgets it.
@@ -680,6 +717,9 @@ impl Router {
         if state.location_left() {
             let _ = self.to_host.send(state.location_wanted());
         }
+        if state.bluetooth_left() {
+            let _ = self.to_host.send(state.bluetooth_used());
+        }
     }
 
     /// How many listeners take frames now.
@@ -826,6 +866,24 @@ impl Router {
             Some(Body::ScreenState(screen)) => state.screen_off = !screen.on,
             Some(Body::HostMemory(memory)) => state.host_memory_low = memory.low,
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
+            Some(
+                Body::HostBluetoothAdapter(_)
+                | Body::BluetoothAdvertisement(_)
+                | Body::BluetoothFound(_)
+                | Body::BluetoothConnected(_)
+                | Body::BluetoothLinkLost(_)
+                | Body::BluetoothGattResult(_)
+                | Body::BluetoothGattValue(_)
+                | Body::BluetoothRfcommOpened(_)
+                | Body::BluetoothRfcommData(_)
+                | Body::BluetoothRfcommClose(_)
+                | Body::BluetoothPaired(_)
+                | Body::BluetoothName(_),
+            ) => {
+                state.deliver_bluetooth(frame);
+                self.tell_host_of_departures(&mut state);
+                return;
+            }
             _ => {}
         }
         state.deliver(frame, None);
@@ -852,6 +910,9 @@ impl Router {
         }
         if !state.location_requests.is_empty() {
             let _ = self.to_host.send(state.location_wanted());
+        }
+        if !state.bluetooth_uses.is_empty() {
+            let _ = self.to_host.send(state.bluetooth_used());
         }
         for frame in state.apps.values() {
             let _ = self.to_host.send(frame.clone());
@@ -1048,6 +1109,17 @@ impl Router {
                 }
                 // The host hears what every process wants together, not this one alone.
                 frame = state.location_wanted();
+            }
+            Some(Body::BluetoothUse(using)) => {
+                // Kept only for a process that listens, so its death can be seen.
+                let listens = state.listeners.iter().any(|s| s.peer == sender);
+                if (using.radio || using.hal) && listens {
+                    state.bluetooth_uses.insert(sender.0, using);
+                } else {
+                    state.bluetooth_uses.remove(&sender.0);
+                }
+                // The host hears what every process uses together, not this one alone.
+                frame = state.bluetooth_used();
             }
             Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {
