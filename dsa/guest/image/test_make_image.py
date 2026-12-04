@@ -8807,6 +8807,55 @@ class DefaultArmTranslationTests(unittest.TestCase):
             self.assertIn("takes no ARM translation package", result.stderr)
             self.assertFalse(any(Path(tmp).glob("17.*")), "nothing is made for the arm64 image")
 
+    def test_fr25_an_image_takes_only_the_translator_this_checkout_s_lock_and_patches_make(self):
+        # The image test once booted the newest release's translator, built before a fix to the
+        # translator's SHA-512 instructions, and its ARM probe kept reporting that fault after
+        # the patch had landed. The package version names the lock and the patches, so a
+        # package built from other sources is refused before the image is made.
+        lock = make_image.digitalis_lock.load()
+        for major in (16, 17):
+            with self.subTest(android=major), tempfile.TemporaryDirectory() as tmp:
+                entry = make_image.digitalis_lock.version_entry(lock, f"android{major}")
+                expected = make_image.digitalis_lock.translator_version(entry)
+                unpatched = make_image.digitalis_lock.translator_version(entry, Path(tmp) / "no-patches")
+                out = Path(tmp) / "image"
+                out.mkdir()
+                made = make_image.default_arm_translation(self._package(tmp, version=expected), "x86_64",
+                                                          out, major)
+                self.assertEqual(made["version"], expected)
+                if make_image.digitalis_lock.patch_files(f"android{major}"):
+                    self.assertNotEqual(unpatched, expected)
+                    with self.assertRaises(SystemExit) as raised:
+                        make_image.default_arm_translation(self._package(tmp, version=unpatched),
+                                                           "x86_64", out, major)
+                    self.assertIn(f"arm-translation-android{major}-{expected}", str(raised.exception))
+                other = "16" if major == 17 else "17"
+                self.assertTrue(make_image.arm_translation_version_problems(
+                    {"name": "Digitalis", "version": expected}, other))
+                # A patch that changes changes the version the image takes.
+                patches = Path(tmp) / "patches"
+                for project_path, patch in make_image.digitalis_lock.patch_files(f"android{major}"):
+                    target = patches / project_path / f"android{major}" / patch.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(patch.read_bytes())
+                extra = patches / "frameworks/libs/binary_translation" / f"android{major}" / "9999-x.patch"
+                extra.parent.mkdir(parents=True, exist_ok=True)
+                extra.write_text("Subject: x\n")
+                self.assertTrue(make_image.arm_translation_version_problems(
+                    {"name": "Digitalis", "version": expected}, major, patches=patches))
+
+    def test_fr25_make_image_refuses_a_translator_from_other_sources_before_making_it(self):
+        script = Path(__file__).with_name("make-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, str(script), "--major", "17", "--arch", "x86_64", "--keys", tmp,
+                 "--inputs", tmp, "--out", tmp, "--arm-translation",
+                 str(self._package(tmp, version="17-0000000000000"))],
+                capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("translator lock and patches make", result.stderr)
+            self.assertFalse(any(Path(tmp).glob("17.*")), "nothing is made with that translator")
+
     def test_fr25_a_default_package_the_host_would_refuse_is_not_released(self):
         for changes in [{"abis": ["arm64-v8a", "armeabi-v7a"]}, {"library": "../libx.so"}, {"name": ""},
                         {"version": " 17"}]:

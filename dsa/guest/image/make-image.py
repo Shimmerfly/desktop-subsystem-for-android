@@ -4283,6 +4283,10 @@ ARM_TRANSLATION_IMAGE = "system.img"
 ARM_TRANSLATION_ABIS = ["arm64-v8a"]
 ARM_TRANSLATION_LIBRARY = re.compile(r"^[A-Za-z0-9._-]+\.so$")
 EROFS_MAGIC = 0xE0F5E1E2
+# The translator lock and patches (dsa/guest/arm-translation) name the package version an image
+# made from this checkout takes as its default translator.
+sys.path.insert(0, str(REPO / "dsa/guest/arm-translation"))
+import digitalis_lock  # noqa: E402
 
 
 def arm_translation_problems(description, image_head):
@@ -4306,9 +4310,34 @@ def arm_translation_problems(description, image_head):
     return problems
 
 
-def checked_arm_translation(package, arch):
+def arm_translation_version_problems(description, major, lock=None, patches=None):
+    """What is wrong with taking the translation package `description` as the default
+    translator of an Android `major` image made from this checkout: its version must be the
+    one this checkout's translator lock and patches make (digitalis_lock.py version). A
+    package built from other sources, such as an older release's or one built before a patch
+    to the translator changed, would ship a translator without this commit's fixes, and the
+    image's boot checks would report its faults as this commit's."""
+    lock = digitalis_lock.LOCK if lock is None else lock
+    patches = digitalis_lock.PATCHES if patches is None else patches
+    android = f"android{major}"
+    try:
+        version = digitalis_lock.version_entry(digitalis_lock.load(lock, patches), android)
+        expected = digitalis_lock.translator_version(version, patches)
+    except digitalis_lock.LockError as e:
+        return [f"the translator lock has no build for Android {major}: {e}"]
+    found = description.get("version")
+    if found == expected:
+        return []
+    return [f"the ARM translation package is {description.get('name')} {found}, but this checkout's "
+            f"translator lock and patches make {expected}, so the package was built from other "
+            f"sources and lacks this commit's translator; take the Translator build's "
+            f"arm-translation-{android}-{expected}"]
+
+
+def checked_arm_translation(package, arch, major=None):
     """The description of the translation package folder `package`, once it is one the host
-    takes and `arch` is an architecture that needs a translator."""
+    takes, `arch` is an architecture that needs a translator, and, given the image's Android
+    `major`, the package is the one this checkout's translator lock and patches make."""
     if arch != "x86_64":
         raise SystemExit(f"an {arch} image runs ARM apps without a translator, so it takes no "
                          "ARM translation package")
@@ -4317,15 +4346,17 @@ def checked_arm_translation(package, arch):
     with open(package / ARM_TRANSLATION_IMAGE, "rb") as f:
         head = f.read(1028)
     problems = arm_translation_problems(description, head)
+    if major is not None:
+        problems += arm_translation_version_problems(description, major)
     if problems:
         raise SystemExit("; ".join(problems))
     return description
 
 
-def default_arm_translation(package, arch, out):
+def default_arm_translation(package, arch, out, major=None):
     """Zips the translation package folder `package` into `out` as the image's default
     translator, and returns what image.json says of it."""
-    description = checked_arm_translation(package, arch)
+    description = checked_arm_translation(package, arch, major)
     package = Path(package)
     target = Path(out) / ARM_TRANSLATION_ZIP
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as z:
@@ -10100,7 +10131,7 @@ def main():
                              "a boot uses them only when the host asks (androidboot.dsa.vulkan=dxg)")
     args = parser.parse_args()
     if args.arm_translation:
-        checked_arm_translation(args.arm_translation, args.arch)
+        checked_arm_translation(args.arm_translation, args.arch, args.major)
 
     spec = image_spec(json.loads((HERE / "inputs.json").read_text())["images"], args.major, args.arch)
     if args.next_revision:
@@ -10257,7 +10288,8 @@ def main():
     }
     (out / ARM_TRANSLATION_ZIP).unlink(missing_ok=True)
     if args.arm_translation:
-        manifest["arm_translation"] = default_arm_translation(args.arm_translation, args.arch, out)
+        manifest["arm_translation"] = default_arm_translation(args.arm_translation, args.arch, out,
+                                                              args.major)
     if framework_description is not None:
         manifest["framework"] = framework_entry(framework_description, framework_payloads)
     if args.dxg_drivers:
