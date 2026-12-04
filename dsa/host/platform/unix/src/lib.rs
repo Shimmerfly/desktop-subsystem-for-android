@@ -42,5 +42,9 @@ pub mod raw_disk;
 #[cfg(unix)]
 pub mod renderer_launch;
 #[cfg(unix)]
+pub mod signals;
+#[cfg(unix)]
 pub mod socket;
 pub mod vhdx;
+#[cfg(unix)]
+pub mod wake;

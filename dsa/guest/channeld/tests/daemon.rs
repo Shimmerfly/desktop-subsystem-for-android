@@ -14,7 +14,7 @@ use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{RejectReason, Role};
 use dsa_protocol::handshake::{host_accept, local_hello};
 use dsa_transport::memory::{self, MemoryConnector, MemoryListener};
-use dsa_transport::{Connection, Connector, FrameSender, Listener, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Listener, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -44,7 +44,7 @@ fn guest_hello() -> dsa_protocol::control::Hello {
 
 /// Accepts one connection and runs the host side of the handshake on it.
 fn host_accepts(listener: &mut MemoryListener) -> Box<dyn Connection> {
-    let mut connection = listener.accept(WAIT).expect("the daemon connects");
+    let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
     host_accept(
         connection.as_mut(),
         &local_hello(Role::Host, "dsa-hostd test"),
@@ -103,11 +103,11 @@ fn fr2_the_daemon_connects_once_the_host_listens() {
 fn fr2_a_refusing_host_is_not_retried() {
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(WAIT).unwrap();
+        let mut connection = listener.accept(Some(WAIT)).unwrap();
         let host = local_hello(Role::Host, "dsa-hostd test");
         let _ = host_accept(connection.as_mut(), &host, &secret(), WAIT);
         // A second attempt would show up here.
-        listener.accept(Duration::from_millis(200)).is_ok()
+        listener.accept(Some(Duration::from_millis(200))).is_ok()
     });
     let mut stale = guest_hello();
     stale.schema_hash = vec![0x11; 32];
@@ -206,6 +206,8 @@ fn fr2_frames_flow_both_ways_and_a_lost_channel_is_reconnected() {
 /// A connection whose host says nothing until the test lets it, however long the wait asked.
 struct SilentHost {
     release: mpsc::Receiver<()>,
+    /// What its closer uses to end the wait, as a real connection's closer does.
+    ends: mpsc::Sender<()>,
     sent: mpsc::Sender<Vec<u8>>,
 }
 
@@ -233,11 +235,18 @@ impl Connection for SilentHost {
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
         Some(Box::new(SilentHostSender(self.sent.clone())))
     }
+    fn closer(&self) -> Result<Closer, TransportError> {
+        let ends = std::sync::Mutex::new(self.ends.clone());
+        Ok(Closer::new(move || {
+            let _ = ends.lock().unwrap().send(());
+        }))
+    }
 }
 
 #[test]
 fn fr5_a_frame_for_the_host_does_not_wait_for_the_hosts_next_frame() {
     let (release, released) = mpsc::channel();
+    let ends = release.clone();
     let (sent_tx, sent) = mpsc::channel();
     let (to_host, from_guest) = mpsc::channel();
     let (to_guest, _from_host) = mpsc::channel();
@@ -245,6 +254,7 @@ fn fr5_a_frame_for_the_host_does_not_wait_for_the_hosts_next_frame() {
         let stop = AtomicBool::new(false);
         let mut host = SilentHost {
             release: released,
+            ends,
             sent: sent_tx,
         };
         pump(&mut host, &to_guest, &from_guest, &stop)

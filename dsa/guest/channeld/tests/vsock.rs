@@ -21,7 +21,7 @@ fn pr1_the_guest_daemon_connects_and_is_accepted_over_vsock() {
     let port = 47_000 + std::process::id() % 1000;
     let mut listener = VsockListener::bind(VMADDR_CID_ANY, port).expect("binding vsock");
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(Duration::from_secs(10)).ok()?;
+        let mut connection = listener.accept(Some(Duration::from_secs(10))).ok()?;
         let guest = host_accept(
             connection.as_mut(),
             &local_hello(Role::Host, "dsa-hostd vsock"),

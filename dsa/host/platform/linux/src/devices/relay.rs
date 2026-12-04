@@ -16,10 +16,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
 
 use dsa_transport::stream::StreamSocket;
-use dsa_transport::TransportError;
 
 /// The ports the service relays to each user's device lender.
 pub const RELAYED_PORTS: [u32; 4] = [
@@ -75,9 +73,9 @@ pub fn relay(
             let socket = device_socket(&user_runtime_dir(uid), port);
             let mut warned = false;
             loop {
-                let guest = match listener.accept_stream(Duration::from_millis(500)) {
+                let guest = match listener.accept_stream(None) {
                     Ok(stream) => stream,
-                    Err(TransportError::Timeout) => continue,
+                    // A newer listener took the guest's connections: this relay is done.
                     Err(_) => return,
                 };
                 let lender = owned_by(&socket, uid).and_then(|()| {

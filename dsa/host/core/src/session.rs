@@ -130,7 +130,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 use crate::accessibility::{
     AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility,
@@ -881,7 +881,7 @@ struct Shared {
     /// The running boot's secret, which a connection on the log port must prove it knows.
     boot_secret: Mutex<Option<BootSecret>>,
     /// Set when the session ends, so the log port's threads end with it.
-    log_port_stop: Arc<AtomicBool>,
+    log_port_stop: Stop,
     /// The guest's connections on the DNS port that passed the handshake and are still open:
     /// while there is one, the host's resolver answers the guest's names.
     dns_connections: AtomicUsize,
@@ -1677,7 +1677,7 @@ impl Session {
             developer_mode: AtomicBool::new(false),
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
-            log_port_stop: Arc::new(AtomicBool::new(false)),
+            log_port_stop: Stop::new(),
             dns_connections: AtomicUsize::new(0),
             dns_port_served: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
@@ -2004,7 +2004,7 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner()) = Some((file_share::SHARE_PORT, host.location()));
         let sharing = Arc::clone(&self.shared.file_sharing);
         let secret_of = Arc::clone(&self.shared);
-        let stop_of = Arc::clone(&self.shared.log_port_stop);
+        let stop_of = self.shared.log_port_stop.clone();
         let spawned = thread::Builder::new()
             .name("dsa-file-shares".into())
             .spawn(move || {
@@ -2019,7 +2019,7 @@ impl Session {
                             .unwrap_or_else(|e| e.into_inner())
                             .clone()
                     }),
-                    Arc::new(move || stop_of.load(Ordering::Relaxed)),
+                    stop_of,
                 )
             });
         if let Err(error) = spawned {
@@ -4513,16 +4513,22 @@ fn accept_log_connections(
     hello: control::Hello,
 ) {
     let mut reported = false;
-    while !shared.log_port_stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(200)) {
+    let stop = shared.log_port_stop.clone();
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 if !reported {
                     eprintln!("guest log: accepting on the log port failed: {error}");
                     reported = true;
                 }
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };
@@ -4551,7 +4557,7 @@ fn accept_log_connections(
                         eprintln!("guest log: refused a connection on the log port: {error}");
                         return;
                     }
-                    let stop = || shared.log_port_stop.load(Ordering::Relaxed);
+                    let stop = || shared.log_port_stop.is_stopped();
                     let ended = serve_log_connection(connection.as_mut(), &stop, &mut |message| {
                         deliver_log(&shared, &commands, message)
                     });
@@ -4631,7 +4637,7 @@ impl Drop for Session {
                 .unwrap_or_else(|e| e.into_inner())
                 .take(),
         );
-        self.shared.log_port_stop.store(true, Ordering::Relaxed);
+        self.shared.log_port_stop.stop();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -6986,7 +6992,7 @@ impl Worker {
                 });
                 return;
             }
-            match self.listener.accept((deadline - now).min(POLL * 5)) {
+            match self.listener.accept(Some((deadline - now).min(POLL * 5))) {
                 Ok(mut connection) => {
                     let Some(secret) = self.secret.as_ref() else {
                         unreachable!("start() sets the secret before it listens");

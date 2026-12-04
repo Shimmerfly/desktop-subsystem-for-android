@@ -4,7 +4,6 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -458,8 +457,8 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
         Box::new(NoHosts),
     )
     .with_start_menu(setup);
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
 
     wait_for("the window manager to watch the tasks", || {
@@ -480,7 +479,7 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
         files(&menu_dir) == vec!["Clock.lnk".to_string()]
     });
 
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     let _ = thread.join();
 }
 

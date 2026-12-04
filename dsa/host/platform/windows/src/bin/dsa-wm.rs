@@ -21,7 +21,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn main() {
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     use dsa_host_core::android_presence::SharedPresence;
@@ -143,8 +142,8 @@ fn main() {
         }
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let _signout = SignOutListener::start(Arc::clone(&stop));
+    let stop = dsa_transport::Stop::new();
+    let _signout = SignOutListener::start(stop.clone());
     // Whether Android runs: the renderer and the task windows' Direct3D device are kept only
     // while it does. The service's first answer below says where it is now.
     let presence = SharedPresence::new();
@@ -320,13 +319,13 @@ fn main() {
         Box::new(ProgramLauncher::installed(process)),
         client.clone(),
         format!("dsa-wm {}", dsa_host_windows::VERSION),
-        Arc::clone(&stop),
+        stop.shared_flag(),
         Arc::clone(&presence),
     );
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    let vm_thread = client.follow_vm(compositor.vm_id_slot(), Arc::clone(&stop));
+    let vm_thread = client.follow_vm(compositor.vm_id_slot(), stop.shared_flag());
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:
     // the windows' device is made later, once the renderer has said its GPU.
@@ -337,8 +336,8 @@ fn main() {
         );
     }
 
-    compositor.run(Arc::clone(&stop));
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    compositor.run(stop.clone());
+    stop.stop();
     if let Ok(supervisor) = supervisor {
         let _ = supervisor.join();
     }

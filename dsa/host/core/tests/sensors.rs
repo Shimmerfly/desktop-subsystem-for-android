@@ -3,7 +3,7 @@
 //! it, with fake sensors standing in for the platform's.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use dsa_protocol::control::{
 use dsa_protocol::handshake::local_hello;
 use dsa_protocol::{decode, encode};
 use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener};
+use dsa_transport::{Connection, Connector, Listener, Stop};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -216,7 +216,7 @@ fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> C
     let lines = Arc::clone(&host_log);
     let host_screen = screen.clone();
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         let report = |line: &str| lines.lock().unwrap().push(line.to_string());
         serve_connection(connection, &sensors, &host_screen, "dsa-host test", &report)
     });
@@ -711,9 +711,9 @@ fn fr26_the_first_reading_after_a_turn_is_on_the_new_axes_and_no_reading_asks_th
         follows: Arc::clone(&follows),
         followed: Arc::clone(&followed),
     });
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let port = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
         let listener: Box<dyn Listener> = Box::new(listener);
         thread::spawn(move || serve(listener, sensors, "dsa-host test".into(), stop, log))
@@ -772,7 +772,7 @@ fn fr26_the_first_reading_after_a_turn_is_on_the_new_axes_and_no_reading_asks_th
     assert_eq!(followed.reads.load(Ordering::SeqCst), 1 + turns.len());
 
     guest.close();
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     port.join().expect("the port's thread ends");
 }
 

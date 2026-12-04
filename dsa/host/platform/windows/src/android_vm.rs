@@ -760,7 +760,7 @@ impl AndroidVmLauncher {
         let vm_id = system
             .runtime_id(CALL_TIMEOUT)
             .map_err(|e| format!("the Android VM started but its ID could not be read: {e}"))?;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm_id);
+        self.vm_id.set(Some(vm_id));
         self.find_picture_region(&system, config);
         // After the pictures', which starts the list afresh.
         self.find_graphics_region(&system, config);
@@ -778,8 +778,7 @@ impl AndroidVmLauncher {
     /// The running VM's ID, which the control channel's Hyper-V sockets are bound to.
     pub fn runtime_id(&self) -> Result<Guid, String> {
         self.vm_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .get()
             .ok_or_else(|| "the Android VM is not running".to_string())
     }
 }
@@ -1024,7 +1023,7 @@ impl GuestLauncher for AndroidVmLauncher {
         }
         self.system = None;
         self.memory_base = None;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.vm_id.set(None);
         // The VM no longer maps the picture section; it goes once the window manager lets
         // its view go too.
         self.shared_memory.clear();

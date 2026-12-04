@@ -4,7 +4,7 @@
 //! opens by starting its app's window program, so that start is what the test looks for.
 #![cfg(windows)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -147,8 +147,8 @@ fn fr3_a_compositor_started_before_android_opens_a_window_once_android_reports_a
         Box::new(move || Ok(Box::new(host_listener) as Box<dyn Listener>)),
         Box::new(hosts.clone()),
     );
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = dsa_transport::Stop::new();
+    let flag = stop.clone();
     let running = thread::spawn(move || compositor.run(flag));
 
     // The compositor watches while Android is stopped, for a while.
@@ -183,6 +183,6 @@ fn fr3_a_compositor_started_before_android_opens_a_window_once_android_reports_a
     });
     assert_eq!(started, ["com.android.settings"]);
 
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     running.join().unwrap();
 }

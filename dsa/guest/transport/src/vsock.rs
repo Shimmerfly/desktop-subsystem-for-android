@@ -9,8 +9,10 @@ use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
-use dsa_transport::stream::{accept_with_timeout, FramedConnection, StreamSocket};
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::stream::{accept_when_ready, FramedConnection, StreamSocket};
+use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
+
+use crate::wake::ListenWake;
 
 /// Any CID: a listener bound to it accepts from the host and from local peers.
 pub const VMADDR_CID_ANY: u32 = libc::VMADDR_CID_ANY;
@@ -148,6 +150,7 @@ impl StreamSocket for VsockSocket {
 /// Listens for vsock connections.
 pub struct VsockListener {
     socket: VsockSocket,
+    wake: ListenWake,
 }
 
 impl VsockListener {
@@ -166,28 +169,40 @@ impl VsockListener {
         // SAFETY: listening on a bound socket.
         check(unsafe { libc::listen(socket.fd(), libc::SOMAXCONN) })?;
         socket.set_nonblocking(true)?;
-        Ok(VsockListener { socket })
+        Ok(VsockListener {
+            socket,
+            wake: ListenWake::new()?,
+        })
     }
 }
 
 impl Listener for VsockListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let accepted = accept_with_timeout(timeout, || {
-            // SAFETY: the peer address is not requested. accept4 does not pass O_NONBLOCK
-            // on to the new socket, so it starts blocking.
-            let fd = unsafe {
-                libc::accept4(
-                    self.socket.fd(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    libc::SOCK_CLOEXEC,
-                )
-            };
-            let fd = check(fd)?;
-            // SAFETY: fd was just returned by accept4 and nothing else owns it.
-            Ok(VsockSocket(unsafe { OwnedFd::from_raw_fd(fd) }))
-        })?;
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let listening = self.socket.fd();
+        let accepted = accept_when_ready(
+            timeout,
+            || {
+                // SAFETY: the peer address is not requested. accept4 does not pass
+                // O_NONBLOCK on to the new socket, so it starts blocking.
+                let fd = unsafe {
+                    libc::accept4(
+                        listening,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        libc::SOCK_CLOEXEC,
+                    )
+                };
+                let fd = check(fd)?;
+                // SAFETY: fd was just returned by accept4 and nothing else owns it.
+                Ok(VsockSocket(unsafe { OwnedFd::from_raw_fd(fd) }))
+            },
+            |timeout| self.wake.wait(listening, timeout),
+        )?;
         Ok(Box::new(FramedConnection::new(accepted)))
+    }
+
+    fn closer(&self) -> Closer {
+        self.wake.closer()
     }
 }
 

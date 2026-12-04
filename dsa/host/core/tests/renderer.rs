@@ -132,7 +132,7 @@ impl RendererLauncher for FakeLauncher {
         let pid = 100 + self.next_pid.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&life);
         thread::spawn(move || fake_renderer(&mut connector, running, pid));
-        let connection = listener.accept(WAIT).map_err(|e| e.to_string())?;
+        let connection = listener.accept(Some(WAIT)).map_err(|e| e.to_string())?;
         Ok(Launched {
             process: Box::new(FakeChild {
                 pid,
@@ -551,7 +551,7 @@ fn nfr5_a_renderer_whose_window_manager_was_lost_serves_the_next_one_on_the_same
     // The first window manager.
     let (mut listener, mut connector) = memory::pair();
     let renderer_side = connector.connect(WAIT).unwrap();
-    let window_manager = listener.accept(WAIT).unwrap();
+    let window_manager = listener.accept(Some(WAIT)).unwrap();
     let link = WindowManagerLink::new(renderer_side.try_clone_sender().unwrap());
     let done = Arc::new(AtomicBool::new(false));
     let first = answer_targets(window_manager, 1, 0x40, Arc::clone(&done));
@@ -577,7 +577,7 @@ fn nfr5_a_renderer_whose_window_manager_was_lost_serves_the_next_one_on_the_same
     // the renderer that holds it, now asks the new one.
     let (mut listener, mut connector) = memory::pair();
     let renderer_side = connector.connect(WAIT).unwrap();
-    let window_manager = listener.accept(WAIT).unwrap();
+    let window_manager = listener.accept(Some(WAIT)).unwrap();
     link.attach(renderer_side.try_clone_sender().unwrap());
     assert!(!link.is_gone());
     let done = Arc::new(AtomicBool::new(false));
