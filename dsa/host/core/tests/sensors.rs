@@ -1,15 +1,16 @@
 //! The sensor port: the handshake, the sensor list, sensors that run only while the guest
-//! has them on, and readings in Android's units, with fake sensors standing in for the
-//! platform's.
+//! has them on, and readings in Android's units on the axes of the screen as the user holds
+//! it, with fake sensors standing in for the platform's.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::sensors::{
-    interval_for, serve_connection, HostReading, HostSensorInfo, HostSensors, ReadingSink,
-    RunningSensor, SensorEnd, SensorKind, MAX_INTERVAL, MIN_INTERVAL, STANDARD_GRAVITY,
+    interval_for, serve_connection, to_screen, HostReading, HostSensorInfo, HostSensors,
+    ReadingSink, RunningSensor, ScreenOrientation, SensorEnd, SensorKind, MAX_INTERVAL,
+    MIN_INTERVAL, ORIENTATION_REFRESH, STANDARD_GRAVITY,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -24,6 +25,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 type Log = Arc<Mutex<Vec<String>>>;
 type Sinks = Arc<Mutex<Vec<(SensorKind, ReadingSink)>>>;
+type Screen = Arc<Mutex<ScreenOrientation>>;
 
 /// A sensor that says when it changes rate and when it stops.
 struct FakeRunning {
@@ -46,13 +48,15 @@ impl Drop for FakeRunning {
     }
 }
 
-/// The sensors of a computer that has `present`. Its light sensor fails to start when
-/// `broken_light` is set, as one the user turned off after the list was made does.
+/// The sensors of a computer that has `present`, whose screen is turned as `screen` says.
+/// Its light sensor fails to start when `broken_light` is set, as one the user turned off
+/// after the list was made does.
 struct FakeSensors {
     present: Vec<HostSensorInfo>,
     broken_light: bool,
     log: Log,
     sinks: Sinks,
+    screen: Screen,
 }
 
 impl HostSensors for FakeSensors {
@@ -76,6 +80,10 @@ impl HostSensors for FakeSensors {
             kind,
             log: Arc::clone(&self.log),
         }))
+    }
+
+    fn screen_orientation(&self) -> ScreenOrientation {
+        *self.screen.lock().unwrap()
     }
 }
 
@@ -160,6 +168,7 @@ struct Connected {
     log: Log,
     sinks: Sinks,
     host_log: Log,
+    screen: Screen,
 }
 
 fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> Connected {
@@ -167,11 +176,13 @@ fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> C
     let log: Log = Arc::default();
     let sinks: Sinks = Arc::default();
     let host_log: Log = Arc::default();
+    let screen: Screen = Arc::default();
     let sensors = FakeSensors {
         present,
         broken_light,
         log: Arc::clone(&log),
         sinks: Arc::clone(&sinks),
+        screen: Arc::clone(&screen),
     };
     let lines = Arc::clone(&host_log);
     let host = thread::spawn(move || {
@@ -188,6 +199,7 @@ fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> C
         log,
         sinks,
         host_log,
+        screen,
     }
 }
 
@@ -458,4 +470,234 @@ fn fr26_the_rate_stays_within_what_the_sensor_gives() {
     assert_eq!(interval_for(u32::MAX, &accelerometer), MAX_INTERVAL);
     let fast = sensor(SensorKind::Gyroscope, 0);
     assert_eq!(interval_for(0, &fast), MIN_INTERVAL);
+}
+
+/// Device axes as the four ways a screen can be turned show them, for a vector (x, y, z)
+/// read on the device's own axes: x' = x cos a + y sin a, y' = y cos a - x sin a.
+fn turned(screen: ScreenOrientation, x: f64, y: f64, z: f64) -> [f64; 3] {
+    match screen {
+        ScreenOrientation::Deg0 => [x, y, z],
+        // The device's top edge, its y, is at the screen's right.
+        ScreenOrientation::Deg90 => [y, -x, z],
+        ScreenOrientation::Deg180 => [-x, -y, z],
+        // The device's top edge is at the screen's left.
+        ScreenOrientation::Deg270 => [-y, x, z],
+    }
+}
+
+const SCREENS: [ScreenOrientation; 4] = [
+    ScreenOrientation::Deg0,
+    ScreenOrientation::Deg90,
+    ScreenOrientation::Deg180,
+    ScreenOrientation::Deg270,
+];
+
+/// `v` turned by the unit quaternion (w, x, y, z).
+fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, x, y, z] = q;
+    let m = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+
+fn assert_close(got: &[f64], wanted: &[f64], what: &str) {
+    assert_eq!(got.len(), wanted.len(), "{what}: {got:?}");
+    for (g, w) in got.iter().zip(wanted) {
+        assert!(
+            (g - w).abs() < 1e-4,
+            "{what}: got {got:?}, wanted {wanted:?}"
+        );
+    }
+}
+
+fn values(reading: &SensorReading) -> Vec<f64> {
+    reading.values.iter().map(|v| f64::from(*v)).collect()
+}
+
+#[test]
+fn fr26_sensor_axes_follow_the_host_screen_orientation() {
+    // The same device reading reaches the guest on the axes of the screen as the user holds
+    // it, for every way a screen can be turned and every sensor with axes.
+    let g = STANDARD_GRAVITY;
+    // The device leans back and to its right, as a convertible on a lap does.
+    let (ax, ay, az) = (0.3, -0.5, -0.8);
+    let (gx, gy, gz) = (10.0, -20.0, 30.0);
+    // Turned 30 degrees about the device's x axis, then 20 about the world's z.
+    let tilt = [15f64.to_radians().cos(), 15f64.to_radians().sin(), 0.0, 0.0];
+    let heading = [10f64.to_radians().cos(), 0.0, 0.0, 10f64.to_radians().sin()];
+    let q = [
+        heading[0] * tilt[0] - heading[3] * tilt[3],
+        heading[0] * tilt[1] - heading[3] * tilt[2],
+        heading[0] * tilt[2] + heading[3] * tilt[1],
+        heading[0] * tilt[3] + heading[3] * tilt[0],
+    ];
+    for screen in SCREENS {
+        let what = format!("{screen:?}");
+        let (mut connected, _) = connect(every_sensor());
+        *connected.screen.lock().unwrap() = screen;
+        let guest = connected.guest.as_mut();
+
+        turn(guest, ControlKind::Accelerometer, true, 20_000);
+        let sink = sink_of(&connected.sinks, SensorKind::Accelerometer);
+        sink(HostReading::Acceleration {
+            x: ax,
+            y: ay,
+            z: az,
+        });
+        let got = readings(guest);
+        assert_eq!(got[0].kind, ControlKind::Accelerometer as i32);
+        // Android's sign: the acceleration that holds the device up.
+        let wanted = turned(screen, ax, ay, az).map(|v| -v * g);
+        assert_close(&values(&got[0]), &wanted, &format!("accelerometer {what}"));
+
+        turn(guest, ControlKind::Gyroscope, true, 20_000);
+        let sink = sink_of(&connected.sinks, SensorKind::Gyroscope);
+        sink(HostReading::AngularVelocity {
+            x: gx,
+            y: gy,
+            z: gz,
+        });
+        let got = readings(guest);
+        assert_eq!(got[0].kind, ControlKind::Gyroscope as i32);
+        let wanted = turned(screen, gx, gy, gz).map(f64::to_radians);
+        assert_close(&values(&got[0]), &wanted, &format!("gyroscope {what}"));
+
+        turn(guest, ControlKind::RotationVector, true, 20_000);
+        let sink = sink_of(&connected.sinks, SensorKind::RotationVector);
+        sink(HostReading::Orientation {
+            w: q[0],
+            x: q[1],
+            y: q[2],
+            z: q[3],
+        });
+        let got = readings(guest);
+        assert_eq!(got[0].kind, ControlKind::RotationVector as i32);
+        let v = values(&got[0]);
+        // Android gives x, y, z, then w, which is never negative.
+        assert!(v[3] >= 0.0, "{what}: {v:?}");
+        let screen_q = [v[3], v[0], v[1], v[2]];
+        // The screen's quaternion takes the screen's right and up to where the device's
+        // quaternion takes the device vectors that are the screen's right and up now. A
+        // screen vector written on the device's axes is turned() backwards: turned() is a
+        // rotation, so its inverse is its transpose.
+        let on_device = |sx: f64, sy: f64| -> [f64; 3] {
+            let ex = turned(screen, 1.0, 0.0, 0.0);
+            let ey = turned(screen, 0.0, 1.0, 0.0);
+            [sx * ex[0] + sy * ex[1], sx * ey[0] + sy * ey[1], 0.0]
+        };
+        assert_close(
+            &rotate(screen_q, [1.0, 0.0, 0.0]),
+            &rotate(q, on_device(1.0, 0.0)),
+            &format!("rotation vector's screen right {what}"),
+        );
+        assert_close(
+            &rotate(screen_q, [0.0, 1.0, 0.0]),
+            &rotate(q, on_device(0.0, 1.0)),
+            &format!("rotation vector's screen up {what}"),
+        );
+        assert_close(
+            &rotate(screen_q, [0.0, 0.0, 1.0]),
+            &rotate(q, [0.0, 0.0, 1.0]),
+            &format!("rotation vector's z {what}"),
+        );
+
+        // Light has no axes.
+        turn(guest, ControlKind::Light, true, 100_000);
+        let sink = sink_of(&connected.sinks, SensorKind::Light);
+        sink(HostReading::Illuminance { lux: 250.0 });
+        let got = readings(guest);
+        assert_eq!(got[0].values, [250.0], "light {what}");
+        assert_eq!(close(connected).0, SensorEnd::Closed);
+    }
+}
+
+#[test]
+fn fr26_the_screens_quaternion_is_the_devices_turned_about_z() {
+    // A device lying flat with its natural top to the north: the screen's top points north
+    // when not turned, east when turned a quarter clockwise, and so on.
+    let flat = HostReading::Orientation {
+        w: 1.0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let half = FRAC_1_SQRT_2 as f32;
+    let wanted = [
+        (ScreenOrientation::Deg0, [0.0, 0.0, 0.0, 1.0]),
+        (ScreenOrientation::Deg90, [0.0, 0.0, half, half]),
+        (ScreenOrientation::Deg180, [0.0, 0.0, 1.0, 0.0]),
+        // -90 degrees about z, with its real part made positive.
+        (ScreenOrientation::Deg270, [0.0, 0.0, -half, half]),
+    ];
+    for (screen, values) in wanted {
+        let got = to_screen(flat, screen).to_android().unwrap();
+        let got: Vec<f64> = got.iter().map(|v| f64::from(*v)).collect();
+        let values: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
+        assert_close(&got, &values, &format!("{screen:?}"));
+    }
+}
+
+#[test]
+fn fr26_a_turn_of_the_screen_reaches_the_readings_that_follow() {
+    let (mut connected, _) = connect(every_sensor());
+    let guest = connected.guest.as_mut();
+    turn(guest, ControlKind::Accelerometer, true, 20_000);
+    let sink = sink_of(&connected.sinks, SensorKind::Accelerometer);
+    let level = HostReading::Acceleration {
+        x: 0.0,
+        y: -1.0,
+        z: 0.0,
+    };
+    // Standing upright: gravity pulls down the device's y, so Android reads +g on y.
+    sink(level);
+    let got = readings(guest);
+    assert_close(&values(&got[0]), &[0.0, STANDARD_GRAVITY, 0.0], "upright");
+
+    // The user turns the convertible upside down, and the host's desktop turns with it.
+    *connected.screen.lock().unwrap() = ScreenOrientation::Deg180;
+    thread::sleep(ORIENTATION_REFRESH * 2);
+    sink(HostReading::Acceleration {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    });
+    let got = readings(guest);
+    // Gravity pulls down the screen as the user sees it, as before the turn.
+    assert_close(
+        &values(&got[0]),
+        &[0.0, STANDARD_GRAVITY, 0.0],
+        "upside down",
+    );
+    assert_eq!(close(connected).0, SensorEnd::Closed);
+}
+
+#[test]
+fn fr26_screen_orientations_are_whole_quarter_turns_clockwise() {
+    for screen in SCREENS {
+        assert_eq!(
+            ScreenOrientation::from_degrees(screen.degrees()),
+            Some(screen)
+        );
+    }
+    assert_eq!(
+        ScreenOrientation::from_degrees(450),
+        Some(ScreenOrientation::Deg90)
+    );
+    assert_eq!(ScreenOrientation::from_degrees(45), None);
+    assert_eq!(ScreenOrientation::default(), ScreenOrientation::Deg0);
 }

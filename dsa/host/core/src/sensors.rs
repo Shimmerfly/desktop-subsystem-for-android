@@ -13,6 +13,12 @@
 //! radians per second, and the orientation is a unit quaternion whose real part is never
 //! negative.
 //!
+//! The axes are the screen's as the user sees it now, not the device's own ([`to_screen`]).
+//! The host turns each app window with its desktop when the user turns a convertible, and the
+//! guest's display never turns, so an app's x axis has to be the screen's right however the
+//! device is held: a game steered by tilting turns the way the picture does. The platform
+//! says how the screen is turned ([`HostSensors::screen_orientation`]).
+//!
 //! Any guest process can reach the port, so every message is checked and nothing the peer
 //! sends can take the host down: a bad message ends that connection only.
 //!
@@ -54,6 +60,12 @@ pub const MAX_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often the host sends the readings it has while a sensor runs.
 pub const SEND_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How long the host keeps the screen orientation it asked the platform for before it asks
+/// again, while readings are sent. Asking can take the platform a round trip to its display
+/// system, which is too much to do a hundred times a second; a screen takes longer than this
+/// to turn on any host.
+pub const ORIENTATION_REFRESH: Duration = Duration::from_millis(100);
 
 /// The most readings kept waiting to be sent. A guest that does not read cannot make the
 /// host keep more: later readings are dropped until it does.
@@ -145,8 +157,9 @@ pub struct HostSensorInfo {
     pub min_interval: Duration,
 }
 
-/// One reading, in the host's own units and on its own axes: x to the right of the screen,
-/// y up it, z out of it toward the user.
+/// One reading, in the host's own units and on the device's own axes: x to the right of the
+/// screen and y up it as the device stands in its natural position, z out of the screen
+/// toward the user. [`to_screen`] turns them to the screen as the user holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HostReading {
     /// Gravity and acceleration in g, as a host reports them: a device lying face up reads
@@ -208,6 +221,98 @@ impl HostReading {
     }
 }
 
+/// How the screen the sensors are built into is turned now, from the device's natural
+/// position: how far the user has turned the device clockwise, as they look at the screen,
+/// with the host's picture turned back as far so that it reads upright. A computer whose
+/// screen is not turned, or that cannot say, is at [`ScreenOrientation::Deg0`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScreenOrientation {
+    #[default]
+    Deg0,
+    /// Turned a quarter clockwise: the device's top edge is at the user's right.
+    Deg90,
+    /// Upside down: the device's top edge is at the bottom.
+    Deg180,
+    /// Turned a quarter counter-clockwise: the device's top edge is at the user's left.
+    Deg270,
+}
+
+impl ScreenOrientation {
+    /// The orientation `degrees` clockwise, for a whole number of quarter turns; nothing for
+    /// another angle.
+    pub fn from_degrees(degrees: u32) -> Option<ScreenOrientation> {
+        match degrees % 360 {
+            0 => Some(ScreenOrientation::Deg0),
+            90 => Some(ScreenOrientation::Deg90),
+            180 => Some(ScreenOrientation::Deg180),
+            270 => Some(ScreenOrientation::Deg270),
+            _ => None,
+        }
+    }
+
+    /// How far the device is turned clockwise, in degrees.
+    pub fn degrees(self) -> u32 {
+        match self {
+            ScreenOrientation::Deg0 => 0,
+            ScreenOrientation::Deg90 => 90,
+            ScreenOrientation::Deg180 => 180,
+            ScreenOrientation::Deg270 => 270,
+        }
+    }
+}
+
+/// `reading`, taken on the device's own axes, on the axes of the screen as the user sees it
+/// when the device is turned `screen`: x to the screen's right, y up it, z out of it. z stays,
+/// since turning a screen in its own plane does not move it.
+///
+/// Turned clockwise by an angle a, the screen's right is the device's x turned by a toward
+/// its y, and its up is the device's y turned by a away from its x. A vector (acceleration,
+/// angular velocity) is read along those: x' = x cos a + y sin a, y' = y cos a - x sin a. A
+/// quarter clockwise makes x' = y and y' = -x, as the device's top edge, its y, is then the
+/// screen's right. The orientation's quaternion turns the device's axes into the world's; the
+/// screen's are the device's turned by a about z, so the screen's quaternion is the device's
+/// times the quarter-angle quaternion of that turn, (cos a/2, 0, 0, sin a/2), on the right.
+/// Illuminance has no axes.
+pub fn to_screen(reading: HostReading, screen: ScreenOrientation) -> HostReading {
+    // cos a and sin a, exact for the four quarter turns.
+    let (cos, sin) = match screen {
+        ScreenOrientation::Deg0 => (1.0, 0.0),
+        ScreenOrientation::Deg90 => (0.0, 1.0),
+        ScreenOrientation::Deg180 => (-1.0, 0.0),
+        ScreenOrientation::Deg270 => (0.0, -1.0),
+    };
+    let turn = |x: f64, y: f64| (x * cos + y * sin, y * cos - x * sin);
+    match reading {
+        HostReading::Acceleration { x, y, z } => {
+            let (x, y) = turn(x, y);
+            HostReading::Acceleration { x, y, z }
+        }
+        HostReading::AngularVelocity { x, y, z } => {
+            let (x, y) = turn(x, y);
+            HostReading::AngularVelocity { x, y, z }
+        }
+        HostReading::Orientation { w, x, y, z } => {
+            // cos a/2 and sin a/2. The quaternion of 270 degrees is the negative of the one
+            // of -90, the same turn.
+            let half = std::f64::consts::FRAC_1_SQRT_2;
+            let (c, s) = match screen {
+                ScreenOrientation::Deg0 => (1.0, 0.0),
+                ScreenOrientation::Deg90 => (half, half),
+                ScreenOrientation::Deg180 => (0.0, 1.0),
+                ScreenOrientation::Deg270 => (-half, half),
+            };
+            // (w, x, y, z) * (c, 0, 0, s), the Hamilton product.
+            HostReading::Orientation {
+                w: w * c - z * s,
+                x: x * c + y * s,
+                y: y * c - x * s,
+                z: z * c + w * s,
+            }
+        }
+        HostReading::Illuminance { lux } => HostReading::Illuminance { lux },
+    }
+}
+
 /// Where a running sensor hands its readings. It may be called on any thread.
 pub type ReadingSink = Arc<dyn Fn(HostReading) + Send + Sync>;
 
@@ -230,6 +335,12 @@ pub trait HostSensors: Send + Sync {
         interval: Duration,
         sink: ReadingSink,
     ) -> Result<Box<dyn RunningSensor>, String>;
+    /// How the screen the sensors are built into is turned now. Asked while readings are sent,
+    /// at most every [`ORIENTATION_REFRESH`], from the connection's thread. A host that cannot
+    /// tell says the screen is not turned.
+    fn screen_orientation(&self) -> ScreenOrientation {
+        ScreenOrientation::Deg0
+    }
 }
 
 /// Why a connection ended.
@@ -260,47 +371,77 @@ pub fn interval_for(interval_us: u32, sensor: &HostSensorInfo) -> Duration {
     asked.max(shortest).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 
+/// A reading as a sensor gave it, and when, in microseconds since the connection began.
+type Taken = (HostReading, u64);
+
 /// Readings on their way from the sensors' threads to the connection.
 struct Queue {
-    rx: Receiver<SensorReading>,
+    rx: Receiver<Taken>,
     sink: ReadingSink,
 }
 
 impl Queue {
     fn new() -> Queue {
-        let (tx, rx) = mpsc::sync_channel::<SensorReading>(MAX_QUEUED);
+        let (tx, rx) = mpsc::sync_channel::<Taken>(MAX_QUEUED);
         let started = Instant::now();
         let sink: ReadingSink = Arc::new(move |reading: HostReading| {
-            let Some(values) = reading.to_android() else {
-                return;
-            };
             let elapsed = started.elapsed().as_micros();
             let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
             // Full: the guest is behind, and this reading is dropped.
-            let _ = tx.try_send(SensorReading {
-                kind: reading.kind().to_control() as i32,
-                timestamp_us,
-                values,
-            });
+            let _ = tx.try_send((reading, timestamp_us));
         });
         Queue { rx, sink }
     }
 
     /// The readings waiting, of the sensors that still run.
-    fn take(&self, running: &Running) -> Vec<SensorReading> {
-        let mut readings = Vec::new();
-        while let Ok(reading) = self.rx.try_recv() {
-            let kind = SensorKind::from_control(reading.kind);
-            if kind.is_some_and(|kind| running.contains_key(&kind)) {
-                readings.push(reading);
+    fn take(&self, running: &Running) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        while let Ok((reading, timestamp_us)) = self.rx.try_recv() {
+            if running.contains_key(&reading.kind()) {
+                taken.push((reading, timestamp_us));
             }
         }
-        readings
+        taken
     }
 
     /// Drops every reading waiting.
     fn clear(&self) {
         while self.rx.try_recv().is_ok() {}
+    }
+}
+
+/// `taken` on the axes of a screen turned `screen` and in Android's units, without the
+/// readings that are not numbers.
+fn for_guest(taken: Vec<Taken>, screen: ScreenOrientation) -> Vec<SensorReading> {
+    taken
+        .into_iter()
+        .filter_map(|(reading, timestamp_us)| {
+            let values = to_screen(reading, screen).to_android()?;
+            Some(SensorReading {
+                kind: reading.kind().to_control() as i32,
+                timestamp_us,
+                values,
+            })
+        })
+        .collect()
+}
+
+/// The screen orientation the platform last gave, asked again once it is
+/// [`ORIENTATION_REFRESH`] old.
+struct Orientation {
+    known: Option<(ScreenOrientation, Instant)>,
+}
+
+impl Orientation {
+    fn now(&mut self, sensors: &dyn HostSensors) -> ScreenOrientation {
+        match self.known {
+            Some((screen, at)) if at.elapsed() < ORIENTATION_REFRESH => screen,
+            _ => {
+                let screen = sensors.screen_orientation();
+                self.known = Some((screen, Instant::now()));
+                screen
+            }
+        }
     }
 }
 
@@ -348,6 +489,7 @@ pub fn serve_connection(
     }
 
     let queue = Queue::new();
+    let mut orientation = Orientation { known: None };
     // Dropped on every way out of the loop, which stops each sensor still running.
     let mut running: Running = BTreeMap::new();
     loop {
@@ -398,7 +540,11 @@ pub fn serve_connection(
             Err(TransportError::Closed) => return SensorEnd::Closed,
             Err(error) => return SensorEnd::Failed(format!("the connection failed: {error}")),
         }
-        let readings = queue.take(&running);
+        let taken = queue.take(&running);
+        if taken.is_empty() {
+            continue;
+        }
+        let readings = for_guest(taken, orientation.now(sensors));
         if !readings.is_empty() {
             let body = Body::SensorReadings(SensorReadings { readings });
             if let Err(error) = send(connection.as_mut(), body) {
