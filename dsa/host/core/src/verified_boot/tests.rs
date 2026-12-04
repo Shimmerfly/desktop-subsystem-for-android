@@ -267,29 +267,40 @@ const PARTITIONS: [&str; 3] = ["vbmeta_a", "boot_a", "vendor_boot_a"];
 
 /// Where the partition `name` starts on the test disk.
 fn start_of(name: &str) -> usize {
-    FIRST + PARTITIONS.iter().position(|p| *p == name).unwrap() * PART
+    start_in(&PARTITIONS, name)
+}
+
+/// Where the partition `name` starts on a disk of the partitions `names`, in that order.
+fn start_in(names: &[&str], name: &str) -> usize {
+    FIRST + names.iter().position(|p| *p == name).unwrap() * PART
 }
 
 /// A raw disk with a GUID partition table and the three partitions' contents, then 64 KiB that
 /// no partition holds.
 fn disk(contents: [&[u8]; 3]) -> Vec<u8> {
-    let mut disk = vec![0u8; FIRST + 4 * PART];
+    disk_of(&PARTITIONS, &contents)
+}
+
+/// A raw disk with a GUID partition table and the partitions `names` holding `contents`, then
+/// 64 KiB that no partition holds.
+fn disk_of(names: &[&str], contents: &[&[u8]]) -> Vec<u8> {
+    let mut disk = vec![0u8; FIRST + (names.len() + 1) * PART];
     disk[SECTOR..SECTOR + 8].copy_from_slice(b"EFI PART");
     disk[SECTOR + 72..SECTOR + 80].copy_from_slice(&2u64.to_le_bytes());
-    disk[SECTOR + 80..SECTOR + 84].copy_from_slice(&4u32.to_le_bytes());
+    disk[SECTOR + 80..SECTOR + 84].copy_from_slice(&(names.len() as u32 + 1).to_le_bytes());
     disk[SECTOR + 84..SECTOR + 88].copy_from_slice(&128u32.to_le_bytes());
-    for (i, name) in PARTITIONS.iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
+        let start = start_in(names, name);
         let entry = 2 * SECTOR + i * 128;
         disk[entry..entry + 16].copy_from_slice(&[0x11; 16]);
-        let first = (start_of(name) / SECTOR) as u64;
+        let first = (start / SECTOR) as u64;
         let last = first + (PART / SECTOR) as u64 - 1;
         disk[entry + 32..entry + 40].copy_from_slice(&first.to_le_bytes());
         disk[entry + 40..entry + 48].copy_from_slice(&last.to_le_bytes());
         for (j, unit) in name.encode_utf16().enumerate() {
             disk[entry + 56 + 2 * j..entry + 58 + 2 * j].copy_from_slice(&unit.to_le_bytes());
         }
-        let at = start_of(name);
-        disk[at..at + contents[i].len()].copy_from_slice(contents[i]);
+        disk[start..start + contents[i].len()].copy_from_slice(contents[i]);
     }
     disk
 }
@@ -572,6 +583,74 @@ fn fr36_a_host_without_dsa_key_and_an_unsigned_image_boot_unlocked() {
         .verify(&boot(&dir))
         .expect_err("another key's host refuses the vbmeta");
     assert!(why.contains("not DSA's"), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fr36_the_top_level_vbmeta_is_read_from_the_slot_the_guest_boots() {
+    // The guest boots slot a and reads its top-level vbmeta from vbmeta_a, so the host reads
+    // that one too. A partition named plain vbmeta beside it is not what the guest checks:
+    // here it holds a vbmeta signed by another key, which must neither refuse the boot nor
+    // give the guest a digest its own check does not match.
+    let good = fixture();
+    let part = |name: &str| &good.disk[start_of(name)..start_of(name) + PART];
+    let other_top = signed_disk(key_b()).1;
+    let names = ["vbmeta_a", "boot_a", "vendor_boot_a", "vbmeta"];
+    let mut slotted = good.clone();
+    slotted.disk = disk_of(
+        &names,
+        &[
+            part("vbmeta_a"),
+            part("boot_a"),
+            part("vendor_boot_a"),
+            &other_top,
+        ],
+    );
+    let dir = write("slot", &slotted);
+    let verified = verifier(key_a())
+        .verify(&boot(&dir))
+        .expect("the image in slot a is DSA's");
+    assert_eq!(verified.state, BootState::Verified);
+    assert_eq!(verified.vbmeta.unwrap().digest, good.digest);
+
+    // A host built without DSA's key gives the same digest, so the guest is told it: this is
+    // the boot the image tests run.
+    let unverified = Verifier::new(Err("no key".into()), None)
+        .verify(&boot(&dir))
+        .unwrap();
+    assert_eq!(unverified.state, BootState::Unverified);
+    let facts = unverified
+        .vbmeta
+        .as_ref()
+        .expect("the vbmeta images of slot a are read without a key");
+    assert_eq!(facts.digest, good.digest);
+    let digest = format!(
+        "androidboot.vbmeta.digest = \"{}\"",
+        crate::hex::encode(&good.digest)
+    );
+    assert!(
+        unverified.bootconfig().lines().any(|l| l == digest),
+        "{digest} in:\n{}",
+        unverified.bootconfig()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A disk whose vbmeta images cannot be read still boots unlocked without a key, and the
+    // account says why no digest is given.
+    let mut unreadable = good.clone();
+    let names = ["boot_a", "vendor_boot_a"];
+    unreadable.disk = disk_of(&names, &[part("boot_a"), part("vendor_boot_a")]);
+    let dir = write("no-vbmeta", &unreadable);
+    let unverified = Verifier::new(Err("no key".into()), None)
+        .verify(&boot(&dir))
+        .unwrap();
+    assert_eq!(unverified.state, BootState::Unverified);
+    assert!(unverified.vbmeta.is_none());
+    let why = unverified.describe();
+    assert!(
+        why.contains("no vbmeta digest is given") && why.contains("no vbmeta partition"),
+        "{why}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
