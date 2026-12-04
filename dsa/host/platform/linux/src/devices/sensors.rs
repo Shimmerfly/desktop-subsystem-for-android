@@ -13,12 +13,17 @@
 //! instead: the light in lux, and gravity along the screen edge that points down.
 //!
 //! The readings stay on the device's own axes; the core turns them to the screen as the user
-//! sees it, by how the desktop has turned the built-in screen ([`LinuxSensors`]'s
-//! `screen_orientation`). GNOME says so for each monitor: its display configuration
-//! (`org.gnome.Mutter.DisplayConfig`) gives the built-in monitor's transform. Other desktops
-//! name no such thing on a bus, and turn their screens by iio-sensor-proxy's orientation,
-//! which the proxy keeps while the desktop listens to it for its own turning; that is asked
-//! instead. With neither, the screen counts as not turned.
+//! sees it, by how the desktop has turned the built-in screen, which [`LinuxSensors`] follows
+//! (`follow_screen`). GNOME says so for each monitor: its display configuration
+//! (`org.gnome.Mutter.DisplayConfig`) gives the built-in monitor's transform, read once when
+//! the sensor port starts and again only on its `MonitorsChanged` signal. Other desktops name
+//! no such thing on a bus, and turn their screens by iio-sensor-proxy's
+//! `AccelerometerOrientation`, which the proxy keeps up to date while the desktop holds the
+//! accelerometer for its own turning; that is read once and then taken from the proxy's
+//! `PropertiesChanged` signal. DSA does not claim the accelerometer for this: a claim of its
+//! own would make the property follow the device even where the desktop does not turn its
+//! screen, and would keep the sensor powered. With neither service, the screen counts as not
+//! turned and nothing is followed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,11 +33,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use dsa_host_core::sensors::{
     HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
-    SensorKind, STANDARD_GRAVITY,
+    ScreenOrientationCell, SensorKind, STANDARD_GRAVITY,
 };
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
@@ -59,31 +63,16 @@ const MUTTER_SERVICE: &str = "org.gnome.Mutter.DisplayConfig";
 const MUTTER_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
 
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
 /// The computer's sensors.
-#[derive(Default)]
-pub struct LinuxSensors {
-    /// The session bus, for GNOME's display configuration, opened when first needed.
-    session: Mutex<Option<Connection>>,
-    /// The system bus, for iio-sensor-proxy, opened when first needed.
-    system: Mutex<Option<Connection>>,
-}
+#[derive(Debug, Default)]
+pub struct LinuxSensors;
 
 impl LinuxSensors {
     pub fn new() -> LinuxSensors {
-        LinuxSensors::default()
+        LinuxSensors
     }
-}
-
-/// The bus kept in `slot`, opened with `open` when there is none yet.
-fn bus(
-    slot: &Mutex<Option<Connection>>,
-    open: fn() -> zbus::Result<Connection>,
-) -> Option<Connection> {
-    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        *slot = open().ok();
-    }
-    slot.clone()
 }
 
 /// How far a screen with the Wayland output transform `transform` (as GNOME and wlroots name
@@ -190,6 +179,106 @@ fn proxy_orientation(system: &Connection) -> Option<ScreenOrientation> {
     let sensor_proxy = proxy(system, PROXY_SERVICE, PROXY_PATH.into(), PROXY).ok()?;
     let orientation: String = sensor_proxy.get_property("AccelerometerOrientation").ok()?;
     orientation_for_proxy(&orientation)
+}
+
+/// What a `PropertiesChanged` signal of iio-sensor-proxy says of its orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyChange {
+    /// The new orientation, carried by the signal.
+    Now(ScreenOrientation),
+    /// The orientation changed, but the signal does not carry it: it is read.
+    Read,
+    /// Nothing to do: the signal is about something else, or the orientation is "undefined",
+    /// which leaves the last one.
+    Nothing,
+}
+
+/// What the `PropertiesChanged` signal of `interface`, with its `changed` and `invalidated`
+/// properties, says of iio-sensor-proxy's orientation.
+pub fn proxy_orientation_change(
+    interface: &str,
+    changed: &mut HashMap<String, OwnedValue>,
+    invalidated: &[String],
+) -> ProxyChange {
+    const NAME: &str = "AccelerometerOrientation";
+    if interface != PROXY {
+        return ProxyChange::Nothing;
+    }
+    if let Some(value) = changed.remove(NAME) {
+        let orientation = String::try_from(value).unwrap_or_default();
+        return orientation_for_proxy(&orientation).map_or(ProxyChange::Nothing, ProxyChange::Now);
+    }
+    if invalidated.iter().any(|name| name == NAME) {
+        return ProxyChange::Read;
+    }
+    ProxyChange::Nothing
+}
+
+/// Follows GNOME's turn of the built-in monitor on the session bus into `screen`: read now,
+/// and again on each `MonitorsChanged`. Returns false at once, having set nothing, when GNOME's
+/// display configuration does not answer; otherwise it returns only when the bus goes away.
+fn follow_mutter(screen: &ScreenOrientationCell) -> bool {
+    let Ok(session) = Connection::session() else {
+        return false;
+    };
+    let Ok(mutter) = proxy(&session, MUTTER_SERVICE, MUTTER_PATH.into(), MUTTER) else {
+        return false;
+    };
+    // Subscribed before the first read, so a change in between is not missed.
+    let Ok(changes) = mutter.receive_signal("MonitorsChanged") else {
+        return false;
+    };
+    let Some(now) = mutter_orientation(&session) else {
+        return false;
+    };
+    screen.set(now);
+    for _ in changes {
+        if let Some(now) = mutter_orientation(&session) {
+            screen.set(now);
+        }
+    }
+    true
+}
+
+/// Follows iio-sensor-proxy's orientation on the system bus into `screen`: read now, and again
+/// from each `PropertiesChanged` that names it. Returns at once when the proxy does not run;
+/// otherwise only when the bus goes away. An "undefined" orientation leaves the last one.
+fn follow_proxy(screen: &ScreenOrientationCell) {
+    let Ok(system) = Connection::system() else {
+        return;
+    };
+    let present = proxy(&system, PROXY_SERVICE, PROXY_PATH.into(), PROXY)
+        .ok()
+        .and_then(|p| p.get_property::<bool>("HasAccelerometer").ok())
+        .is_some();
+    if !present {
+        return;
+    }
+    let Ok(properties) = proxy(&system, PROXY_SERVICE, PROXY_PATH.into(), PROPERTIES) else {
+        return;
+    };
+    // Subscribed before the first read, so a change in between is not missed.
+    let Ok(changes) = properties.receive_signal("PropertiesChanged") else {
+        return;
+    };
+    if let Some(now) = proxy_orientation(&system) {
+        screen.set(now);
+    }
+    for message in changes {
+        type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+        let Ok((interface, mut changed, invalidated)) = message.body().deserialize::<Change>()
+        else {
+            continue;
+        };
+        let now = match proxy_orientation_change(&interface, &mut changed, &invalidated) {
+            ProxyChange::Now(now) => Some(now),
+            ProxyChange::Read => proxy_orientation(&system),
+            ProxyChange::Nothing => None,
+        };
+        if let Some(now) = now {
+            screen.set(now);
+        }
+    }
 }
 
 /// The IIO channel prefix for a kind of sensor.
@@ -479,15 +568,18 @@ impl HostSensors for LinuxSensors {
         }))
     }
 
-    fn screen_orientation(&self) -> ScreenOrientation {
-        if let Some(screen) =
-            bus(&self.session, Connection::session).and_then(|c| mutter_orientation(&c))
-        {
-            return screen;
-        }
-        bus(&self.system, Connection::system)
-            .and_then(|c| proxy_orientation(&c))
-            .unwrap_or_default()
+    /// GNOME's turn of the built-in monitor, else iio-sensor-proxy's orientation, each read
+    /// once and then on its own change signal, on a thread that waits on the bus and does
+    /// nothing in between. With neither service the thread ends at once and the screen stays
+    /// not turned.
+    fn follow_screen(&self, screen: ScreenOrientationCell) {
+        let _ = thread::Builder::new()
+            .name("dsa-sensors-screen".into())
+            .spawn(move || {
+                if !follow_mutter(&screen) {
+                    follow_proxy(&screen);
+                }
+            });
     }
 }
 
@@ -623,6 +715,41 @@ mod tests {
         // A laptop closed on an external monitor.
         assert_eq!(built_in_transform(&built_in, &logical[..1]), None);
         assert_eq!(built_in_transform(&[], &logical), None);
+    }
+
+    #[test]
+    fn fr26_the_proxys_change_signal_says_the_new_orientation() {
+        let named = |value: &str| -> HashMap<String, OwnedValue> {
+            let value = zbus::zvariant::Value::from(value).try_to_owned().unwrap();
+            HashMap::from([("AccelerometerOrientation".to_string(), value)])
+        };
+        assert_eq!(
+            proxy_orientation_change(PROXY, &mut named("left-up"), &[]),
+            ProxyChange::Now(ScreenOrientation::Deg90)
+        );
+        // Not known yet: the last orientation stays.
+        assert_eq!(
+            proxy_orientation_change(PROXY, &mut named("undefined"), &[]),
+            ProxyChange::Nothing
+        );
+        // Changed without its value: it is read.
+        assert_eq!(
+            proxy_orientation_change(
+                PROXY,
+                &mut HashMap::new(),
+                &["AccelerometerOrientation".to_string()]
+            ),
+            ProxyChange::Read
+        );
+        // The light level changed, or another interface did: nothing to read.
+        assert_eq!(
+            proxy_orientation_change(PROXY, &mut HashMap::new(), &["LightLevel".to_string()]),
+            ProxyChange::Nothing
+        );
+        assert_eq!(
+            proxy_orientation_change("org.example", &mut named("left-up"), &[]),
+            ProxyChange::Nothing
+        );
     }
 
     #[test]

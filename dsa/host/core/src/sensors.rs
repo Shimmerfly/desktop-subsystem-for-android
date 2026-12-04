@@ -17,7 +17,11 @@
 //! The host turns each app window with its desktop when the user turns a convertible, and the
 //! guest's display never turns, so an app's x axis has to be the screen's right however the
 //! device is held: a game steered by tilting turns the way the picture does. The platform
-//! says how the screen is turned ([`HostSensors::screen_orientation`]).
+//! says how the screen is turned through a [`ScreenOrientationCell`]
+//! ([`HostSensors::follow_screen`]): once when the sensor port starts, and again when its
+//! display system announces a change. Each reading is turned by the orientation the cell holds
+//! as the reading arrives, so the first reading after a turn is on the new axes, and nothing
+//! asks the display system while readings flow.
 //!
 //! Any guest process can reach the port, so every message is checked and nothing the peer
 //! sends can take the host down: a bad message ends that connection only.
@@ -26,7 +30,7 @@
 //! [`HostSensors`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread;
@@ -60,12 +64,6 @@ pub const MAX_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often the host sends the readings it has while a sensor runs.
 pub const SEND_INTERVAL: Duration = Duration::from_millis(10);
-
-/// How long the host keeps the screen orientation it asked the platform for before it asks
-/// again, while readings are sent. Asking can take the platform a round trip to its display
-/// system, which is too much to do a hundred times a second; a screen takes longer than this
-/// to turn on any host.
-pub const ORIENTATION_REFRESH: Duration = Duration::from_millis(100);
 
 /// The most readings kept waiting to be sent. A guest that does not read cannot make the
 /// host keep more: later readings are dropped until it does.
@@ -259,6 +257,50 @@ impl ScreenOrientation {
             ScreenOrientation::Deg270 => 270,
         }
     }
+
+    fn from_index(index: u8) -> ScreenOrientation {
+        match index {
+            1 => ScreenOrientation::Deg90,
+            2 => ScreenOrientation::Deg180,
+            3 => ScreenOrientation::Deg270,
+            _ => ScreenOrientation::Deg0,
+        }
+    }
+
+    fn index(self) -> u8 {
+        match self {
+            ScreenOrientation::Deg0 => 0,
+            ScreenOrientation::Deg90 => 1,
+            ScreenOrientation::Deg180 => 2,
+            ScreenOrientation::Deg270 => 3,
+        }
+    }
+}
+
+/// How the screen the sensors are built into is turned, as the platform last said. The
+/// platform holds one clone and sets it when its display system announces a turn; the sensor
+/// port holds the others and turns each reading by what it holds as the reading arrives.
+/// Reading it is one atomic load, so nothing is asked of the platform per reading. Clones share
+/// one value. A new cell holds [`ScreenOrientation::Deg0`].
+#[derive(Debug, Clone, Default)]
+pub struct ScreenOrientationCell(Arc<AtomicU8>);
+
+impl ScreenOrientationCell {
+    /// A cell holding `screen`.
+    pub fn new(screen: ScreenOrientation) -> ScreenOrientationCell {
+        ScreenOrientationCell(Arc::new(AtomicU8::new(screen.index())))
+    }
+
+    /// Says the screen is turned `screen` now. Every reading that arrives after this returns
+    /// is turned by it.
+    pub fn set(&self, screen: ScreenOrientation) {
+        self.0.store(screen.index(), Ordering::Release);
+    }
+
+    /// How the screen is turned now, as the platform last said.
+    pub fn get(&self) -> ScreenOrientation {
+        ScreenOrientation::from_index(self.0.load(Ordering::Acquire))
+    }
 }
 
 /// `reading`, taken on the device's own axes, on the axes of the screen as the user sees it
@@ -335,11 +377,13 @@ pub trait HostSensors: Send + Sync {
         interval: Duration,
         sink: ReadingSink,
     ) -> Result<Box<dyn RunningSensor>, String>;
-    /// How the screen the sensors are built into is turned now. Asked while readings are sent,
-    /// at most every [`ORIENTATION_REFRESH`], from the connection's thread. A host that cannot
-    /// tell says the screen is not turned.
-    fn screen_orientation(&self) -> ScreenOrientation {
-        ScreenOrientation::Deg0
+    /// Starts telling `screen` how the screen the sensors are built into is turned: once now,
+    /// read from the display system, and again each time the display system announces a
+    /// change, never by asking on a timer. Called once, when the sensor port starts serving,
+    /// before any connection. A host whose screen never turns, or that cannot tell, leaves
+    /// the cell at not turned, which is what this default does.
+    fn follow_screen(&self, screen: ScreenOrientationCell) {
+        let _ = screen;
     }
 }
 
@@ -381,12 +425,15 @@ struct Queue {
 }
 
 impl Queue {
-    fn new() -> Queue {
+    /// A queue whose readings are turned to the screen as `screen` holds it when each one
+    /// arrives.
+    fn new(screen: ScreenOrientationCell) -> Queue {
         let (tx, rx) = mpsc::sync_channel::<Taken>(MAX_QUEUED);
         let started = Instant::now();
         let sink: ReadingSink = Arc::new(move |reading: HostReading| {
             let elapsed = started.elapsed().as_micros();
             let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
+            let reading = to_screen(reading, screen.get());
             // Full: the guest is behind, and this reading is dropped.
             let _ = tx.try_send((reading, timestamp_us));
         });
@@ -410,13 +457,13 @@ impl Queue {
     }
 }
 
-/// `taken` on the axes of a screen turned `screen` and in Android's units, without the
-/// readings that are not numbers.
-fn for_guest(taken: Vec<Taken>, screen: ScreenOrientation) -> Vec<SensorReading> {
+/// `taken`, already on the screen's axes, in Android's units, without the readings that are
+/// not numbers.
+fn for_guest(taken: Vec<Taken>) -> Vec<SensorReading> {
     taken
         .into_iter()
         .filter_map(|(reading, timestamp_us)| {
-            let values = to_screen(reading, screen).to_android()?;
+            let values = reading.to_android()?;
             Some(SensorReading {
                 kind: reading.kind().to_control() as i32,
                 timestamp_us,
@@ -426,30 +473,13 @@ fn for_guest(taken: Vec<Taken>, screen: ScreenOrientation) -> Vec<SensorReading>
         .collect()
 }
 
-/// The screen orientation the platform last gave, asked again once it is
-/// [`ORIENTATION_REFRESH`] old.
-struct Orientation {
-    known: Option<(ScreenOrientation, Instant)>,
-}
-
-impl Orientation {
-    fn now(&mut self, sensors: &dyn HostSensors) -> ScreenOrientation {
-        match self.known {
-            Some((screen, at)) if at.elapsed() < ORIENTATION_REFRESH => screen,
-            _ => {
-                let screen = sensors.screen_orientation();
-                self.known = Some((screen, Instant::now()));
-                screen
-            }
-        }
-    }
-}
-
-/// Runs one connection on the sensor port to its end. `build` names this host in its Hello;
-/// `log` takes a line for each sensor that would not start.
+/// Runs one connection on the sensor port to its end. Readings are turned to the screen as
+/// `screen` holds it when each arrives. `build` names this host in its Hello; `log` takes a
+/// line for each sensor that would not start.
 pub fn serve_connection(
     mut connection: Box<dyn Connection>,
     sensors: &dyn HostSensors,
+    screen: &ScreenOrientationCell,
     build: &str,
     log: &dyn Fn(&str),
 ) -> SensorEnd {
@@ -488,8 +518,7 @@ pub fn serve_connection(
         return SensorEnd::Failed(format!("the sensor list did not go out: {error}"));
     }
 
-    let queue = Queue::new();
-    let mut orientation = Orientation { known: None };
+    let queue = Queue::new(screen.clone());
     // Dropped on every way out of the loop, which stops each sensor still running.
     let mut running: Running = BTreeMap::new();
     loop {
@@ -544,7 +573,7 @@ pub fn serve_connection(
         if taken.is_empty() {
             continue;
         }
-        let readings = for_guest(taken, orientation.now(sensors));
+        let readings = for_guest(taken);
         if !readings.is_empty() {
             let body = Body::SensorReadings(SensorReadings { readings });
             if let Err(error) = send(connection.as_mut(), body) {
@@ -555,9 +584,10 @@ pub fn serve_connection(
 }
 
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
-/// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
-/// on an error. A listener that fails (the guest's VM went away) is tried again a second
-/// later.
+/// own, at most [`MAX_CONNECTIONS`] at once. The platform is asked once, first, to follow the
+/// screen's orientation ([`HostSensors::follow_screen`]); every connection shares what it
+/// says. `log` takes a line for each connection that ends on an error. A listener that fails
+/// (the guest's VM went away) is tried again a second later.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     sensors: Arc<dyn HostSensors>,
@@ -565,6 +595,8 @@ pub fn serve(
     stop: Arc<AtomicBool>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
+    let screen = ScreenOrientationCell::default();
+    sensors.follow_screen(screen.clone());
     let running = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
         let mut connection = match listener.accept(Duration::from_millis(250)) {
@@ -586,8 +618,9 @@ pub fn serve(
             continue;
         }
         running.fetch_add(1, Ordering::SeqCst);
-        let (sensors, build, counter, log) = (
+        let (sensors, screen, build, counter, log) = (
             Arc::clone(&sensors),
+            screen.clone(),
             build.clone(),
             Arc::clone(&running),
             Arc::clone(&log),
@@ -596,7 +629,7 @@ pub fn serve(
             .name("dsa-sensors".into())
             .spawn(move || {
                 let report = |line: &str| log(line);
-                let end = serve_connection(connection, sensors.as_ref(), &build, &report);
+                let end = serve_connection(connection, sensors.as_ref(), &screen, &build, &report);
                 if let SensorEnd::Failed(why) = end {
                     log(&format!("sensors: a connection ended: {why}"));
                 }

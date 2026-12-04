@@ -3,14 +3,15 @@
 //! it, with fake sensors standing in for the platform's.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::sensors::{
-    interval_for, serve_connection, to_screen, HostReading, HostSensorInfo, HostSensors,
-    ReadingSink, RunningSensor, ScreenOrientation, SensorEnd, SensorKind, MAX_INTERVAL,
-    MIN_INTERVAL, ORIENTATION_REFRESH, STANDARD_GRAVITY,
+    interval_for, serve, serve_connection, to_screen, HostReading, HostSensorInfo, HostSensors,
+    ReadingSink, RunningSensor, ScreenOrientation, ScreenOrientationCell, SensorEnd, SensorKind,
+    MAX_INTERVAL, MIN_INTERVAL, STANDARD_GRAVITY,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -25,7 +26,26 @@ const WAIT: Duration = Duration::from_secs(5);
 
 type Log = Arc<Mutex<Vec<String>>>;
 type Sinks = Arc<Mutex<Vec<(SensorKind, ReadingSink)>>>;
-type Screen = Arc<Mutex<ScreenOrientation>>;
+
+/// What the fake platform did when asked to follow the screen: how many times it read the
+/// display system, and the cell it tells of turns.
+#[derive(Default)]
+struct Followed {
+    reads: AtomicUsize,
+    cell: Mutex<Option<ScreenOrientationCell>>,
+}
+
+impl Followed {
+    /// The fake display system announces a turn: the platform reads it once and tells the
+    /// cell, as a platform does on its display system's event.
+    fn turn_to(&self, screen: ScreenOrientation) {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let cell = self.cell.lock().unwrap();
+        cell.as_ref()
+            .expect("the port follows the screen")
+            .set(screen);
+    }
+}
 
 /// A sensor that says when it changes rate and when it stops.
 struct FakeRunning {
@@ -48,15 +68,17 @@ impl Drop for FakeRunning {
     }
 }
 
-/// The sensors of a computer that has `present`, whose screen is turned as `screen` says.
-/// Its light sensor fails to start when `broken_light` is set, as one the user turned off
-/// after the list was made does.
+/// The sensors of a computer that has `present`, whose screen is turned `initial` when the
+/// port starts following it. Its light sensor fails to start when `broken_light` is set, as one
+/// the user turned off after the list was made does.
 struct FakeSensors {
     present: Vec<HostSensorInfo>,
     broken_light: bool,
     log: Log,
     sinks: Sinks,
-    screen: Screen,
+    initial: ScreenOrientation,
+    follows: Arc<AtomicUsize>,
+    followed: Arc<Followed>,
 }
 
 impl HostSensors for FakeSensors {
@@ -82,8 +104,12 @@ impl HostSensors for FakeSensors {
         }))
     }
 
-    fn screen_orientation(&self) -> ScreenOrientation {
-        *self.screen.lock().unwrap()
+    fn follow_screen(&self, screen: ScreenOrientationCell) {
+        self.follows.fetch_add(1, Ordering::SeqCst);
+        // Read once, as the port starts.
+        self.followed.reads.fetch_add(1, Ordering::SeqCst);
+        screen.set(self.initial);
+        *self.followed.cell.lock().unwrap() = Some(screen);
     }
 }
 
@@ -168,7 +194,8 @@ struct Connected {
     log: Log,
     sinks: Sinks,
     host_log: Log,
-    screen: Screen,
+    /// What the connection turns its readings by, which the test sets as a platform does.
+    screen: ScreenOrientationCell,
 }
 
 fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> Connected {
@@ -176,19 +203,22 @@ fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> C
     let log: Log = Arc::default();
     let sinks: Sinks = Arc::default();
     let host_log: Log = Arc::default();
-    let screen: Screen = Arc::default();
+    let screen = ScreenOrientationCell::default();
     let sensors = FakeSensors {
         present,
         broken_light,
         log: Arc::clone(&log),
         sinks: Arc::clone(&sinks),
-        screen: Arc::clone(&screen),
+        initial: ScreenOrientation::Deg0,
+        follows: Arc::default(),
+        followed: Arc::default(),
     };
     let lines = Arc::clone(&host_log);
+    let host_screen = screen.clone();
     let host = thread::spawn(move || {
         let connection = listener.accept(WAIT).expect("accepts");
         let report = |line: &str| lines.lock().unwrap().push(line.to_string());
-        serve_connection(connection, &sensors, "dsa-host test", &report)
+        serve_connection(connection, &sensors, &host_screen, "dsa-host test", &report)
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     let hello = local_hello(role, "dsa-sensors test");
@@ -549,7 +579,7 @@ fn fr26_sensor_axes_follow_the_host_screen_orientation() {
     for screen in SCREENS {
         let what = format!("{screen:?}");
         let (mut connected, _) = connect(every_sensor());
-        *connected.screen.lock().unwrap() = screen;
+        connected.screen.set(screen);
         let guest = connected.guest.as_mut();
 
         turn(guest, ControlKind::Accelerometer, true, 20_000);
@@ -652,38 +682,98 @@ fn fr26_the_screens_quaternion_is_the_devices_turned_about_z() {
     }
 }
 
-#[test]
-fn fr26_a_turn_of_the_screen_reaches_the_readings_that_follow() {
-    let (mut connected, _) = connect(every_sensor());
-    let guest = connected.guest.as_mut();
-    turn(guest, ControlKind::Accelerometer, true, 20_000);
-    let sink = sink_of(&connected.sinks, SensorKind::Accelerometer);
-    let level = HostReading::Acceleration {
-        x: 0.0,
-        y: -1.0,
-        z: 0.0,
+/// Gravity as a host reports it for a device held so that it pulls down the screen as the
+/// user sees it, when the screen is turned `screen`: the device's own axes turned back.
+fn gravity_down_the_screen(screen: ScreenOrientation) -> HostReading {
+    let [x, y, _] = match screen {
+        ScreenOrientation::Deg0 => [0.0, -1.0, 0.0],
+        // The device's top edge is at the screen's right: down the screen is the device's x.
+        ScreenOrientation::Deg90 => [-1.0, 0.0, 0.0],
+        ScreenOrientation::Deg180 => [0.0, 1.0, 0.0],
+        ScreenOrientation::Deg270 => [1.0, 0.0, 0.0],
     };
-    // Standing upright: gravity pulls down the device's y, so Android reads +g on y.
-    sink(level);
-    let got = readings(guest);
-    assert_close(&values(&got[0]), &[0.0, STANDARD_GRAVITY, 0.0], "upright");
+    HostReading::Acceleration { x, y, z: 0.0 }
+}
 
-    // The user turns the convertible upside down, and the host's desktop turns with it.
-    *connected.screen.lock().unwrap() = ScreenOrientation::Deg180;
-    thread::sleep(ORIENTATION_REFRESH * 2);
-    sink(HostReading::Acceleration {
-        x: 0.0,
-        y: 1.0,
-        z: 0.0,
+#[test]
+fn fr26_the_first_reading_after_a_turn_is_on_the_new_axes_and_no_reading_asks_the_platform() {
+    let (listener, mut connector) = memory::pair();
+    let sinks: Sinks = Arc::default();
+    let follows = Arc::new(AtomicUsize::new(0));
+    let followed = Arc::new(Followed::default());
+    let sensors: Arc<dyn HostSensors> = Arc::new(FakeSensors {
+        present: every_sensor(),
+        broken_light: false,
+        log: Arc::default(),
+        sinks: Arc::clone(&sinks),
+        // The convertible is already turned a quarter when the port starts.
+        initial: ScreenOrientation::Deg90,
+        follows: Arc::clone(&follows),
+        followed: Arc::clone(&followed),
     });
-    let got = readings(guest);
-    // Gravity pulls down the screen as the user sees it, as before the turn.
-    assert_close(
-        &values(&got[0]),
-        &[0.0, STANDARD_GRAVITY, 0.0],
-        "upside down",
+    let stop = Arc::new(AtomicBool::new(false));
+    let port = {
+        let stop = Arc::clone(&stop);
+        let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
+        let listener: Box<dyn Listener> = Box::new(listener);
+        thread::spawn(move || serve(listener, sensors, "dsa-host test".into(), stop, log))
+    };
+    let mut guest = connector.connect(WAIT).expect("connects");
+    send(
+        guest.as_mut(),
+        Body::Hello(local_hello(Role::GuestSensors, "dsa-sensors test")),
     );
-    assert_eq!(close(connected).0, SensorEnd::Closed);
+    assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
+    assert!(matches!(next(guest.as_mut()), Body::SensorList(_)));
+    let guest = guest.as_mut();
+    turn(guest, ControlKind::Accelerometer, true, 20_000);
+    let sink = sink_of(&sinks, SensorKind::Accelerometer);
+    // Android reads +g up the screen's y however the screen is turned, as long as the
+    // reading is turned by the screen's orientation at the moment it is taken.
+    let upright = [0.0, STANDARD_GRAVITY, 0.0];
+
+    // The orientation read as the port started is applied to the very first reading.
+    sink(gravity_down_the_screen(ScreenOrientation::Deg90));
+    assert_close(
+        &values(&readings(guest)[0]),
+        &upright,
+        "as the port started",
+    );
+
+    // Each turn is announced, and the reading the sensor gives right after it, with no wait
+    // between, is on the new axes: no reading goes out on the old ones.
+    let turns = [
+        ScreenOrientation::Deg180,
+        ScreenOrientation::Deg270,
+        ScreenOrientation::Deg0,
+        ScreenOrientation::Deg90,
+        ScreenOrientation::Deg0,
+    ];
+    let mut sent = 1;
+    for screen in turns {
+        followed.turn_to(screen);
+        // Many readings between turns, none of which may make the platform read anything.
+        for _ in 0..20 {
+            sink(gravity_down_the_screen(screen));
+            let got = readings(guest);
+            assert_eq!(got.len(), 1, "{screen:?}");
+            assert_close(
+                &values(&got[0]),
+                &upright,
+                &format!("right after {screen:?}"),
+            );
+            sent += 1;
+        }
+    }
+    assert_eq!(sent, 101);
+    // Asked to follow once, read once as it started and once per announced turn: never per
+    // reading.
+    assert_eq!(follows.load(Ordering::SeqCst), 1);
+    assert_eq!(followed.reads.load(Ordering::SeqCst), 1 + turns.len());
+
+    guest.close();
+    stop.store(true, Ordering::SeqCst);
+    port.join().expect("the port's thread ends");
 }
 
 #[test]

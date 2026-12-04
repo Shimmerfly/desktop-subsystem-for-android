@@ -368,6 +368,60 @@ fn fr30_a_change_to_the_hosts_settings_reaches_android() {
     follower.join().unwrap();
 }
 
+/// A source that counts the idle waits it is asked for, as a window that answers its messages
+/// only while it is waited through.
+#[derive(Clone, Default)]
+struct CountedWaits {
+    waits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl dsa_host_core::system_settings::SystemSettingsSource for CountedWaits {
+    fn read(&mut self) -> SystemSettings {
+        seoul()
+    }
+    fn wait_for_change(&mut self, timeout: Duration) -> bool {
+        thread::sleep(timeout);
+        false
+    }
+    fn idle(&mut self, wait: Duration) {
+        self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        thread::sleep(wait);
+    }
+}
+
+#[test]
+fn fr26_the_settings_source_is_waited_through_while_the_service_is_out_of_reach() {
+    // No service listens: every connection is refused, and follow waits to try again.
+    let (listener, mut connector) = local::pair();
+    drop(listener);
+    let source = CountedWaits::default();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let follower = {
+        let (mut source, stop) = (source.clone(), Arc::clone(&stop));
+        thread::spawn(move || {
+            dsa_host_core::system_settings::follow(
+                &mut connector,
+                "test",
+                &mut source,
+                &stop,
+                &|_: &str| {},
+            )
+        })
+    };
+    // The window that hears display changes is pumped while follow waits, not left alone
+    // for the whole wait before the next try.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source.waits.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the source was not waited through while the service was out of reach"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    follower.join().unwrap();
+}
+
 #[test]
 fn fr30_the_resend_of_unchanged_settings_writes_no_log_line() {
     // dev.40: a fifth of the window manager's last 20,000 log lines were the same "Android
