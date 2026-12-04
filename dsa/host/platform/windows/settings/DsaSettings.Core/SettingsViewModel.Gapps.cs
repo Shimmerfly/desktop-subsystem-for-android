@@ -38,9 +38,20 @@ public sealed partial class SettingsViewModel
 
     public bool HasGappsPackage => _gapps?.Package is not null;
 
-    /// <summary>Install is offered while no package is installed, and while the installed one
-    /// must be installed again.</summary>
-    public bool CanInstallGapps => CanChange && (!HasGappsPackage || GappsReinstallNeeded);
+    /// <summary>Install is offered while no package is installed, while the installed one
+    /// must be installed again, and while its Google Play services do not work on this
+    /// Android.</summary>
+    public bool CanInstallGapps =>
+        CanChange && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+
+    /// <summary>The installed package's own Google Play services are in use on an Android where
+    /// they do not work, so Google sign-in fails until Google Play is installed again (or the
+    /// service makes the image again at Android's next start).</summary>
+    public bool GappsServicesUpdateNeeded => _gapps is { ServicesUpdateNeeded: true, Package: not null };
+
+    /// <summary>What to do about Google Play services that do not work here.</summary>
+    public string GappsServicesUpdateText =>
+        GappsServicesUpdateNeeded ? _text.Get("Gapps_ServicesUpdateNeeded") : "";
 
     public bool GappsReinstallNeeded => GappsState == GappsState.ReinstallNeeded;
 
@@ -82,6 +93,18 @@ public sealed partial class SettingsViewModel
         : "";
 
     public bool HasGappsSource => GappsSource.Length > 0;
+
+    /// <summary>Where Google Play services came from when they are not the installed package's
+    /// own: their version, the Android version of the package they were taken from, and that
+    /// package's file (or its address when the service names no file).</summary>
+    public string GappsServicesSource => _gapps?.Package?.Services is { } services
+        ? string.Format(CultureInfo.CurrentCulture, _text.Get("Gapps_ServicesSource"),
+            services.ServicesVersion.Length > 0 ? services.ServicesVersion : "?",
+            services.AndroidVersion.Length > 0 ? services.AndroidVersion : "?",
+            services.File.Length > 0 ? services.File : services.Source)
+        : "";
+
+    public bool HasGappsServicesSource => GappsServicesSource.Length > 0;
 
     /// <summary>The Google Services Framework Android ID the registration page asks for, when
     /// the running Android knows it.</summary>

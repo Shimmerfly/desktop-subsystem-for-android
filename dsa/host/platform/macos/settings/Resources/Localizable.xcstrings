@@ -18783,6 +18783,186 @@
         }
       }
     },
+    "Gapps_ServicesSource": {
+      "comment": "Where Google Play services came from on Android 16: {0} their version, {1} the Android version of the LiteGapps package they were taken from, {2} that package's file.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Play-Dienste {0} aus dem LiteGapps-Paket für Android {1}: {2}"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servicios de Google Play {0} del paquete de LiteGapps para Android {1}: {2}"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Services Google Play {0} issus du paquet LiteGapps pour Android {1} : {2}"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layanan Google Play {0} dari paket LiteGapps untuk Android {1}: {2}"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servizi Google Play {0} dal pacchetto LiteGapps per Android {1}: {2}"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android {1} 用 LiteGapps パッケージの Google Play 開発者サービス {0}: {2}"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android {1}용 LiteGapps 패키지의 Google Play 서비스 {0}: {2}"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serviços do Google Play {0} do pacote LiteGapps para Android {1}: {2}"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервисы Google Play {0} из пакета LiteGapps для Android {1}: {2}"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android {1} için LiteGapps paketinden Google Play hizmetleri {0}: {2}"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自 Android {1} 版 LiteGapps 软件包的 Google Play 服务 {0}：{2}"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "來自 Android {1} 版 LiteGapps 套件的 Google Play 服務 {0}：{2}"
+          }
+        }
+      }
+    },
+    "Gapps_ServicesUpdateNeeded": {
+      "comment": "Shown when the installed Google Play services do not work on this Android and must be replaced.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nBeim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter und nimmt die Dienste aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.\nBis dahin bleibt das Image in Gebrauch; kann DSA nichts herunterladen, versucht es das später erneut.\nDSA behält keine heruntergeladenen Pakete: Sie werden gelöscht, sobald das Image erstellt ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nLa próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.\nHasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.\nDSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nAu prochain démarrage d'Android, DSA retélécharge les paquets pour cet Android et pour la version suivante d'Android, et prend les services dans le second. Réinstallez Google Play pour le faire maintenant.\nJusque-là, l'image reste utilisée ; si DSA ne peut pas télécharger, il réessaie plus tard.\nDSA ne conserve aucun paquet téléchargé : il les supprime dès que l'image est créée."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nAl prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android e prende i servizi dal secondo. Reinstalla Google Play per farlo ora.\nFino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.\nDSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\n次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードし、後者からサービスを取り込みます。今すぐ行うには Google Play を再インストールしてください。\nそれまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。\nDSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nNa próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android e pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.\nAté lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.\nO DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nПри следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго. Чтобы сделать это сейчас, установите Google Play заново.\nДо тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.\nDSA не хранит скачанные пакеты: он удаляет их, как только образ создан."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nAndroid bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir ve hizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.\nO zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.\nDSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。\n下次 Android 啟動時，DSA 會重新下載適用於此 Android 與下一個 Android 版本的套件，並從後者取得服務。若要立即完成，請重新安裝 Google Play。\n在此之前仍使用現有映像；如果 DSA 無法下載，會稍後再試。\nDSA 不保留任何已下載的套件：映像製作完成後立即刪除。"
+          }
+        }
+      }
+    },
     "Gapps_InstalledRestart": {
       "extractionState": "manual",
       "localizations": {
@@ -18878,85 +19058,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} für Android {1} ({2}) aus einer älteren DSA-Version wird nicht mehr verwendet, daher startet Android ohne Google-Apps.\nInstallieren Sie Google Play erneut."
+            "value": "Das Image von LiteGapps Core {0} für Android {1} ({2}) muss neu erstellt werden, daher startet Android ohne Google-Apps.\nDSA konnte die Pakete dafür nicht erneut herunterladen und versucht es später noch einmal.\nInstallieren Sie Google Play erneut, um es jetzt zu tun."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} for Android {1} ({2}) from an older DSA is no longer used, so Android starts without Google's apps.\nInstall Google Play again."
+            "value": "LiteGapps Core {0} for Android {1} ({2}) needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} para Android {1} ({2}) de un DSA anterior ya no se usa, así que Android se inicia sin las apps de Google.\nVuelva a instalar Google Play."
+            "value": "La imagen de LiteGapps Core {0} para Android {1} ({2}) debe volver a crearse, así que Android se inicia sin las apps de Google.\nDSA no pudo volver a descargar los paquetes para crearla y lo intentará de nuevo más tarde.\nVuelve a instalar Google Play para hacerlo ahora."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} pour Android {1} ({2}), installé par un ancien DSA, n'est plus utilisé : Android démarre sans les apps Google.\nRéinstallez Google Play."
+            "value": "L'image de LiteGapps Core {0} pour Android {1} ({2}) doit être recréée, Android démarre donc sans les applications Google.\nDSA n'a pas pu retélécharger les paquets nécessaires et réessaiera plus tard.\nRéinstallez Google Play pour le faire maintenant."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} untuk Android {1} ({2}) dari DSA lama tidak lagi dipakai, jadi Android dimulai tanpa aplikasi Google.\nInstal Google Play lagi."
+            "value": "Image LiteGapps Core {0} untuk Android {1} ({2}) perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google.\nDSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti.\nInstal ulang Google Play untuk melakukannya sekarang."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} per Android {1} ({2}) di un DSA precedente non è più usato, quindi Android si avvia senza le app di Google.\nInstalla di nuovo Google Play."
+            "value": "L'immagine di LiteGapps Core {0} per Android {1} ({2}) va ricreata, quindi Android si avvia senza le app Google.\nDSA non è riuscito a scaricare di nuovo i pacchetti per crearla e riproverà più tardi.\nReinstalla Google Play per farlo ora."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以前の DSA の Android {1} ({2}) 用 LiteGapps Core {0} は使われなくなったため、Android は Google のアプリなしで起動します。\nGoogle Play をもう一度インストールしてください。"
+            "value": "LiteGapps Core {0}（Android {1}、{2}）のイメージを作り直す必要があるため、Android は Google アプリなしで起動します。\nDSA はイメージを作るパッケージを再ダウンロードできませんでした。後でもう一度試します。\n今すぐ行うには Google Play を再インストールしてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이전 DSA가 설치한 Android {1}({2})용 LiteGapps Core {0}은(는) 더 이상 쓰이지 않습니다. 그래서 Android가 Google 앱 없이 시작합니다.\nGoogle Play를 다시 설치하세요."
+            "value": "LiteGapps Core {0}(Android {1}, {2})의 이미지를 다시 만들어야 해서 Android가 Google 앱 없이 시작합니다.\nDSA가 이미지를 만들 패키지를 다시 내려받지 못했으며, 나중에 다시 시도합니다.\n지금 하려면 Google Play를 다시 설치하세요."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O LiteGapps Core {0} para Android {1} ({2}) de um DSA anterior não é mais usado, então o Android inicia sem os apps do Google.\nInstale o Google Play de novo."
+            "value": "A imagem do LiteGapps Core {0} para Android {1} ({2}) precisa ser recriada, então o Android inicia sem os apps do Google.\nO DSA não conseguiu baixar os pacotes de novo para criá-la e tentará novamente mais tarde.\nInstale o Google Play de novo para fazer isso agora."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} для Android {1} ({2}) из старой DSA больше не используется, и Android запускается без приложений Google.\nУстановите Google Play снова."
+            "value": "Образ LiteGapps Core {0} для Android {1} ({2}) нужно создать заново, поэтому Android запускается без приложений Google.\nDSA не удалось заново скачать пакеты для него; он попробует ещё раз позже.\nЧтобы сделать это сейчас, установите Google Play заново."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eski bir DSA'dan kalan Android {1} ({2}) için LiteGapps Core {0} artık kullanılmıyor; Android Google uygulamaları olmadan başlar.\nGoogle Play'i yeniden yükleyin."
+            "value": "Android {1} ({2}) için LiteGapps Core {0} görüntüsünün yeniden oluşturulması gerekiyor, bu nedenle Android Google uygulamaları olmadan başlıyor.\nDSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.\nBunu şimdi yapmak için Google Play'i yeniden yükleyin."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "LiteGapps Core {0} cho Android {1} ({2}) từ bản DSA cũ hơn không còn được dùng, nên Android khởi động không kèm ứng dụng Google.\nHãy cài lại Google Play."
+            "value": "Cần tạo lại ảnh của LiteGapps Core {0} cho Android {1} ({2}), nên Android khởi động mà không có ứng dụng Google.\nDSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau.\nHãy cài lại Google Play để làm việc này ngay."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由旧版 DSA 安装的、适用于 Android {1}（{2}）的 LiteGapps Core {0} 已不再使用，因此 Android 会在没有 Google 应用的情况下启动。\n请重新安装 Google Play。"
+            "value": "需要重新制作 LiteGapps Core {0}（Android {1}，{2}）的映像，因此 Android 启动时没有 Google 应用。\nDSA 无法重新下载制作映像所需的软件包，稍后会再试。\n要立即完成，请重新安装 Google Play。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "舊版 DSA 安裝的 LiteGapps Core {0}（適用於 Android {1}，{2}）已不再使用，因此 Android 會在沒有 Google 應用程式的情況下啟動。\n請重新安裝 Google Play。"
+            "value": "需要重新製作 LiteGapps Core {0}（Android {1}，{2}）的映像，因此 Android 啟動時沒有 Google 應用程式。\nDSA 無法重新下載製作映像所需的套件，稍後會再試。\n若要立即完成，請重新安裝 Google Play。"
           }
         }
       }

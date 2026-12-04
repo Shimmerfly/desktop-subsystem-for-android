@@ -1248,14 +1248,20 @@ msgstr "제거됨. Android를 다시 시작할 때까지 Google 앱이 남아 �
 msgid "Installed: {0}."
 msgstr "설치됨: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0}은(는) 이전 DSA가 설치해 더 이상 쓰이지 않으므로 Android가 Google 앱 없이 시작합니다. Google Play를 다시 설치하세요."
+msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
+msgstr "{0}의 이미지를 다시 만들어야 해서 Android가 Google 앱 없이 시작합니다. DSA가 이미지를 만들 패키지를 다시 내려받지 못했으며, 나중에 다시 시도합니다. 지금 하려면 Google Play를 다시 설치하세요."
 
 msgid "Not installed."
 msgstr "설치되지 않음."
 
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "LiteGapps 프로젝트에서 받음: {0}"
+
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Android {1}용 LiteGapps 패키지의 Google Play 서비스 {0}: {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\n다음에 Android가 시작할 때 DSA가 이 Android용과 다음 Android 버전용 패키지를 다시 내려받아 뒤의 것에서 서비스를 가져옵니다. 지금 하려면 Google Play를 다시 설치하세요.\n그때까지는 지금 이미지를 계속 쓰며, 내려받지 못하면 DSA가 나중에 다시 시도합니다.\nDSA는 내려받은 패키지를 보관하지 않습니다. 이미지를 만들면 바로 지웁니다."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play를 받아 설치하고 있습니다. 몇 분 걸릴 수 있습니다."

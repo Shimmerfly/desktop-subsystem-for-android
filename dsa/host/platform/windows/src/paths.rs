@@ -172,8 +172,8 @@ impl MachineRoot {
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])
     }
-    /// Where each user's installed Google apps package is kept, so a later DSA can make its
-    /// image again; `tmp` is cleared at every start of the service.
+    /// Where a DSA from before kept each user's downloaded Google apps packages. Nothing is
+    /// kept there now, and the service removes what it finds there as it starts.
     pub fn gapps(&self) -> PathBuf {
         join(&self.0, &["gapps"])
     }

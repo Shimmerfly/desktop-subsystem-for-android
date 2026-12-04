@@ -27,8 +27,17 @@ public sealed partial class DsaService
         GappsPackageInfo? package = null;
         if (json.TryGetProperty("package", out var p) && p.ValueKind == JsonValueKind.Object)
         {
+            GappsServicesInfo? services = null;
+            if (p.TryGetProperty("services", out var s) && s.ValueKind == JsonValueKind.Object)
+            {
+                services = new GappsServicesInfo(String(s, "version"), String(s, "android_version"), Int(s, "sdk"),
+                    String(s, "file"), String(s, "source"), String(s, "md5"), String(s, "services_version"));
+            }
             package = new GappsPackageInfo(String(p, "variant"), String(p, "version"), String(p, "android_version"),
-                Int(p, "sdk"), String(p, "arch"), String(p, "file"), String(p, "source"), String(p, "md5"));
+                Int(p, "sdk"), String(p, "arch"), String(p, "file"), String(p, "source"), String(p, "md5"))
+            {
+                Services = services,
+            };
         }
         GappsGuestInfo? android = null;
         if (json.TryGetProperty("android", out var a) && a.ValueKind == JsonValueKind.Object)
@@ -41,6 +50,7 @@ public sealed partial class DsaService
             WebAddress(json, "registration_url", DefaultGappsRegistrationUrl))
         {
             ReinstallNeeded = Bool(json, "reinstall_needed"),
+            ServicesUpdateNeeded = Bool(json, "services_update_needed"),
         };
     }
 
@@ -68,7 +78,24 @@ public sealed record GappsPackageInfo(
     string Arch,
     string File,
     string Source,
-    string Md5);
+    string Md5)
+{
+    /// <summary>The package of another Android version Google Play services were taken from,
+    /// when they are not this package's own; absent when its own are used.</summary>
+    public GappsServicesInfo? Services { get; init; }
+}
+
+/// <summary>The LiteGapps package of another Android version that Google Play services were
+/// taken from: on Android 16, whose own package carries Play services that do not work there,
+/// the one for Android 17.</summary>
+public sealed record GappsServicesInfo(
+    string Version,
+    string AndroidVersion,
+    int Sdk,
+    string File,
+    string Source,
+    string Md5,
+    string ServicesVersion);
 
 /// <summary>What the running Android says of Google Play: whether the image is on the add-on
 /// disk, whether this boot has it, and the ID Google's registration page asks for.</summary>
@@ -88,7 +115,13 @@ public sealed record GappsInfo(
     string TermsUrl,
     string RegistrationUrl)
 {
-    /// <summary>The package's image was made by an older DSA and cannot be made again, so
-    /// Android starts without Google's apps until the user installs Google Play again.</summary>
+    /// <summary>The package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not download the packages again to make it
+    /// again (it tries again later). Installing Google Play does it at once.</summary>
     public bool ReinstallNeeded { get; init; }
+
+    /// <summary>The package's own Google Play services are in use on an Android where they do
+    /// not work, so Google sign-in fails until the image is made again: by an install, or by the
+    /// service at Android's next start, which downloads the packages again since none is kept.</summary>
+    public bool ServicesUpdateNeeded { get; init; }
 }

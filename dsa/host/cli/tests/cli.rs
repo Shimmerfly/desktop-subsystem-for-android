@@ -4916,23 +4916,28 @@ fn gapps_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> Runn
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     use dsa_host_core::settings::MemorySettings;
     let project = "https://litegapps.test/projects/litegapps";
-    let path =
-        "/litegapps/x86_64/36/core/2026-10-01/LiteGapps-core-x86_64-16.0-20261001-official.zip";
-    let zip = package::fixture::sample();
-    let mut digest = md5::Md5::new();
-    digest.update(&zip);
-    let feed = listing::fixture::feed(&[listing::fixture::item(
-        path,
-        zip.len() as u64,
-        &md5::hex(&digest.finish()),
-    )]);
-    let host = FakeLiteGapps(std::collections::HashMap::from([
-        (
-            format!("{project}/rss?path=/litegapps/x86_64/36/core"),
+    // The Android 16 build, and the Android 17 build Google Play services come from there.
+    let mut served = std::collections::HashMap::new();
+    for (sdk, android) in [(36, "16.0"), (37, "17.0")] {
+        let path = format!(
+            "/litegapps/x86_64/{sdk}/core/2026-10-01/\
+             LiteGapps-core-x86_64-{android}-20261001-official.zip"
+        );
+        let zip = package::fixture::sample_for("x86_64", sdk);
+        let mut digest = md5::Md5::new();
+        digest.update(&zip);
+        let feed = listing::fixture::feed(&[listing::fixture::item(
+            &path,
+            zip.len() as u64,
+            &md5::hex(&digest.finish()),
+        )]);
+        served.insert(
+            format!("{project}/rss?path=/litegapps/x86_64/{sdk}/core"),
             feed.into_bytes(),
-        ),
-        (format!("{project}/files{path}/download"), zip),
-    ]));
+        );
+        served.insert(format!("{project}/files{path}/download"), zip);
+    }
+    let host = FakeLiteGapps(served);
     let work = std::env::temp_dir().join(format!("dsa-cli-gapps-{}", std::process::id()));
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
@@ -4959,6 +4964,18 @@ fn fr32_dsa_installs_reports_and_removes_google_play() {
     assert_eq!(installed["package"]["version"], "20261001");
     assert_eq!(installed["package"]["android_version"], "16.0");
     assert_eq!(installed["package"]["arch"], "x86_64");
+    // Both sources: Google Play services from the Android 17 build.
+    assert_eq!(installed["package"]["services"]["android_version"], "17.0");
+    assert_eq!(installed["package"]["services"]["sdk"], 37);
+    assert_eq!(
+        installed["package"]["services"]["services_version"],
+        "26.26.34"
+    );
+    assert_eq!(
+        installed["package"]["services"]["file"],
+        "LiteGapps-core-x86_64-17.0-20261001-official.zip"
+    );
+    assert_eq!(installed["services_update_needed"], false);
     assert_eq!(installed["installed"], true);
     assert_eq!(installed["android"]["installed"], true);
     assert_eq!(installed["android"]["active"], false);
@@ -4966,6 +4983,17 @@ fn fr32_dsa_installs_reports_and_removes_google_play() {
     let text = stdout(&dsa(&endpoint, "gapps status"));
     assert!(
         text.contains("Google Play: LiteGapps core 20261001 for Android 16.0 (x86_64)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "Google Play services: 26.26.34 from LiteGapps core 20261001 for Android 17.0"
+        ),
+        "{text}"
+    );
+    // No package is kept once the image is made, and the status says so.
+    assert!(
+        text.contains("DSA keeps no downloaded package: each is deleted once the image is made"),
         "{text}"
     );
     assert!(text.contains("Restart Android"), "{text}");
@@ -4996,6 +5024,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         source: "https://example.com/x.zip".into(),
         md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
         image_format: 0,
+        services: None,
     };
     store.set_gapps(&user, Some(&old)).unwrap();
     let androids = Arc::new(FakeAndroids::default());
@@ -5008,11 +5037,17 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         ));
     let _service = RunningService::start_service(listener, service);
 
+    // Nothing is kept to make the image again from: the packages are downloaded again at
+    // Android's next start, so the user need not install again yet.
     let status = json_of(&dsa(&endpoint, "gapps --json"));
-    assert_eq!(status["reinstall_needed"], true);
+    assert_eq!(status["reinstall_needed"], false);
     assert_eq!(status["package"]["image_format"], 0);
     let text = stdout(&dsa(&endpoint, "gapps status"));
-    assert!(text.contains("Install Google Play again"), "{text}");
+    assert!(
+        text.contains("DSA downloads the packages again and makes the image again"),
+        "{text}"
+    );
+    assert!(!text.contains("Install Google Play again"), "{text}");
     assert!(!text.contains("Restart Android"), "{text}");
 
     let removed = json_of(&dsa(&endpoint, "gapps remove --json"));

@@ -2390,9 +2390,15 @@ pub struct GappsStatus {
     pub guest: Option<GuestGapps>,
     /// What is installed applies only once Android starts again.
     pub restart_needed: bool,
-    /// The installed package's image was made by an older DSA and cannot be made again here,
-    /// so Android starts without Google's apps until the user installs Google Play again.
+    /// The installed package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not make it again: it could not download
+    /// the builds again (it tries again later) or make the image of them. Installing Google
+    /// Play does it at once.
     pub reinstall_needed: bool,
+    /// The installed package's image holds its own Google Play services on an Android where
+    /// they do not work ([`GappsPackage::services_update_needed`]): Google sign-in fails until
+    /// it is made again.
+    pub services_update_needed: bool,
 }
 
 impl GappsStatus {
@@ -2409,7 +2415,20 @@ impl GappsStatus {
                 source: package.source.clone(),
                 md5: package.md5.clone(),
                 image_format: package.image_format,
+                services: package
+                    .services
+                    .as_ref()
+                    .map(|services| types::GappsServices {
+                        version: services.version.clone(),
+                        android_version: services.android_version.clone(),
+                        sdk: services.sdk,
+                        file: services.file.clone(),
+                        source: services.source.clone(),
+                        md5: services.md5.clone(),
+                        services_version: services.services_version.clone(),
+                    }),
             }),
+            services_update_needed: self.services_update_needed,
             reinstall_needed: self.reinstall_needed,
             guest_known: self.guest.is_some(),
             guest_installed: guest.installed,
@@ -2435,6 +2454,15 @@ impl GappsStatus {
                 source: package.source,
                 md5: package.md5,
                 image_format: package.image_format,
+                services: package.services.map(|services| gapps::ServicesPackage {
+                    version: services.version,
+                    android_version: services.android_version,
+                    sdk: services.sdk,
+                    file: services.file,
+                    source: services.source,
+                    md5: services.md5,
+                    services_version: services.services_version,
+                }),
             }),
             guest: status.guest_known.then_some(GuestGapps {
                 installed: status.guest_installed,
@@ -2447,6 +2475,7 @@ impl GappsStatus {
             }),
             restart_needed: status.restart_needed,
             reinstall_needed: status.reinstall_needed,
+            services_update_needed: status.services_update_needed,
         }
     }
 }
@@ -2457,6 +2486,182 @@ const ADDON_UPKEEP_POLL: Duration = Duration::from_secs(2);
 /// How many times one boot's upkeep is tried while the guest has not said where its add-ons
 /// stand, before that boot goes without it.
 const ADDON_UPKEEP_TRIES: u32 = 30;
+
+/// Deletes the Google apps image a DSA from before the add-on disk left on `user`'s Android
+/// disk, `android`, which is of no more use.
+fn remove_gapps_left_on_data(user: &str, android: &dyn UserAndroid) {
+    match android.remove_gapps() {
+        Ok(_) => eprintln!(
+            "gapps: deleted the Google apps image an older DSA left on {user}'s Android disk"
+        ),
+        Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
+            "gapps: {user}'s Android did not delete the Google apps image an older DSA left on \
+             its disk ({why}); it goes at a later start"
+        ),
+    }
+}
+
+/// How long the service waits before it tries again to download the builds a user's Google apps
+/// image is made again from, when it could not (no connection, the file host failed).
+const GAPPS_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// How making a user's Google apps image again went, the last time it did not succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GappsRebuildFailed {
+    /// The builds could not be downloaded. The image the user has stays in use, and the thread
+    /// making it again tries again after [`GAPPS_RETRY`].
+    Retrying,
+    /// The builds were downloaded, but no image could be made of them or put on the add-on
+    /// disk. Since each try downloads the builds again, the service does not try again until it
+    /// starts again, or the user installs Google Play.
+    Refused,
+}
+
+/// How a thread making a user's Google apps image again ended.
+enum GappsRebuildEnd {
+    /// The image is on the add-on disk.
+    Made,
+    /// Nothing is left to do: the user installed or removed Google Play meanwhile, or the
+    /// service is gone.
+    Left,
+    /// See [`GappsRebuildFailed::Refused`].
+    Refused,
+}
+
+/// Makes `user`'s Google apps image again for their installed `package`, on a thread of its
+/// own ([`HostApiService::start_gapps_rebuild`]). Nothing is kept once an image is made, so
+/// first, without holding the service or any lock, it downloads the newest builds for `target`
+/// (the guest's API level and architecture) again. Then, holding the lock on add-on changes, it
+/// makes the image of them, unless the user changed or removed Google Play meanwhile, and the
+/// builds are deleted. When the download fails, the image the user has stays in use, and it
+/// tries again after the service's retry wait, for as long as the record stays the same.
+fn rebuild_gapps_apart(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    target: gapps::Target,
+) -> GappsRebuildEnd {
+    if package.outdated() || !package.services_update_needed() {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
+             DSA keeps no build, so it downloads LiteGapps' newest builds for {} Android at API \
+             level {} again to make it again",
+            package.variant, package.version, target.arch, target.sdk
+        );
+    } else {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {} for Android {}) holds Google Play \
+             services that do not work on that Android; DSA keeps no build, so it downloads \
+             LiteGapps' newest builds for {} Android at API level {} and the next Android \
+             version again, to make it again with Google Play services from the latter",
+            package.variant, package.version, package.android_version, target.arch, target.sdk
+        );
+    }
+    loop {
+        let Some((source, retry)) = service
+            .upgrade()
+            .and_then(|service| Some((service.gapps.clone()?, service.gapps_retry)))
+        else {
+            return GappsRebuildEnd::Left;
+        };
+        // This logs what it downloads, and that it is deleted once the image is made.
+        let downloaded = source.download_again(user, &target, &mut |_| {});
+        let Some(running) = service.upgrade() else {
+            return GappsRebuildEnd::Left;
+        };
+        let downloaded = match downloaded {
+            Ok(downloaded) => downloaded,
+            Err(why) => {
+                eprintln!(
+                    "gapps: the builds to make {user}'s Google apps image again could not be \
+                     downloaded ({why}); the image they have stays in use, and DSA tries again \
+                     in {} minutes",
+                    retry.as_secs().div_ceil(60)
+                );
+                running
+                    .gapps_rebuild_failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(user.to_string(), GappsRebuildFailed::Retrying);
+                drop(running);
+                if !wait_to_retry_gapps(service, user, package, retry) {
+                    return GappsRebuildEnd::Left;
+                }
+                continue;
+            }
+        };
+        let Some((store, _)) = &running.settings else {
+            return GappsRebuildEnd::Left;
+        };
+        let _change = running
+            .addon_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match store.gapps(user) {
+            Ok(now) if now.as_ref() == Some(package) => {}
+            Ok(_) => {
+                eprintln!(
+                    "gapps: {user} installed or removed Google Play while their image was being \
+                     made again; it is left as they made it"
+                );
+                return GappsRebuildEnd::Left;
+            }
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps are not known ({why})");
+                return GappsRebuildEnd::Refused;
+            }
+        }
+        let disk = match running.addon_disk(user) {
+            Ok(disk) => disk,
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps image cannot be made again now: {why}");
+                return GappsRebuildEnd::Refused;
+            }
+        };
+        if !running.rebuild_gapps(user, &**store, &source, &disk, downloaded) {
+            return GappsRebuildEnd::Refused;
+        }
+        // A copy an older DSA left on the Android disk is of no more use.
+        if let Ok(android) = running.androids.android(user) {
+            if android.gapps().is_some_and(|guest| guest.left_on_data) {
+                remove_gapps_left_on_data(user, &*android);
+            }
+        }
+        return GappsRebuildEnd::Made;
+    }
+}
+
+/// Waits `wait` before the next try at downloading the builds for `user`'s image, looking now and
+/// then whether there is still something to try for. `false` when there is not: the service is
+/// gone, or the user installed or removed Google Play meanwhile, so their record is no longer
+/// `package`.
+fn wait_to_retry_gapps(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    wait: Duration,
+) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        let Some(running) = service.upgrade() else {
+            return false;
+        };
+        let same = running.settings.as_ref().is_some_and(|(store, _)| {
+            store
+                .gapps(user)
+                .is_ok_and(|now| now.as_ref() == Some(package))
+        });
+        drop(running);
+        if !same {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return true;
+        }
+        thread::sleep((until - now).min(Duration::from_secs(5)));
+    }
+}
 
 /// Runs each boot's upkeep of the add-ons ([`HostApiService::addon_upkeep`]) once that boot
 /// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
@@ -2504,6 +2709,7 @@ fn gapps_progress_to_wire(progress: gapps::Progress) -> types::GappsProgress {
         gapps::Stage::Downloading => types::GappsStage::Downloading,
         gapps::Stage::Building => types::GappsStage::Building,
         gapps::Stage::Sending => types::GappsStage::Sending,
+        gapps::Stage::DownloadingServices => types::GappsStage::DownloadingServices,
     };
     types::GappsProgress {
         stage: stage as i32,
@@ -2518,6 +2724,7 @@ fn gapps_progress_from_wire(progress: &types::GappsProgress) -> Option<gapps::Pr
         types::GappsStage::Downloading => gapps::Stage::Downloading,
         types::GappsStage::Building => gapps::Stage::Building,
         types::GappsStage::Sending => gapps::Stage::Sending,
+        types::GappsStage::DownloadingServices => gapps::Stage::DownloadingServices,
         types::GappsStage::Unspecified => return None,
     };
     Some(gapps::Progress {
@@ -2636,6 +2843,24 @@ pub struct HostApiService {
     /// needs done for them), so a boot's upkeep never takes an image another change just put on
     /// the add-on disk for one it must remove.
     addon_change: Mutex<()>,
+    /// The VM of each user's Android that was running when their Google apps image was last
+    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
+    /// start again before the new image applies, even when it has Google's apps laid over
+    /// already.
+    gapps_replaced: Mutex<HashMap<String, String>>,
+    /// The users whose Google apps image this service tried to make again at a boot
+    /// ([`gapps::Upkeep::Rebuild`], [`gapps::Upkeep::ReplaceServices`]) and could not, and how
+    /// that went: their status then says so, and a refused one is not tried again (downloading
+    /// the builds again at every boot) until the service starts again. An install or a removal
+    /// clears it.
+    gapps_rebuild_failed: Mutex<HashMap<String, GappsRebuildFailed>>,
+    /// How long a user's image waits before the builds are downloaded again when they could
+    /// not be ([`GAPPS_RETRY`]).
+    gapps_retry: Duration,
+    /// The users whose Google apps image is being made again on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
+    /// second one.
+    gapps_rebuilding: Mutex<std::collections::HashSet<String>>,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// What each user's window manager last said about the host's touch gestures, by user.
@@ -2686,6 +2911,10 @@ impl HostApiService {
             gapps: None,
             addon_disks: None,
             addon_change: Mutex::new(()),
+            gapps_replaced: Mutex::new(HashMap::new()),
+            gapps_rebuild_failed: Mutex::new(HashMap::new()),
+            gapps_retry: GAPPS_RETRY,
+            gapps_rebuilding: Mutex::new(std::collections::HashSet::new()),
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
@@ -2706,6 +2935,13 @@ impl HostApiService {
     /// Installs Google Play for users who ask, downloading it through `source`.
     pub fn with_gapps(mut self, source: gapps::Source) -> HostApiService {
         self.gapps = Some(Arc::new(source));
+        self
+    }
+
+    /// Waits `wait`, not [`GAPPS_RETRY`], before downloading again the builds a user's Google
+    /// apps image is made again from, when they could not be downloaded.
+    pub fn with_gapps_retry(mut self, wait: Duration) -> HostApiService {
+        self.gapps_retry = wait;
         self
     }
 
@@ -2838,6 +3074,11 @@ impl HostApiService {
     /// Accepts connections until `stop` is set, serving each on its own thread. A failed
     /// accept is logged and the loop goes on; only `stop` ends it.
     pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Arc<AtomicBool>) {
+        // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
+        // the packages a DSA from before kept.
+        if let Some(source) = &self.gapps {
+            source.remove_leftovers();
+        }
         if (self.gapps.is_some() || self.addon_disks.is_some()) && self.settings.is_some() {
             let (service, stop) = (Arc::downgrade(&self), Arc::clone(&stop));
             if let Err(error) = thread::Builder::new()
@@ -6690,28 +6931,78 @@ impl HostApiService {
                 installed: on_disk,
                 ..guest
             });
-        let kept = self
-            .gapps
-            .as_ref()
-            .is_some_and(|source| source.is_kept(&peer.user));
+        // Whether the image cannot be made again now: this service cannot download, or tried
+        // and could not (it tries again later).
+        let not_made = self.gapps.is_none()
+            || self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&peer.user);
+        // An image replaced while this VM runs applies only once it starts again, even when
+        // this boot has Google's apps laid over already.
+        let replaced = guest.is_some()
+            && self.gapps_replaced_in_this_boot(&peer.user)
+            && package.as_ref().is_some_and(|package| !package.outdated());
         Ok(GappsStatus {
-            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()),
+            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()) || replaced,
             reinstall_needed: gapps::reinstall_needed(
                 package.as_ref(),
                 on_disk,
                 guest.as_ref(),
-                kept,
+                not_made,
             ),
+            services_update_needed: package
+                .as_ref()
+                .is_some_and(GappsPackage::services_update_needed),
             package,
             guest,
         })
+    }
+
+    /// The VM `user`'s Android runs in now, if it runs and says.
+    fn running_vm(&self, user: &str) -> Option<String> {
+        self.androids
+            .android(user)
+            .ok()
+            .and_then(|android| android.vm_id())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
+    /// runs in now (if any) goes on with the one it started with.
+    fn note_gapps_replaced(&self, user: &str) {
+        let mut replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match self.running_vm(user) {
+            Some(vm) => {
+                replaced.insert(user.to_string(), vm);
+            }
+            None => {
+                replaced.remove(user);
+            }
+        }
+    }
+
+    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
+    /// was running.
+    fn gapps_replaced_in_this_boot(&self, user: &str) -> bool {
+        let replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        replaced
+            .get(user)
+            .is_some_and(|vm| self.running_vm(user).as_deref() == Some(vm.as_str()))
     }
 
     /// Does what `user`'s Android, which has just reached its desktop, needs done for its
     /// add-ons: [`gapps_upkeep`](Self::gapps_upkeep) and
     /// [`arm_translation_upkeep`](Self::arm_translation_upkeep). `false` when it is to be tried
     /// again.
-    fn addon_upkeep(&self, user: &str) -> bool {
+    fn addon_upkeep(self: &Arc<Self>, user: &str) -> bool {
         let gapps = self.gapps_upkeep(user);
         let translation = self.arm_translation_upkeep(user);
         gapps && translation
@@ -6720,10 +7011,12 @@ impl HostApiService {
     /// Does what `user`'s Android, which has just reached its desktop, needs done for the Google
     /// apps ([`gapps::upkeep`]): moves an image a DSA from before the add-on disk left on the
     /// Android disk onto the add-on disk, removes an image of no more use from the Android disk,
-    /// and makes an image that is of an older format or lost again from the kept package.
-    /// `false` when it is to be tried again: another change is being made, or the guest has not
-    /// said yet where its Google apps stand.
-    fn gapps_upkeep(&self, user: &str) -> bool {
+    /// and starts making an image that is of an older format, lost, or holds Google Play services
+    /// that do not work again, from the newest builds downloaded again, on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)). `false` when it is to be tried
+    /// again: another change is being made, or the guest has not said yet where its Google apps
+    /// stand.
+    fn gapps_upkeep(self: &Arc<Self>, user: &str) -> bool {
         let Some((store, _)) = &self.settings else {
             return true;
         };
@@ -6750,25 +7043,34 @@ impl HostApiService {
         };
         let disk = self.addon_disk(user);
         let on_disk = disk.as_ref().is_ok_and(|disk| disk.holds(Addon::Gapps));
-        let kept = self
-            .gapps
-            .as_ref()
-            .is_some_and(|source| source.is_kept(user));
+        // Nothing is kept once an image is made: making it again downloads the newest builds
+        // for the Android the guest runs.
+        let target = gapps::Target::for_guest(guest.sdk, &guest.abi);
+        let can_rebuild = self.gapps.is_some() && target.is_ok();
         let remove_left = || {
             if guest.left_on_data {
-                match android.remove_gapps() {
-                    Ok(_) => eprintln!(
-                        "gapps: deleted the Google apps image an older DSA left on {user}'s \
-                         Android disk"
-                    ),
-                    Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
-                        "gapps: {user}'s Android did not delete the Google apps image an older \
-                         DSA left on its disk ({why}); it goes at a later start"
-                    ),
-                }
+                remove_gapps_left_on_data(user, &*android);
             }
         };
-        match gapps::upkeep(installed.as_ref(), &guest, on_disk, kept) {
+        let rebuild = || {
+            let refused = self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(user)
+                == Some(&GappsRebuildFailed::Refused);
+            if refused {
+                eprintln!(
+                    "gapps: {user}'s Google apps image could not be made of the builds downloaded \
+                     at an earlier boot; the image they have stays as it is, and DSA downloads \
+                     them again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
+            } else if let (Some(package), Ok(target), Ok(_)) = (&installed, &target, &disk) {
+                self.start_gapps_rebuild(user, package.clone(), *target);
+            }
+        };
+        match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
             gapps::Upkeep::Nothing => {}
             gapps::Upkeep::RemoveImage => remove_left(),
             gapps::Upkeep::MoveImage => match &disk {
@@ -6779,18 +7081,16 @@ impl HostApiService {
                 }
                 Err(why) => eprintln!("gapps: {user}'s Google apps image stays in /data: {why}"),
             },
-            gapps::Upkeep::Rebuild => {
-                if let (Some(package), Some(source), Ok(disk)) = (&installed, &self.gapps, &disk) {
-                    if self.rebuild_gapps(user, package, &**store, source, disk) {
-                        remove_left();
-                    }
-                }
-            }
+            gapps::Upkeep::Rebuild | gapps::Upkeep::ReplaceServices => rebuild(),
             gapps::Upkeep::Reinstall => {
+                let why = match &target {
+                    Err(why) => why.clone(),
+                    Ok(_) => "this service cannot download Google Play".to_string(),
+                };
                 eprintln!(
-                    "gapps: {user}'s Google apps image is of an older format or lost and its \
-                     package is not kept; Android runs without Google's apps until they install \
-                     Google Play again"
+                    "gapps: {user}'s Google apps image is of an older format or lost and cannot \
+                     be made again ({why}); Android runs without Google's apps until they \
+                     install Google Play again"
                 );
                 remove_left();
             }
@@ -6894,28 +7194,92 @@ impl HostApiService {
         }
     }
 
-    /// Makes `user`'s Google apps image again from their kept `package` and puts it on their
-    /// add-on disk, from which Android lays it over its system from its next start. A kept
-    /// package that cannot be made into an image is removed, so the user is told to install
-    /// Google Play again. Says whether the image is on the disk.
+    /// Starts making `user`'s Google apps image again for their installed `package` on a thread
+    /// of its own ([`rebuild_gapps_apart`]), from the newest builds for `target` downloaded
+    /// again. That takes minutes, so it never runs on the thread that looks after every user's
+    /// add-ons, and it holds no lock while it downloads: other users' upkeep, installs and
+    /// removals go on meanwhile. How it ends is noted for the status and later boots
+    /// ([`gapps_rebuild_failed`](Self::gapps_rebuild_failed)).
+    fn start_gapps_rebuild(
+        self: &Arc<Self>,
+        user: &str,
+        package: GappsPackage,
+        target: gapps::Target,
+    ) {
+        let started = self
+            .gapps_rebuilding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string());
+        if !started {
+            eprintln!("gapps: {user}'s Google apps image is being made again already");
+            return;
+        }
+        let service = Arc::downgrade(self);
+        let who = user.to_string();
+        let spawned = thread::Builder::new()
+            .name("dsa-gapps-rebuild".into())
+            .spawn(move || {
+                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rebuild_gapps_apart(&service, &who, &package, target)
+                }))
+                .unwrap_or_else(|_| {
+                    eprintln!("gapps: making {who}'s Google apps image again failed unexpectedly");
+                    GappsRebuildEnd::Refused
+                });
+                if let Some(service) = service.upgrade() {
+                    let mut failed = service
+                        .gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match end {
+                        GappsRebuildEnd::Made | GappsRebuildEnd::Left => {
+                            failed.remove(&who);
+                        }
+                        GappsRebuildEnd::Refused => {
+                            failed.insert(who.clone(), GappsRebuildFailed::Refused);
+                        }
+                    }
+                    drop(failed);
+                    service
+                        .gapps_rebuilding
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&who);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("gapps: {user}'s Google apps image cannot be made again now: {error}");
+            self.gapps_rebuilding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(user);
+        }
+    }
+
+    /// Makes `user`'s Google apps image again of `downloaded`, the newest builds downloaded
+    /// again, and puts it on their add-on disk, from which Android lays it over its system from
+    /// its next start; the record then names those builds. The builds are deleted once the image
+    /// is made or refused, so nothing of them is kept. On a failure the image the user has
+    /// stays as it is. Says whether the image is on the disk. Called with
+    /// [`addon_change`](Self::addon_change) held.
     fn rebuild_gapps(
         &self,
         user: &str,
-        package: &GappsPackage,
         store: &dyn SettingsStore,
         source: &gapps::Source,
         disk: &AddonDisk,
+        downloaded: gapps::Downloaded,
     ) -> bool {
-        eprintln!(
-            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
-             making it again from the kept package",
-            package.variant, package.version
-        );
-        let prepared = match source.rebuild(user, package) {
+        let prepared = match source.rebuild_with(user, downloaded) {
             Ok(prepared) => prepared,
             Err(why) => {
-                eprintln!("gapps: {user}'s Google apps image cannot be made again: {why}");
-                source.forget(user);
+                eprintln!(
+                    "gapps: {user}'s Google apps image cannot be made of the builds downloaded \
+                     again ({why}); they are deleted, the image they have stays as it is, and \
+                     DSA tries again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
                 return false;
             }
         };
@@ -6931,17 +7295,34 @@ impl HostApiService {
             });
         match put.and_then(|()| store.set_gapps(user, Some(&prepared.package))) {
             Ok(()) => {
+                self.note_gapps_replaced(user);
+                let package = &prepared.package;
+                let services = match &package.services {
+                    Some(services) => format!(
+                        ", Google Play services {} from LiteGapps {} {} for Android {}",
+                        services.services_version,
+                        package.variant,
+                        services.version,
+                        services.android_version
+                    ),
+                    None => String::new(),
+                };
                 eprintln!(
-                    "gapps: {user}'s Google apps image is made again ({} privileged \
-                     permissions allowlisted); Android lays it over from its next start",
+                    "gapps: {user}'s Google apps image is made again from LiteGapps {} {} for \
+                     Android {}, downloaded again ({} privileged permissions allowlisted\
+                     {services}); the builds are deleted, and Android lays it over from its next \
+                     start",
+                    package.variant,
+                    package.version,
+                    package.android_version,
                     prepared.built.allowlisted
                 );
                 true
             }
             Err(why) => {
                 eprintln!(
-                    "gapps: {user}'s Google apps image is not on their add-on disk ({why}); it is \
-                     made again at the next start"
+                    "gapps: {user}'s Google apps image is not on their add-on disk ({why}); the \
+                     builds are deleted, and DSA tries again once the service starts again"
                 );
                 false
             }
@@ -6972,9 +7353,10 @@ impl HostApiService {
         if let Err(why) = store.set_gapps(&peer.user, None) {
             return error(ErrorCode::Unavailable, why);
         }
-        if let Some(source) = &self.gapps {
-            source.forget(&peer.user);
-        }
+        self.gapps_rebuild_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&peer.user);
         if let Ok(disk) = self.addon_disk(&peer.user) {
             if let Err(why) = disk.remove(Addon::Gapps) {
                 return error(ErrorCode::Unavailable, why);
@@ -7074,7 +7456,7 @@ impl HostApiService {
                 response::Body::GappsProgress(gapps_progress_to_wire(progress)),
             )
         });
-        let mut prepared = match prepared {
+        let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(why) => {
                 eprintln!("gapps: refused the build for {}: {why}", peer.user);
@@ -7109,16 +7491,28 @@ impl HostApiService {
         let body = match installed {
             Ok(()) => match store.set_gapps(&peer.user, Some(&prepared.package)) {
                 Ok(()) => {
-                    // Kept so that a later DSA can make the image again in a new format.
-                    if let Err(why) = source.keep(&peer.user, &mut prepared) {
-                        eprintln!("gapps: the package is not kept for {}: {why}", peer.user);
-                    }
+                    self.note_gapps_replaced(&peer.user);
+                    self.gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&peer.user);
                     let package = &prepared.package;
                     let (files, allowlisted) = (prepared.built.files, prepared.built.allowlisted);
+                    let services = match &package.services {
+                        Some(services) => format!(
+                            ", with Google Play services {} from LiteGapps {} {} for Android {}",
+                            services.services_version,
+                            package.variant,
+                            services.version,
+                            services.android_version
+                        ),
+                        None => String::new(),
+                    };
                     eprintln!(
-                        "gapps: {} installed LiteGapps {} {} ({files} files, {allowlisted} \
-                         privileged permissions allowlisted beside LiteGapps' own lists)",
-                        peer.user, package.variant, package.version
+                        "gapps: {} installed LiteGapps {} {} for Android {}{services} ({files} \
+                         files, {allowlisted} privileged permissions allowlisted beside \
+                         LiteGapps' own lists); what was downloaded is deleted",
+                        peer.user, package.variant, package.version, package.android_version
                     );
                     // A copy an older DSA left on the Android disk is of no more use.
                     if guest.left_on_data {

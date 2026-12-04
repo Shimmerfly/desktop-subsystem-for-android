@@ -1879,6 +1879,15 @@ mod tests {
             source: "https://example.com/build.zip".into(),
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: crate::gapps::IMAGE_FORMAT,
+            services: Some(crate::gapps::ServicesPackage {
+                version: "20261001".into(),
+                android_version: "17.0".into(),
+                sdk: 37,
+                file: "LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+                source: "https://example.com/services.zip".into(),
+                md5: "0ba555455f04e4a667ebac137fbe4c02".into(),
+                services_version: "26.26.34".into(),
+            }),
         };
         store.set_gapps("uid:1000", Some(&package)).unwrap();
         let again = FileSettings::new(&dir);

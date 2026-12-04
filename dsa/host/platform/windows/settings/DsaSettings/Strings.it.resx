@@ -779,11 +779,21 @@ DSA non li distribuisce. Scarica il pacchetto pubblico LiteGapps solo quando lo 
     <value>Rimosso: le app di Google lasciano Android al prossimo avvio.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} per Android {1} ({2}), di un DSA precedente, non è più usato, quindi Android si avvia senza app Google.
-Installa di nuovo Google Play.</value>
+    <value>L'immagine di LiteGapps Core {0} per Android {1} ({2}) va ricreata, quindi Android si avvia senza le app Google.
+DSA non è riuscito a scaricare di nuovo i pacchetti per crearla e riproverà più tardi.
+Reinstalla Google Play per farlo ora.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Scaricato da LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Servizi Google Play {0} dal pacchetto LiteGapps per Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.
+Al prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android e prende i servizi dal secondo. Reinstalla Google Play per farlo ora.
+Fino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.
+DSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
