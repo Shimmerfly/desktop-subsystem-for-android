@@ -183,10 +183,10 @@ impl DataDisk {
                 for body in jobs {
                     match body {
                         Body::GuestDiskSpaceQuery(_) => send(report(volume.as_mut())),
-                        Body::GuestDiskReserve(wanted) => {
-                            if apply(volume.as_mut(), &wanted, &mut failed_growth, &log) {
-                                send(report(volume.as_mut()));
-                            }
+                        Body::GuestDiskReserve(wanted)
+                            if apply(volume.as_mut(), &wanted, &mut failed_growth, &log) =>
+                        {
+                            send(report(volume.as_mut()))
                         }
                         _ => {}
                     }

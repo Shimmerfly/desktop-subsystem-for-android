@@ -1,12 +1,14 @@
 //! When the daemon pages an app that no window shows back out to zram after something woke it.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use dsa_guest_channeld::pageout::{
     anonymous_ranges, cpu_ticks, eligible, has_window, is_exiting, is_google_play, skip_reason,
-    state, Pageout, PageoutPolicy, ProcessSample, Recheck, Status, QUIET_AFTER_WAKE,
+    state, watch, Pageout, PageoutPolicy, ProcessSample, Recheck, Status, Wakes, PAGEOUT_GAP,
+    QUIET_AFTER_WAKE,
 };
 use dsa_guest_channeld::router::{Peer, Router};
 use dsa_protocol::control::envelope::Body;
@@ -511,4 +513,104 @@ fn nfr2_a_process_that_reads_back_all_a_pageout_took_is_paged_out_less_often() {
     partly.paged(700, 6 * MIB);
     partly.look(secs(30), &[gms(1, 8)], &no_windows());
     assert_eq!(partly.look(secs(36), &[gms(1, 8)], &no_windows()).len(), 1);
+}
+
+/// The kernel's cgroup events, faked: each wait records its timeout and takes the next answer;
+/// `true` is a wake (a process started, exited or thawed, or the timeout passed), and an empty
+/// script ends the watch.
+struct FakeWakes {
+    script: std::collections::VecDeque<bool>,
+    waited: Vec<Option<Duration>>,
+}
+
+impl Wakes for FakeWakes {
+    fn wait(&mut self, timeout: Option<Duration>) -> bool {
+        self.waited.push(timeout);
+        self.script.pop_front().unwrap_or(false)
+    }
+}
+
+#[test]
+fn nfr3_once_every_woken_process_is_decided_the_daemon_reads_nothing_until_an_event() {
+    // /proc faked: what each look reads, and how many looks read it.
+    let proc_reads = std::cell::RefCell::new(Vec::new());
+    let looks = [
+        (secs(0), gms(100, 30)),
+        (secs(6), gms(100, 30)),
+        // An event: Google Play services started a process of its own and ran.
+        (secs(600), gms(180, 48)),
+        (secs(606), gms(180, 48)),
+    ];
+    let mut next = looks.iter();
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let mut wakes = FakeWakes {
+        script: [true, true, true].into_iter().collect(),
+        waited: Vec::new(),
+    };
+    let mut paged = Vec::new();
+    watch(&mut wakes, || {
+        let Some((now, sample)) = next.next() else {
+            return ControlFlow::Break(());
+        };
+        proc_reads.borrow_mut().push(*now);
+        for target in pageout.look(*now, std::slice::from_ref(sample), &no_windows()) {
+            paged.push((*now, target.grown_kb));
+            pageout.paged(target.pid, 8 * MIB);
+        }
+        ControlFlow::Continue(pageout.next_look(*now))
+    });
+    // First look: it counts as woken, so the next look is when it has been quiet long enough.
+    // Second look: paged out, nothing is due, and the wait has no limit: no read until the
+    // kernel says something happened. Third look (the event): it woke, so a look once it has
+    // been quiet again, then nothing again.
+    assert_eq!(
+        wakes.waited,
+        vec![Some(QUIET_AFTER_WAKE), None, Some(QUIET_AFTER_WAKE), None]
+    );
+    assert_eq!(
+        *proc_reads.borrow(),
+        vec![secs(0), secs(6), secs(600), secs(606)]
+    );
+    assert_eq!(paged, vec![(secs(6), 30 * MIB), (secs(606), 40 * MIB)]);
+}
+
+#[test]
+fn nfr2_a_process_paged_out_recently_is_looked_at_again_when_its_wait_ends() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    pageout.look(secs(0), &[gms(100, 30)], &no_windows());
+    let due = pageout.look(secs(6), &[gms(100, 30)], &no_windows());
+    assert_eq!(due.len(), 1);
+    pageout.paged(700, 8 * MIB);
+    assert_eq!(pageout.next_look(secs(6)), None);
+    // It woke 10 s later (seen at a look an event caused); quiet at 16 s, but its wait
+    // between pageouts (30 s) only ends at 36 s: the next look is then, not every two seconds.
+    assert!(pageout
+        .look(secs(10), &[gms(150, 15)], &no_windows())
+        .is_empty());
+    assert_eq!(pageout.next_look(secs(10)), Some(secs(26)));
+    let due = pageout.look(secs(36), &[gms(150, 15)], &no_windows());
+    assert_eq!(due.len(), 1);
+}
+
+#[test]
+fn nfr3_a_process_that_cannot_be_paged_out_sets_no_deadline() {
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    let mut foreground = gms(100, 30);
+    foreground.oom_score_adj = 0;
+    pageout.look(secs(0), &[foreground], &no_windows());
+    // Woken but the foreground app: only an event (it goes to the background) can change that.
+    assert_eq!(pageout.next_look(secs(0)), None);
+}
+
+#[test]
+fn nfr2_two_processes_due_together_are_paged_out_one_per_gap() {
+    let mut other = gms(100, 20);
+    other.pid = 701;
+    other.name = "com.google.android.gms.persistent".into();
+    let mut pageout = Pageout::new(PageoutPolicy::default());
+    pageout.look(secs(0), &[gms(100, 30), other.clone()], &no_windows());
+    let due = pageout.look(secs(6), &[gms(100, 30), other.clone()], &no_windows());
+    assert_eq!(due.len(), 1);
+    // The other was due too: it is looked at again after the gap, not at once.
+    assert_eq!(pageout.next_look(secs(6)), Some(PAGEOUT_GAP));
 }
