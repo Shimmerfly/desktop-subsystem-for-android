@@ -1141,6 +1141,56 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("ro.frp.pst=\n", props)
         self.assertNotIn("by-name/frp", props)
 
+    def test_fr36_attested_keys_fall_back_to_the_keymint_batch_key(self):
+        # Cuttlefish's product properties, on Android 16 and 17 alike, leave attestation keys to
+        # remote key provisioning alone. Google's server gives keys only to devices registered at
+        # the factory, so every key an app asked to have attested failed. Every build.prop the
+        # image edits that init reads as itself says 0 instead, the product one (read last)
+        # included, and the provisioning host is left as it came.
+        product = ("ro.product.product.brand=generic\n"
+                   "remote_provisioning.tee.rkp_only=1\n"
+                   "remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com\n")
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertLessEqual({16, 17}, set(supported["supported_majors"]))
+        for major in supported["supported_majors"]:
+            for arch in ["x86_64", "arm64"]:
+                with self.subTest(android=major, arch=arch):
+                    raw ={name: b"ro.x=1\n" for name in make_image.PROP_FILES | make_image.IDENTITY_PROP_FILES}
+                    raw[make_image.PRODUCT_PROP_FILE] = product.encode()
+                    # A stray 1 in another partition's file goes too.
+                    raw["VENDOR/build.prop"] = b"remote_provisioning.tee.rkp_only=1\n"
+                    problems = make_image.key_attestation_problems(list(raw), raw.__getitem__)
+                    self.assertTrue(any(make_image.PRODUCT_PROP_FILE in p and "rkp_only=1" in p
+                                        for p in problems), problems)
+                    self.assertTrue(any("VENDOR/build.prop" in p for p in problems), problems)
+
+                    built = dict(raw)
+                    for name in make_image.PROP_FILES:
+                        built[name] = make_image.edit_props(
+                            raw[name].decode(), vendor=name in make_image.VENDOR_PROP_FILES,
+                            build_tag=f"dsa{major}{arch}", product=name == make_image.PRODUCT_PROP_FILE,
+                            network=name == make_image.NETWORK_PROPS_FILE).encode()
+                    lines = built[make_image.PRODUCT_PROP_FILE].decode().splitlines()
+                    self.assertIn("remote_provisioning.tee.rkp_only=0", lines)
+                    self.assertNotIn("remote_provisioning.tee.rkp_only=1", lines)
+                    self.assertIn("remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com",
+                                  lines)
+                    for name in make_image.PROP_FILES:
+                        self.assertNotIn(b"remote_provisioning.tee.rkp_only=1", built[name], name)
+                    # vendor_init may not set it, so the vendor and odm files carry no line for it,
+                    # not even the stray one; the others say 0.
+                    for name in make_image.PROP_FILES - make_image.VENDOR_PROP_FILES:
+                        self.assertIn("remote_provisioning.tee.rkp_only=0", built[name].decode().splitlines(),
+                                      name)
+                    for name in make_image.VENDOR_PROP_FILES:
+                        self.assertNotIn(b"remote_provisioning.tee.rkp_only", built[name], name)
+                        self.assertIn("remote_provisioning.tee.rkp_only", make_image.VENDOR_FORBIDDEN_PROPS)
+                    self.assertEqual([], make_image.key_attestation_problems(list(built), built.__getitem__))
+                    # Without a product build.prop nothing would set it.
+                    del built[make_image.PRODUCT_PROP_FILE]
+                    self.assertTrue(any("missing" in p for p in
+                                        make_image.key_attestation_problems(list(built), built.__getitem__)))
+
     # The Wi-Fi init script as the pinned Android 16 and 17 builds ship it, comments trimmed.
     WIFI_RC = (
         "on post-fs-data\n"

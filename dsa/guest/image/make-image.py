@@ -846,6 +846,23 @@ LOG_PROPS = {
     "ro.logd.kernel": "true",
 }
 
+# Keys an app creates with an attestation challenge are attested with the guest KeyMint's own
+# batch key (the AOSP software attestation root). Cuttlefish's product properties set
+# rkp_only=1, which makes keystore2 take attestation keys from remote key provisioning alone.
+# Google's provisioning server gives keys only to devices registered at the factory, so it
+# never gives any to DSA, and with rkp_only=1 every key generation that asks for attestation
+# failed (KeyStoreException 26, out of keys). With 0, keystore2 hands the request to KeyMint
+# without a provisioned key and KeyMint signs with its batch key. The remotely provisioned
+# component stays declared, and the attestation still says what is true: a software root, an
+# unlocked device and an unverified boot. init keeps the last value it reads for a property,
+# read-only or not, and reads the product build.prop after every other partition's, so the
+# product one decides. The system, system_ext and vendor ramdisk files say 0 too. The vendor
+# and odm files carry no line for it (VENDOR_FORBIDDEN_PROPS): init reads them as vendor_init,
+# which the platform's policy does not let set it, so a line there is refused and logged.
+KEY_ATTESTATION_PROPS = {
+    "remote_provisioning.tee.rkp_only": "0",
+}
+
 # Cuttlefish ships selectable vendor APEX implementations. Its launcher passes
 # the selections in bootconfig. DSA does not run that launcher, so choose the
 # implementations that can start without Cuttlefish remote services before
@@ -3357,9 +3374,11 @@ def permission_controller_edits():
 
 # Properties the vendor and odm build.prop files may not set. init reads those two files as
 # vendor_init, and the platform's policy gives vendor_init no right to set these: each line
-# was refused, and logged as a denial, on every boot. The system build.prop sets them.
-# adbd's listening address and the USB configuration are the system's to set too.
-VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS}
+# was refused, and logged as a denial, on every boot. The system build.prop sets them, and the
+# product one too for the key attestation property, which only init and a few system services
+# may set. adbd's listening address and the USB configuration are the system's to set too.
+VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
+                          *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3513,7 +3532,7 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **LOADER_PROPS, **FRP_PROPS,
+                      **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
                       **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
@@ -3603,6 +3622,33 @@ def network_problems(names, read, cmdline):
     for arg in STATIC_NETWORK_ARGS:
         if any(part.startswith(arg) for part in cmdline.split()):
             problems.append(f"the kernel command line sets {arg}, a static address in place of DHCP")
+    return problems
+
+
+def key_attestation_problems(names, read):
+    """What would make keystore2 refuse every key an app asks to have attested, as lines for
+    check-image.py: a build.prop that leaves attestation to remote key provisioning alone, or a
+    product build.prop, the one init reads last, that does not say otherwise
+    (KEY_ATTESTATION_PROPS). `names` lists the target files and `read` returns one's bytes."""
+    problems = []
+    for key, value in KEY_ATTESTATION_PROPS.items():
+        for name in sorted(PROP_FILES | IDENTITY_PROP_FILES):
+            if name not in names:
+                continue
+            for line in read(name).decode(errors="replace").splitlines():
+                if line.startswith(f"{key}=") and line.split("=", 1)[1].strip() != value:
+                    problems.append(f"{name} sets {line.strip()}, so every key an app asks to have "
+                                    "attested waits for a provisioning server that never gives DSA keys, "
+                                    "and fails")
+        if PRODUCT_PROP_FILE not in names:
+            problems.append(f"{PRODUCT_PROP_FILE} is missing, so nothing sets {key}={value}")
+            continue
+        last = [line.split("=", 1)[1].strip()
+                for line in read(PRODUCT_PROP_FILE).decode(errors="replace").splitlines()
+                if line.startswith(f"{key}=")]
+        if not last or last[-1] != value:
+            problems.append(f"{PRODUCT_PROP_FILE}, the build.prop init reads last, does not set {key}={value}, "
+                            "so keys an app asks to have attested are not attested with KeyMint's batch key")
     return problems
 
 

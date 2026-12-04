@@ -466,6 +466,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The network: eth0 shown as Wi-Fi, with its address and DNS servers from DHCP.
     problems.extend(make_image.network_problems(names, z.read, manifest["kernel_cmdline"]))
 
+    # Key attestation: keys an app asks to have attested are signed with KeyMint's batch key,
+    # not left to a provisioning server that never gives DSA keys.
+    problems.extend(make_image.key_attestation_problems(names, z.read))
+
     # The system screen overlays: the framework's (the tap timeout, the dialogs, toasts and
     # colours), Settings', Files', PermissionController's, PackageInstaller's and the share
     # sheet's, each built against this image's framework-res and the app it overlays.
