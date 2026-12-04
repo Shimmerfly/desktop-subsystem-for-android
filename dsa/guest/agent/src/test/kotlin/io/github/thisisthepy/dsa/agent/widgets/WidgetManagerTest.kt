@@ -1079,6 +1079,42 @@ class WidgetManagerTest {
     }
 
     @Test
+    fun fr12_a_widget_asked_for_before_the_widget_host_started_is_placed_even_when_showing_the_placed_ones_fails() {
+        // Image test runs 47238068566 and 47263986256 asked for the clock right after Android
+        // was ready and heard nothing for 120 s, with nothing about the widget in the guest
+        // log. A request held until the widget host starts must be answered once it has, and
+        // the wait must leave a line in the log.
+        var unlocked = false
+        var readyCallback: (() -> Unit)? = null
+        val waiting = object : WidgetPlatform by platform {
+            override fun whenReady(ready: () -> Unit) {
+                if (unlocked) ready() else readyCallback = ready
+            }
+        }
+        val brokenStore = object : WidgetStore by store {
+            override fun sizes(): Map<Int, WidgetSize> = throw IllegalStateException("the widget sizes could not be read")
+        }
+        platform.offered += clock()
+        val manager = WidgetManager(waiting, brokenStore, { frame -> sent += decode(frame); true }, log, { connected })
+        manager.start { it() }
+        manager.connected()
+        manager.handle(
+            Envelope.newBuilder()
+                .setAddWidget(AddWidget.newBuilder().setRequestId(8).setProvider("com.example.clock/.ClockWidget"))
+                .build(),
+        )
+        assertTrue(sent.isEmpty())
+        assertTrue(log.lines.toString(), log.lines.any { it.startsWith("info: a widget request waits for the widget host to start") })
+
+        unlocked = true
+        readyCallback!!()
+        val added = sent.single { it.bodyCase == Envelope.BodyCase.WIDGET_ADDED }.widgetAdded
+        assertEquals(8, added.requestId)
+        assertEquals("", added.error)
+        assertTrue(log.lines.any { it.startsWith("warn: showing the placed widgets after the widget host started failed") })
+    }
+
+    @Test
     fun fr12_placed_widgets_listen_and_draw_again_after_the_agent_restarts() {
         // Widgets 2 and 3 were placed before the agent or Android restarted. Android kept the
         // IDs; the agent kept a size for 2 only. The new process has no views yet.
