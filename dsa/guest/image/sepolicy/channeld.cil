@@ -159,6 +159,20 @@
 (allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
 (allow dsa_channeld cgroup_v2 (file (getattr watch)))
 ;
+; A process that stays unfrozen and runs where it is (a binder call or an alarm wakes it) does
+; none of the above, so the pageout also arms a CPU stall trigger ("some 1 2000000") on each app
+; process group's cpu.pressure and polls it for POLLPRI. That is a write of a file of the group,
+; which is cgroup_v2 like every file of the hierarchy: no narrower type exists, since the groups'
+; paths carry each process's uid and pid. zygote makes the group as root, so the file is root's
+; and mode 0644, and the daemon (the system user) writes it with dac_override, which init gives
+; it (dsa-channeld.rc). The daemon holds dac_override in effect only on its pageout thread and
+; only around those opens. Android's policy allows dac_override only to the domains in
+; dac_override_allowed ("neverallow ~dac_override_allowed self:global_capability_class_set
+; dac_override"), so the daemon's domain joins that attribute.
+(allow dsa_channeld cgroup_v2 (file (write open)))
+(typeattributeset dac_override_allowed (dsa_channeld))
+(allow dsa_channeld self (capability (dac_override)))
+;
 ; Evicted page cache read back (workingset_refault_file in /proc/vmstat) tells the trim the
 ; working set is larger than it assumed. Without this the read was refused every check and the
 ; trim never learned it, so idle memory stayed in the guest.
