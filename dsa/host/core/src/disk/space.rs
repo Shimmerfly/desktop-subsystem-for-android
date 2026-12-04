@@ -75,6 +75,15 @@ pub struct HostVolume {
     pub free_bytes: u64,
 }
 
+/// What the host knows of the running guest's disk: the volume its file is on, and the size of
+/// `/data`'s partition this boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskFacts {
+    pub volume: HostVolume,
+    /// `/data`'s partition, which the guest grows `/data` to; zero when not known.
+    pub data_partition_bytes: u64,
+}
+
 /// How `/data` stands, as the guest's control daemon reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GuestSpace {
