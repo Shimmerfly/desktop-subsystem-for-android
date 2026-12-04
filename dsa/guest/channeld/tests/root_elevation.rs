@@ -2,7 +2,6 @@
 //! control channel, drives the kernel's su guard (a recorder here) and the su relay, and the
 //! host's decisions answer the calls the relay holds.
 
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{Peer, Router};
@@ -38,7 +37,7 @@ const PACKAGES: &str = "com.ask 10100 0 /data/user/0/com.ask default 3003\n\
                         com.shared.two 10300 0 /data/user/0/com.shared.two default 3003\n";
 
 fn daemon() -> (Router, Arc<SuRelay>, Guard, Arc<Mutex<Vec<String>>>) {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let relay = Arc::new(SuRelay::new());
     let guard = Guard::default();
     let said = Arc::new(Mutex::new(Vec::new()));
@@ -230,7 +229,7 @@ fn fr35_a_late_helper_receives_the_latest_root_config() {
     let path = std::env::temp_dir().join(format!("fr35-late-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let (switch, _) = switch_recorder();
-    let (to_host, _from_guest) = std::sync::mpsc::channel();
+    let (to_host, _from_guest) = dsa_guest_channeld::to_host::channel();
     let mut guard = HelperGuard::with_host(switch, Arc::new(SuRelay::new()), to_host);
     guard.socket = path.clone();
     guard.start_wait = Duration::from_millis(10);

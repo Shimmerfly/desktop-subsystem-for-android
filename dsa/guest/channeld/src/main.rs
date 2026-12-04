@@ -1550,7 +1550,7 @@ mod daemon {
 
         // The guest's clients (the agent and the hwcomposer) reach the daemon over binder.
         // Frames they send go to the host through `to_host`; the host's frames go to them.
-        let (to_host, from_guest) = mpsc::channel::<Vec<u8>>();
+        let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
         // The host's game controllers become uinput gamepads, whose rumble goes to the host.
         let gamepads = Arc::new(GamepadDevices::new(Box::new(Uinput), to_host.clone()));
         // Root elevation: the host's config drives the kernel's su guard, on connect and on
@@ -1685,7 +1685,7 @@ mod daemon {
         });
 
         say!("connecting to the host on vsock port {}", options.port);
-        let stop = AtomicBool::new(false);
+        let stop = dsa_transport::Stop::new();
         let ended = dsa_guest_channeld::run(
             &mut connector,
             &credentials,

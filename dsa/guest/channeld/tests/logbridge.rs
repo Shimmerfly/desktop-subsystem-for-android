@@ -384,7 +384,7 @@ fn long_packet() -> Vec<u8> {
 
 #[test]
 fn fr21_only_the_agent_sends_diagnostics_and_no_client_sends_the_log() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let agent = Peer(10);
     let router = Router::new(to_host, move |peer| {
         if peer == agent {

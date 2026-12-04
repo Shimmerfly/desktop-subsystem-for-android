@@ -75,22 +75,25 @@ pub mod su_packet;
 pub mod su_process;
 pub mod su_relay;
 pub mod su_wire;
+pub mod to_host;
 pub mod webdav;
 pub mod writeback;
 pub mod zram_backing;
 pub mod zram_grow;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{ClockAnswer, Envelope, GuestSleepReady, Hello, RejectReason};
 use dsa_protocol::handshake::{guest_connect, HandshakeError};
-use dsa_transport::{Connection, Connector, FrameSender, TransportError};
+use dsa_transport::{Connection, Connector, FrameSender, Stop, TransportError};
+
+use crate::to_host::FromGuest;
 
 /// The guest's `CLOCK_MONOTONIC`, the clock the guest's trace lines carry as `mono`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -123,8 +126,8 @@ pub fn guest_monotonic() -> Duration {
 /// in for it.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn guest_monotonic() -> Duration {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    START.get_or_init(Instant::now).elapsed()
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
 }
 
 /// The daemon's answer when `frame` is the host's clock probe: the probe's send time and
@@ -238,18 +241,6 @@ impl std::fmt::Display for ChannelError {
 
 impl std::error::Error for ChannelError {}
 
-/// Sleeps for `delay`, or less if `stop` is set meanwhile. Returns whether to go on.
-fn pause(delay: Duration, stop: &AtomicBool) -> bool {
-    let deadline = Instant::now() + delay;
-    while Instant::now() < deadline {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(10).min(deadline - Instant::now()));
-    }
-    !stop.load(Ordering::Relaxed)
-}
-
 /// Connects and passes the handshake, retrying transport failures with backoff until it
 /// succeeds, the host refuses, or `stop` is set. Returns the connection and the host's
 /// `Hello`.
@@ -257,11 +248,11 @@ pub fn connect(
     connector: &mut dyn Connector,
     credentials: &Credentials,
     policy: RetryPolicy,
-    stop: &AtomicBool,
+    stop: &Stop,
 ) -> Result<(Box<dyn Connection>, Hello), ChannelError> {
     let mut delay = policy.first_delay;
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.is_stopped() {
             return Err(ChannelError::Stopped);
         }
         let attempt = connector
@@ -283,7 +274,7 @@ pub fn connect(
             }
             // The host is not up yet, or the VM's sockets are not ready: try again.
             Err(HandshakeError::Transport(_)) | Err(HandshakeError::Malformed(_)) => {
-                if !pause(delay, stop) {
+                if stop.wait_timeout(delay) {
                     return Err(ChannelError::Stopped);
                 }
                 delay = (delay * 2).min(policy.max_delay);
@@ -292,51 +283,53 @@ pub fn connect(
     }
 }
 
-/// How long the threads of [`pump`] wait before looking whether they should stop.
-const POLL: Duration = Duration::from_millis(20);
-
 /// Carries frames over one connection until it is lost or `stop` is set: frames from the
 /// host go to `to_guest`, frames on `from_guest` go to the host. Returns why it ended.
 ///
-/// Each direction has a thread, so a frame for the host goes the moment it is handed over
-/// rather than when the wait for the host's next frame times out.
+/// Each direction has a thread, so a frame for the host goes the moment it is handed over.
+/// Neither wakes on a timer: the receiving thread sleeps in `recv` until the host sends
+/// something or the connection ends (the stop ends it through the connection's closer), and
+/// the sending thread sleeps on `from_guest` until the guest hands over a frame or the
+/// receiving thread, having lost the connection, wakes it to end.
 pub fn pump(
     connection: &mut dyn Connection,
     to_guest: &Sender<Vec<u8>>,
-    from_guest: &Receiver<Vec<u8>>,
-    stop: &AtomicBool,
+    from_guest: &FromGuest,
+    stop: &Stop,
 ) -> TransportError {
     let Some(sender) = connection.try_clone_sender() else {
-        return pump_in_turns(connection, to_guest, from_guest, stop);
+        return TransportError::Unsupported(
+            "the connection cannot send from a second thread while it waits for the host".into(),
+        );
     };
+    let closer = match connection.closer() {
+        Ok(closer) => closer,
+        Err(error) => return error,
+    };
+    let _closing = stop.close_on_stop(closer.clone());
     // Shared with the reader, which answers clock probes on it; the lock keeps the two
     // threads' frames whole.
     let sender = Mutex::new(sender);
     let ended = AtomicBool::new(false);
-    let send_failed = AtomicBool::new(false);
+    let waker = from_guest.waker();
     thread::scope(|scope| {
         let reader = scope.spawn(|| {
-            let why = read_until_lost(connection, to_guest, stop, &send_failed, &sender);
-            ended.store(true, Ordering::Relaxed);
+            let why = read_until_lost(connection, to_guest, &sender);
+            ended.store(true, Ordering::SeqCst);
+            waker.wake();
             why
         });
         let mut send_error = None;
-        while !ended.load(Ordering::Relaxed) {
-            match from_guest.recv_timeout(POLL) {
-                Ok(frame) => {
-                    let sent = sender
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .send(&frame);
-                    if let Err(error) = sent {
-                        send_error = Some(error);
-                        send_failed.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                // Nobody in the guest can send any more; keep delivering the host's frames.
-                Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
+        while let Some(frame) = from_guest.next_until(&ended) {
+            let sent = sender
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(&frame);
+            if let Err(error) = sent {
+                send_error = Some(error);
+                // The reader may still be waiting on the host: end it too.
+                closer.close();
+                break;
             }
         }
         let read_error = reader.join().unwrap_or(TransportError::Closed);
@@ -344,19 +337,15 @@ pub fn pump(
     })
 }
 
+/// Delivers the host's frames to `to_guest` until the connection ends, answering the ones
+/// that are the daemon's own business on `sender`.
 fn read_until_lost(
     connection: &mut dyn Connection,
     to_guest: &Sender<Vec<u8>>,
-    stop: &AtomicBool,
-    send_failed: &AtomicBool,
     sender: &Mutex<Box<dyn FrameSender>>,
 ) -> TransportError {
     loop {
-        if stop.load(Ordering::Relaxed) || send_failed.load(Ordering::Relaxed) {
-            connection.close();
-            return TransportError::Closed;
-        }
-        match connection.recv(Some(POLL)) {
+        match connection.recv(None) {
             Ok(frame) => {
                 if let Some(answer) = own_answer(&frame) {
                     // A failed send shows up on the sending thread's next frame.
@@ -369,48 +358,6 @@ fn read_until_lost(
                 // A guest side that has gone away just stops receiving.
                 let _ = to_guest.send(frame);
             }
-            Err(TransportError::Timeout) => {}
-            Err(error) => return error,
-        }
-    }
-}
-
-/// [`pump`] on a transport that cannot share its connection between two threads.
-fn pump_in_turns(
-    connection: &mut dyn Connection,
-    to_guest: &Sender<Vec<u8>>,
-    from_guest: &Receiver<Vec<u8>>,
-    stop: &AtomicBool,
-) -> TransportError {
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            connection.close();
-            return TransportError::Closed;
-        }
-        loop {
-            match from_guest.recv_timeout(Duration::ZERO) {
-                Ok(frame) => {
-                    if let Err(error) = connection.send(&frame) {
-                        return error;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                // Nobody in the guest can send any more; keep delivering the host's frames.
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        match connection.recv(Some(POLL)) {
-            Ok(frame) => {
-                if let Some(answer) = own_answer(&frame) {
-                    if let Err(error) = connection.send(&answer) {
-                        return error;
-                    }
-                    continue;
-                }
-                // A guest side that has gone away just stops receiving.
-                let _ = to_guest.send(frame);
-            }
-            Err(TransportError::Timeout) => {}
             Err(error) => return error,
         }
     }
@@ -432,9 +379,9 @@ pub fn run(
     credentials: &Credentials,
     policy: RetryPolicy,
     to_guest: &Sender<Vec<u8>>,
-    from_guest: &Receiver<Vec<u8>>,
+    from_guest: &FromGuest,
     events: &Sender<ChannelEvent>,
-    stop: &AtomicBool,
+    stop: &Stop,
 ) -> ChannelError {
     loop {
         let (mut connection, host) = match connect(connector, credentials, policy, stop) {
@@ -445,7 +392,7 @@ pub fn run(
             host_build: host.build,
         });
         let lost = pump(connection.as_mut(), to_guest, from_guest, stop);
-        if stop.load(Ordering::Relaxed) {
+        if stop.is_stopped() {
             return ChannelError::Stopped;
         }
         let _ = events.send(ChannelEvent::Lost(lost));
