@@ -1011,6 +1011,12 @@ Eles valem para todos os usuários deste PC, então só um administrador pode al
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>O DSA é licenciado sob a Apache License 2.0. Abra as licenças de todos os componentes que ele inclui.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Ver a animação de inicialização</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Reproduz a animação exibida enquanto o Android inicia, até você fechá-la. O Android não é iniciado.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Código-fonte</value>
   </data>

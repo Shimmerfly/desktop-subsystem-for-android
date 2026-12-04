@@ -1011,6 +1011,12 @@ adb disconnect로 끊으면 adb 서버가 다시 시작될 때까지 연결하�
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA는 Apache License 2.0으로 배포합니다. 함께 배포하는 모든 구성 요소의 라이선스를 엽니다.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>부팅 애니메이션 보기</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android가 시작될 때 보이는 애니메이션을 닫을 때까지 재생합니다. Android는 시작하지 않습니다.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>소스 코드</value>
   </data>

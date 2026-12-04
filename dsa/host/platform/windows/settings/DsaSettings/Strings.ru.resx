@@ -1011,6 +1011,12 @@ ID это десятичное число, формат, который прин
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA распространяется по лицензии Apache License 2.0. Откройте лицензии всех компонентов, которые входят в поставку.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Показать анимацию загрузки</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Воспроизводит анимацию, которая показывается при запуске Android, пока вы её не закроете. Android не запускается.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Исходный код</value>
   </data>

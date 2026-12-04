@@ -1011,6 +1011,12 @@ Bu bilgisayarın tüm kullanıcılarına uygulanır, bu nedenle yalnızca bir y�
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA, Apache License 2.0 ile lisanslanmıştır. Birlikte dağıttığı her bileşenin lisanslarını açın.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Açılış animasyonunu göster</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android başlarken görünen animasyonu siz kapatana kadar oynatır. Android başlatılmaz.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Kaynak kodu</value>
   </data>

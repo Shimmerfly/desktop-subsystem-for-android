@@ -1011,6 +1011,12 @@ Elles s'appliquent à tous les utilisateurs de ce PC : seul un administrateur pe
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA est distribué sous Apache License 2.0. Ouvrez les licences de tous les composants qu'il fournit.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Voir l'animation de démarrage</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Lit l'animation affichée pendant le démarrage d'Android, jusqu'à ce que vous la fermiez. Android ne démarre pas.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Code source</value>
   </data>
