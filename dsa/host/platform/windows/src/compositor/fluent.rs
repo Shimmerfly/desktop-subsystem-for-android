@@ -33,6 +33,8 @@ pub mod glyph {
     pub const CHECK: char = '\u{E73E}';
     /// "ChevronRight": an item that opens a submenu.
     pub const CHEVRON_RIGHT: char = '\u{E76C}';
+    /// "ChevronRightMed": the chevron of a WinUI `MenuFlyoutSubItem` (`SubItemChevron`).
+    pub const CHEVRON_RIGHT_MED: char = '\u{E974}';
     /// "FullScreen": arrows out to the four corners, for resizing.
     pub const RESIZE: char = '\u{E740}';
     /// "Unpin": taking something off where it was put.
@@ -182,8 +184,15 @@ impl Theme {
 /// The colors a menu is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuPalette {
-    /// What the menu is filled with: see-through over acrylic, else the acrylic's fallback.
+    /// What the menu is filled with: over acrylic, the layer that gives it WinUI's tint and
+    /// lightness; else the acrylic's fallback color.
     pub background: Argb,
+    /// The line around the menu, inside its edge.
+    pub stroke: Argb,
+    /// How thick that line is, in device-independent pixels.
+    pub stroke_width: u32,
+    /// Whether the menu's corners are rounded (by DWM, which the line follows).
+    pub rounded: bool,
     pub text: Argb,
     /// An item's text while the pointer or the keyboard is on it.
     pub text_highlighted: Argb,
@@ -195,17 +204,63 @@ pub struct MenuPalette {
     /// The highlight behind a pressed item.
     pub pressed: Argb,
     pub separator: Argb,
-    /// The check mark of the chosen item.
+    /// The check mark of the chosen item, and while its item is highlighted.
     pub check: Argb,
-    /// The chevron of an item that opens a submenu.
+    pub check_highlighted: Argb,
+    /// The chevron of an item that opens a submenu, and while that item is pressed.
     pub chevron: Argb,
+    pub chevron_pressed: Argb,
+    /// A keyboard accelerator's text, and while its item is highlighted.
+    pub shortcut: Argb,
+    pub shortcut_highlighted: Argb,
+    /// The keyboard focus rectangle: its outer line and the inner one inside it.
+    pub focus_outer: Argb,
+    pub focus_inner: Argb,
 }
 
-/// The menu's colors for `theme`: WinUI's `MenuFlyout` theme resources.
+/// An acrylic material's values, from WinUI's theme resources.
+pub struct AcrylicValues {
+    pub tint: Argb,
+    pub tint_opacity: f64,
+    pub luminosity_opacity: f64,
+    pub fallback: Argb,
+}
+
+/// The acrylic a WinUI menu is drawn on. `MenuFlyoutPresenter` fills itself with
+/// `DesktopAcrylicTransparentBrush` over its `MenuFlyoutSystemBackdrop`, which is
+/// `AcrylicBackgroundFillColorDefaultBackdrop`: a `DesktopAcrylicBackdrop` with the values of
+/// `AcrylicBackgroundFillColorDefaultBrush` (`AcrylicBrush_themeresources.xaml`), the same as
+/// `AcrylicInAppFillColorDefaultBrush`.
+pub fn menu_acrylic(dark: bool) -> AcrylicValues {
+    if dark {
+        AcrylicValues {
+            tint: 0xFF2C_2C2C,
+            tint_opacity: 0.15,
+            luminosity_opacity: 0.96,
+            fallback: 0xFF2C_2C2C,
+        }
+    } else {
+        AcrylicValues {
+            tint: 0xFFFC_FCFC,
+            tint_opacity: 0.0,
+            luminosity_opacity: 0.85,
+            fallback: 0xFFF9_F9F9,
+        }
+    }
+}
+
+/// The menu's colors for `theme`: WinUI 3's `MenuFlyout` theme resources
+/// (`MenuFlyout_themeresources.xaml`) and the colors they name
+/// (`Common_themeresources_any.xaml`).
 pub fn menu_palette(theme: &Theme) -> MenuPalette {
     if let Some(hc) = theme.high_contrast {
+        // The HighContrast dictionary: system colors, and a two-pixel border
+        // (`MenuFlyoutPresenterBorderThemeThickness`).
         return MenuPalette {
             background: hc.window | 0xFF00_0000,
+            stroke: hc.text,
+            stroke_width: 2,
+            rounded: theme.rounded(),
             text: hc.text,
             text_highlighted: hc.highlight_text,
             text_pressed: hc.highlight_text,
@@ -214,37 +269,65 @@ pub fn menu_palette(theme: &Theme) -> MenuPalette {
             pressed: hc.highlight,
             separator: hc.text,
             check: hc.text,
+            check_highlighted: hc.highlight_text,
             chevron: hc.text,
+            chevron_pressed: hc.highlight_text,
+            shortcut: hc.text,
+            shortcut_highlighted: hc.highlight_text,
+            focus_outer: hc.text,
+            focus_inner: hc.window | 0xFF00_0000,
         };
     }
-    let acrylic = theme.backdrop() == Backdrop::Acrylic;
-    if theme.dark {
-        MenuPalette {
-            // AcrylicBackgroundFillColorDefault's fallback.
-            background: if acrylic { 0 } else { 0xFF2C_2C2C },
-            text: 0xFFFF_FFFF,
-            text_highlighted: 0xFFFF_FFFF,
-            text_pressed: 0xC5FF_FFFF,
-            text_disabled: 0x5DFF_FFFF,
-            hover: 0x0FFF_FFFF,
-            pressed: 0x0AFF_FFFF,
-            separator: 0x15FF_FFFF,
-            check: theme.accent.light2,
-            chevron: 0xC5FF_FFFF,
+    let acrylic = menu_acrylic(theme.dark);
+    let background = if theme.backdrop() == Backdrop::Acrylic {
+        dsa_host_core::flyout::Acrylic {
+            tint: acrylic.tint,
+            tint_opacity: acrylic.tint_opacity,
+            luminosity_opacity: acrylic.luminosity_opacity,
         }
+        .overlay()
     } else {
-        MenuPalette {
-            background: if acrylic { 0 } else { 0xFFF9_F9F9 },
-            text: 0xE400_0000,
-            text_highlighted: 0xE400_0000,
-            text_pressed: 0x9E00_0000,
-            text_disabled: 0x5C00_0000,
-            hover: 0x0900_0000,
-            pressed: 0x0600_0000,
-            separator: 0x0F00_0000,
-            check: theme.accent.dark1,
-            chevron: 0x9E00_0000,
-        }
+        // Transparency effects off: the acrylic's FallbackColor, as WinUI draws it.
+        acrylic.fallback
+    };
+    // TextFillColorPrimary, Secondary, Tertiary and Disabled.
+    let (primary, secondary, tertiary, disabled) = if theme.dark {
+        (0xFFFF_FFFF, 0xC5FF_FFFF, 0x87FF_FFFF, 0x5DFF_FFFF)
+    } else {
+        (0xE400_0000, 0x9E00_0000, 0x7200_0000, 0x5C00_0000)
+    };
+    let dark = theme.dark;
+    let pick = |light: Argb, dark_value: Argb| if dark { dark_value } else { light };
+    MenuPalette {
+        background,
+        // MenuFlyoutPresenterBorderBrush: SurfaceStrokeColorFlyout, one pixel.
+        stroke: pick(0x0F00_0000, 0x3300_0000),
+        stroke_width: 1,
+        rounded: theme.rounded(),
+        // MenuFlyoutItemForeground in every state but Disabled.
+        text: primary,
+        text_highlighted: primary,
+        text_pressed: primary,
+        text_disabled: disabled,
+        // MenuFlyoutItemBackgroundPointerOver (SubtleFillColorSecondary) and Pressed
+        // (SubtleFillColorTertiary).
+        hover: pick(0x0900_0000, 0x0FFF_FFFF),
+        pressed: pick(0x0600_0000, 0x0AFF_FFFF),
+        // MenuFlyoutSeparatorBackground: DividerStrokeColorDefault.
+        separator: pick(0x0F00_0000, 0x15FF_FFFF),
+        // ToggleMenuFlyoutItem's CheckGlyph: MenuFlyoutSubItemChevron at rest, the item's
+        // foreground under the pointer and pressed.
+        check: secondary,
+        check_highlighted: primary,
+        // MenuFlyoutSubItemChevron, and MenuFlyoutSubItemChevronPressed.
+        chevron: secondary,
+        chevron_pressed: tertiary,
+        // MenuFlyoutItemKeyboardAcceleratorTextForeground in every state but Disabled.
+        shortcut: secondary,
+        shortcut_highlighted: secondary,
+        // FocusStrokeColorOuter and FocusStrokeColorInner.
+        focus_outer: primary,
+        focus_inner: pick(0xB3FF_FFFF, 0xB300_0000),
     }
 }
 
@@ -529,13 +612,46 @@ mod tests {
         // SubtleFillColorSecondary behind the item the pointer is on.
         assert_eq!(light.hover, 0x0900_0000);
         assert_eq!(dark.hover, 0x0FFF_FFFF);
-        // Over acrylic the menu itself is see-through; DWM draws the backdrop.
-        assert_eq!(light.background >> 24, 0);
-        assert_eq!(dark.background >> 24, 0);
-        // The check mark is in the accent: its dark shade on light, its light one on dark.
-        let accent = AccentShades::from_accent(DEFAULT_ACCENT);
-        assert_eq!(light.check, accent.dark1);
-        assert_eq!(dark.check, accent.light2);
+        // A pressed item keeps TextFillColorPrimary, as WinUI's does.
+        assert_eq!(light.text_pressed, light.text);
+        assert_eq!(dark.text_pressed, dark.text);
+    }
+
+    #[test]
+    fn fr24_the_menu_is_tinted_as_winuis_acrylic_and_outlined() {
+        let light = menu_palette(&Theme::light());
+        let dark = menu_palette(&Theme {
+            dark: true,
+            ..Theme::light()
+        });
+        // AcrylicBackgroundFillColorDefault over DWM's acrylic: #FCFCFC at a luminosity
+        // opacity of 0.85 on light; #2C2C2C at 0.96 under a 0.15 tint on dark.
+        assert_eq!(light.background, 0xD9FC_FCFC);
+        assert_eq!(dark.background, 0xF62C_2C2C);
+        // SurfaceStrokeColorFlyout, one pixel.
+        assert_eq!((light.stroke, light.stroke_width), (0x0F00_0000, 1));
+        assert_eq!((dark.stroke, dark.stroke_width), (0x3300_0000, 1));
+        assert!(light.rounded);
+        // The check mark and the chevron in TextFillColorSecondary, the check turning
+        // primary under the pointer, the chevron tertiary when pressed.
+        assert_eq!(
+            (light.check, light.check_highlighted),
+            (0x9E00_0000, 0xE400_0000)
+        );
+        assert_eq!(
+            (dark.chevron, dark.chevron_pressed),
+            (0xC5FF_FFFF, 0x87FF_FFFF)
+        );
+        assert_eq!(dark.shortcut, 0xC5FF_FFFF);
+        // FocusStrokeColorOuter and Inner.
+        assert_eq!(
+            (light.focus_outer, light.focus_inner),
+            (0xE400_0000, 0xB3FF_FFFF)
+        );
+        assert_eq!(
+            (dark.focus_outer, dark.focus_inner),
+            (0xFFFF_FFFF, 0xB300_0000)
+        );
     }
 
     #[test]
@@ -587,6 +703,8 @@ mod tests {
         assert_eq!(palette.hover, hc.highlight);
         assert_eq!(palette.text_highlighted, hc.highlight_text);
         assert_eq!(palette.text_disabled, hc.gray_text);
+        // The border in the text color, two pixels thick.
+        assert_eq!((palette.stroke, palette.stroke_width), (hc.text, 2));
     }
 
     #[test]

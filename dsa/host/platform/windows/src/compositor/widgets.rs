@@ -4404,6 +4404,8 @@ mod tests {
                         focus,
                         pressed: None,
                         cues: true,
+                        focus_visual: false,
+                        fade: 1.0,
                         palette: &palette,
                     };
                     let pixels = fluent_menu::render(&look);

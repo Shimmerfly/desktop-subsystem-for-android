@@ -1869,9 +1869,11 @@ mod tests {
             assert_eq!(items.len(), 5);
             assert!(items.iter().all(|row| row.glyph.is_some()));
             assert!(items.iter().all(|row| row.text.x == items[0].text.x));
-            assert!(items
-                .iter()
-                .all(|row| row.highlight.h == px(metrics::ITEM_HEIGHT)));
+            // WinUI's narrow padding around the label's line, each rounded to pixels.
+            let height = px(metrics::ITEM_PADDING_TOP)
+                + px(metrics::LINE_HEIGHT)
+                + px(metrics::ITEM_PADDING_BOTTOM);
+            assert!(items.iter().all(|row| row.highlight.h == height));
             assert!(items[0].text.x >= px(metrics::GLYPH_COLUMN));
         }
 

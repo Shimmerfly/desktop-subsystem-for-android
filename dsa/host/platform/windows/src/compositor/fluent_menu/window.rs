@@ -48,8 +48,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::automation::{self, Action, View, ViewLevel, ViewRow};
 use super::{
-    key_of, layout_with_shortcuts, metrics, place, render, Anchor, Look, Mask, MenuEntry,
-    MenuLayout, MenuState, Outcome, Rect, RowArt,
+    key_of, layout_lines, metrics, place, render, Anchor, Look, Mask, MenuEntry, MenuLayout,
+    MenuState, Outcome, Rect, RowArt,
 };
 use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES};
 use crate::compositor::fluent::{glyph, menu_palette, read_theme, Backdrop, MenuPalette, Theme};
@@ -60,6 +60,9 @@ const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMWA_BORDER_COLOR: u32 = 34;
+/// `DWMWA_COLOR_NONE` (0xFFFFFFFE): no border at all.
+const DWMWA_COLOR_NONE: i32 = -2;
 /// `DWMWCP_ROUND`: the larger of Windows 11's two corner radii, as a flyout has.
 const DWMWCP_ROUND: i32 = 2;
 /// `DWMSBT_TRANSIENTWINDOW`: Desktop Acrylic, the backdrop of flyouts and menus.
@@ -113,6 +116,8 @@ struct Session {
     pointer: (i32, i32),
     /// Whether the access keys are underlined.
     cues: bool,
+    /// Whether the focused item shows the keyboard focus rectangle.
+    focus_visual: bool,
     /// The deepest focused item UI Automation was last told of.
     announced: Option<(usize, usize)>,
     view: Arc<Mutex<View>>,
@@ -199,6 +204,7 @@ pub fn show(request: Request<'_>) -> Option<u32> {
             press: None,
             pointer: (pointer.x, pointer.y),
             cues: request.keyboard,
+            focus_visual: request.keyboard,
             announced: None,
             view: Arc::new(Mutex::new(View::open())),
             done: false,
@@ -384,7 +390,10 @@ fn open_level(level: usize) -> Option<()> {
                 let above = s.windows.get(level - 1)?;
                 let row = above.layout.row_of(entry)?;
                 let px = |dip: u32| px_of_dip(dip, above.layout.dpi);
-                let inset = px(metrics::PRESENTER_PADDING_Y) + px(metrics::ITEM_MARGIN_Y);
+                // The submenu's first item lines up with the item it opens from.
+                let inset = px(metrics::BORDER)
+                    + px(metrics::PRESENTER_PADDING_Y)
+                    + px(metrics::ITEM_MARGIN_Y);
                 let top = above.origin.1 + row.highlight.y - inset;
                 let left = above.origin.0;
                 let right = left + above.layout.width;
@@ -424,7 +433,12 @@ fn open_level(level: usize) -> Option<()> {
             },
         )
         .collect();
-    let laid = layout_with_shortcuts(&entries, &widths, &shortcut_widths, dpi);
+    // The label's line as the face measures it, as a TextBlock is as high as its line.
+    let line = match text::line_height(&label_font) {
+        line if line > 0 => line,
+        _ => px_of_dip(metrics::LINE_HEIGHT, dpi),
+    };
+    let laid = layout_lines(&entries, &widths, &shortcut_widths, line, dpi);
     let palette = with_session(|s| s.palette)?;
     let art = row_art(&entries, &laid, &palette);
     let gap = px_of_dip(metrics::ANCHOR_GAP, dpi);
@@ -502,6 +516,8 @@ pub(super) fn frame_attributes(theme: &Theme) -> Vec<(u32, i32)> {
     ];
     if theme.rounded() {
         attributes.push((DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND));
+        // The menu draws WinUI's own border (SurfaceStrokeColorFlyout), so DWM draws none.
+        attributes.push((DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE));
     }
     if theme.backdrop() == Backdrop::Acrylic {
         attributes.push((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW));
@@ -571,9 +587,9 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) 
                 return RowArt::default();
             };
             let (width, height) = (row.text.w.max(0) as usize, row.text.h.max(0) as usize);
-            let label = text::mask(&item.label, &label_font, (width, height), Align::Left);
+            let label = text::mask(&item.label, &label_font, (width, height), Align::Top);
             let check = (item.checked == Some(true)).then_some(glyph::CHECK);
-            let chevron = item.opens_submenu().then_some(glyph::CHEVRON_RIGHT);
+            let chevron = item.opens_submenu().then_some(glyph::CHEVRON_RIGHT_MED);
             let shortcut = item
                 .shortcut
                 .as_deref()
@@ -581,8 +597,8 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) 
                 .and_then(|(text, at)| {
                     let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
                     let font = Font::new(&TEXT_FACES, metrics::SHORTCUT_TEXT_SIZE, laid.dpi)
-                        .ink(palette.chevron);
-                    let cover = text::mask(text, &font, (width, height), Align::Left)?;
+                        .ink(palette.shortcut);
+                    let cover = text::mask(text, &font, (width, height), Align::Top)?;
                     Some(Mask {
                         width,
                         height,
@@ -597,7 +613,7 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) 
                     cover,
                 }),
                 glyph: glyph_mask(item.glyph, row.glyph, metrics::GLYPH_SIZE, palette.text),
-                check: glyph_mask(check, row.check, metrics::GLYPH_SIZE, palette.check),
+                check: glyph_mask(check, row.check, metrics::CHECK_SIZE, palette.check),
                 chevron: glyph_mask(chevron, row.chevron, metrics::CHEVRON_SIZE, palette.chevron),
                 underline: underline(&item.label, item.access_key, row.text, &label_font),
             }
@@ -606,7 +622,8 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) 
 }
 
 /// The line under the first letter of `label` that is its access key `key`, a little below
-/// the baseline of the label's line, vertically centred in `bounds`.
+/// the baseline of the label, whose line starts at the top of `bounds`. WinUI has no access
+/// key underlines; Windows menus do, and these keep the menu usable as one.
 fn underline(label: &str, key: Option<char>, bounds: Rect, font: &Font<'_>) -> Option<Rect> {
     let key = key?;
     let em = font.em();
@@ -620,7 +637,8 @@ fn underline(label: &str, key: Option<char>, bounds: Rect, font: &Font<'_>) -> O
     }
     Some(Rect {
         x: bounds.x + before,
-        y: bounds.y + bounds.h / 2 + em * 42 / 100 + 1,
+        // Segoe UI's baseline is 1.08 em below the top of its line.
+        y: bounds.y + em * 108 / 100 + (em / 14).max(1),
         w: width,
         h: (em / 14).max(1),
     })
@@ -663,6 +681,8 @@ impl Session {
             focus: self.state.focus(level),
             pressed,
             cues: self.cues,
+            focus_visual: self.focus_visual,
+            fade: 1.0,
             palette: &self.palette,
         };
         Some((render(&look), window.layout.width, window.layout.height))
@@ -746,7 +766,12 @@ fn pointer(screen: (i32, i32), action: Pointer) {
                 s.pointer = screen;
                 let deepest = s.state.depth() - 1;
                 let (level, entry) = hit.unwrap_or((deepest, None));
-                s.state.hover(&s.entries, level, entry)
+                let outcome = s.state.hover(&s.entries, level, entry);
+                // The pointer took the focus over: no focus rectangle, as in WinUI.
+                if outcome == Outcome::Changed && s.focus_visual {
+                    s.focus_visual = false;
+                }
+                outcome
             }
             Pointer::Down => match hit {
                 None => Outcome::Dismiss,
@@ -788,7 +813,8 @@ fn keyed(vk: u16, alt: bool) {
     };
     let outcome = with_session(|s| {
         let cued = !std::mem::replace(&mut s.cues, true);
-        match (cued, s.state.key(&s.entries, key)) {
+        let shown = !std::mem::replace(&mut s.focus_visual, true);
+        match (cued || shown, s.state.key(&s.entries, key)) {
             (true, Outcome::Nothing) => Outcome::Changed,
             (_, outcome) => outcome,
         }
@@ -1071,6 +1097,11 @@ mod tests {
             Some(DWMSBT_TRANSIENTWINDOW)
         );
         assert_eq!(value(&attributes, DWMWA_USE_IMMERSIVE_DARK_MODE), Some(0));
+        // The menu draws WinUI's border itself; DWM's own is turned off.
+        assert_eq!(
+            value(&attributes, DWMWA_BORDER_COLOR),
+            Some(DWMWA_COLOR_NONE)
+        );
         assert_eq!(value(&attributes, DWMWA_TRANSITIONS_FORCEDISABLED), Some(1));
         let dark = Theme {
             dark: true,
@@ -1131,7 +1162,9 @@ mod tests {
             assert_eq!(answers.len(), frame_attributes(&theme).len());
             for (attribute, answer) in &answers {
                 let known = match *attribute {
-                    DWMWA_WINDOW_CORNER_PREFERENCE => theme.build >= ROUNDED_BUILD,
+                    DWMWA_WINDOW_CORNER_PREFERENCE | DWMWA_BORDER_COLOR => {
+                        theme.build >= ROUNDED_BUILD
+                    }
                     DWMWA_SYSTEMBACKDROP_TYPE => theme.build >= BACKDROP_BUILD,
                     _ => true,
                 };
