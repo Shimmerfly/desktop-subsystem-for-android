@@ -53,12 +53,21 @@ fn fr26_the_screen_orientation_is_the_built_in_panels_rotation() {
 
 #[cfg(windows)]
 #[test]
-fn fr26_asking_the_screen_orientation_never_fails() {
-    use dsa_host_core::sensors::HostSensors;
-    use dsa_host_windows::sensors::WindowsSensors;
+fn fr26_following_the_screen_orientation_never_fails() {
+    use dsa_host_core::sensors::{HostSensors, ScreenOrientationCell};
+    use dsa_host_windows::sensors::{ScreenWatch, WindowsSensors};
 
-    // A build machine has no built-in panel, or one that is not turned; either answers.
-    let _ = WindowsSensors.screen_orientation();
+    // A build machine has no built-in panel, or one that is not turned; either answers, as
+    // the port starts and on a display change.
+    let watch = ScreenWatch::default();
+    // A change announced before the port follows reads nothing and fails nothing.
+    watch.display_changed();
+    let screen = ScreenOrientationCell::default();
+    WindowsSensors::new(watch.clone()).follow_screen(screen.clone());
+    let started = screen.get();
+    watch.display_changed();
+    // Nothing turned between the two reads.
+    assert_eq!(screen.get(), started);
 }
 
 #[cfg(windows)]
@@ -68,7 +77,7 @@ fn fr26_listing_the_sensors_never_fails_and_names_each_kind_once() {
     use dsa_host_windows::sensors::WindowsSensors;
 
     // A build machine usually has no sensors, and then the list is empty.
-    let listed = WindowsSensors.available();
+    let listed = WindowsSensors::default().available();
     for (i, sensor) in listed.iter().enumerate() {
         assert!(listed[..i].iter().all(|other| other.kind != sensor.kind));
     }
@@ -82,14 +91,14 @@ fn fr26_a_sensor_the_computer_lacks_does_not_start() {
     use dsa_host_core::sensors::{HostReading, HostSensors, ReadingSink, SensorKind};
     use dsa_host_windows::sensors::WindowsSensors;
 
-    let listed = WindowsSensors.available();
+    let listed = WindowsSensors::default().available();
     for kind in SensorKind::ALL {
         if listed.iter().any(|sensor| sensor.kind == kind) {
             continue;
         }
         let interval = Duration::from_millis(20);
         let sink: ReadingSink = Arc::new(|_: HostReading| {});
-        let started = WindowsSensors.start(kind, interval, sink);
+        let started = WindowsSensors::default().start(kind, interval, sink);
         assert!(started.is_err(), "the {} started", kind.name());
     }
 }

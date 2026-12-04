@@ -197,6 +197,13 @@ pub trait SystemSettingsSource {
     /// Waits at most `timeout` for word that the settings may have changed (on Windows,
     /// `WM_SETTINGCHANGE` or `WM_TIMECHANGE`). Returns whether such word came.
     fn wait_for_change(&mut self, timeout: Duration) -> bool;
+    /// Waits `wait` while the service cannot be reached, with nothing to read. A source that
+    /// hears of changes on a window answers that window's messages meanwhile, so whoever
+    /// broadcasts to it is not held up and what it hands on (a display change) is not
+    /// delayed; the rest just sleep, which this default does.
+    fn idle(&mut self, wait: Duration) {
+        std::thread::sleep(wait);
+    }
 }
 
 /// How long [`follow`] waits before trying the service again.
@@ -244,7 +251,7 @@ pub fn follow_rereading_every(
                     ));
                     warned = true;
                 }
-                sleep_unless(stop, RETRY);
+                wait_unless(source, stop, RETRY);
                 continue;
             }
         };
@@ -286,14 +293,21 @@ pub fn follow_rereading_every(
             }
             changed = source.wait_for_change(POLL);
         }
-        sleep_unless(stop, RETRY);
+        wait_unless(source, stop, RETRY);
     }
 }
 
-fn sleep_unless(stop: &AtomicBool, wait: Duration) {
+/// Waits `wait` unless `stop` is set, through the source's [`SystemSettingsSource::idle`], so
+/// a source with a window keeps answering it. Everything is read again once the service
+/// answers, so nothing heard meanwhile needs keeping.
+fn wait_unless(source: &mut dyn SystemSettingsSource, stop: &AtomicBool, wait: Duration) {
     let deadline = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    while !stop.load(Ordering::Relaxed) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        source.idle(left.min(POLL));
     }
 }
 

@@ -13,10 +13,14 @@
 //!
 //! The readings keep the device's own axes: no sensor's `ReadingTransform` is set, so Windows
 //! reports them in the built-in screen's natural orientation. The core turns them to the
-//! screen as the user sees it, from [`HostSensors::screen_orientation`]: here the rotation
-//! the display configuration (`QueryDisplayConfig`) gives the built-in panel, which is how
-//! far the desktop is turned on the screen the sensors are built into. An external monitor
-//! does not turn with the device, so its rotation is not asked. The two agree with
+//! screen as the user sees it, by the orientation this host gives it
+//! ([`HostSensors::follow_screen`]): the rotation the display configuration
+//! (`QueryDisplayConfig`) gives the built-in panel, which is how far the desktop is turned on
+//! the screen the sensors are built into. It is read once when the sensor port starts and
+//! again only when Windows announces a display change (`WM_DISPLAYCHANGE`, which Windows sends
+//! every top-level window when a display's mode changes, a rotation included), which the
+//! window manager's hidden settings window hears and hands to [`ScreenWatch`]. An external
+//! monitor does not turn with the device, so its rotation is not asked. The two agree with
 //! Microsoft's own table for `ReadingTransform` and `DisplayOrientations`: a panel whose
 //! desktop is turned 90 degrees clockwise (`DISPLAYCONFIG_ROTATION_ROTATE90`, Portrait on a
 //! landscape panel) reads the device's y as the screen's x and the device's -x as its y,
@@ -25,7 +29,7 @@
 //! [`report_interval_ms`] is the rate rule and [`built_in_orientation`] the choice of the
 //! panel's rotation, and both are tested on every platform; the rest is Windows only.
 //!
-//! [`HostSensors::screen_orientation`]: dsa_host_core::sensors::HostSensors::screen_orientation
+//! [`HostSensors::follow_screen`]: dsa_host_core::sensors::HostSensors::follow_screen
 
 use std::time::Duration;
 
@@ -77,7 +81,7 @@ pub fn built_in_orientation(paths: &[(i32, i32)]) -> ScreenOrientation {
 }
 
 #[cfg(windows)]
-pub use system::WindowsSensors;
+pub use system::{ScreenWatch, WindowsSensors};
 
 #[cfg(windows)]
 mod system {
@@ -85,8 +89,8 @@ mod system {
     use std::time::Duration;
 
     use dsa_host_core::sensors::{
-        HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
-        SensorKind,
+        HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor,
+        ScreenOrientationCell, SensorKind,
     };
     use windows::core::Result as WinResult;
     use windows::Devices::Sensors::{
@@ -404,9 +408,56 @@ mod system {
         }))
     }
 
-    /// The computer's default sensors, opened when the guest asks for them.
-    #[derive(Debug, Default, Clone, Copy)]
-    pub struct WindowsSensors;
+    /// How the built-in panel is turned now. A configuration that cannot be read counts as
+    /// not turned: the readings still go out, on the device's own axes.
+    fn built_in_now() -> dsa_host_core::sensors::ScreenOrientation {
+        display_paths()
+            .map(|paths| built_in_orientation(&paths))
+            .unwrap_or_default()
+    }
+
+    /// Where the sensor port follows the screen's orientation, shared with the window that
+    /// hears Windows announce a display change. Clones share it. It reads the display
+    /// configuration only when the port starts following and when [`ScreenWatch::display_changed`]
+    /// is called, never per reading.
+    #[derive(Debug, Default, Clone)]
+    pub struct ScreenWatch(Arc<Mutex<Option<ScreenOrientationCell>>>);
+
+    impl ScreenWatch {
+        /// Windows announced a display change, or the window that hears of them has just
+        /// been made: the built-in panel's rotation is read once and given to the port, when
+        /// it follows the screen. Nothing is read before it does.
+        pub fn display_changed(&self) {
+            let cell = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cell) = cell.as_ref() {
+                cell.set(built_in_now());
+            }
+        }
+
+        /// The port starts following the screen through `cell`: it is told the rotation now.
+        /// Read under the lock, so a change announced meanwhile is not overwritten by an older
+        /// read.
+        fn follow(&self, cell: ScreenOrientationCell) {
+            let mut followed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            cell.set(built_in_now());
+            *followed = Some(cell);
+        }
+    }
+
+    /// The computer's default sensors, opened when the guest asks for them, and the watch
+    /// the screen's orientation is followed through.
+    #[derive(Debug, Default, Clone)]
+    pub struct WindowsSensors {
+        screen: ScreenWatch,
+    }
+
+    impl WindowsSensors {
+        /// The sensors, following the screen through `screen`, which the window that hears of
+        /// display changes also holds.
+        pub fn new(screen: ScreenWatch) -> WindowsSensors {
+            WindowsSensors { screen }
+        }
+    }
 
     impl HostSensors for WindowsSensors {
         fn available(&self) -> Vec<HostSensorInfo> {
@@ -437,12 +488,10 @@ mod system {
             }
         }
 
-        /// The built-in panel's rotation. A configuration that cannot be read counts as not
-        /// turned: the readings still go out, on the device's own axes.
-        fn screen_orientation(&self) -> ScreenOrientation {
-            display_paths()
-                .map(|paths| built_in_orientation(&paths))
-                .unwrap_or_default()
+        /// The built-in panel's rotation, now and on each display change the watch is told
+        /// of.
+        fn follow_screen(&self, screen: ScreenOrientationCell) {
+            self.screen.follow(screen);
         }
     }
 }
