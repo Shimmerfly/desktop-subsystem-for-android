@@ -2393,6 +2393,10 @@ pub struct GappsStatus {
     /// The installed package's image was made by an older DSA and cannot be made again here,
     /// so Android starts without Google's apps until the user installs Google Play again.
     pub reinstall_needed: bool,
+    /// The installed package's image holds its own Google Play services on an Android where
+    /// they do not work ([`GappsPackage::services_update_needed`]): Google sign-in fails until
+    /// it is made again.
+    pub services_update_needed: bool,
 }
 
 impl GappsStatus {
@@ -2409,7 +2413,20 @@ impl GappsStatus {
                 source: package.source.clone(),
                 md5: package.md5.clone(),
                 image_format: package.image_format,
+                services: package
+                    .services
+                    .as_ref()
+                    .map(|services| types::GappsServices {
+                        version: services.version.clone(),
+                        android_version: services.android_version.clone(),
+                        sdk: services.sdk,
+                        file: services.file.clone(),
+                        source: services.source.clone(),
+                        md5: services.md5.clone(),
+                        services_version: services.services_version.clone(),
+                    }),
             }),
+            services_update_needed: self.services_update_needed,
             reinstall_needed: self.reinstall_needed,
             guest_known: self.guest.is_some(),
             guest_installed: guest.installed,
@@ -2435,6 +2452,15 @@ impl GappsStatus {
                 source: package.source,
                 md5: package.md5,
                 image_format: package.image_format,
+                services: package.services.map(|services| gapps::ServicesPackage {
+                    version: services.version,
+                    android_version: services.android_version,
+                    sdk: services.sdk,
+                    file: services.file,
+                    source: services.source,
+                    md5: services.md5,
+                    services_version: services.services_version,
+                }),
             }),
             guest: status.guest_known.then_some(GuestGapps {
                 installed: status.guest_installed,
@@ -2447,6 +2473,7 @@ impl GappsStatus {
             }),
             restart_needed: status.restart_needed,
             reinstall_needed: status.reinstall_needed,
+            services_update_needed: status.services_update_needed,
         }
     }
 }
@@ -2504,6 +2531,7 @@ fn gapps_progress_to_wire(progress: gapps::Progress) -> types::GappsProgress {
         gapps::Stage::Downloading => types::GappsStage::Downloading,
         gapps::Stage::Building => types::GappsStage::Building,
         gapps::Stage::Sending => types::GappsStage::Sending,
+        gapps::Stage::DownloadingServices => types::GappsStage::DownloadingServices,
     };
     types::GappsProgress {
         stage: stage as i32,
@@ -2518,6 +2546,7 @@ fn gapps_progress_from_wire(progress: &types::GappsProgress) -> Option<gapps::Pr
         types::GappsStage::Downloading => gapps::Stage::Downloading,
         types::GappsStage::Building => gapps::Stage::Building,
         types::GappsStage::Sending => gapps::Stage::Sending,
+        types::GappsStage::DownloadingServices => gapps::Stage::DownloadingServices,
         types::GappsStage::Unspecified => return None,
     };
     Some(gapps::Progress {
@@ -2636,6 +2665,15 @@ pub struct HostApiService {
     /// needs done for them), so a boot's upkeep never takes an image another change just put on
     /// the add-on disk for one it must remove.
     addon_change: Mutex<()>,
+    /// The VM of each user's Android that was running when their Google apps image was last
+    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
+    /// start again before the new image applies, even when it has Google's apps laid over
+    /// already.
+    gapps_replaced: Mutex<HashMap<String, String>>,
+    /// The users whose Google Play services this service already tried to take from the next
+    /// Android version's build at a boot ([`gapps::Upkeep::ReplaceServices`]) and could not, so
+    /// it does not download that build again at every boot until the service starts again.
+    gapps_services_tried: Mutex<std::collections::HashSet<String>>,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// What each user's window manager last said about the host's touch gestures, by user.
@@ -2686,6 +2724,8 @@ impl HostApiService {
             gapps: None,
             addon_disks: None,
             addon_change: Mutex::new(()),
+            gapps_replaced: Mutex::new(HashMap::new()),
+            gapps_services_tried: Mutex::new(std::collections::HashSet::new()),
             default_arm_translation: None,
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
@@ -6694,17 +6734,63 @@ impl HostApiService {
             .gapps
             .as_ref()
             .is_some_and(|source| source.is_kept(&peer.user));
+        // An image replaced while this VM runs applies only once it starts again, even when
+        // this boot has Google's apps laid over already.
+        let replaced = guest.is_some()
+            && self.gapps_replaced_in_this_boot(&peer.user)
+            && package.as_ref().is_some_and(|package| !package.outdated());
         Ok(GappsStatus {
-            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()),
+            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()) || replaced,
             reinstall_needed: gapps::reinstall_needed(
                 package.as_ref(),
                 on_disk,
                 guest.as_ref(),
                 kept,
             ),
+            services_update_needed: package
+                .as_ref()
+                .is_some_and(GappsPackage::services_update_needed),
             package,
             guest,
         })
+    }
+
+    /// The VM `user`'s Android runs in now, if it runs and says.
+    fn running_vm(&self, user: &str) -> Option<String> {
+        self.androids
+            .android(user)
+            .ok()
+            .and_then(|android| android.vm_id())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
+    /// runs in now (if any) goes on with the one it started with.
+    fn note_gapps_replaced(&self, user: &str) {
+        let mut replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match self.running_vm(user) {
+            Some(vm) => {
+                replaced.insert(user.to_string(), vm);
+            }
+            None => {
+                replaced.remove(user);
+            }
+        }
+    }
+
+    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
+    /// was running.
+    fn gapps_replaced_in_this_boot(&self, user: &str) -> bool {
+        let replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        replaced
+            .get(user)
+            .is_some_and(|vm| self.running_vm(user).as_deref() == Some(vm.as_str()))
     }
 
     /// Does what `user`'s Android, which has just reached its desktop, needs done for its
@@ -6783,6 +6869,32 @@ impl HostApiService {
                 if let (Some(package), Some(source), Ok(disk)) = (&installed, &self.gapps, &disk) {
                     if self.rebuild_gapps(user, package, &**store, source, disk) {
                         remove_left();
+                    }
+                }
+            }
+            gapps::Upkeep::ReplaceServices => {
+                let tried = self
+                    .gapps_services_tried
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(user);
+                if tried {
+                    eprintln!(
+                        "gapps: {user}'s Google Play services still do not work on this Android; \
+                         the service tries again to take them from the next Android version's \
+                         build once it starts again, or at once when they install Google Play \
+                         again"
+                    );
+                } else if let (Some(package), Some(source), Ok(disk)) =
+                    (&installed, &self.gapps, &disk)
+                {
+                    if self.rebuild_gapps(user, package, &**store, source, disk) {
+                        remove_left();
+                    } else {
+                        self.gapps_services_tried
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(user.to_string());
                     }
                 }
             }
@@ -6906,16 +7018,33 @@ impl HostApiService {
         source: &gapps::Source,
         disk: &AddonDisk,
     ) -> bool {
-        eprintln!(
-            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
-             making it again from the kept package",
-            package.variant, package.version
-        );
-        let prepared = match source.rebuild(user, package) {
+        if package.outdated() || !package.services_update_needed() {
+            eprintln!(
+                "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or \
+                 lost; making it again from the kept package",
+                package.variant, package.version
+            );
+        } else {
+            eprintln!(
+                "gapps: {user}'s Google apps image (LiteGapps {} {} for Android {}) holds Google \
+                 Play services that do not work on that Android; making it again from the kept \
+                 package with Google Play services from LiteGapps' build for the next Android \
+                 version, which is downloaded now",
+                package.variant, package.version, package.android_version
+            );
+        }
+        let mut prepared = match source.rebuild(user, package) {
             Ok(prepared) => prepared,
-            Err(why) => {
+            Err(why) if why.kept_unusable => {
                 eprintln!("gapps: {user}'s Google apps image cannot be made again: {why}");
                 source.forget(user);
+                return false;
+            }
+            Err(why) => {
+                eprintln!(
+                    "gapps: {user}'s Google apps image cannot be made again now: {why}; the \
+                     image they have stays, and it is tried again later"
+                );
                 return false;
             }
         };
@@ -6931,9 +7060,23 @@ impl HostApiService {
             });
         match put.and_then(|()| store.set_gapps(user, Some(&prepared.package))) {
             Ok(()) => {
+                self.note_gapps_replaced(user);
+                if let Err(why) = source.keep(user, &mut prepared) {
+                    eprintln!("gapps: the package is not kept for {user}: {why}");
+                }
+                let services = match &prepared.package.services {
+                    Some(services) => format!(
+                        ", Google Play services {} from LiteGapps {} {} for Android {}",
+                        services.services_version,
+                        prepared.package.variant,
+                        services.version,
+                        services.android_version
+                    ),
+                    None => String::new(),
+                };
                 eprintln!(
                     "gapps: {user}'s Google apps image is made again ({} privileged \
-                     permissions allowlisted); Android lays it over from its next start",
+                     permissions allowlisted{services}); Android lays it over from its next start",
                     prepared.built.allowlisted
                 );
                 true
@@ -7109,16 +7252,32 @@ impl HostApiService {
         let body = match installed {
             Ok(()) => match store.set_gapps(&peer.user, Some(&prepared.package)) {
                 Ok(()) => {
+                    self.note_gapps_replaced(&peer.user);
+                    self.gapps_services_tried
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&peer.user);
                     // Kept so that a later DSA can make the image again in a new format.
                     if let Err(why) = source.keep(&peer.user, &mut prepared) {
                         eprintln!("gapps: the package is not kept for {}: {why}", peer.user);
                     }
                     let package = &prepared.package;
                     let (files, allowlisted) = (prepared.built.files, prepared.built.allowlisted);
+                    let services = match &package.services {
+                        Some(services) => format!(
+                            ", with Google Play services {} from LiteGapps {} {} for Android {}",
+                            services.services_version,
+                            package.variant,
+                            services.version,
+                            services.android_version
+                        ),
+                        None => String::new(),
+                    };
                     eprintln!(
-                        "gapps: {} installed LiteGapps {} {} ({files} files, {allowlisted} \
-                         privileged permissions allowlisted beside LiteGapps' own lists)",
-                        peer.user, package.variant, package.version
+                        "gapps: {} installed LiteGapps {} {} for Android {}{services} ({files} \
+                         files, {allowlisted} privileged permissions allowlisted beside \
+                         LiteGapps' own lists)",
+                        peer.user, package.variant, package.version, package.android_version
                     );
                     // A copy an older DSA left on the Android disk is of no more use.
                     if guest.left_on_data {

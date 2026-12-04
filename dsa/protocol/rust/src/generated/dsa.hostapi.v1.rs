@@ -2901,6 +2901,38 @@ pub struct GappsPackage {
     /// service from before formats were recorded.
     #[prost(uint32, tag = "9")]
     pub image_format: u32,
+    /// The build Google Play services were taken from, when they are not this build's own: on
+    /// Android 16, whose own build carries Google Play services that do not work there, they
+    /// come from LiteGapps' build for Android 17. Absent when the build's own are used.
+    #[prost(message, optional, tag = "10")]
+    pub services: ::core::option::Option<GappsServices>,
+}
+/// The LiteGapps Core build of another Android version that the installed Google apps take
+/// Google Play services from.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GappsServices {
+    /// The build's date, yyyymmdd, from its file name.
+    #[prost(string, tag = "1")]
+    pub version: ::prost::alloc::string::String,
+    /// The Android version the build is for, as LiteGapps names it ("17.0").
+    #[prost(string, tag = "2")]
+    pub android_version: ::prost::alloc::string::String,
+    /// The Android API level the build is for.
+    #[prost(uint32, tag = "3")]
+    pub sdk: u32,
+    /// The file the service downloaded.
+    #[prost(string, tag = "4")]
+    pub file: ::prost::alloc::string::String,
+    /// Where it downloaded it from.
+    #[prost(string, tag = "5")]
+    pub source: ::prost::alloc::string::String,
+    /// The MD5 digest the file host published for it, which the download matched.
+    #[prost(string, tag = "6")]
+    pub md5: ::prost::alloc::string::String,
+    /// Google Play services' own version, as their manifest names it ("26.26.34"); empty when it
+    /// names none.
+    #[prost(string, tag = "7")]
+    pub services_version: ::prost::alloc::string::String,
 }
 /// Installs Google Play for the caller's Android: the service finds the newest LiteGapps Core
 /// build for the Android version and architecture the running Android reports, downloads it,
@@ -2971,6 +3003,12 @@ pub struct Gapps {
     /// when guest_known.
     #[prost(bool, tag = "11")]
     pub guest_left_on_data: bool,
+    /// The installed package's image holds its own Google Play services on an Android where they
+    /// do not work (Android 16), as an install from before they came from the Android 17 build
+    /// does: Google sign-in fails until the image is made again, which the service does at
+    /// Android's next start when it kept the package, and an install does at once.
+    #[prost(bool, tag = "12")]
+    pub services_update_needed: bool,
 }
 /// Asks for the device identity of the caller's Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -5249,6 +5287,9 @@ pub enum GappsStage {
     Building = 3,
     /// Putting the image on the add-on disk: `done` of `total` bytes.
     Sending = 4,
+    /// Downloading the build of the next Android version that Google Play services are taken
+    /// from: `done` of `total` bytes.
+    DownloadingServices = 5,
 }
 impl GappsStage {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5262,6 +5303,7 @@ impl GappsStage {
             Self::Downloading => "GAPPS_STAGE_DOWNLOADING",
             Self::Building => "GAPPS_STAGE_BUILDING",
             Self::Sending => "GAPPS_STAGE_SENDING",
+            Self::DownloadingServices => "GAPPS_STAGE_DOWNLOADING_SERVICES",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5272,6 +5314,7 @@ impl GappsStage {
             "GAPPS_STAGE_DOWNLOADING" => Some(Self::Downloading),
             "GAPPS_STAGE_BUILDING" => Some(Self::Building),
             "GAPPS_STAGE_SENDING" => Some(Self::Sending),
+            "GAPPS_STAGE_DOWNLOADING_SERVICES" => Some(Self::DownloadingServices),
             _ => None,
         }
     }

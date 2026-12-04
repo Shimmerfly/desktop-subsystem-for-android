@@ -5085,6 +5085,7 @@ fn install_gapps(
         let name = match news.stage {
             gapps::Stage::Listing => "listing",
             gapps::Stage::Downloading => "downloading",
+            gapps::Stage::DownloadingServices => "downloading-services",
             gapps::Stage::Building => "building",
             gapps::Stage::Sending => "sending",
         };
@@ -5101,10 +5102,19 @@ fn install_gapps(
         .install_gapps(&mut step)
         .map_err(|e| format!("Google Play was not installed: {e}"))?;
     let done = match &status.package {
-        Some(package) => format!(
-            "Installed LiteGapps {} {} for Android {} ({})",
-            package.variant, package.version, package.android_version, package.arch
-        ),
+        Some(package) => {
+            let mut done = format!(
+                "Installed LiteGapps {} {} for Android {} ({})",
+                package.variant, package.version, package.android_version, package.arch
+            );
+            if let Some(services) = &package.services {
+                done.push_str(&format!(
+                    ", with Google Play services from its build for Android {}",
+                    services.android_version
+                ));
+            }
+            done
+        }
         None => "Installed Google Play".to_string(),
     };
     Ok(show_gapps(invocation, &status, Some(&done)))
@@ -5137,9 +5147,19 @@ pub fn gapps_json(status: &GappsStatus) -> Value {
             "source": package.source,
             "md5": package.md5,
             "image_format": package.image_format,
+            "services": package.services.as_ref().map(|services| json!({
+                "version": services.version,
+                "android_version": services.android_version,
+                "sdk": services.sdk,
+                "file": services.file,
+                "source": services.source,
+                "md5": services.md5,
+                "services_version": services.services_version,
+            })),
         })),
         "installed": status.package.is_some(),
         "reinstall_needed": status.reinstall_needed,
+        "services_update_needed": status.services_update_needed,
         "android": status.guest.as_ref().map(|guest| json!({
             "installed": guest.installed,
             "active": guest.active,
@@ -5164,6 +5184,26 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
             package.variant, package.version, package.android_version, package.arch, package.source
         ),
     });
+    if let Some((package, services)) = status
+        .package
+        .as_ref()
+        .and_then(|package| Some((package, package.services.as_ref()?)))
+    {
+        let version = if services.services_version.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", services.services_version)
+        };
+        lines.push(format!(
+            "Google Play services: {version}from LiteGapps {} {} for Android {}, from {} (the \
+             ones in the build for Android {} do not work there)",
+            package.variant,
+            services.version,
+            services.android_version,
+            services.source,
+            package.android_version
+        ));
+    }
     match &status.guest {
         Some(guest) => {
             lines.push(format!(
@@ -5184,6 +5224,14 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
         lines.push(
             "Install Google Play again (dsa gapps install): its image was made by an older DSA, \
              so Android starts without Google's apps until then"
+                .to_string(),
+        );
+    }
+    if status.services_update_needed {
+        lines.push(
+            "Google Play services in this package do not work on this Android, so Google sign-in \
+             fails. DSA replaces them with the ones from the next Android version's build at \
+             Android's next start when it kept the package; dsa gapps install does it now"
                 .to_string(),
         );
     }

@@ -21,6 +21,15 @@
 //! once more, and the host moves it onto the add-on disk and has the guest delete it
 //! ([`Upkeep::MoveImage`]), so nothing of it stays in `/data`.
 //!
+//! On Android 16 the build's own Google Play services do not work: they find none of their
+//! modules on a released Android 16 and stop answering every few seconds, so the Play Store's
+//! sign-in does nothing. There the service also downloads LiteGapps' newest Core build of the
+//! next Android version for the same processor ([`services_sdk`]) and takes Google Play services
+//! from it, and everything else from the build for the guest ([`package::build_image_with_services`]).
+//! An install recorded before this ([`GappsPackage::services_update_needed`]) is made again the
+//! same way at the next start of Android when its package is kept, or when the user installs
+//! Google Play again.
+//!
 //! ```text
 //! image root
 //!   product/{app,priv-app,framework}/...             over the same folders of /product
@@ -61,6 +70,16 @@ pub const IMAGE_KEY: &str = "gapps_image";
 pub const IMAGE_FORMAT: u32 = 2;
 /// The name of the kept package, in the user's folder of the package folder.
 const KEPT_PACKAGE: &str = "gapps-package.zip";
+/// The name of the kept package Google Play services were taken from, beside it.
+const KEPT_SERVICES: &str = "gapps-services.zip";
+
+/// The API level of the build Google Play services are taken from for a guest at API level
+/// `sdk`, when that guest's own build's do not work there: LiteGapps' Android 16 build carries
+/// Google Play services 25.08.34, which find none of their modules on a released Android 16,
+/// while its Android 17 build's run there. `None` when the guest's own build's are used.
+pub fn services_sdk(sdk: u32) -> Option<u32> {
+    (sdk == 36).then_some(37)
+}
 /// LiteGapps' name for the build DSA installs: Google Play services, the Play Store, the
 /// services framework, and the account sync adapters.
 pub const VARIANT: &str = "core";
@@ -95,6 +114,46 @@ pub struct GappsPackage {
     /// for one a host from before formats were recorded made.
     #[serde(default)]
     pub image_format: u32,
+    /// The build Google Play services were taken from, when they are not the build's own
+    /// ([`services_sdk`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<ServicesPackage>,
+}
+
+/// The LiteGapps Core build of another Android version that the installed Google apps take
+/// Google Play services from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicesPackage {
+    /// The build's date, yyyymmdd.
+    pub version: String,
+    /// The Android version the build is for, as LiteGapps names it ("17.0").
+    pub android_version: String,
+    /// The Android API level the build is for.
+    pub sdk: u32,
+    /// The file downloaded.
+    pub file: String,
+    /// Where it came from.
+    pub source: String,
+    /// The MD5 digest the file host published for it.
+    pub md5: String,
+    /// Google Play services' own version, as their manifest names it ("26.26.34"); empty when
+    /// it names none.
+    #[serde(default)]
+    pub services_version: String,
+}
+
+impl ServicesPackage {
+    fn from_download(package: GappsPackage, services_version: Option<String>) -> ServicesPackage {
+        ServicesPackage {
+            version: package.version,
+            android_version: package.android_version,
+            sdk: package.sdk,
+            file: package.file,
+            source: package.source,
+            md5: package.md5,
+            services_version: services_version.unwrap_or_default(),
+        }
+    }
 }
 
 impl GappsPackage {
@@ -102,6 +161,13 @@ impl GappsPackage {
     /// boot lays it over the system.
     pub fn outdated(&self) -> bool {
         self.image_format < IMAGE_FORMAT
+    }
+
+    /// Whether its image holds the build's own Google Play services on an Android where they do
+    /// not work ([`services_sdk`]), as an install from before DSA took them from another build
+    /// does. The image is still laid over, but Google Play does not work until it is made again.
+    pub fn services_update_needed(&self) -> bool {
+        services_sdk(self.sdk).is_some() && self.services.is_none()
     }
 }
 
@@ -247,6 +313,12 @@ pub enum Upkeep {
     /// installs Google Play again, as their status says. Any copy on the Android disk, of no
     /// use, goes.
     Reinstall,
+    /// The image is on the add-on disk, but holds the build's own Google Play services on an
+    /// Android where they do not work ([`GappsPackage::services_update_needed`]), and the
+    /// package is kept: the image is made again from it with Google Play services from the
+    /// build of the next Android version, which is downloaded. Any copy on the Android disk
+    /// goes once it is made.
+    ReplaceServices,
 }
 
 /// What `user`'s running Android needs, from what their settings record (`installed`), what
@@ -266,6 +338,9 @@ pub fn upkeep(
         };
     };
     if !package.outdated() && on_disk {
+        if package.services_update_needed() && kept {
+            return Upkeep::ReplaceServices;
+        }
         return if guest.left_on_data {
             Upkeep::RemoveImage
         } else {
@@ -289,6 +364,9 @@ pub enum Stage {
     Listing,
     /// Downloading the build.
     Downloading,
+    /// Downloading the build of the next Android version that Google Play services are taken
+    /// from ([`services_sdk`]).
+    DownloadingServices,
     /// Checking the build and making its image.
     Building,
     /// Putting the image on the add-on disk.
@@ -333,15 +411,57 @@ pub struct Prepared {
     pub built: package::Built,
     /// The downloaded package, until it is kept; `None` for an image made from the kept one.
     download: Option<PathBuf>,
+    /// The downloaded package Google Play services were taken from, until it is kept; `None`
+    /// when none was downloaded for this image.
+    services_download: Option<PathBuf>,
 }
 
 impl Drop for Prepared {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.image);
-        if let Some(download) = &self.download {
+        for download in [&self.download, &self.services_download]
+            .into_iter()
+            .flatten()
+        {
             let _ = std::fs::remove_file(download);
         }
     }
+}
+
+/// Why an image could not be made again from a kept package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebuildError {
+    pub why: String,
+    /// The kept package itself cannot be used (it is gone, changed or damaged), so the user
+    /// must install Google Play again. Otherwise something passing failed, such as a download,
+    /// and a later try may succeed.
+    pub kept_unusable: bool,
+}
+
+impl std::fmt::Display for RebuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// Moves `download` to `kept`, copying when it cannot be moved. On a failure nothing is kept.
+fn keep_file(download: &Path, kept: &Path) -> Result<(), String> {
+    let result = (|| {
+        if let Some(dir) = kept.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+        }
+        if std::fs::rename(download, kept).is_err() {
+            std::fs::copy(download, kept)
+                .map_err(|e| format!("{} cannot be written: {e}", kept.display()))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(download);
+    if result.is_err() {
+        let _ = std::fs::remove_file(kept);
+    }
+    result
 }
 
 impl Source {
@@ -379,41 +499,49 @@ impl Source {
             .join(KEPT_PACKAGE))
     }
 
+    /// Where the package Google Play services were taken from is kept for `user`.
+    fn kept_services(&self, user: &str) -> Result<PathBuf, String> {
+        Ok(self
+            .package_dir
+            .join(user_file_stem(user)?)
+            .join(KEPT_SERVICES))
+    }
+
     /// Whether `user`'s installed package is kept, so its image can be made again.
     pub fn is_kept(&self, user: &str) -> bool {
         self.kept_package(user).is_ok_and(|path| path.is_file())
     }
 
-    /// Keeps the package `prepared` was made from as `user`'s, in place of any kept before,
-    /// once its image is on their Android.
+    /// Keeps the packages `prepared` was made from as `user`'s, in place of any kept before,
+    /// once its image is on their Android: the package for their Android, and the one Google
+    /// Play services were taken from, if any. A package Google Play services no longer come
+    /// from goes.
     pub fn keep(&self, user: &str, prepared: &mut Prepared) -> Result<(), String> {
+        let kept_services = self.kept_services(user)?;
+        if let Some(download) = prepared.services_download.take() {
+            if let Err(why) = keep_file(&download, &kept_services) {
+                eprintln!(
+                    "gapps: the package Google Play services came from is not kept for {user}: \
+                     {why}; making the image again downloads it again"
+                );
+            }
+        } else if prepared.package.services.is_none() {
+            let _ = std::fs::remove_file(&kept_services);
+        }
         let Some(download) = prepared.download.take() else {
             return Ok(());
         };
-        let kept = self.kept_package(user)?;
-        let result = (|| {
-            if let Some(dir) = kept.parent() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
-            }
-            if std::fs::rename(&download, &kept).is_err() {
-                std::fs::copy(&download, &kept)
-                    .map_err(|e| format!("{} cannot be written: {e}", kept.display()))?;
-            }
-            Ok(())
-        })();
-        let _ = std::fs::remove_file(&download);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&kept);
-        }
-        result
+        keep_file(&download, &self.kept_package(user)?)
     }
 
-    /// Removes `user`'s kept package, as removing Google Play does.
+    /// Removes `user`'s kept packages, as removing Google Play does.
     pub fn forget(&self, user: &str) {
-        if let Ok(kept) = self.kept_package(user) {
+        for kept in [self.kept_package(user), self.kept_services(user)]
+            .into_iter()
+            .flatten()
+        {
             match std::fs::remove_file(&kept) {
-                Ok(()) => eprintln!("gapps: removed the package kept for {user}"),
+                Ok(()) => eprintln!("gapps: removed {} kept for {user}", kept.display()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => eprintln!("gapps: {} cannot be removed: {e}", kept.display()),
             }
@@ -422,23 +550,33 @@ impl Source {
 
     /// Makes the image of `user`'s installed `package` again, from the package kept for them,
     /// in the format this host makes. The kept file must still be the one downloaded: its MD5
-    /// digest must be the one recorded with it.
-    pub fn rebuild(&self, user: &str, package: &GappsPackage) -> Result<Prepared, String> {
+    /// digest must be the one recorded with it. Where Google Play services come from another
+    /// build ([`services_sdk`]), they are taken from the one kept with it when that is still
+    /// the one recorded, else from the newest such build, which is downloaded.
+    pub fn rebuild(&self, user: &str, package: &GappsPackage) -> Result<Prepared, RebuildError> {
+        let unusable = |why: String| RebuildError {
+            why,
+            kept_unusable: true,
+        };
+        let passing = |why: String| RebuildError {
+            why,
+            kept_unusable: false,
+        };
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = self.kept_package(user)?;
+        let kept = self.kept_package(user).map_err(passing)?;
         if !kept.is_file() {
-            return Err(format!(
+            return Err(unusable(format!(
                 "the package {} is no longer kept, so install Google Play again",
                 package.file
-            ));
+            )));
         }
-        let digest = file_md5(&kept)?;
+        let digest = file_md5(&kept).map_err(passing)?;
         if !digest.eq_ignore_ascii_case(&package.md5) {
-            return Err(format!(
+            return Err(unusable(format!(
                 "the kept package {} has MD5 {digest}, not the {} it was downloaded with",
                 kept.display(),
                 package.md5
-            ));
+            )));
         }
         let target = Target::for_guest(
             package.sdk,
@@ -446,15 +584,114 @@ impl Source {
                 "arm64" => "arm64-v8a",
                 other => other,
             },
-        )?;
-        let dir = self.work_dir.join(user_file_stem(user)?);
+        )
+        .map_err(unusable)?;
+        let dir = self.work_dir.join(user_file_stem(user).map_err(passing)?);
         std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+            .map_err(|e| passing(format!("{} cannot be made: {e}", dir.display())))?;
         let image = dir.join("gapps-system.img");
-        let built = package::build_image(&kept, &target, &image)?;
         let mut package = package.clone();
+        let mut services_download = None;
+        let services = match services_sdk(target.sdk) {
+            None => {
+                package.services = None;
+                None
+            }
+            Some(sdk) => {
+                let kept_services = self.kept_services(user).map_err(passing)?;
+                let still_kept = package.services.as_ref().is_some_and(|recorded| {
+                    kept_services.is_file()
+                        && file_md5(&kept_services)
+                            .is_ok_and(|digest| digest.eq_ignore_ascii_case(&recorded.md5))
+                });
+                if still_kept {
+                    Some((kept_services, sdk))
+                } else {
+                    let (zip, downloaded) = self
+                        .download_services(&dir, &target, sdk, &mut |_| {})
+                        .map_err(passing)?;
+                    package.services = Some(ServicesPackage::from_download(downloaded, None));
+                    services_download = Some(zip.clone());
+                    Some((zip, sdk))
+                }
+            }
+        };
+        let built = package::build_image_with_services(
+            &kept,
+            services.as_ref().map(|(path, sdk)| (path.as_path(), *sdk)),
+            &target,
+            &image,
+        );
+        let built = match built {
+            Ok(built) => built,
+            Err(why) => {
+                if let Some(download) = &services_download {
+                    let _ = std::fs::remove_file(download);
+                }
+                // The kept package was made into an image before, so a refusal now comes from
+                // the build Google Play services are taken from; the kept one stays.
+                return Err(RebuildError {
+                    why,
+                    kept_unusable: services.is_none(),
+                });
+            }
+        };
+        if let Some(recorded) = &mut package.services {
+            if let Some(version) = &built.services_version {
+                recorded.services_version = version.clone();
+            }
+        }
         package.image_format = IMAGE_FORMAT;
-        measure(package, image, built, None)
+        measure(package, image, built, None, services_download).map_err(passing)
+    }
+
+    /// Finds the newest build for `target`'s architecture at API level `sdk`, which Google Play
+    /// services are taken from, and downloads it into `dir`, telling `progress` how many bytes
+    /// have arrived of how many. Returns where it is and its description.
+    fn download_services(
+        &self,
+        dir: &Path,
+        target: &Target,
+        sdk: u32,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(PathBuf, GappsPackage), String> {
+        let from = Target {
+            arch: target.arch,
+            sdk,
+        };
+        let build = listing::newest(&*self.fetch, &self.project, &from).map_err(|why| {
+            format!(
+                "{why}; Google Play services are taken from that build, since the ones in the \
+                 build for API level {} do not work on this Android",
+                target.sdk
+            )
+        })?;
+        let total = build.size;
+        let zip = dir.join("gapps-services-download.zip");
+        let mut told = 0u64;
+        progress(Progress {
+            stage: Stage::DownloadingServices,
+            done: 0,
+            total,
+        });
+        let package = listing::download(
+            &*self.fetch,
+            &self.project,
+            &from,
+            &build,
+            &zip,
+            &mut |done| {
+                if done >= told + NEWS_STEP || done == total {
+                    told = done;
+                    progress(Progress {
+                        stage: Stage::DownloadingServices,
+                        done,
+                        total,
+                    });
+                }
+            },
+        )?;
+        Ok((zip, package))
     }
 
     /// Finds the newest build for `target`, downloads and checks it, and makes its image for
@@ -500,21 +737,72 @@ impl Source {
                 }
             },
         )?;
+        let services = match services_sdk(target.sdk) {
+            None => None,
+            Some(sdk) => {
+                progress(Progress {
+                    stage: Stage::Listing,
+                    done: 0,
+                    total: 0,
+                });
+                match self.download_services(&dir, target, sdk, progress) {
+                    Ok((services_zip, services)) => Some((services_zip, sdk, services)),
+                    Err(why) => {
+                        let _ = std::fs::remove_file(&zip);
+                        return Err(why);
+                    }
+                }
+            }
+        };
         progress(Progress {
             stage: Stage::Building,
             done: 0,
             total: 0,
         });
         let image = dir.join("gapps-system.img");
-        let built = match package::build_image(&zip, target, &image) {
+        let built = package::build_image_with_services(
+            &zip,
+            services
+                .as_ref()
+                .map(|(path, sdk, _)| (path.as_path(), *sdk)),
+            target,
+            &image,
+        );
+        let built = match built {
             Ok(built) => built,
             Err(why) => {
                 let _ = std::fs::remove_file(&zip);
+                if let Some((services_zip, _, _)) = &services {
+                    let _ = std::fs::remove_file(services_zip);
+                }
                 return Err(why);
             }
         };
         let mut package = package;
         package.image_format = IMAGE_FORMAT;
+        let services_download = services.map(|(services_zip, _, services)| {
+            package.services = Some(ServicesPackage::from_download(
+                services,
+                built.services_version.clone(),
+            ));
+            services_zip
+        });
+        if let Some(services) = &package.services {
+            eprintln!(
+                "gapps: Google Play services {} come from LiteGapps {} {} for Android {}, since \
+                 the ones in the build for Android {} do not work there; everything else comes \
+                 from that build",
+                if services.services_version.is_empty() {
+                    "(no version)"
+                } else {
+                    services.services_version.as_str()
+                },
+                package.variant,
+                services.version,
+                services.android_version,
+                package.android_version
+            );
+        }
         if let Some(unread) = built.unread.first() {
             eprintln!(
                 "gapps: {unread} and {} more privileged apps of LiteGapps {} {} have no manifest \
@@ -524,17 +812,18 @@ impl Source {
                 package.version
             );
         }
-        measure(package, image, built, Some(zip))
+        measure(package, image, built, Some(zip), services_download)
     }
 }
 
 /// The size and SHA-256 digest of the image just made, which `Prepared` then holds. On a failure
-/// the image and the download are removed.
+/// the image and the downloads are removed.
 fn measure(
     package: GappsPackage,
     image: PathBuf,
     built: package::Built,
     download: Option<PathBuf>,
+    services_download: Option<PathBuf>,
 ) -> Result<Prepared, String> {
     let measured = std::fs::metadata(&image)
         .map_err(|e| format!("{} cannot be read: {e}", image.display()))
@@ -549,10 +838,11 @@ fn measure(
             sha256,
             built,
             download,
+            services_download,
         }),
         Err(why) => {
             let _ = std::fs::remove_file(&image);
-            if let Some(download) = download {
+            for download in [download, services_download].into_iter().flatten() {
                 let _ = std::fs::remove_file(download);
             }
             Err(why)
@@ -624,7 +914,91 @@ mod tests {
             source: "https://example.com/LiteGapps-core-x86_64-16.0-20261001-official.zip".into(),
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: IMAGE_FORMAT,
+            services: Some(services()),
         }
+    }
+
+    fn services() -> ServicesPackage {
+        ServicesPackage {
+            version: "20261001".into(),
+            android_version: "17.0".into(),
+            sdk: 37,
+            file: "LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+            source: "https://example.com/LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+            md5: "0ba555455f04e4a667ebac137fbe4c02".into(),
+            services_version: "26.26.34".into(),
+        }
+    }
+
+    /// An Android 16 install from before Google Play services came from the Android 17 build.
+    fn before_services() -> GappsPackage {
+        GappsPackage {
+            services: None,
+            ..package()
+        }
+    }
+
+    #[test]
+    fn fr32_android16_takes_play_services_from_android17_and_android17_from_itself() {
+        assert_eq!(services_sdk(36), Some(37));
+        assert_eq!(services_sdk(37), None);
+        assert!(before_services().services_update_needed());
+        assert!(!package().services_update_needed());
+        let android17 = GappsPackage {
+            sdk: 37,
+            android_version: "17.0".into(),
+            services: None,
+            ..package()
+        };
+        assert!(!android17.services_update_needed());
+        // A record from before this field reads as one without it.
+        let recorded = r#"{"variant":"core","version":"20261001","android_version":"16.0",
+            "sdk":36,"arch":"x86_64","file":"LiteGapps-core-x86_64-16.0-20261001-official.zip",
+            "source":"https://example.com/x.zip","md5":"ea9945a6d63849fa9e51782edfe613a4",
+            "image_format":2}"#;
+        let old: GappsPackage = serde_json::from_str(recorded).unwrap();
+        assert_eq!(old, before_services());
+        let written = serde_json::to_string(&package()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GappsPackage>(&written).unwrap(),
+            package()
+        );
+    }
+
+    #[test]
+    fn fr32_an_android16_install_from_before_is_made_again_with_play_services_from_android17() {
+        let none = GuestGapps::default();
+        let left = GuestGapps {
+            left_on_data: true,
+            ..GuestGapps::default()
+        };
+        // Kept: made again at the start of Android, whether or not a copy is left in /data.
+        assert_eq!(
+            upkeep(Some(&before_services()), &none, true, true),
+            Upkeep::ReplaceServices
+        );
+        assert_eq!(
+            upkeep(Some(&before_services()), &left, true, true),
+            Upkeep::ReplaceServices
+        );
+        // Not kept: the image still works as before, and the status asks for an install.
+        assert_eq!(
+            upkeep(Some(&before_services()), &none, true, false),
+            Upkeep::Nothing
+        );
+        // An install that already has them needs nothing.
+        assert_eq!(upkeep(Some(&package()), &none, true, true), Upkeep::Nothing);
+        // An image still in /data is moved first; an image of an older format is made again,
+        // which takes Google Play services from the Android 17 build too.
+        assert_eq!(
+            upkeep(Some(&before_services()), &left, false, true),
+            Upkeep::MoveImage
+        );
+        let old = GappsPackage {
+            image_format: 0,
+            ..before_services()
+        };
+        assert_eq!(upkeep(Some(&old), &none, true, true), Upkeep::Rebuild);
     }
 
     #[test]
@@ -787,6 +1161,12 @@ mod tests {
         dir
     }
 
+    fn md5_of(data: &[u8]) -> String {
+        let mut digest = md5::Md5::new();
+        digest.update(data);
+        md5::hex(&digest.finish())
+    }
+
     #[test]
     fn fr32_an_old_image_is_made_again_from_the_kept_package() {
         let dir = scratch("rebuild");
@@ -794,39 +1174,207 @@ mod tests {
             .with_package_dir(dir.join("kept"));
         let user = "uid:1000";
         let zip = package::fixture::sample();
-        let mut digest = md5::Md5::new();
-        digest.update(&zip);
+        let services_zip = package::fixture::sample_for("x86_64", 37);
         let old = GappsPackage {
             image_format: 0,
-            md5: md5::hex(&digest.finish()),
+            md5: md5_of(&zip),
+            services: Some(ServicesPackage {
+                md5: md5_of(&services_zip),
+                ..services()
+            }),
             ..package()
         };
         assert!(!source.is_kept(user));
         let why = source.rebuild(user, &old).err().unwrap();
-        assert!(why.contains("install Google Play again"), "{why}");
+        assert!(why.kept_unusable);
+        assert!(why.why.contains("install Google Play again"), "{why}");
 
         let kept = source.kept_package(user).unwrap();
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         std::fs::write(&kept, &zip).unwrap();
+        let kept_services = kept.with_file_name(KEPT_SERVICES);
+        std::fs::write(&kept_services, &services_zip).unwrap();
         assert!(source.is_kept(user));
         let rebuilt = source.rebuild(user, &old).unwrap();
         assert_eq!(rebuilt.package.image_format, IMAGE_FORMAT);
         assert_eq!(rebuilt.package.md5, old.md5);
+        // Google Play services from the kept Android 17 build, nothing downloaded.
+        assert_eq!(rebuilt.package.services, old.services);
+        assert_eq!(rebuilt.built.services_version.as_deref(), Some("26.26.34"));
         let image = std::fs::read(&rebuilt.image).unwrap();
         let files = crate::erofs::read::files(&image);
         assert!(files.contains_key("product/etc/permissions/dsa-gapps-privapp-permissions.xml"));
+        assert_eq!(
+            files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+            b"gmscore for 37"
+        );
         let made = rebuilt.image.clone();
         drop(rebuilt);
         assert!(!made.exists(), "the image goes once it is sent");
         assert!(kept.is_file(), "the kept package stays");
+        assert!(
+            kept_services.is_file(),
+            "so does the one services come from"
+        );
 
         // A kept file that is not the one downloaded is not used.
         std::fs::write(&kept, b"another file").unwrap();
         let why = source.rebuild(user, &old).err().unwrap();
-        assert!(why.contains("MD5"), "{why}");
+        assert!(why.why.contains("MD5"), "{why}");
+        assert!(why.kept_unusable);
 
         source.forget(user);
         assert!(!source.is_kept(user));
+        assert!(!kept_services.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Serves fixed bodies by URL, as LiteGapps' file host would.
+    struct Served(Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+    impl Fetch for Served {
+        fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+            let body = self
+                .0
+                .lock()
+                .unwrap()
+                .get(url)
+                .cloned()
+                .ok_or_else(|| format!("404 for {url}"))?;
+            out.write_all(&body).map_err(|e| e.to_string())?;
+            Ok(body.len() as u64)
+        }
+    }
+
+    const PROJECT: &str = "https://example.com/litegapps";
+
+    /// A file host with the Core build for `arch` at `sdk`, `zip`.
+    fn serve(served: &Served, arch: &'static str, sdk: u32, zip: &[u8]) {
+        let target = Target { arch, sdk };
+        let android = if sdk == 37 { "17.0" } else { "16.0" };
+        let path = format!(
+            "/litegapps/{arch}/{sdk}/core/2026-10-01/LiteGapps-core-{arch}-{android}-20261001-official.zip"
+        );
+        let feed = listing::fixture::feed(&[listing::fixture::item(
+            &path,
+            zip.len() as u64,
+            &md5_of(zip),
+        )]);
+        let build = listing::builds(&feed, &target).remove(0);
+        let mut map = served.0.lock().unwrap();
+        map.insert(listing::listing_url(PROJECT, &target), feed.into_bytes());
+        map.insert(
+            listing::download_url(PROJECT, &target, &build),
+            zip.to_vec(),
+        );
+    }
+
+    #[test]
+    fn fr32_android16_install_downloads_both_builds_and_records_both_sources() {
+        let dir = scratch("both");
+        let served = Arc::new(Served(Mutex::new(Default::default())));
+        let zip = package::fixture::sample_for("x86_64", 36);
+        let services_zip = package::fixture::sample_for("x86_64", 37);
+        serve(&served, "x86_64", 36, &zip);
+        serve(&served, "x86_64", 37, &services_zip);
+        let source = Source::new(served.clone(), dir.join("work"))
+            .with_project(PROJECT)
+            .with_package_dir(dir.join("kept"));
+        let user = "uid:1000";
+        let target = Target::for_guest(36, "x86_64").unwrap();
+        let mut stages = Vec::new();
+        let mut prepared = source
+            .prepare(user, &target, &mut |news| {
+                if stages.last() != Some(&news.stage) {
+                    stages.push(news.stage);
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            stages,
+            [
+                Stage::Listing,
+                Stage::Downloading,
+                Stage::Listing,
+                Stage::DownloadingServices,
+                Stage::Building
+            ]
+        );
+        assert_eq!(prepared.package.sdk, 36);
+        assert_eq!(prepared.package.md5, md5_of(&zip));
+        let recorded = prepared.package.services.clone().expect("both sources");
+        assert_eq!(recorded.sdk, 37);
+        assert_eq!(recorded.android_version, "17.0");
+        assert_eq!(recorded.md5, md5_of(&services_zip));
+        assert_eq!(recorded.services_version, "26.26.34");
+        assert!(recorded.file.contains("17.0"), "{}", recorded.file);
+        assert!(!prepared.package.services_update_needed());
+        let files = crate::erofs::read::files(&std::fs::read(&prepared.image).unwrap());
+        assert_eq!(
+            files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+            b"gmscore for 37"
+        );
+        source.keep(user, &mut prepared).unwrap();
+        drop(prepared);
+        let kept = source.kept_package(user).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), zip);
+        assert_eq!(
+            std::fs::read(kept.with_file_name(KEPT_SERVICES)).unwrap(),
+            services_zip
+        );
+
+        // An install from before: made again from the kept build, with Google Play services
+        // from the newest Android 17 build, downloaded now.
+        let _ = std::fs::remove_file(kept.with_file_name(KEPT_SERVICES));
+        let before = GappsPackage {
+            md5: md5_of(&zip),
+            services: None,
+            ..package()
+        };
+        let mut rebuilt = source.rebuild(user, &before).unwrap();
+        assert_eq!(
+            rebuilt.package.services.as_ref().map(|s| s.md5.clone()),
+            Some(md5_of(&services_zip))
+        );
+        source.keep(user, &mut rebuilt).unwrap();
+        drop(rebuilt);
+        assert!(kept.with_file_name(KEPT_SERVICES).is_file());
+
+        // A download that fails leaves the kept build kept: a later start tries again.
+        let _ = std::fs::remove_file(kept.with_file_name(KEPT_SERVICES));
+        served.0.lock().unwrap().clear();
+        let why = source.rebuild(user, &before).err().unwrap();
+        assert!(!why.kept_unusable, "{why}");
+        assert!(source.is_kept(user));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr32_android16_install_is_refused_when_play_services_are_signed_by_someone_else() {
+        let dir = scratch("refused");
+        let served = Arc::new(Served(Mutex::new(Default::default())));
+        let zip = package::fixture::sample_for("x86_64", 36);
+        let services_zip =
+            package::fixture::sample_signed("x86_64", 37, package::fixture::OTHER_CERTIFICATE, 35);
+        serve(&served, "x86_64", 36, &zip);
+        serve(&served, "x86_64", 37, &services_zip);
+        let source = Source::new(served, dir.join("work"))
+            .with_project(PROJECT)
+            .with_package_dir(dir.join("kept"));
+        let user = "uid:1000";
+        let target = Target::for_guest(36, "x86_64").unwrap();
+        let why = source.prepare(user, &target, &mut |_| {}).err().unwrap();
+        assert!(
+            why.contains("not signed with the same certificate"),
+            "{why}"
+        );
+        // Nothing is kept, and nothing is left in the work folder.
+        assert!(!source.is_kept(user));
+        let work = dir.join("work").join(user_file_stem(user).unwrap());
+        let left: Vec<_> = std::fs::read_dir(&work)
+            .map(|dir| dir.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
