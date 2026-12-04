@@ -480,6 +480,8 @@ pub fn create_user_android(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .unwrap_or(u64::from(vm.memory_mb));
+            // The user's adb public key, so developer mode's adb connects without a prompt
+            // the guest cannot show.
             dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
@@ -487,8 +489,20 @@ pub fn create_user_android(
                 &attached,
                 &crate::power::ComputerFacts,
                 Some(grows_to),
-            )
+            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&user))
         })
+    })
+    .with_verified_boot({
+        // The hashes of the image's files are kept in the user's folder of the machine root,
+        // which only SYSTEM and Administrators write, so each is made once per file.
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+            config
+                .machine_root()
+                .user_dir(sid)
+                .join("verified-boot.json"),
+        ));
+        eprintln!("{}", verifier.describe_key());
+        Arc::new(verifier)
     })
     .with_boot_properties({
         // The user's device identity on this PC, which Android reads once while it boots. The

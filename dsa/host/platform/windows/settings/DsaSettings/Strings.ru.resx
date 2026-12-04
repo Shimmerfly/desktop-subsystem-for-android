@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>Этому компьютеру не удалось запустить Android. Проблема в компьютере, а не в Android; используемая версия Android сохраняется. Причина указана в подробностях.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Образ Android не прошёл проверку загрузки, поэтому DSA не запустил его. Причина указана в подробностях.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Подробности</value>
   </data>

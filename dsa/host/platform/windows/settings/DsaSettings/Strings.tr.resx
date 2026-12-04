@@ -114,6 +114,9 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
   <data name="LastReason_Host" xml:space="preserve">
     <value>Bu bilgisayar Android'i çalıştıramadı. Sorun Android'de değil bilgisayardadır; kullanılan Android sürümü korunur. Nedeni ayrıntılarda görebilirsiniz.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android görüntüsü doğrulanmış önyüklemeyi geçemedi, bu yüzden DSA onu başlatmadı. Nedeni ayrıntılarda.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Ayrıntılar</value>
   </data>

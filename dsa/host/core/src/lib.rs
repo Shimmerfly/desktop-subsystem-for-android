@@ -88,6 +88,7 @@
 pub mod accessibility;
 pub mod adb_bridge;
 pub mod adb_discovery;
+pub mod adb_keys;
 pub mod addon_disk;
 pub mod alt_stores;
 pub mod android_presence;
@@ -197,6 +198,7 @@ pub mod touch_gestures;
 pub mod ui_language;
 pub mod ui_text;
 pub mod update;
+pub mod verified_boot;
 pub mod vhdx;
 pub mod video;
 pub mod video_keyframe;

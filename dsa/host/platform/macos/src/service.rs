@@ -177,6 +177,9 @@ struct Planner {
     boot: BootPlanner<MacDisks>,
     settings: Arc<dyn SettingsStore>,
     identity: Arc<BootIdentity>,
+    /// Checks each boot's image before it boots, as a bootloader does (see
+    /// `dsa_host_core::verified_boot`).
+    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
 }
 
 impl Planner {
@@ -241,8 +244,25 @@ impl Planner {
                 }
             }
         };
+        // The host is the guest's bootloader: it checks the image it is about to boot, and an
+        // image that fails is not booted.
+        let system = files
+            .system_disk
+            .clone()
+            .unwrap_or_else(|| self.user.disk());
+        let verified = self
+            .verifier
+            .verify(&dsa_host_core::verified_boot::BootImage {
+                image_dir: &dir,
+                kernel: &files.kernel,
+                initrd: files.initrd.as_deref(),
+                system_disk: &system,
+                mapped_copy: None,
+            })
+            .inspect_err(|why| eprintln!("{}: {why}", self.name))?;
+        eprintln!("{}: {}", self.name, verified.describe());
         let cmdline = crate::cmdline::for_virtualization_framework(
-            &files.kernel_cmdline,
+            &dsa_host_core::verified_boot::strip_cmdline(&files.kernel_cmdline),
             &self.config.kernel_cmdline,
             self.config.pstore,
         );
@@ -290,11 +310,19 @@ impl Planner {
                 &attached,
                 &MacFacts,
                 Some(max),
-            ) + if zram_disk {
+            ) + (if zram_disk {
                 dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
-            },
+            }) + &verified.bootconfig()
+                // The user's adb public key, so developer mode's adb connects without a prompt
+                // the guest cannot show.
+                + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
+                    &user_folders().home,
+                    std::env::var_os("ANDROID_USER_HOME")
+                        .map(PathBuf::from)
+                        .as_deref(),
+                )),
         })
     }
 }
@@ -416,6 +444,15 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         },
         settings: Arc::clone(&shared.settings),
         identity: Arc::clone(&boot_identity),
+        verifier: {
+            // The hashes of the image's files, kept beside the user's disk, so each is made
+            // once per file.
+            let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+                shared.user.disk().with_file_name("verified-boot.json"),
+            ));
+            eprintln!("{}", verifier.describe_key());
+            Arc::new(verifier)
+        },
     };
     let launcher = MacVmLauncher::new(
         Box::new(move || planner.plan()),

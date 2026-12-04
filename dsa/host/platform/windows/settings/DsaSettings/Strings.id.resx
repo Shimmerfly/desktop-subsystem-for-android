@@ -114,6 +114,9 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
   <data name="LastReason_Host" xml:space="preserve">
     <value>Komputer ini tidak dapat menjalankan Android. Ini masalah komputer, bukan Android; versi Android yang digunakan tetap dipertahankan. Lihat alasannya di detail.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Image Android tidak lolos verified boot, jadi DSA tidak memulainya. Lihat detail untuk alasannya.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Detail</value>
   </data>

@@ -126,13 +126,17 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     props = z.read("SYSTEM/build.prop").decode()
     if "ro.debuggable=1" in props or "ro.build.type=userdebug" in props:
         problems.append("the system is still a debuggable build")
-    # adb: present but stopped until the user turns developer mode on, never authorised on
-    # the device (there is no SystemUI to ask), and listening on vsock only, never on TCP.
+    # adb: present but stopped until the user turns developer mode on, authenticating each client
+    # against the key the host gives the boot (there is no SystemUI to ask), and listening on
+    # vsock only, never on TCP.
     lines = props.splitlines()
     if "ro.debuggable=0" not in lines:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
-    if "ro.adb.secure=0" not in lines:
-        problems.append("adbd would ask for an authorisation no screen can give (ro.adb.secure is not 0)")
+    if "ro.adb.secure=1" not in lines:
+        problems.append("adbd would let any adb client in (ro.adb.secure is not 1)")
+    if make_image.ADB_RC not in names:
+        problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
+                        "and asks for an authorisation no screen can give")
     if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
         problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
     if "persist.sys.usb.config=none" not in lines:
@@ -856,6 +860,14 @@ for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
                     "which changes when the host attaches another disk")
 if "androidboot.selinux=permissive" in manifest["kernel_cmdline"]:
     problems.append("the kernel command line sets SELinux to permissive")
+# The host is the guest's bootloader: it verifies the image at each boot and says how it was
+# booted, so the image claims no verified boot state of its own, and signs image.json so the host
+# can trust what it records.
+for word in ["androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="]:
+    if word in manifest["kernel_cmdline"]:
+        problems.append(f"the kernel command line sets {word}, which the host gives each boot once it "
+                        "has verified the image")
+problems += make_image.manifest_signature_problems(image, keys)
 for boot_arg in [
     "androidboot.hardware.gltransport=hvsocket",
     "androidboot.hardware.egl=angle",

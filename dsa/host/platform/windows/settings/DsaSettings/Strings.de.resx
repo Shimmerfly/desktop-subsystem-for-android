@@ -114,6 +114,9 @@ Seine App-Fenster werden geschlossen. Öffnen Sie die Apps wieder, sobald es ges
   <data name="LastReason_Host" xml:space="preserve">
     <value>Dieser Computer konnte Android nicht ausführen. Das Problem liegt am Computer, nicht an Android; die verwendete Android-Version bleibt erhalten. Den Grund finden Sie in den Details.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Das Android-Image hat den verifizierten Start nicht bestanden, daher hat DSA es nicht gestartet. Siehe Details.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Details</value>
   </data>
