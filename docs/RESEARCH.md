@@ -4367,3 +4367,47 @@ FLO와 Play 스토어, Play 서비스가 매핑한 페이지 캐시가 92 MiB였
 ### 확인하지 못한 것
 
 - 모두 CI와 PC에서: 두 버전의 Translator build(패치 적용, 빌드, `berberis_arm64_host_tests`), probe의 컴파일(`.arch_extension`이 든 인라인 asm)과 부팅 검사, 게임이 메뉴까지 가는지, `BAD proxy` 줄이 사라지는지, 다른 ARM 앱과 게임.
+
+## R66. Play Integrity가 세 판정을 모두 주지 않는 까닭과 정당한 길 (FR-32, FR-36)
+
+2026-12-04. 측정은 소유자 PC의 개발 빌드(develop `d4e90ea45` 직전, Android 17 x86_64, LiteGapps core, Play 서비스 26.x)에서 했고, 소스와 문서 조사는 같은 날 읽기만 했다.
+
+### 측정한 것
+
+- Play Integrity API Checker(`gr.nikolasspyr.integritycheck`, Play에서 설치): MEETS_BASIC_INTEGRITY, MEETS_DEVICE_INTEGRITY, MEETS_STRONG_INTEGRITY 모두 실패.
+- 게스트 속성: `remote_provisioning.tee.rkp_only=1`, `remote_provisioning.hostname=preprod-remoteprovisioning.googleapis.com`, `ro.boot.verifiedbootstate=orange`, `ro.boot.vbmeta.device_state=unlocked`, `ro.build.type=user`.
+- 로그: keystore2 `remote_provisioning.rs:117 Failed to get rkpd key ... HTTP error status encountered: 444`, Finsky `Integrity key attestation record generation failed ... KeyStoreException: 26 ... Trying to get attestation key from RKPD`.
+
+### 찾은 것
+
+- **키 생성이 실패하는 직접 원인은 `rkp_only=1`이다.** keystore2(`system/security` `keystore2/src/remote_provisioning.rs`, main과 android16-release가 같다)는 증명이 붙은 앱 키를 만들 때 RKPD에 증명 키를 묻는다. 실패하면 `rkp_only`가 참일 때 오류(`OUT_OF_KEYS_PERMANENT_ERROR`, 26)를 돌려주고, 거짓이면 증명 키 없이 KeyMint에 넘겨 KeyMint 자신의 배치 키로 서명하게 한다. 이 두 속성은 Cuttlefish `shared/device.mk`의 `PRODUCT_PRODUCT_PROPERTIES`에서 그대로 들어온다. `dsa/guest/`는 이를 다루지 않는다.
+- 그래서 지금은 Play 스토어뿐 아니라 `setAttestationChallenge`로 키를 만드는 모든 앱의 키 생성이 실패한다. 판정과 별개인 결함이다.
+- **444는 "등록되지 않은 기기"다.** RKPD(`packages/modules/RemoteKeyProvisioning` `RkpdException.java`)가 444를 `DEVICE_NOT_REGISTERED`로 바꾸고 다시 시도하지 않는다. 서버는 공장에서 기기의 `UDS_pub`를 올렸거나 심사받은 OEM CA가 인증한 기기만 받는다(`hardware/interfaces/security/rkp/README.md`). nonsecure TA는 DICE 사슬을 기기 안에서 스스로 만들므로(`ta/rpc.rs`), 운영 서버로 바꿔도 받을 수 없다.
+- **`rkp_only=0`이면 키 생성은 성공한다.** nonsecure TA(`security/keymint/aidl/default/ta/attest.rs`)는 AOSP 소프트웨어 증명 키와 사슬(`Android Keystore Software Attestation Root`)을 가진다. 증명서의 RootOfTrust는 `hal/lib.rs`가 속성에서 채우므로 지금처럼 잠금 해제, `Unverified`로 사실대로 나간다. VTS는 `rkp_only`를 기기의 선택으로 다루고(`AttestKeyTest.cpp`), IRPC 선언은 vendor API 33 이상에서 요구하므로(`KeyMintTest.cpp`) 그대로 둔다.
+- **그래도 판정은 바뀌지 않는다.** Play Integrity 문서(developer.android.com `google/play/integrity/verdicts`, `improvements`)는 Android 13 이상에서 BASIC도 "증명의 신뢰 루트가 Google이 준 것"을 요구한다고 적는다. DEVICE는 인증된 제조사 이미지와 하드웨어 기반의 긍정적 검증 부팅을, STRONG은 그에 더해 1년 안의 보안 패치를 요구한다. AOSP 소프트웨어 루트는 Google 루트가 아니고, DSA에는 Google이 넣은 하드웨어 키가 없다. 부트로더 잠금 해제와 `orange`는 BASIC을 떨어뜨리는 조건이 아니다.
+- 언락으로 보고하는 까닭: 게스트에는 부트로더가 없고, `make-image.py`가 `androidboot.verifiedbootstate=orange`와 `androidboot.vbmeta.device_state=unlocked`를 명령줄에 넣는다. SystemUI가 없어 adb 키 승인 창을 띄울 수 없으므로 `ro.adb.secure=0`을 쓰는데, user 빌드의 adbd는 언락일 때만 이를 따르기 때문이다.
+
+### 정당한 길과 판정 변화
+
+| 길 | 얻는 것 | 판정 변화 | 비용 |
+|---|---|---|---|
+| `rkp_only=0`, 배치 키로 소프트웨어 증명 | 증명을 요청하는 키 생성이 모든 앱에서 성공 | 없음(확신 85% 정도) | product 속성 하나, Android 16과 17 둘 다 |
+| DSA 자체 AVB 키로 검증하고 `yellow`, `locked` 보고 | 증명 내용이 더 정확 | 없음 | 호스트의 AVB 검증, adb 인증 방식 다시 설계 |
+| 미인증 기기 등록(`g.co/AndroidDeviceRegistration`, 2026-12-04 살아 있음) | Google 로그인 차단을 피할 길 | 없음 | 사용자 안내 |
+| GMS 인증, Google과 가상 환경 라벨 협의 | 공개된 길 없음 | 알 수 없음 | Google 앱을 싣지 않는다는 제약과 부딪침, 대외 결정 |
+
+Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play Games on PC에만 있다. Android Emulator의 Play 이미지도 문서상 빈 판정의 예다.
+
+인증 기기 지문 위장, 유출되었거나 남의 keybox, GMS 후킹과 숨기기, PIF나 TrickyStore 같은 모듈은 Google의 검사를 속이거나 다른 회사의 키를 쓰므로 후보에서 뺐다.
+
+### 결정
+
+- 정당한 방법으로 DSA가 Play Integrity 라벨을 받을 길은 지금 없다. 이것을 사용자에게 사실대로 알린다.
+- 키 생성 실패는 고칠 결함이다. `rkp_only=0`은 새 동작이므로 SPEC 항목을 먼저 정한다(소유자 결정 대기).
+
+### 확인하지 못한 것
+
+- `rkp_only=0`에서 실제로 키 생성이 성공하는지, 실패할 때마다 RKPD를 거치는 지연(감시 시간 1000 ms)이 얼마인지, `remote_provisioning.hostname`을 비우면 RKPD가 서버를 부르지 않는지.
+- 소프트웨어 루트 사슬을 받은 Play 서비스가 실제로 BASIC을 주지 않는지(문서로만 판단).
+- ChromeOS ARCVM과 Microsoft WSA(GMS를 따로 넣은 경우)의 판정. 공개 출처를 찾지 못했다.
+- 은행 앱과 게임이 요구하는 판정. 공식 목록이 없다. Google Wallet 매장 결제는 잠금 해제나 미인증 기기에서 동작하지 않는다고 도움말이 적는다.
