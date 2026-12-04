@@ -459,6 +459,11 @@ pub struct WindowPresenter {
     claim_released: Condvar,
     frame_ready: Mutex<Option<FrameReady>>,
     band_colour: Mutex<Option<BandColour>>,
+    /// The newest client size the guest was asked for while the window holds its size, not yet
+    /// taken into the state ([`WindowPresenter::held_size_asked`]). Apart from the state's lock,
+    /// which the frame thread holds across a window manager round trip, so the window's own
+    /// thread never waits on it to record an ask.
+    held_asked: Mutex<Option<(u32, u32)>>,
     capture_done: Condvar,
     logger: Option<Arc<CompositorLogger>>,
     see_through: bool,
@@ -554,10 +559,34 @@ impl WindowPresenter {
             claim_released: Condvar::new(),
             frame_ready: Mutex::new(None),
             band_colour: Mutex::new(None),
+            held_asked: Mutex::new(None),
             capture_done: Condvar::new(),
             logger,
             see_through,
         }))
+    }
+
+    /// The guest is asked for the client size `size` of the window, which holds the size the
+    /// desktop gives it (a maximise, a snap, a restore while snapped) and takes `size` when
+    /// the desktop applies it. Called before the ask goes out, so a frame that answers it is
+    /// taken in after it: a frame of another size than the one on the screen now, shown
+    /// before the window takes `size`, is the answer whatever order the two come in
+    /// ([`FrameFollow::held_size_asked`]). Waits for no lock the frame thread holds long.
+    pub fn held_size_asked(&self, size: (u32, u32)) {
+        *self.held_asked.lock().unwrap_or_else(|e| e.into_inner()) = Some(size);
+    }
+
+    /// Takes the ask [`held_size_asked`](Self::held_size_asked) recorded into the window's
+    /// frames, before a frame or a new size is.
+    fn take_held_ask(&self, state: &mut State) {
+        let asked = self
+            .held_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(size) = asked {
+            state.follow.held_size_asked(size);
+        }
     }
 
     pub fn on_frame_ready(&self, ready: FrameReady) {
@@ -917,6 +946,7 @@ impl WindowPresenter {
         }
         // The same frame measured at the new scale: shown if it fits the window, never a size
         // for the window to take.
+        self.take_held_ask(&mut state);
         let shown = frame_in_window(&state, region);
         match state.follow.rescaled(shown) {
             Arrival::Show => {}
@@ -972,6 +1002,7 @@ impl WindowPresenter {
         // The app's frame of the new size can come before the window takes that size (a
         // maximise whose animation holds the window's own resize back): it is shown as it is,
         // and the window waits for nothing.
+        self.take_held_ask(&mut state);
         if state.follow.answered_before_view(view) {
             let shown = state.follow.shown().unwrap_or_default();
             let held_for = state
@@ -1051,6 +1082,11 @@ impl WindowPresenter {
         if state.closed || state.follow.held() == held {
             return;
         }
+        // An ask from before the window began or stopped holding its size answers nothing now.
+        self.held_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         state.follow.set_held(held);
         state.held_since = held.then(Instant::now);
         if let Some(region) = state.kept_region.take().filter(|_| held) {
@@ -1401,6 +1437,8 @@ impl WindowPresenter {
         }
         let started = Instant::now();
         let deadline = started + CLAIM_WAIT;
+        // A size asked for before this frame came: the frame may be its answer.
+        self.take_held_ask(&mut state);
         let arrival = loop {
             let shown = frame_in_window(&state, region);
             match state.follow.frame_arrived(shown) {

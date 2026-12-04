@@ -1451,6 +1451,14 @@ unsafe fn keep_to_frame(hwnd: HWND, data: &WindowData, pos: &mut WINDOWPOS) {
         (pos.cx, pos.cy) == (current.right - current.left, current.bottom - current.top);
     // Not the size of a frame the window takes: the guest drew that one already.
     if data.reporting.get() && !data.following.get() && !same_outer {
+        // A window that holds its size takes this one when the desktop applies it (WM_SIZE),
+        // and the guest's frame for it can come first. The presenter is told before the ask
+        // goes out, so it tells that frame from the app's old drawing in either order.
+        if data.held.get() && !data.rescaling.get() {
+            if let Some(presenter) = data.presenter.borrow().as_deref() {
+                presenter.held_size_asked(proposed);
+            }
+        }
         (data.report)(FromHost::Resized {
             task_id: data.task_id,
             width: proposed.0,
