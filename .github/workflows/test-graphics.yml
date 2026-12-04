@@ -79,6 +79,9 @@ jobs:
         with:
           packages: "cmake;4.1.0"
 
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
+
       - name: Build the OpenGL ES and Vulkan test apps
         run: bash dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
 
