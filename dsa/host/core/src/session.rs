@@ -6915,6 +6915,10 @@ impl Worker {
                     crate::start_failure::FailureSide::Host,
                     crate::host_virtualization::with_reading(&why, &reading),
                 )
+            } else if crate::verified_boot::is_not_verified(&why) {
+                // The host refused the image before running it: the image is to blame, so an
+                // update on trial is rolled back, as for one that fails to boot.
+                (crate::start_failure::FailureSide::Guest, why)
             } else {
                 (self.launcher.failure_side(), why)
             };
