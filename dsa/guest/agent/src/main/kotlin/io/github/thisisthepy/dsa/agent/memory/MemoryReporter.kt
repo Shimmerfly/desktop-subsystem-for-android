@@ -250,6 +250,13 @@ fun guestMemory(
  * when the host asks with RequestGuestMemory. A source that fails gives a report without what
  * it could not read, rather than none: the host still sees what the kernel says when the
  * activity manager does not answer.
+ *
+ * The reading runs through [background], off the scheduler's thread, and the report goes out
+ * from the scheduler's thread once it is read. Reading every process's memory asks the
+ * activity manager to read each process's page tables, which took 0.6 to 1.2 s on a test
+ * runner with two processors, and on the scheduler's thread a window's new size and a widget
+ * request waited that long behind it. One reading runs at a time; a request that comes while
+ * one runs is answered by another reading right after it, so its answer is no older than it.
  */
 class MemoryReporter(
     private val source: MemorySource,
@@ -258,8 +265,14 @@ class MemoryReporter(
     private val isConnected: () -> Boolean,
     private val send: (ByteArray) -> Unit,
     private val intervalMillis: Long = INTERVAL_MILLIS,
+    /** Runs a reading off the scheduler's thread. */
+    private val background: (() -> Unit) -> Unit = { work -> work() },
 ) {
     private var generation = 0
+
+    /** Whether a reading runs now, and whether another was asked for meanwhile. Scheduler's thread only. */
+    private var reading = false
+    private var again = false
 
     /** Starts the periodic reports on a new connection; the first follows after [firstDelayMillis]. */
     fun connected(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
@@ -276,8 +289,45 @@ class MemoryReporter(
         }
     }
 
-    /** Reads the guest's memory and sends it to the host now. */
+    /**
+     * Reads the guest's memory off the scheduler's thread and sends it to the host once read.
+     * Called on the scheduler's thread, which it does not hold.
+     */
     fun report() {
+        if (reading) {
+            again = true
+            return
+        }
+        reading = true
+        val started = try {
+            background {
+                val frame = try {
+                    read()
+                } catch (e: Throwable) {
+                    log.warn("reading the guest's memory failed", e)
+                    null
+                }
+                scheduler.post { done(frame) }
+            }
+            true
+        } catch (e: Exception) {
+            log.warn("could not start reading the guest's memory", e)
+            false
+        }
+        if (!started) reading = false
+    }
+
+    private fun done(frame: ByteArray?) {
+        reading = false
+        if (frame != null) send(frame)
+        if (again) {
+            again = false
+            report()
+        }
+    }
+
+    /** Reads the guest's memory into a GuestMemory frame. Runs off the scheduler's thread. */
+    private fun read(): ByteArray {
         val meminfo = try {
             MemInfo.parse(source.meminfo())
         } catch (e: Exception) {
@@ -310,10 +360,10 @@ class MemoryReporter(
             log.warn("could not read the processes' memory", e)
             emptyList()
         }
-        val frame = Envelope.newBuilder()
+        return Envelope.newBuilder()
             .setGuestMemory(guestMemory(meminfo, zram, processes, memOnline, pageReporting, memoryMap))
             .build()
-        send(frame.toByteArray())
+            .toByteArray()
     }
 
     companion object {

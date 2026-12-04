@@ -169,6 +169,48 @@ class AgentTest {
     }
 
     @Test
+    fun fr4_listing_the_launchers_apps_does_not_hold_the_agents_thread() {
+        // Drawing every app's icon and reading its sizes and shortcuts took most of a second
+        // when the host connected, and a window's new size waited behind it. The apps are read
+        // elsewhere; the agent's thread only sends what was read.
+        val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
+        val newChat = io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("new-chat", "New chat", dynamic = true)
+        val shortcuts = FakeShortcuts().apply { byPackage = mapOf("org.example.clock" to listOf(newChat)) }
+        val reads = mutableListOf<() -> Unit>()
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            launcherApps = apps,
+            shortcuts = shortcuts,
+            reads = { work -> reads += work },
+        ).start()
+        scheduler.runDue()
+
+        // Connected, with the apps still being read: the agent's thread is free.
+        assertEquals(1, reads.size)
+        assertTrue(listed(daemon).isEmpty())
+
+        // The host asks for the list meanwhile: it is read again once the first read is sent.
+        daemon.deliver(
+            Envelope.newBuilder()
+                .setRefreshApps(io.github.thisisthepy.dsa.control.v1.RefreshApps.getDefaultInstance())
+                .build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertEquals(1, reads.size)
+
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
+        assertEquals("org.example.clock", daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts.packageName)
+        assertEquals(1, reads.size)
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(listOf(listOf("org.example.clock"), listOf("org.example.clock")), listed(daemon))
+        assertTrue(reads.isEmpty())
+    }
+
+    @Test
     fun fr7_installing_and_removing_an_app_reaches_the_host() {
         val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
         startedWithApps(apps)

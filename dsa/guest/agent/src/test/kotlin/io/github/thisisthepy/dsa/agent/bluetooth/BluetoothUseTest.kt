@@ -65,7 +65,12 @@ class BluetoothUseTest {
             bonded += device.address
             return true
         }
-        override fun usesBluetooth(packageName: String) = packageName in users
+        /** How many times each package was asked about, each a call into Android's package manager. */
+        val asked = mutableMapOf<String, Int>()
+        override fun usesBluetooth(packageName: String): Boolean {
+            asked[packageName] = (asked[packageName] ?: 0) + 1
+            return packageName in users
+        }
         override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) {
             this.confirm = confirm
             this.permissionsChanged = permissionsChanged
@@ -196,6 +201,26 @@ class BluetoothUseTest {
         port.permissionsChanged!!()
         advance(0)
         assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr4_following_the_open_apps_asks_android_about_each_app_once_until_its_permissions_change() {
+        // The tasks are followed on every change, each new size of a window among them, on the
+        // agent's thread, which the next size waits for.
+        use.start()
+        repeat(5) { use.tasks(setOf("com.example.scanner", "com.example.notes")) }
+        assertEquals(mapOf("com.example.scanner" to 1, "com.example.notes" to 1), port.asked)
+
+        // Android says permissions changed: the open apps are asked again, once.
+        port.permissionsChanged!!()
+        advance(0)
+        use.tasks(setOf("com.example.scanner", "com.example.notes"))
+        assertEquals(mapOf("com.example.scanner" to 2, "com.example.notes" to 2), port.asked)
+
+        // An app that closes and opens again is asked again.
+        use.tasks(setOf("com.example.scanner"))
+        use.tasks(setOf("com.example.scanner", "com.example.notes"))
+        assertEquals(mapOf("com.example.scanner" to 2, "com.example.notes" to 3), port.asked)
     }
 
     @Test
