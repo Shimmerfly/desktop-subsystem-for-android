@@ -58,7 +58,27 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_nice\b[^)]*\bsys_ptrace\b")
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE\n", service)
+        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE\n", service)
+
+    def test_nfr2_channeld_may_arm_a_cpu_stall_trigger_on_each_app_process_group(self):
+        # An app process that runs where it is is heard through a CPU stall trigger on its
+        # group's cpu.pressure, which zygote makes as root (mode 0644): the daemon writes it with
+        # CAP_DAC_OVERRIDE, which init gives it and the policy lets it use. Android's policy
+        # allows dac_override only to dac_override_allowed, so the domain must be in it, on
+        # Android 16 and 17 alike (one policy file for both).
+        here = Path(__file__).parent
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
+        self.assertRegex(cil, r"\(typeattributeset dac_override_allowed \([^)]*\bdsa_channeld\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwrite\b")
+        self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bopen\b")
+        rc = (here / "dsa-channeld.rc").read_text()
+        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
+        self.assertIn(" DAC_OVERRIDE\n", service)
+        self.assertIn("user system\n", service)
+        source = (here.parent / "channeld" / "src" / "app_cgroups.rs").read_text()
+        self.assertIn('pub const CPU_PRESSURE: &str = "cpu.pressure";', source)
+        self.assertIn('pub const RUN_TRIGGER: &str = "some 1 2000000";', source)
 
     def test_nfr9_data_is_mounted_with_discard_at_its_whole_size(self):
         # The guest's discards reach the host's sparse disk file, which gives the space back,
@@ -158,8 +178,9 @@ class ImageLayoutTests(unittest.TestCase):
         # Read, and written with the stall trigger the pressure reports wait on.
         "/proc/pressure/memory": [("proc_pressure_mem", "file"), ("proc_pressure_mem", "file", "write")],
         "/proc/vmstat": [("proc_vmstat", "file")],
-        # The apps' cgroup v2 groups, whose folders are listed and watched, and each process
-        # group's cgroup.events, which is watched (app_cgroups.rs). /sys and /sys/fs are sysfs.
+        # The apps' cgroup v2 groups, whose folders are listed and watched, each process group's
+        # cgroup.events, which is watched, and its cpu.pressure, opened for writing the CPU stall
+        # trigger (app_cgroups.rs). /sys and /sys/fs are sysfs.
         "/sys/fs/cgroup": [
             ("sysfs", "dir"),
             ("cgroup_v2", "dir"),
@@ -167,6 +188,8 @@ class ImageLayoutTests(unittest.TestCase):
             ("cgroup_v2", "dir", "open"),
             ("cgroup_v2", "dir", "watch"),
             ("cgroup_v2", "file", "watch"),
+            ("cgroup_v2", "file", "open"),
+            ("cgroup_v2", "file", "write"),
         ],
         "/sys/fs/cgroup/apps": [
             ("cgroup_v2", "dir"),
@@ -174,6 +197,8 @@ class ImageLayoutTests(unittest.TestCase):
             ("cgroup_v2", "dir", "open"),
             ("cgroup_v2", "dir", "watch"),
             ("cgroup_v2", "file", "watch"),
+            ("cgroup_v2", "file", "open"),
+            ("cgroup_v2", "file", "write"),
         ],
         "/sys/fs/cgroup/system": [
             ("cgroup_v2", "dir"),
@@ -181,6 +206,8 @@ class ImageLayoutTests(unittest.TestCase):
             ("cgroup_v2", "dir", "open"),
             ("cgroup_v2", "dir", "watch"),
             ("cgroup_v2", "file", "watch"),
+            ("cgroup_v2", "file", "open"),
+            ("cgroup_v2", "file", "write"),
         ],
         # The process listing, the owner of each process's entry (an app's or not), and each
         # app process's /proc/<pid>/cmdline.
