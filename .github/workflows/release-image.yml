@@ -684,6 +684,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
+
       - name: Build the agent
         working-directory: dsa/guest/agent
         run: ./kotlin do assembleRelease
@@ -728,6 +731,9 @@ jobs:
 
       - name: Fetch and patch the app
         run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
         run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps

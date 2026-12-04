@@ -141,7 +141,7 @@ jobs:
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux|cli)/)' unix
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
           part 'dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux)/)' linux
-          part 'dsa/(guest/agent|protocol)/' agent
+          part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
           part 'dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|\.github/scripts/apk/' apk
           part 'dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
@@ -731,6 +731,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Resolve Maven Central through a mirror
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       # The unit tests, and the release build, which compiles the agent against the
       # generated protocol and channel code and packages the APK with the SDK tools.
