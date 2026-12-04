@@ -78,12 +78,12 @@ use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Sender;
 
 use dsa_host_core::compositor::caption::{
-    below_title_bar_sample, paint_title_bar, scaled, shown_band_fill, shown_tone, title_bar_hit,
-    tone_reason, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit, CaptionLayout,
-    CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode,
-    TITLE_TEXT_AT_100,
+    below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
+    BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit, CaptionLayout, CaptionPalette,
+    CaptionState, CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
 };
 use dsa_host_core::compositor::caption_icon::{self, IconLook};
+use dsa_host_core::compositor::caption_pieces::{buttons_slot, paint_caption_image};
 use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::compositor::window_sizing::{maximize_command, MaximizeCommand};
 use dsa_host_core::input::InputEvent;
@@ -656,6 +656,12 @@ pub struct CaptionWindow {
     on_screen: Cell<bool>,
     /// Where the window says which tone its glyphs take and why, once per change.
     log: RefCell<Option<CaptionLog>>,
+    /// The highest scale of the desktop's monitors, read at the first paint and again after a
+    /// change of the system's settings.
+    highest_dpi: Cell<Option<u32>>,
+    /// The width of the slot the buttons are drawn in, 0 before the first paint; it never
+    /// narrows ([`buttons_slot`]).
+    slot: Cell<u32>,
 }
 
 impl CaptionWindow {
@@ -697,6 +703,8 @@ impl CaptionWindow {
             full_screen: Cell::new(false),
             on_screen: Cell::new(true),
             log: RefCell::new(None),
+            highest_dpi: Cell::new(None),
+            slot: Cell::new(0),
         }
     }
 
@@ -1136,11 +1144,25 @@ impl CaptionWindow {
             app_drawn: self.app_drawn.get(),
             back: self.back_button(),
         };
-        let pixels = paint_title_bar(&layout, dpi, &palette, &state, &content);
-        if presenter
-            .show_caption(0, (layout.width, layout.height), &pixels)
-            .is_ok()
-        {
+        // The buttons go in a slot of their own, as wide as they are at the highest scale of
+        // the monitors, so the window moves them with its content in a resize and they stay at
+        // its right edge when it moves to a monitor of another scale.
+        let highest = match self.highest_dpi.get() {
+            Some(highest) => highest,
+            None => {
+                let highest = crate::window_monitors::desktop_monitors()
+                    .iter()
+                    .map(|monitor| monitor.dpi)
+                    .max()
+                    .unwrap_or(dpi);
+                self.highest_dpi.set(Some(highest));
+                highest
+            }
+        };
+        let slot = buttons_slot(&layout, highest.max(dpi), self.slot.get());
+        self.slot.set(slot);
+        let image = paint_caption_image(&layout, dpi, &palette, &state, &content, slot);
+        if presenter.show_caption(image, layout.width).is_ok() {
             *self.drawn.borrow_mut() = now;
         }
     }
@@ -1155,6 +1177,8 @@ impl CaptionWindow {
         self.drawn.replace(None);
         self.text.replace(None);
         self.icon.replace(None);
+        // A change of the system's settings may have changed a monitor's scale.
+        self.highest_dpi.set(None);
         self.paint(hwnd, presenter);
     }
 

@@ -871,8 +871,10 @@ unsafe extern "system" fn task_window_proc(
                     }
                     // A maximise or a restore changes whether the window keeps its size.
                     report_held(hwnd, data);
-                    // The buttons stay at the right end, and a maximized window's middle
-                    // button restores it. A window taking the rectangle of a new monitor scale
+                    // The buttons reached the new right end above, in the commit that showed the
+                    // content at this size; nothing ahead of it draws or waits. The band is drawn
+                    // again here for its new width, and a maximized window's middle button
+                    // becomes Restore. A window taking the rectangle of a new monitor scale
                     // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
                     // drawn here as well, the title at the new scale and the call to the window
                     // manager held up the desktop's move of the window.
@@ -1451,6 +1453,14 @@ unsafe fn keep_to_frame(hwnd: HWND, data: &WindowData, pos: &mut WINDOWPOS) {
         (pos.cx, pos.cy) == (current.right - current.left, current.bottom - current.top);
     // Not the size of a frame the window takes: the guest drew that one already.
     if data.reporting.get() && !data.following.get() && !same_outer {
+        // A window that holds its size takes this one when the desktop applies it (WM_SIZE),
+        // and the guest's frame for it can come first. The presenter is told before the ask
+        // goes out, so it tells that frame from the app's old drawing in either order.
+        if data.held.get() && !data.rescaling.get() {
+            if let Some(presenter) = data.presenter.borrow().as_deref() {
+                presenter.held_size_asked(proposed);
+            }
+        }
         (data.report)(FromHost::Resized {
             task_id: data.task_id,
             width: proposed.0,

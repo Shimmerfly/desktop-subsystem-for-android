@@ -49,6 +49,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
+use dsa_host_core::compositor::caption_pieces::{
+    drawn_detail, CaptionFollow, CaptionImage, CaptionPlacement, CAPTION_DRAWN_STAGE, CAPTION_STAGE,
+};
 use dsa_host_core::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
     wanted_swapchain_buffers, HiddenBuffers, HiddenFrame,
@@ -215,14 +218,20 @@ impl Drop for Handle {
     }
 }
 
-/// A task window's DirectComposition target and its visuals: the frame's, the caption
-/// buttons' above it, the splash's under it and the solid fill under all of them.
+/// A task window's DirectComposition target and its visuals: the frame's, the title bar's
+/// band and its buttons above it (two visuals of one image, [`caption_pieces`]), the splash's
+/// under it and the solid fill under all of them.
+///
+/// [`caption_pieces`]: dsa_host_core::compositor::caption_pieces
 struct Tree {
     device: IDCompositionDesktopDevice,
     generation: u64,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual2,
+    /// The title bar's band (fill, icon, name), cut before the buttons.
     caption: IDCompositionVisual2,
+    /// The title bar's buttons, above the band, at the window's right edge.
+    caption_buttons: IDCompositionVisual2,
     splash: IDCompositionVisual2,
     fill: IDCompositionVisual2,
 }
@@ -249,6 +258,11 @@ fn compose_window(hwnd: isize) -> Result<Tree, String> {
                 .map_err(|e| failed("adding a task window's frame visual", e))?;
             root.AddVisual(&caption, true, &frame)
                 .map_err(|e| failed("adding a task window's caption visual", e))?;
+            // The buttons are a visual of their own over the band, so a new width moves them in
+            // the commit that shows the content at that width.
+            let caption_buttons = visual()?;
+            root.AddVisual(&caption_buttons, true, &caption)
+                .map_err(|e| failed("adding a task window's caption buttons visual", e))?;
             // Until the first frame the window shows a splash under where the frame goes.
             let splash = visual()?;
             root.AddVisual(&splash, false, &frame)
@@ -275,6 +289,7 @@ fn compose_window(hwnd: isize) -> Result<Tree, String> {
                 _target: target,
                 visual: frame,
                 caption,
+                caption_buttons,
                 splash,
                 fill,
             })
@@ -314,9 +329,34 @@ type Committed = (
 /// The newest frame: the window manager's texture it came in and the region it fills.
 type Newest = (u64, (u32, u32));
 
-/// The caption buttons last drawn: their left edge, size and pixels, drawn again after a GPU
-/// reset.
-type CaptionImage = (i32, (u32, u32), Vec<u8>);
+/// Places the title bar's two visuals as `placement` says, shown or (`hidden`) moved far above
+/// the window. Plain property changes: the next commit shows them, together with whatever
+/// else it carries.
+///
+/// # Safety
+///
+/// Plain COM calls on the tree's visuals, under the state's lock.
+unsafe fn place_caption_visuals(tree: &Tree, placement: CaptionPlacement, hidden: bool) {
+    let top = if hidden { -1.0e6 } else { 0.0 };
+    for (visual, offset, clip) in [
+        (&tree.caption, placement.band_offset, placement.band_clip),
+        (
+            &tree.caption_buttons,
+            placement.buttons_offset,
+            placement.buttons_clip,
+        ),
+    ] {
+        let _ = visual.SetOffsetX2(offset as f32);
+        let _ = visual.SetOffsetY2(top);
+        let rect = D2D_RECT_F {
+            left: clip.0 as f32,
+            top: 0.0,
+            right: clip.1 as f32,
+            bottom: 1.0e6,
+        };
+        let _ = visual.SetClip2(&rect);
+    }
+}
 
 struct State {
     tree: Option<Tree>,
@@ -327,7 +367,10 @@ struct State {
     fill_surface: Option<Handle>,
     /// The generation of the window manager's devices the answers last named; 0 before any.
     wm_generation: u64,
+    /// The title bar last drawn, drawn again after a GPU reset.
     caption_image: Option<CaptionImage>,
+    /// Where its two visuals are, and for which width ([`CaptionFollow`]).
+    caption_follow: CaptionFollow,
     caption_hidden: bool,
     /// Whether the splash's surface is shown, at which client size.
     splash_shown: Option<(u32, u32)>,
@@ -459,6 +502,11 @@ pub struct WindowPresenter {
     claim_released: Condvar,
     frame_ready: Mutex<Option<FrameReady>>,
     band_colour: Mutex<Option<BandColour>>,
+    /// The newest client size the guest was asked for while the window holds its size, not yet
+    /// taken into the state ([`WindowPresenter::held_size_asked`]). Apart from the state's lock,
+    /// which the frame thread holds across a window manager round trip, so the window's own
+    /// thread never waits on it to record an ask.
+    held_asked: Mutex<Option<(u32, u32)>>,
     capture_done: Condvar,
     logger: Option<Arc<CompositorLogger>>,
     see_through: bool,
@@ -514,6 +562,7 @@ impl WindowPresenter {
                 fill_surface: None,
                 wm_generation: 0,
                 caption_image: None,
+                caption_follow: CaptionFollow::new(),
                 caption_hidden: false,
                 splash_shown: None,
                 splash_image: None,
@@ -554,10 +603,34 @@ impl WindowPresenter {
             claim_released: Condvar::new(),
             frame_ready: Mutex::new(None),
             band_colour: Mutex::new(None),
+            held_asked: Mutex::new(None),
             capture_done: Condvar::new(),
             logger,
             see_through,
         }))
+    }
+
+    /// The guest is asked for the client size `size` of the window, which holds the size the
+    /// desktop gives it (a maximise, a snap, a restore while snapped) and takes `size` when
+    /// the desktop applies it. Called before the ask goes out, so a frame that answers it is
+    /// taken in after it: a frame of another size than the one on the screen now, shown
+    /// before the window takes `size`, is the answer whatever order the two come in
+    /// ([`FrameFollow::held_size_asked`]). Waits for no lock the frame thread holds long.
+    pub fn held_size_asked(&self, size: (u32, u32)) {
+        *self.held_asked.lock().unwrap_or_else(|e| e.into_inner()) = Some(size);
+    }
+
+    /// Takes the ask [`held_size_asked`](Self::held_size_asked) recorded into the window's
+    /// frames, before a frame or a new size is.
+    fn take_held_ask(&self, state: &mut State) {
+        let asked = self
+            .held_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(size) = asked {
+            state.follow.held_size_asked(size);
+        }
     }
 
     pub fn on_frame_ready(&self, ready: FrameReady) {
@@ -689,21 +762,40 @@ impl WindowPresenter {
             }
             return;
         };
-        let slots: [(u64, &IDCompositionVisual2, &mut Option<Handle>); 4] = [
-            (answer.frame_surface, &tree.visual, &mut state.frame_surface),
+        // The title bar's image is the content of both its visuals: the band and the buttons.
+        type Slot<'a> = (
+            u64,
+            &'a IDCompositionVisual2,
+            Option<&'a IDCompositionVisual2>,
+            &'a mut Option<Handle>,
+        );
+        let slots: [Slot; 4] = [
+            (
+                answer.frame_surface,
+                &tree.visual,
+                None,
+                &mut state.frame_surface,
+            ),
             (
                 answer.caption_surface,
                 &tree.caption,
+                Some(&tree.caption_buttons),
                 &mut state.caption_surface,
             ),
             (
                 answer.splash_surface,
                 &tree.splash,
+                None,
                 &mut state.splash_surface,
             ),
-            (answer.fill_surface, &tree.fill, &mut state.fill_surface),
+            (
+                answer.fill_surface,
+                &tree.fill,
+                None,
+                &mut state.fill_surface,
+            ),
         ];
-        for (value, visual, slot) in slots {
+        for (value, visual, also, slot) in slots {
             if value == 0 {
                 continue;
             }
@@ -711,6 +803,9 @@ impl WindowPresenter {
             match surface_of(&tree.device, &handle) {
                 Ok(surface) => {
                     let _ = visual.SetContent(&surface);
+                    if let Some(also) = also {
+                        let _ = also.SetContent(&surface);
+                    }
                 }
                 Err(why) => note(self.logger.as_deref(), &why),
             }
@@ -783,8 +878,14 @@ impl WindowPresenter {
     /// Draws again, after the window manager's devices were made again, what this window
     /// drew: the caption buttons and the splash. The fill follows at the next commit.
     fn redraw(&self, state: &mut State) {
-        if let Some((left, size, pixels)) = state.caption_image.clone() {
-            if let Err(why) = self.draw_caption(state, left, size, &pixels) {
+        if let Some(image) = state.caption_image.clone() {
+            // At the width the buttons are placed for now, which a resize may have moved past
+            // the width the band was drawn for.
+            let width = state
+                .caption_follow
+                .placed()
+                .map_or(image.pieces.band, |placed| placed.width);
+            if let Err(why) = self.draw_caption(state, &image, width) {
                 note(self.logger.as_deref(), &why);
             }
         }
@@ -832,6 +933,7 @@ impl WindowPresenter {
                     let slots = [
                         (&state.frame_surface, &tree.visual),
                         (&state.caption_surface, &tree.caption),
+                        (&state.caption_surface, &tree.caption_buttons),
                         (&state.splash_surface, &tree.splash),
                         (&state.fill_surface, &tree.fill),
                     ];
@@ -842,11 +944,11 @@ impl WindowPresenter {
                             }
                         }
                     }
-                    if let Some((left, _, _)) = &state.caption_image {
-                        let _ = tree.caption.SetOffsetX2(*left as f32);
-                    }
-                    if state.caption_hidden {
+                    if let Some(placement) = state.caption_follow.placed() {
+                        place_caption_visuals(&tree, placement, state.caption_hidden);
+                    } else if state.caption_hidden {
                         let _ = tree.caption.SetOffsetY2(-1.0e6);
+                        let _ = tree.caption_buttons.SetOffsetY2(-1.0e6);
                     }
                     let _ = tree.device.Commit();
                 }
@@ -917,6 +1019,7 @@ impl WindowPresenter {
         }
         // The same frame measured at the new scale: shown if it fits the window, never a size
         // for the window to take.
+        self.take_held_ask(&mut state);
         let shown = frame_in_window(&state, region);
         match state.follow.rescaled(shown) {
             Arrival::Show => {}
@@ -972,6 +1075,7 @@ impl WindowPresenter {
         // The app's frame of the new size can come before the window takes that size (a
         // maximise whose animation holds the window's own resize back): it is shown as it is,
         // and the window waits for nothing.
+        self.take_held_ask(&mut state);
         if state.follow.answered_before_view(view) {
             let shown = state.follow.shown().unwrap_or_default();
             let held_for = state
@@ -1009,7 +1113,30 @@ impl WindowPresenter {
                 Err(why) => note(self.logger.as_deref(), &why),
             }
         }
+        // The title bar's buttons move to the new right edge in the commit below, which shows
+        // the content at the new width: a property change on their visual, with nothing drawn,
+        // no window manager call and no wait. The band is drawn again for its new width after
+        // this returns, as before.
+        let caption_moved = state.caption_follow.resized(view.0);
+        if let (Some(placement), Some(tree)) = (caption_moved, &state.tree) {
+            // SAFETY: plain COM calls on this window's visuals, under the state's lock.
+            unsafe {
+                place_caption_visuals(tree, placement, state.caption_hidden);
+            }
+        }
         let committed = self.commit_visual(&mut state);
+        if let Some(placement) = caption_moved {
+            let detail = state
+                .caption_follow
+                .moved(placement, committed, Instant::now());
+            trace_stage(
+                self.logger.as_deref(),
+                self.task_id,
+                CAPTION_STAGE,
+                view,
+                &detail,
+            );
+        }
         // Not while the window moves onto a monitor of another scale: this runs inside the
         // desktop's SetWindowPos of the suggested rectangle, which the wait held up.
         let wait = committed && state.follow.waits_for_commit();
@@ -1051,6 +1178,11 @@ impl WindowPresenter {
         if state.closed || state.follow.held() == held {
             return;
         }
+        // An ask from before the window began or stopped holding its size answers nothing now.
+        self.held_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         state.follow.set_held(held);
         state.held_since = held.then(Instant::now);
         if let Some(region) = state.kept_region.take().filter(|_| held) {
@@ -1172,27 +1304,30 @@ impl WindowPresenter {
         state.band = 0;
         state.caption_hidden = true;
         if let Some(tree) = &state.tree {
-            // SAFETY: a plain COM call on this window's visual.
+            // SAFETY: plain COM calls on this window's visuals.
             unsafe {
                 let _ = tree.caption.SetOffsetY2(-1.0e6);
+                let _ = tree.caption_buttons.SetOffsetY2(-1.0e6);
             }
         }
         self.commit(&mut state);
     }
 
-    pub fn show_caption(&self, left: i32, size: (u32, u32), pixels: &[u8]) -> Result<(), String> {
+    /// Shows `image`, the title bar drawn for a window `width` pixels wide, in its two visuals.
+    pub fn show_caption(&self, image: CaptionImage, width: u32) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.closed || size.0 == 0 || size.1 == 0 {
+        let (image_width, height) = image.pieces.size();
+        if state.closed || image_width == 0 || height == 0 {
             return Ok(());
         }
-        if pixels.len() < (size.0 * size.1 * 4) as usize {
+        if image.pixels.len() < (image_width * height * 4) as usize {
             return Err("the caption image is smaller than its size".into());
         }
-        state.band = size.1;
+        state.band = height;
         state.caption_hidden = false;
-        state.caption_image = Some((left, size, pixels.to_vec()));
         let generation = state.wm_generation;
-        let drawn = self.draw_caption(&mut state, left, size, pixels);
+        let drawn = self.draw_caption(&mut state, &image, width);
+        state.caption_image = Some(image);
         if generation != 0 && generation != state.wm_generation {
             // Everything else this window drew went with the old devices.
             self.redraw(&mut state);
@@ -1200,29 +1335,46 @@ impl WindowPresenter {
         drawn
     }
 
+    /// Hands `image` to the window manager, which shows it at once, and commits where its two
+    /// visuals go in a window `width` pixels wide. The buttons sit at the same place in every
+    /// image ([`caption_pieces`]), so an image shown before that commit already has them where
+    /// the placement committed before puts them.
+    ///
+    /// [`caption_pieces`]: dsa_host_core::compositor::caption_pieces
     fn draw_caption(
         &self,
         state: &mut State,
-        left: i32,
-        size: (u32, u32),
-        pixels: &[u8],
+        image: &CaptionImage,
+        width: u32,
     ) -> Result<(), String> {
+        let (image_width, height) = image.pieces.size();
         let call = SurfaceCall {
             op: SURFACE_OP_CAPTION,
-            width: size.0,
-            height: size.1,
-            pixels: pixels.to_vec(),
+            width: image_width,
+            height,
+            pixels: image.pixels.clone(),
             ..Default::default()
         };
         self.ask(state, call, CALL_WAIT)?;
+        let (placement, behind) = state
+            .caption_follow
+            .drawn(image.pieces, width, Instant::now());
         if let Some(tree) = &state.tree {
-            // SAFETY: plain COM calls on this window's visual.
+            // SAFETY: plain COM calls on this window's visuals, under the state's lock.
             unsafe {
-                let _ = tree.caption.SetOffsetX2(left as f32);
-                let _ = tree.caption.SetOffsetY2(0.0);
+                place_caption_visuals(tree, placement, false);
             }
         }
         self.commit(state);
+        if let Some(behind) = behind {
+            trace_stage(
+                self.logger.as_deref(),
+                self.task_id,
+                CAPTION_DRAWN_STAGE,
+                (width, height),
+                &drawn_detail(width, behind),
+            );
+        }
         Ok(())
     }
 
@@ -1312,6 +1464,7 @@ impl WindowPresenter {
         state.committed = None;
         state.splash_image = None;
         state.caption_image = None;
+        state.caption_follow.forget();
         state.frame_surface = None;
         state.caption_surface = None;
         state.splash_surface = None;
@@ -1401,6 +1554,8 @@ impl WindowPresenter {
         }
         let started = Instant::now();
         let deadline = started + CLAIM_WAIT;
+        // A size asked for before this frame came: the frame may be its answer.
+        self.take_held_ask(&mut state);
         let arrival = loop {
             let shown = frame_in_window(&state, region);
             match state.follow.frame_arrived(shown) {
