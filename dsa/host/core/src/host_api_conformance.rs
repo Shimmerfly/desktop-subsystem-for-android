@@ -1541,6 +1541,13 @@ macro_rules! host_api_conformance {
             );
         }
         #[test]
+        fn fr32_making_an_android16_image_again_holds_up_no_other_change() {
+            $crate::host_api_conformance::android16_mending_holds_up_no_other_change(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
         fn fr5_touch_gestures_off_is_on_by_default_and_reports_what_the_window_manager_said() {
             $crate::host_api_conformance::touch_gestures_report_reaches_the_settings(&mut || $make);
         }
@@ -4042,7 +4049,43 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
 
 /// Serves LiteGapps' file host from memory: the feed of x86_64 builds for API level 36, and
 /// `zip` as its one build.
-struct FakeLiteGapps(HashMap<String, Vec<u8>>, Arc<Mutex<Vec<String>>>);
+struct FakeLiteGapps(
+    HashMap<String, Vec<u8>>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<HeldDownload>,
+);
+
+/// Holds downloads of the Android 17 build back while it is closed, as a slow connection does.
+#[derive(Default)]
+struct HeldDownload {
+    /// Whether it is closed, and whether a download has reached it.
+    state: Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl HeldDownload {
+    fn close(&self) {
+        self.state.lock().unwrap().0 = true;
+    }
+
+    fn open(&self) {
+        self.state.lock().unwrap().0 = false;
+        self.changed.notify_all();
+    }
+
+    /// Whether a download is held back, or was.
+    fn reached(&self) -> bool {
+        self.state.lock().unwrap().1
+    }
+
+    fn pass(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = true;
+        while state.0 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+}
 
 const FAKE_PROJECT: &str = "https://litegapps.test/projects/litegapps";
 
@@ -4079,7 +4122,12 @@ impl FakeLiteGapps {
                 data.to_vec(),
             );
         }
-        FakeLiteGapps(served, Arc::default())
+        FakeLiteGapps(served, Arc::default(), Arc::default())
+    }
+
+    /// What holds downloads of the Android 17 build back while it is closed.
+    fn services_download(&self) -> Arc<HeldDownload> {
+        Arc::clone(&self.2)
     }
 
     /// The URLs asked for so far, in order, which stays readable once the fake is handed over.
@@ -4132,6 +4180,9 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 impl crate::update::store::Fetch for FakeLiteGapps {
     fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
         self.1.lock().unwrap().push(url.to_string());
+        if url == FAKE_SERVICES_DOWNLOAD {
+            self.2.pass();
+        }
         let body = self.0.get(url).ok_or_else(|| format!("404 for {url}"))?;
         out.write_all(body).map_err(|e| e.to_string())?;
         Ok(body.len() as u64)
@@ -4577,6 +4628,78 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
         "{:?}",
         files_under(&work)
     );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Making an Android 16 install from before again downloads the Android 17 build away from
+/// every lock: while that download is slow, the user can still remove Google Play at once, and
+/// the image made from the old record is then not put back, nor anything of it kept.
+pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    let before = gapps::GappsPackage {
+        image_format: gapps::IMAGE_FORMAT,
+        ..old_gapps_record(&zip)
+    };
+    store.set_gapps(&user, Some(&before)).unwrap();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let held = lite.services_download();
+    held.close();
+    // However the test ends, the download is let go in the end.
+    let release = Arc::clone(&held);
+    let _release = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(30));
+        release.open();
+    });
+    let work = scratch.join(format!("dsa-conformance-gapps-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let kept = gapps::Source::new(Arc::new(crate::update::store::FileFetch), &work)
+        .kept_package(&user)
+        .unwrap();
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, &zip).unwrap();
+    let disks = gapps_disks("held", scratch);
+    let disk = disks(&user).unwrap();
+    let old = erofs_image(4096);
+    disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
+        .unwrap();
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_settings(store.clone(), facts())
+        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
+        .with_addon_disks(disks.clone());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    assert!(
+        eventually(|| held.reached()),
+        "the boot did not start making the image again"
+    );
+
+    // The download is still under way, and the removal does not wait for it.
+    let asked_at = Instant::now();
+    let removed = client.remove_gapps().expect("removing Google Play");
+    assert!(
+        asked_at.elapsed() < Duration::from_secs(10),
+        "the removal waited {:?} for the download",
+        asked_at.elapsed()
+    );
+    assert_eq!(removed.package, None);
+    assert!(!disk.holds(Addon::Gapps));
+
+    // Once the download ends, the image is not made from the old record, and nothing of
+    // either build stays.
+    held.open();
+    assert!(
+        eventually(|| files_under(&work).is_empty()),
+        "{:?}",
+        files_under(&work)
+    );
+    assert_eq!(services_downloads(&asked), 1);
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(!disk.holds(Addon::Gapps));
     let _ = std::fs::remove_dir_all(&work);
 }
 
