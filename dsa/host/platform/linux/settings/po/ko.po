@@ -1257,6 +1257,12 @@ msgstr "설치되지 않음."
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "LiteGapps 프로젝트에서 받음: {0}"
 
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Android {1}용 LiteGapps 패키지의 Google Play 서비스 {0}: {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
+msgstr "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\nGoogle Play를 다시 설치하면 다음 Android 버전용 패키지에서 가져옵니다.\n패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다."
+
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play를 받아 설치하고 있습니다. 몇 분 걸릴 수 있습니다."
 

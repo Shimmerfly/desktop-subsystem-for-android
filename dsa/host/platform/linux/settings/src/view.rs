@@ -1000,24 +1000,37 @@ pub fn gapps_status(gapps: &Gapps) -> String {
         ),
         None => String::new(),
     };
+    let status = gapps_state_text(gapps, &package);
+    if gapps.services_update_needed() {
+        format!(
+            "{status}\n{}",
+            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.")
+        )
+    } else {
+        status
+    }
+}
+
+fn gapps_state_text(gapps: &Gapps, package: &str) -> String {
     match gapps.state() {
         GappsState::RestartPending if gapps.package.is_some() => trf(
             "Installed: {0}. Restart Android to start using it.",
-            &[&package],
+            &[package],
         ),
         GappsState::RestartPending => {
             tr("Removed. The Google apps stay in Android until it restarts.")
         }
         GappsState::ReinstallNeeded => trf(
             "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again.",
-            &[&package],
+            &[package],
         ),
-        GappsState::Installed if gapps.package.is_some() => trf("Installed: {0}.", &[&package]),
+        GappsState::Installed if gapps.package.is_some() => trf("Installed: {0}.", &[package]),
         _ => tr("Not installed."),
     }
 }
 
-/// Where the installed package came from; empty without one.
+/// Where the installed package came from, and, on a line of its own, where Google Play
+/// services came from when they are not that package's own; empty without a package.
 pub fn gapps_source(gapps: &Gapps) -> String {
     match &gapps.package {
         Some(p) => {
@@ -1026,7 +1039,31 @@ pub fn gapps_source(gapps: &Gapps) -> String {
             } else {
                 &p.file
             };
-            trf("Downloaded from the LiteGapps project: {0}", &[file])
+            let mut text = trf("Downloaded from the LiteGapps project: {0}", &[file]);
+            if let Some(s) = &p.services {
+                let unknown = "?".to_string();
+                let version = if s.services_version.is_empty() {
+                    &unknown
+                } else {
+                    &s.services_version
+                };
+                let android = if s.android_version.is_empty() {
+                    &unknown
+                } else {
+                    &s.android_version
+                };
+                let file = if s.file.is_empty() {
+                    &s.source
+                } else {
+                    &s.file
+                };
+                text.push('\n');
+                text.push_str(&trf(
+                    "Google Play services {0} from the LiteGapps package for Android {1}: {2}",
+                    &[version, android, file],
+                ));
+            }
+            text
         }
         None => String::new(),
     }

@@ -785,6 +785,14 @@ Google Play をもう一度インストールしてください。</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps からダウンロード: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Android {1} 用 LiteGapps パッケージの Google Play 開発者サービス {0}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。
+Google Play を再インストールすると、次の Android バージョン用のパッケージから取り込みます。
+パッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>

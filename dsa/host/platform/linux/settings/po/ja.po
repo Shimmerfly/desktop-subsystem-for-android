@@ -1257,6 +1257,12 @@ msgstr "インストールされていません。"
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "LiteGapps プロジェクトからダウンロード: {0}"
 
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Android {1} 用 LiteGapps パッケージの Google Play 開発者サービス {0}: {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
+msgstr "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\nGoogle Play を再インストールすると、次の Android バージョン用のパッケージから取り込みます。\nパッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。"
+
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play をダウンロードしてインストールしています。数分かかることがあります。"
 

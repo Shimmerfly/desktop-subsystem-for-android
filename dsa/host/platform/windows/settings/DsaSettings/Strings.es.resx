@@ -785,6 +785,14 @@ Vuelva a instalar Google Play.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Descargado de LiteGapps: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Servicios de Google Play {0} del paquete de LiteGapps para Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.
+Vuelve a instalar Google Play para tomarlos del paquete de la siguiente versión de Android.
+DSA también lo hace la próxima vez que se inicie Android si conservó el paquete.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>ID de Android: {0}</value>
   </data>

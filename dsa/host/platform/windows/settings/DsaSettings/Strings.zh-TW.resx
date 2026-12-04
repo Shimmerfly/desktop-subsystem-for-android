@@ -785,6 +785,14 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
   <data name="Gapps_Source" xml:space="preserve">
     <value>從 LiteGapps 下載：{0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>來自 Android {1} 版 LiteGapps 套件的 Google Play 服務 {0}：{2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。
+重新安裝 Google Play 即可改用下一個 Android 版本套件中的服務。
+如果 DSA 保留了套件，也會在下次啟動 Android 時自動完成。</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID：{0}</value>
   </data>

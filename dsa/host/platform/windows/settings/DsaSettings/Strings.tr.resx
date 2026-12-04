@@ -785,6 +785,14 @@ Google Play'i yeniden yükleyin.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps'ten indirildi: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Android {1} için LiteGapps paketinden Google Play hizmetleri {0}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.
+Bunları sonraki Android sürümünün paketinden almak için Google Play'i yeniden yükleyin.
+Paket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android kimliği: {0}</value>
   </data>

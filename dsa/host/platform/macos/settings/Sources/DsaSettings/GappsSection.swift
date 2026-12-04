@@ -12,6 +12,12 @@ struct GappsSection: View {
                 Banner(kind: .error, title: T("GappsErrorBar.Title"), message: error)
             }
             ValueRow(title: T("GappsStatusCard.Header"), detail: T("GappsStatusCard.Description"), value: vm.statusText)
+            if !vm.servicesText.isEmpty {
+                Note(text: vm.servicesText)
+            }
+            if vm.servicesUpdateNeeded {
+                Banner(kind: .info, title: T("GappsStatusCard.Header"), message: vm.servicesUpdateText)
+            }
             if vm.restartNeeded {
                 Banner(kind: .info, title: T("GappsRestartBar.Title"), message: T("GappsRestartBar.Message"))
             }

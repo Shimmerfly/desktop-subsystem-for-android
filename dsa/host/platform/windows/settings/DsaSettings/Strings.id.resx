@@ -785,6 +785,14 @@ Instal Google Play lagi.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Diunduh dari LiteGapps: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Layanan Google Play {0} dari paket LiteGapps untuk Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.
+Instal ulang Google Play untuk mengambilnya dari paket versi Android berikutnya.
+DSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>

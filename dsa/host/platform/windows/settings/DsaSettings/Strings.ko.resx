@@ -785,6 +785,14 @@ Google Play를 다시 설치하세요.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps에서 받음: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Android {1}용 LiteGapps 패키지의 Google Play 서비스 {0}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.
+Google Play를 다시 설치하면 다음 Android 버전용 패키지에서 가져옵니다.
+패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>

@@ -53,6 +53,39 @@ final class GappsViewModelTests: XCTestCase {
         XCTAssertFalse(DsaService.readGapps(try! Json.parse(installed)).reinstallNeeded)
     }
 
+    func test_fr32_android16_shows_both_packages_google_play_came_from() async {
+        let (cli, vm) = make()
+        let both = installed.replacingOccurrences(
+            of: #""md5":"00"}"#,
+            with: #""md5":"00","services":{"version":"20261001","android_version":"17.0","sdk":37,"#
+                + #""file":"LiteGapps-core-arm64-17.0-20261001-official.zip","source":"https://example.com/17.zip","#
+                + #""md5":"01","services_version":"26.26.34"}}"#)
+        cli.answer("gapps status --json", both)
+        await vm.load()
+        XCTAssertEqual(vm.info?.package?.services, GappsServicesInfo(
+            version: "20261001", androidVersion: "17.0", sdk: 37,
+            file: "LiteGapps-core-arm64-17.0-20261001-official.zip", source: "https://example.com/17.zip",
+            servicesVersion: "26.26.34"))
+        XCTAssertEqual(vm.servicesText, "Gapps_ServicesSource")
+        XCTAssertFalse(vm.servicesUpdateNeeded)
+        XCTAssertFalse(vm.canInstall)
+        XCTAssertNil(DsaService.readGapps(try! Json.parse(installed)).package?.services)
+    }
+
+    func test_fr32_an_android16_install_from_before_offers_install_to_replace_play_services() async {
+        let (cli, vm) = make()
+        let before = installed.replacingOccurrences(of: #""restart_needed":false"#,
+                                                    with: #""restart_needed":false,"services_update_needed":true"#)
+        cli.answer("gapps status --json", before)
+        await vm.load()
+        XCTAssertTrue(vm.servicesUpdateNeeded)
+        XCTAssertEqual(vm.servicesUpdateText, "Gapps_ServicesUpdateNeeded")
+        XCTAssertEqual(vm.servicesText, "")
+        XCTAssertEqual(vm.state, .installed, "the image is still used meanwhile")
+        XCTAssertTrue(vm.canInstall, "installing again replaces them")
+        XCTAssertTrue(vm.canRemove)
+    }
+
     func test_fr32_before_install_the_item_offers_install_only() async {
         let (cli, vm) = make()
         XCTAssertFalse(vm.canInstall, "nothing is offered before the service has answered")

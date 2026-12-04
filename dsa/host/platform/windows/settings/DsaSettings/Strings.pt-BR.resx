@@ -785,6 +785,14 @@ Instale o Google Play novamente.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Baixado do LiteGapps: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Serviços do Google Play {0} do pacote LiteGapps para Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.
+Reinstale o Google Play para pegá-los do pacote da próxima versão do Android.
+O DSA também faz isso na próxima inicialização do Android se tiver guardado o pacote.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>

@@ -1257,6 +1257,12 @@ msgstr "Non installé."
 msgid "Downloaded from the LiteGapps project: {0}"
 msgstr "Téléchargé depuis le projet LiteGapps : {0}"
 
+msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
+msgstr "Services Google Play {0} issus du paquet LiteGapps pour Android {1} : {2}"
+
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
+msgstr "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nRéinstallez Google Play pour les prendre dans le paquet de la version suivante d'Android.\nDSA le fait aussi au prochain démarrage d'Android s'il a conservé le paquet."
+
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Téléchargement et installation de Google Play. Cela peut prendre plusieurs minutes."
 

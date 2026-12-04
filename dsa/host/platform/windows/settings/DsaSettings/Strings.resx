@@ -785,6 +785,14 @@ Install Google Play again.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Downloaded from LiteGapps: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Google Play services {0} from the LiteGapps package for Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>The Google Play services in this package do not work on this Android, so Google sign-in fails.
+Install Google Play again to take them from the package for the next Android version.
+DSA also does this the next time Android starts if it kept the package.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>

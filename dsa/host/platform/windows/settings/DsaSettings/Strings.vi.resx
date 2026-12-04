@@ -785,6 +785,14 @@ Hãy cài đặt lại Google Play.</value>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Tải từ LiteGapps: {0}</value>
   </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.
+Hãy cài lại Google Play để lấy chúng từ gói cho phiên bản Android kế tiếp.
+DSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói.</value>
+  </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
   </data>
