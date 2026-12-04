@@ -136,6 +136,7 @@ fn nfr1_the_report_has_every_part_between_begin_and_end_and_says_what_it_could_n
         file_mappings: Vec::new(),
         mounts: None,
         page_cache_walk: None,
+        persistent_memory_disks: Vec::new(),
     });
     assert_eq!(lines.first().map(String::as_str), Some("begin"));
     assert_eq!(lines.last().map(String::as_str), Some("end"));
@@ -414,4 +415,49 @@ fn nfr1_the_report_names_the_files_the_mapped_page_cache_holds() {
     assert!(without
         .iter()
         .any(|l| l.starts_with("missing mapped-files ")));
+}
+
+#[test]
+fn nfr1_the_report_says_whether_each_persistent_memory_disk_is_read_only() {
+    // Image test run 47263986256 (Android 17, x86_64) asked the shell for
+    // /sys/block/pmem*/ro, which SELinux refuses it ("avc: denied { read } for name="ro"
+    // dev="sysfs" scontext=u:r:shell:s0 tcontext=u:object_r:sysfs:s0"), so the check read
+    // nothing and failed although the disks were read only. The report runs as root and
+    // reads the flags for it.
+    let lines = report(&Sources {
+        persistent_memory_disks: vec![
+            ("pmem0".into(), Ok("1\n".into())),
+            ("pmem1".into(), Ok("0\n".into())),
+            (
+                "pmem2".into(),
+                Err("its ro flag could not be read: denied".into()),
+            ),
+            ("pmem3".into(), Ok("\n".into())),
+        ],
+        ..Sources::default()
+    });
+    assert!(
+        lines.contains(&"block-read-only pmem0 1".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"block-read-only pmem1 0".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(
+            &"missing block-read-only pmem2 its ro flag could not be read: denied".to_string()
+        ),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"missing block-read-only pmem3 its ro flag reads \"\"".to_string()),
+        "{lines:?}"
+    );
+    // Inside the report, before its end.
+    assert_eq!(lines.last().map(String::as_str), Some("end"));
+    // A guest without persistent memory has no such line.
+    assert!(!report(&Sources::default())
+        .iter()
+        .any(|l| l.contains("block-read-only")));
 }

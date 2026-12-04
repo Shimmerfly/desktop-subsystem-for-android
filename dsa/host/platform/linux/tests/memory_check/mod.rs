@@ -660,6 +660,34 @@ fn report_lines<'a>(lines: &'a [String], kind: &'a str) -> impl Iterator<Item = 
     })
 }
 
+/// What the kernel memory report (`lines`, from [`kernel_report`]) says of the guest's
+/// persistent memory disks: the problems, none when it names at least one and every one it
+/// names is read only. The guest reads the flags as root, which the shell may not.
+pub fn persistent_memory_problems(lines: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut disks = 0;
+    for words in report_lines(lines, "block-read-only") {
+        disks += 1;
+        match words.as_slice() {
+            [_, "1"] => {}
+            [name, flag] => {
+                problems.push(format!("{name} is not read only (its ro flag is {flag})"))
+            }
+            other => problems.push(format!("a disk line the check cannot read: {other:?}")),
+        }
+    }
+    for line in lines {
+        if let Some(why) = line.strip_prefix("missing block-read-only ") {
+            disks += 1;
+            problems.push(format!("the guest could not read the flag: {why}"));
+        }
+    }
+    if disks == 0 {
+        problems.push("the guest's report names no persistent memory disk".to_string());
+    }
+    problems
+}
+
 fn number(word: Option<&&str>) -> u64 {
     word.and_then(|w| w.parse().ok()).unwrap_or(0)
 }
