@@ -84,7 +84,7 @@ therefore never depend on those documents; a comment may name them only as being
    build directory run each other's binaries. Never set `CARGO_TARGET_DIR` or a shared
    output directory anywhere that outlives a single command.
 5. **Prune worktrees you are not using.** Android images, the kernel and gfxstream are large
-   builds, and a forgotten worktree holds gigabytes.
+   builds, and a forgotten worktree holds gigabytes. "Where files go" 6 says when.
 6. **One worktree per agent, and never two workers in the same checkout.** Switching
    branches changes every file under that checkout, so a `git checkout` while an agent is
    working pulls the files out from under it.
@@ -97,8 +97,11 @@ therefore never depend on those documents; a comment may name them only as being
    2. Delete the remote branch yourself: `git push origin --delete <branch>`, and confirm
       with `git ls-remote --heads origin <branch>` that nothing is left.
    3. Remove the worktree (`git worktree remove`) and the local branch (`git branch -D`).
-      If Windows refuses because a file is still open, leave the folder, and remove it once
-      the shell or process holding it has moved out.
+      If Windows refuses because a file is still open, move the shell out of the folder,
+      stop what holds it, and try again before the turn ends (`rd /s /q "\\?\<path>"` also
+      handles paths longer than 260 characters). Reporting "the folder is left" does not
+      finish the cleanup: a folder still there at the end of the turn is listed in the
+      report, and the next session removes it first (see "Where files go" 6).
 9. **Only `main`, `develop` and `release` stay on the remote.** A branch merged into
    `develop` is deleted; its commits are in `develop`, so nothing is kept for it.
 10. **Integrate on `develop` without waiting for CI.** Feature branches go into `develop` as soon as
@@ -147,6 +150,20 @@ Job names are English sentence case and say briefly what the job does. Matrix jo
    it inside `.scratch/`.
 5. If a task seems to need a path outside the repository, ask before writing there. Being
    asked and told yes is the only exception, and it covers that path for that task.
+6. **Clean up when the task is done, in the same session.** A task is done when its pull
+   request is merged or the owner says it is finished. Then the session that ran it deletes
+   the task's worktree and local branch, its `.scratch/<name>/` folders, and any build output
+   it made. A downloaded build (Development builds, CI artifacts, installers, images) is
+   deleted once a newer one is installed or the check it was for is over. What an experiment
+   found goes into `docs/RESEARCH.md` first; the probe goes with the cleanup. The reason:
+   on 2026-12-04 this repository held about 115 GB of finished work (504 `.scratch` folders,
+   19 worktree folders no git worktree pointed at), because nothing said when to delete it.
+   - Keep only what an unfinished task still uses, and say which task it is for.
+   - Never delete keys, certificates or anything that may be the only copy (for example
+     `.scratch/release-keys*`, `test_keys`, `*.key`) without asking the owner.
+   - Every session starts by comparing `.claude/worktrees/` with `git worktree list`: a folder
+     no worktree points at, or a worktree whose branch is merged, is removed before other
+     work.
 
 ## Repository root
 
