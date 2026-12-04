@@ -1526,6 +1526,28 @@ macro_rules! host_api_conformance {
             );
         }
         #[test]
+        fn fr32_android16_play_services_signed_by_someone_else_leave_the_settings_as_they_were() {
+            $crate::host_api_conformance::foreign_play_services_leave_nothing(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr32_an_android16_install_from_before_gets_play_services_from_android17_at_the_next_start(
+        ) {
+            $crate::host_api_conformance::android16_install_from_before_is_mended(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr32_making_an_android16_image_again_holds_up_no_other_change() {
+            $crate::host_api_conformance::android16_mending_holds_up_no_other_change(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
         fn fr5_touch_gestures_off_is_on_by_default_and_reports_what_the_window_manager_said() {
             $crate::host_api_conformance::touch_gestures_report_reaches_the_settings(&mut || $make);
         }
@@ -4026,32 +4048,151 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
 }
 
 /// Serves LiteGapps' file host from memory: the feed of x86_64 builds for API level 36, and
-/// `zip` as its one build.
-struct FakeLiteGapps(HashMap<String, Vec<u8>>);
+/// `zip` as its one build. While the fourth field is set it answers nothing, as a computer with
+/// no connection.
+struct FakeLiteGapps(
+    HashMap<String, Vec<u8>>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<HeldDownload>,
+    Arc<AtomicBool>,
+);
+
+/// Holds downloads of the Android 17 build back while it is closed, as a slow connection does.
+#[derive(Default)]
+struct HeldDownload {
+    /// Whether it is closed, and whether a download has reached it.
+    state: Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl HeldDownload {
+    fn close(&self) {
+        self.state.lock().unwrap().0 = true;
+    }
+
+    fn open(&self) {
+        self.state.lock().unwrap().0 = false;
+        self.changed.notify_all();
+    }
+
+    /// Whether a download is held back, or was.
+    fn reached(&self) -> bool {
+        self.state.lock().unwrap().1
+    }
+
+    fn pass(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = true;
+        while state.0 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+}
 
 const FAKE_PROJECT: &str = "https://litegapps.test/projects/litegapps";
 
 impl FakeLiteGapps {
+    /// The Android 16 build `zip`, listed with `md5`, and the sample Android 17 build, which
+    /// Google Play services for Android 16 come from.
     fn new(zip: &[u8], md5: &str) -> FakeLiteGapps {
-        let path =
-            "/litegapps/x86_64/36/core/2026-10-01/LiteGapps-core-x86_64-16.0-20261001-official.zip";
-        let feed = gapps::listing::fixture::feed(&[gapps::listing::fixture::item(
-            path,
-            zip.len() as u64,
-            md5,
-        )]);
-        FakeLiteGapps(HashMap::from([
-            (
-                format!("{FAKE_PROJECT}/rss?path=/litegapps/x86_64/36/core"),
-                feed.into_bytes(),
-            ),
-            (format!("{FAKE_PROJECT}/files{path}/download"), zip.to_vec()),
-        ]))
+        let services = gapps::package::fixture::sample_for("x86_64", 37);
+        FakeLiteGapps::with_services(zip, md5, &services)
     }
+
+    /// The Android 16 build `zip`, listed with `md5`, and the Android 17 build `services`.
+    fn with_services(zip: &[u8], md5: &str, services: &[u8]) -> FakeLiteGapps {
+        let mut served = HashMap::new();
+        for (sdk, android, data, digest) in [
+            (36, "16.0", zip, md5.to_string()),
+            (37, "17.0", services, md5_of(services)),
+        ] {
+            let path = format!(
+                "/litegapps/x86_64/{sdk}/core/2026-10-01/\
+                 LiteGapps-core-x86_64-{android}-20261001-official.zip"
+            );
+            let feed = gapps::listing::fixture::feed(&[gapps::listing::fixture::item(
+                &path,
+                data.len() as u64,
+                &digest,
+            )]);
+            served.insert(
+                format!("{FAKE_PROJECT}/rss?path=/litegapps/x86_64/{sdk}/core"),
+                feed.into_bytes(),
+            );
+            served.insert(
+                format!("{FAKE_PROJECT}/files{path}/download"),
+                data.to_vec(),
+            );
+        }
+        FakeLiteGapps(served, Arc::default(), Arc::default(), Arc::default())
+    }
+
+    /// What holds downloads of the Android 17 build back while it is closed.
+    fn services_download(&self) -> Arc<HeldDownload> {
+        Arc::clone(&self.2)
+    }
+
+    /// What cuts the fake off while set, which stays usable once the fake is handed over.
+    fn offline(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.3)
+    }
+
+    /// The URLs asked for so far, in order, which stays readable once the fake is handed over.
+    fn asked(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.1)
+    }
+}
+
+/// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
+/// Android 16 come from.
+const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
+
+/// How many times the Android 17 build was downloaded, of the URLs in `asked`.
+fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|url| url.as_str() == FAKE_SERVICES_DOWNLOAD)
+        .count()
+}
+
+/// Every file under `dir`, as paths from it, sorted.
+fn files_under(dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                let parts: Vec<_> = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                found.push(parts.join("/"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, dir, &mut found);
+    found.sort();
+    found
 }
 
 impl crate::update::store::Fetch for FakeLiteGapps {
     fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+        self.1.lock().unwrap().push(url.to_string());
+        if self.3.load(Ordering::SeqCst) {
+            return Err(format!("{url} cannot be reached: no connection"));
+        }
+        if url == FAKE_SERVICES_DOWNLOAD {
+            self.2.pass();
+        }
         let body = self.0.get(url).ok_or_else(|| format!("404 for {url}"))?;
         out.write_all(body).map_err(|e| e.to_string())?;
         Ok(body.len() as u64)
@@ -4099,6 +4240,12 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     let androids = Arc::new(FakeAndroids::default());
     let zip = gapps::package::fixture::sample();
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let work = scratch.join(format!(
+        "dsa-conformance-gapps-reach-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&work);
     let disks = gapps_disks("reach", scratch);
     let service = gapps_service(
         androids.clone(),
@@ -4123,6 +4270,7 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     for stage in [
         gapps::Stage::Listing,
         gapps::Stage::Downloading,
+        gapps::Stage::DownloadingServices,
         gapps::Stage::Building,
     ] {
         assert!(stages.contains(&stage), "{stage:?} in {stages:?}");
@@ -4132,6 +4280,22 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     assert_eq!(package.android_version, "16.0");
     assert_eq!((package.arch.as_str(), package.sdk), ("x86_64", 36));
     assert_eq!(package.md5, md5_of(&zip));
+    // On Android 16 Google Play services come from the Android 17 build, and both are told.
+    let services = package.services.clone().expect("both sources are recorded");
+    assert_eq!(
+        (services.sdk, services.android_version.as_str()),
+        (37, "17.0")
+    );
+    assert_eq!(
+        services.md5,
+        md5_of(&gapps::package::fixture::sample_for("x86_64", 37))
+    );
+    assert_eq!(services.services_version, "26.26.34");
+    assert!(!installed.services_update_needed);
+    // Both builds were downloaded once and deleted once the image was made: nothing of them is
+    // kept.
+    assert_eq!(services_downloads(&asked), 1);
+    assert_eq!(files_under(&work), Vec::<String>::new());
     let guest = installed
         .guest
         .clone()
@@ -4150,6 +4314,10 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     let image = disk.image(Addon::Gapps).expect("on the add-on disk");
     let files = crate::erofs::read::files(&image);
     assert!(files.contains_key("product/priv-app/GmsCore/GmsCore.apk"));
+    assert_eq!(
+        files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+        b"gmscore for 37"
+    );
     assert!(files
         .keys()
         .all(|path| path.starts_with("product/") || path.starts_with("system_ext/")));
@@ -4189,6 +4357,7 @@ fn old_gapps_record(zip: &[u8]) -> gapps::GappsPackage {
         source: format!("{FAKE_PROJECT}/files/LiteGapps-core-x86_64-16.0-20261001-official.zip"),
         md5: md5_of(zip),
         image_format: 0,
+        services: None,
     }
 }
 
@@ -4197,57 +4366,87 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
     let zip = gapps::package::fixture::sample();
-    store
-        .set_gapps(&user, Some(&old_gapps_record(&zip)))
-        .unwrap();
+    let old = old_gapps_record(&zip);
+    store.set_gapps(&user, Some(&old)).unwrap();
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let offline = lite.offline();
+    let asked = lite.asked();
     let work = scratch.join(format!("dsa-conformance-gapps-old-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let kept = gapps::Source::new(Arc::new(crate::update::store::FileFetch), &work)
-        .kept_package(&user)
-        .unwrap();
     let disks = gapps_disks("old", scratch);
     let service = HostApiService::new(androids.clone(), "test service")
         .with_settings(store.clone(), facts())
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
+        .with_gapps_retry(Duration::from_millis(200))
         .with_addon_disks(disks.clone());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
 
-    // The package was not kept, so the image cannot be made again: the user installs it again,
-    // and no boot lays the old image over.
+    // No boot lays the old image over. Nothing is kept to make it again from: the next boot
+    // that reaches the desktop downloads the builds again, so nothing asks the user yet.
     let status = client.gapps().unwrap();
     assert_eq!(status.package.as_ref().map(|p| p.image_format), Some(0));
-    assert!(status.reinstall_needed);
+    assert!(!status.reinstall_needed);
     assert!(!status.restart_needed);
     assert_eq!(gapps::bootconfig_for(&*store, &user, &[]), "");
 
-    // With the package kept, the first boot that reaches the desktop makes the image again and
-    // puts it on the add-on disk, and the next boot lays it over.
-    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    std::fs::write(&kept, &zip).unwrap();
-    assert!(!client.gapps().unwrap().reinstall_needed);
+    // With no connection the builds cannot be downloaded: the status says so, the record stays,
+    // and nothing is left in the work folder.
+    offline.store(true, Ordering::SeqCst);
     client.start().unwrap();
+    assert!(
+        eventually(|| client.gapps().unwrap().reinstall_needed),
+        "the status did not say the image could not be made again"
+    );
     let disk = disks(&user).unwrap();
+    assert!(!disk.holds(Addon::Gapps));
+    assert_eq!(store.gapps(&user).unwrap(), Some(old.clone()));
+    assert_eq!(files_under(&work), Vec::<String>::new());
+
+    // Once the connection is back, a later try downloads the builds again, makes the image and
+    // puts it on the add-on disk, without the user doing anything, and the next boot lays it
+    // over.
+    let tried = asked.lock().unwrap().len();
+    offline.store(false, Ordering::SeqCst);
     assert!(
         eventually(|| disk.holds(Addon::Gapps)),
         "the image was not made again"
     );
+    assert!(asked.lock().unwrap().len() > tried, "it was tried again");
     assert!(eventually(|| store
         .gapps(&user)
         .unwrap()
         .is_some_and(|p| p.image_format == gapps::IMAGE_FORMAT)));
+    // The record names the builds just downloaded.
+    let recorded = store.gapps(&user).unwrap().unwrap();
+    assert_eq!(recorded.md5, md5_of(&zip));
+    assert!(
+        recorded.source.starts_with(FAKE_PROJECT),
+        "{}",
+        recorded.source
+    );
+    assert_ne!(recorded.source, old.source);
+    assert_eq!(recorded.services.as_ref().map(|s| s.sdk), Some(37));
     let image = disk.image(Addon::Gapps).unwrap();
     let files = crate::erofs::read::files(&image);
     for partition in ["product", "system_ext"] {
         let allowlist = format!("{partition}/etc/permissions/{}", gapps::privapp::FILE_NAME);
         assert!(files.contains_key(&allowlist), "{allowlist}");
     }
+    assert!(
+        eventually(|| !client.gapps().unwrap().reinstall_needed),
+        "the status still says the image could not be made"
+    );
     let status = client.gapps().unwrap();
-    assert!(!status.reinstall_needed);
     assert!(status.restart_needed, "it is laid over from the next start");
     assert!(
         gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
+    );
+    // Nothing of either build is kept once the image is made.
+    assert!(
+        eventually(|| files_under(&work).is_empty()),
+        "{:?}",
+        files_under(&work)
     );
     let _ = std::fs::remove_dir_all(&work);
 }
@@ -4342,6 +4541,217 @@ pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Pat
     }
     assert_eq!(store.gapps(&user).unwrap(), None);
     assert!(disks(&user).unwrap().contents().is_empty());
+}
+
+pub fn foreign_play_services_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    // The Android 17 build's Google Play services are signed with another certificate.
+    let foreign = gapps::package::fixture::sample_signed(
+        "x86_64",
+        37,
+        gapps::package::fixture::OTHER_CERTIFICATE,
+        35,
+    );
+    let lite = FakeLiteGapps::with_services(&zip, &md5_of(&zip), &foreign);
+    let disks = gapps_disks("foreign", scratch);
+    let service = gapps_service(
+        androids.clone(),
+        store.clone(),
+        lite,
+        "foreign",
+        scratch,
+        disks.clone(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    connect(&mut *connector).start().unwrap();
+    match connect(&mut *connector).install_gapps(&mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InstallRefused);
+            assert!(
+                detail.contains("not signed with the same certificate"),
+                "{detail}"
+            );
+        }
+        other => panic!("expected the build to be refused, got {other:?}"),
+    }
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(disks(&user).unwrap().contents().is_empty());
+}
+
+pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    // What the service recorded for an Android 16 install before Google Play services came
+    // from the Android 17 build: the build's own Play services are in its image.
+    let before = gapps::GappsPackage {
+        image_format: gapps::IMAGE_FORMAT,
+        ..old_gapps_record(&zip)
+    };
+    store.set_gapps(&user, Some(&before)).unwrap();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let offline = lite.offline();
+    let work = scratch.join(format!("dsa-conformance-gapps-mend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    // What an earlier DSA kept once the image was made (the Android 16 build, and in a
+    // development build the Android 17 one too), and half a download a stopped run left.
+    let stem = crate::settings::user_file_stem(&user).unwrap();
+    let left = work.join(&stem);
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("gapps-package.zip"), &zip).unwrap();
+    std::fs::write(left.join("gapps-services.zip"), b"kept before").unwrap();
+    std::fs::write(left.join("gapps-services-rebuild.zip"), b"half a download").unwrap();
+    let disks = gapps_disks("mend", scratch);
+    let disk = disks(&user).unwrap();
+    let old = erofs_image(4096);
+    disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
+        .unwrap();
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_settings(store.clone(), facts())
+        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
+        .with_gapps_retry(Duration::from_millis(200))
+        .with_addon_disks(disks.clone());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+
+    // The status says so, and the image is still laid over meanwhile.
+    let status = client.gapps().unwrap();
+    assert!(status.services_update_needed);
+    assert!(!status.reinstall_needed);
+    assert!(
+        gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
+    );
+    // The service removed what was kept and left as it started: nothing stays.
+    assert_eq!(files_under(&work), Vec::<String>::new());
+
+    // With no connection, the first boot that reaches the desktop cannot download the builds:
+    // the image the user has stays in use, and nothing is left.
+    offline.store(true, Ordering::SeqCst);
+    client.start().unwrap();
+    assert!(
+        eventually(|| asked.lock().unwrap().len() >= 2),
+        "the boot did not try to make the image again"
+    );
+    assert_eq!(disk.image(Addon::Gapps), Some(old.clone()));
+    assert_eq!(store.gapps(&user).unwrap(), Some(before.clone()));
+    let status = client.gapps().unwrap();
+    assert!(status.services_update_needed);
+    assert!(!status.reinstall_needed, "the image still works");
+    assert!(
+        gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
+    );
+    assert_eq!(files_under(&work), Vec::<String>::new());
+
+    // Once the connection is back, a later try makes the image again, with Google Play
+    // services from the Android 17 build, without the user removing anything.
+    offline.store(false, Ordering::SeqCst);
+    assert!(
+        eventually(|| store
+            .gapps(&user)
+            .unwrap()
+            .is_some_and(|package| package.services.is_some())),
+        "Google Play services were not taken from the Android 17 build"
+    );
+    let image = disk.image(Addon::Gapps).expect("on the add-on disk");
+    let files = crate::erofs::read::files(&image);
+    assert_eq!(
+        files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+        b"gmscore for 37"
+    );
+    assert_eq!(
+        files["product/priv-app/Phonesky/Phonesky.apk"], b"vending",
+        "everything else from the Android 16 build"
+    );
+    // The record names both builds just downloaded.
+    let recorded = store.gapps(&user).unwrap().unwrap();
+    assert_eq!(recorded.md5, md5_of(&zip));
+    assert_ne!(recorded.source, before.source);
+    assert_eq!(recorded.services.as_ref().map(|s| s.sdk), Some(37));
+    let status = client.gapps().unwrap();
+    assert!(!status.services_update_needed);
+    assert!(!status.reinstall_needed);
+    // Both builds were downloaded for it, since none was kept, and are deleted once the image
+    // is made: nothing stays.
+    assert_eq!(services_downloads(&asked), 1);
+    assert!(
+        eventually(|| files_under(&work).is_empty()),
+        "{:?}",
+        files_under(&work)
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Making an Android 16 install from before again downloads both builds away from every lock:
+/// while the download of the Android 17 build is slow, the user can still remove Google Play at
+/// once, and the image made from the old record is then not put back, nor anything of either
+/// build kept.
+pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    let before = gapps::GappsPackage {
+        image_format: gapps::IMAGE_FORMAT,
+        ..old_gapps_record(&zip)
+    };
+    store.set_gapps(&user, Some(&before)).unwrap();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let held = lite.services_download();
+    held.close();
+    // However the test ends, the download is let go in the end.
+    let release = Arc::clone(&held);
+    let _release = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(30));
+        release.open();
+    });
+    let work = scratch.join(format!("dsa-conformance-gapps-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let disks = gapps_disks("held", scratch);
+    let disk = disks(&user).unwrap();
+    let old = erofs_image(4096);
+    disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
+        .unwrap();
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_settings(store.clone(), facts())
+        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
+        .with_addon_disks(disks.clone());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    assert!(
+        eventually(|| held.reached()),
+        "the boot did not start making the image again"
+    );
+
+    // The download is still under way, and the removal does not wait for it.
+    let asked_at = Instant::now();
+    let removed = client.remove_gapps().expect("removing Google Play");
+    assert!(
+        asked_at.elapsed() < Duration::from_secs(10),
+        "the removal waited {:?} for the download",
+        asked_at.elapsed()
+    );
+    assert_eq!(removed.package, None);
+    assert!(!disk.holds(Addon::Gapps));
+
+    // Once the download ends, the image is not made from the old record, and nothing of
+    // either build stays.
+    held.open();
+    assert!(
+        eventually(|| files_under(&work).is_empty()),
+        "{:?}",
+        files_under(&work)
+    );
+    assert_eq!(services_downloads(&asked), 1);
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(!disk.holds(Addon::Gapps));
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// The images a DSA from before the add-on disk left on a user's Android disk move onto their

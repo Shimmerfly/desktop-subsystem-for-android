@@ -21,6 +21,22 @@
 //! once more, and the host moves it onto the add-on disk and has the guest delete it
 //! ([`Upkeep::MoveImage`]), so nothing of it stays in `/data`.
 //!
+//! On Android 16 the build's own Google Play services do not work: they find none of their
+//! modules on a released Android 16 and stop answering every few seconds, so the Play Store's
+//! sign-in does nothing. There the service also downloads LiteGapps' newest Core build of the
+//! next Android version for the same processor ([`services_sdk`]) and takes Google Play services
+//! from it, and everything else from the build for the guest ([`package::build_image_with_services`]).
+//! An install recorded before this ([`GappsPackage::services_update_needed`]) is made again the
+//! same way at the next start of Android, or when the user installs Google Play again.
+//!
+//! No build is kept, on any Android version or host: DSA keeps on the disk only what it uses.
+//! Every build is deleted as soon as its image is made, whether or not that succeeds
+//! ([`Download`]), and a download that breaks off leaves nothing. Whenever the image must be
+//! made again (a new image format, a lost image, an install from before that needs other
+//! Google Play services), the service downloads the newest builds for the guest's API level and
+//! architecture again and records them ([`Source::download_again`]). While it cannot download
+//! them, the image the user has stays in use.
+//!
 //! ```text
 //! image root
 //!   product/{app,priv-app,framework}/...             over the same folders of /product
@@ -55,12 +71,47 @@ pub const IMAGE_KEY: &str = "gapps_image";
 /// guest now lays over (an overlay of a folder the image lacks fails) and the privileged
 /// permission allowlist ([`privapp`]), without which Android stops at every boot when Google's
 /// apps ask for a privileged permission LiteGapps' lists leave out. Such an image is never laid
-/// over the system: it is made again from the kept package, or the user installs it again.
+/// over the system: it is made again from builds downloaded again, or the user installs it
+/// again.
 ///
 /// 2: every folder the guest lays over, and an allowlist in each partition.
 pub const IMAGE_FORMAT: u32 = 2;
-/// The name of the kept package, in the user's folder of the package folder.
-const KEPT_PACKAGE: &str = "gapps-package.zip";
+/// What a DSA from before kept in each user's folder once their image was made: the build for
+/// their Android, and in a development build, the build Google Play services were taken from.
+/// Nothing keeps them now, and a copy found there goes.
+const KEPT_BEFORE: [&str; 2] = ["gapps-package.zip", "gapps-services.zip"];
+/// The build for the guest, while an install downloads it.
+const DOWNLOAD: &str = "gapps-download.zip";
+/// The build Google Play services are taken from, while an install downloads it.
+const SERVICES_DOWNLOAD: &str = "gapps-services-download.zip";
+/// The build for the guest, while making an image again downloads it.
+const REBUILD_DOWNLOAD: &str = "gapps-rebuild-download.zip";
+/// The build Google Play services are taken from, while making an image again downloads it.
+const SERVICES_REBUILD_DOWNLOAD: &str = "gapps-services-rebuild.zip";
+/// The image, from when it is made until it is on the add-on disk.
+const IMAGE: &str = "gapps-system.img";
+/// What an install or making an image again puts in a user's work folder for a while: the
+/// downloads, the image, and what the image is made from (see [`package`]). A service that
+/// stopped in the middle of one leaves them, and the next one removes them.
+const WORK_FILES: [&str; 6] = [
+    DOWNLOAD,
+    SERVICES_DOWNLOAD,
+    REBUILD_DOWNLOAD,
+    SERVICES_REBUILD_DOWNLOAD,
+    IMAGE,
+    "gapps-system.scan.apk",
+];
+/// The folder Google Play services wait in, taken out of their build, until they go into the
+/// image.
+const WORK_DIRS: [&str; 1] = ["gapps-system.services"];
+
+/// The API level of the build Google Play services are taken from for a guest at API level
+/// `sdk`, when that guest's own build's do not work there: LiteGapps' Android 16 build carries
+/// Google Play services 25.08.34, which find none of their modules on a released Android 16,
+/// while its Android 17 build's run there. `None` when the guest's own build's are used.
+pub fn services_sdk(sdk: u32) -> Option<u32> {
+    (sdk == 36).then_some(37)
+}
 /// LiteGapps' name for the build DSA installs: Google Play services, the Play Store, the
 /// services framework, and the account sync adapters.
 pub const VARIANT: &str = "core";
@@ -95,6 +146,46 @@ pub struct GappsPackage {
     /// for one a host from before formats were recorded made.
     #[serde(default)]
     pub image_format: u32,
+    /// The build Google Play services were taken from, when they are not the build's own
+    /// ([`services_sdk`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<ServicesPackage>,
+}
+
+/// The LiteGapps Core build of another Android version that the installed Google apps take
+/// Google Play services from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicesPackage {
+    /// The build's date, yyyymmdd.
+    pub version: String,
+    /// The Android version the build is for, as LiteGapps names it ("17.0").
+    pub android_version: String,
+    /// The Android API level the build is for.
+    pub sdk: u32,
+    /// The file downloaded.
+    pub file: String,
+    /// Where it came from.
+    pub source: String,
+    /// The MD5 digest the file host published for it.
+    pub md5: String,
+    /// Google Play services' own version, as their manifest names it ("26.26.34"); empty when
+    /// it names none.
+    #[serde(default)]
+    pub services_version: String,
+}
+
+impl ServicesPackage {
+    fn from_download(package: GappsPackage, services_version: Option<String>) -> ServicesPackage {
+        ServicesPackage {
+            version: package.version,
+            android_version: package.android_version,
+            sdk: package.sdk,
+            file: package.file,
+            source: package.source,
+            md5: package.md5,
+            services_version: services_version.unwrap_or_default(),
+        }
+    }
 }
 
 impl GappsPackage {
@@ -102,6 +193,13 @@ impl GappsPackage {
     /// boot lays it over the system.
     pub fn outdated(&self) -> bool {
         self.image_format < IMAGE_FORMAT
+    }
+
+    /// Whether its image holds the build's own Google Play services on an Android where they do
+    /// not work ([`services_sdk`]), as an install from before DSA took them from another build
+    /// does. The image is still laid over, but Google Play does not work until it is made again.
+    pub fn services_update_needed(&self) -> bool {
+        services_sdk(self.sdk).is_some() && self.services.is_none()
     }
 }
 
@@ -212,20 +310,23 @@ pub fn restart_needed(installed: Option<&GappsPackage>, guest: Option<&GuestGapp
     guest.is_some_and(|guest| guest.active != usable)
 }
 
-/// Whether the user must install Google Play again: their package's image is of an older format,
-/// or is neither on the add-on disk (`on_disk`) nor, as far as the running guest says, left in
-/// its `/data`, and its download was not kept (`kept`), so it cannot be made again.
+/// Whether the user's Google apps wait for the image to be made again and it could not be
+/// (`not_made`): their package's image is of an older format, or is neither on the add-on disk
+/// (`on_disk`) nor, as far as the running guest says, left in its `/data`, so Android starts
+/// without Google's apps. `not_made` holds when the service tried and could not download the
+/// builds again or make the image of them (it tries again later), or cannot make it at all.
+/// Installing Google Play makes it at once.
 pub fn reinstall_needed(
     installed: Option<&GappsPackage>,
     on_disk: bool,
     guest: Option<&GuestGapps>,
-    kept: bool,
+    not_made: bool,
 ) -> bool {
     let Some(package) = installed else {
         return false;
     };
     let lost = !on_disk && guest.is_some_and(|guest| !guest.left_on_data);
-    (package.outdated() || lost) && !kept
+    (package.outdated() || lost) && not_made
 }
 
 /// What a boot of a user's Android that reached its desktop needs done for the Google apps,
@@ -240,23 +341,31 @@ pub enum Upkeep {
     /// An image an older DSA sent is on the Android disk and not yet on the add-on disk: it is
     /// moved there and then removed from the Android disk.
     MoveImage,
-    /// The image is of an older format, or is lost, and the package is kept: it is made again
-    /// and put on the add-on disk, and any copy on the Android disk goes.
+    /// The image is of an older format, or is lost: the newest builds for the guest are
+    /// downloaded again, the image is made of them and put on the add-on disk, and any copy on
+    /// the Android disk goes.
     Rebuild,
-    /// The image is of an older format, or is lost, and the package is not kept: the user
-    /// installs Google Play again, as their status says. Any copy on the Android disk, of no
-    /// use, goes.
+    /// The image is of an older format, or is lost, and the service cannot make it again (it
+    /// cannot download, or the guest runs an Android no build is for): the user installs
+    /// Google Play again, as their status says. Any copy on the Android disk, of no use, goes.
     Reinstall,
+    /// The image is on the add-on disk, but holds the build's own Google Play services on an
+    /// Android where they do not work ([`GappsPackage::services_update_needed`]): the newest
+    /// builds for the guest and of the next Android version are downloaded again, and the image
+    /// is made of them with Google Play services from the latter. Until then the image stays
+    /// in use. Any copy on the Android disk goes once it is made.
+    ReplaceServices,
 }
 
 /// What `user`'s running Android needs, from what their settings record (`installed`), what
-/// the guest says, whether the add-on disk holds the image (`on_disk`) and whether the package
-/// is kept: see [`Upkeep`].
+/// the guest says, whether the add-on disk holds the image (`on_disk`) and whether the service
+/// can make the image again (`can_rebuild`: it downloads builds, and the guest runs an Android
+/// a build is for): see [`Upkeep`].
 pub fn upkeep(
     installed: Option<&GappsPackage>,
     guest: &GuestGapps,
     on_disk: bool,
-    kept: bool,
+    can_rebuild: bool,
 ) -> Upkeep {
     let Some(package) = installed else {
         return if guest.left_on_data {
@@ -266,6 +375,9 @@ pub fn upkeep(
         };
     };
     if !package.outdated() && on_disk {
+        if package.services_update_needed() && can_rebuild {
+            return Upkeep::ReplaceServices;
+        }
         return if guest.left_on_data {
             Upkeep::RemoveImage
         } else {
@@ -275,7 +387,7 @@ pub fn upkeep(
     if !package.outdated() && guest.left_on_data {
         return Upkeep::MoveImage;
     }
-    if kept {
+    if can_rebuild {
         Upkeep::Rebuild
     } else {
         Upkeep::Reinstall
@@ -289,6 +401,9 @@ pub enum Stage {
     Listing,
     /// Downloading the build.
     Downloading,
+    /// Downloading the build of the next Android version that Google Play services are taken
+    /// from ([`services_sdk`]).
+    DownloadingServices,
     /// Checking the build and making its image.
     Building,
     /// Putting the image on the add-on disk.
@@ -313,47 +428,127 @@ pub struct Source {
     /// LiteGapps' project on its file host ([`listing::PROJECT`]).
     project: String,
     /// The folder downloads and images are made in, a folder of each user's in it; the service
-    /// owns it, and nothing stays there once an install ends.
+    /// owns it, and nothing stays there once an install or a rebuild ends.
     work_dir: PathBuf,
-    /// The folder each user's installed package is kept in, a folder of each user's in it, so
-    /// that a later DSA can make its image again in a new format without a download. It must
-    /// outlast the service, unlike a temporary folder.
-    package_dir: PathBuf,
-    /// Held for the length of one install, so two do not share the folder or the bandwidth.
+    /// The folder where a DSA from before kept each user's downloaded builds, a folder of each
+    /// user's in it ([`KEPT_BEFORE`]). Nothing is kept there now, and what is found there goes
+    /// as the service starts ([`Source::remove_leftovers`]).
+    old_package_dir: PathBuf,
+    /// Held while an install runs and while an image is made, so two do not share the folder.
     turn: Mutex<()>,
 }
 
-/// A build downloaded, checked and made into an image for a user's Android. The image is
-/// removed when this is dropped, and so is the download unless it was kept ([`Source::keep`]).
+/// A build downloaded, checked and made into an image for a user's Android. The builds it was
+/// made from are gone already, and the image is removed when this is dropped.
 pub struct Prepared {
     pub package: GappsPackage,
     pub image: PathBuf,
     pub size: u64,
     pub sha256: Vec<u8>,
     pub built: package::Built,
-    /// The downloaded package, until it is kept; `None` for an image made from the kept one.
-    download: Option<PathBuf>,
 }
 
 impl Drop for Prepared {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.image);
-        if let Some(download) = &self.download {
-            let _ = std::fs::remove_file(download);
+    }
+}
+
+/// One build, downloaded for one image. The file is deleted when this is dropped, which is as
+/// soon as the image is made or refused, so no copy of it stays: making the image again
+/// downloads it again.
+pub struct Download {
+    path: PathBuf,
+    /// What the file host says of it.
+    package: GappsPackage,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => eprintln!(
+                "gapps: deleted LiteGapps' {} now that the image is made or refused; making the \
+                 image again downloads it again",
+                self.package.file
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!(
+                "gapps: {} cannot be deleted ({e}); the service removes it when it starts again",
+                self.path.display()
+            ),
         }
     }
 }
 
+/// What making one image needs downloaded: the newest build for the guest, and where Google
+/// Play services come from another build ([`services_sdk`]), the newest of that one too. Both
+/// files are deleted when this is dropped.
+pub struct Downloaded {
+    target: Target,
+    build: Download,
+    /// The build Google Play services are taken from, with its API level.
+    services: Option<(Download, u32)>,
+}
+
+impl Downloaded {
+    /// The build for the guest, as the file host describes it.
+    pub fn package(&self) -> &GappsPackage {
+        &self.build.package
+    }
+
+    /// The build Google Play services are taken from, as the file host describes it.
+    pub fn services(&self) -> Option<&GappsPackage> {
+        self.services
+            .as_ref()
+            .map(|(services, _)| &services.package)
+    }
+}
+
+/// Why an image could not be made again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebuildError {
+    /// A build could not be downloaded: there is no connection, the file host failed, or its
+    /// list has no build for this Android. Nothing changed, and a later try may succeed.
+    Download(String),
+    /// The builds were downloaded, but no image could be made of them. They are deleted
+    /// already.
+    Build(String),
+}
+
+impl std::fmt::Display for RebuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RebuildError::Download(why) | RebuildError::Build(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The names the builds are downloaded under in a user's work folder.
+struct Names {
+    build: &'static str,
+    services: &'static str,
+}
+
+/// An install's downloads.
+const INSTALL: Names = Names {
+    build: DOWNLOAD,
+    services: SERVICES_DOWNLOAD,
+};
+/// The downloads for making an image again, which run without the install's lock and so never
+/// share an install's names.
+const REBUILD: Names = Names {
+    build: REBUILD_DOWNLOAD,
+    services: SERVICES_REBUILD_DOWNLOAD,
+};
+
 impl Source {
-    /// Downloads through `fetch` from LiteGapps' project, and makes builds ready in `work_dir`,
-    /// where the installed packages are kept too unless [`with_package_dir`](Self::with_package_dir)
-    /// names another folder.
+    /// Downloads through `fetch` from LiteGapps' project, and makes builds ready in `work_dir`.
     pub fn new(fetch: Arc<dyn Fetch + Send + Sync>, work_dir: impl Into<PathBuf>) -> Source {
         let work_dir = work_dir.into();
         Source {
             fetch,
             project: listing::PROJECT.to_string(),
-            package_dir: work_dir.clone(),
+            old_package_dir: work_dir.clone(),
             work_dir,
             turn: Mutex::new(()),
         }
@@ -365,156 +560,217 @@ impl Source {
         self
     }
 
-    /// Keeps each user's installed package in `dir`, for a work folder that does not last.
-    pub fn with_package_dir(mut self, dir: impl Into<PathBuf>) -> Source {
-        self.package_dir = dir.into();
+    /// Names `dir` as where a DSA from before kept each user's downloaded builds, when that is
+    /// not the work folder, so that what it kept there goes as the service starts.
+    pub fn with_old_package_dir(mut self, dir: impl Into<PathBuf>) -> Source {
+        self.old_package_dir = dir.into();
         self
     }
 
-    /// Where `user`'s installed package is kept.
-    pub fn kept_package(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .package_dir
-            .join(user_file_stem(user)?)
-            .join(KEPT_PACKAGE))
-    }
-
-    /// Whether `user`'s installed package is kept, so its image can be made again.
-    pub fn is_kept(&self, user: &str) -> bool {
-        self.kept_package(user).is_ok_and(|path| path.is_file())
-    }
-
-    /// Keeps the package `prepared` was made from as `user`'s, in place of any kept before,
-    /// once its image is on their Android.
-    pub fn keep(&self, user: &str, prepared: &mut Prepared) -> Result<(), String> {
-        let Some(download) = prepared.download.take() else {
-            return Ok(());
-        };
-        let kept = self.kept_package(user)?;
-        let result = (|| {
-            if let Some(dir) = kept.parent() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
-            }
-            if std::fs::rename(&download, &kept).is_err() {
-                std::fs::copy(&download, &kept)
-                    .map_err(|e| format!("{} cannot be written: {e}", kept.display()))?;
-            }
-            Ok(())
-        })();
-        let _ = std::fs::remove_file(&download);
-        if result.is_err() {
-            let _ = std::fs::remove_file(&kept);
-        }
-        result
-    }
-
-    /// Removes `user`'s kept package, as removing Google Play does.
-    pub fn forget(&self, user: &str) {
-        if let Ok(kept) = self.kept_package(user) {
-            match std::fs::remove_file(&kept) {
-                Ok(()) => eprintln!("gapps: removed the package kept for {user}"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("gapps: {} cannot be removed: {e}", kept.display()),
-            }
-        }
-    }
-
-    /// Makes the image of `user`'s installed `package` again, from the package kept for them,
-    /// in the format this host makes. The kept file must still be the one downloaded: its MD5
-    /// digest must be the one recorded with it.
-    pub fn rebuild(&self, user: &str, package: &GappsPackage) -> Result<Prepared, String> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = self.kept_package(user)?;
-        if !kept.is_file() {
-            return Err(format!(
-                "the package {} is no longer kept, so install Google Play again",
-                package.file
-            ));
-        }
-        let digest = file_md5(&kept)?;
-        if !digest.eq_ignore_ascii_case(&package.md5) {
-            return Err(format!(
-                "the kept package {} has MD5 {digest}, not the {} it was downloaded with",
-                kept.display(),
-                package.md5
-            ));
-        }
-        let target = Target::for_guest(
-            package.sdk,
-            match package.arch.as_str() {
-                "arm64" => "arm64-v8a",
-                other => other,
-            },
-        )?;
+    /// `user`'s folder in the work folder, made if need be.
+    fn user_work_dir(&self, user: &str) -> Result<PathBuf, String> {
         let dir = self.work_dir.join(user_file_stem(user)?);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
-        let image = dir.join("gapps-system.img");
-        let built = package::build_image(&kept, &target, &image)?;
-        let mut package = package.clone();
-        package.image_format = IMAGE_FORMAT;
-        measure(package, image, built, None)
+        Ok(dir)
     }
 
-    /// Finds the newest build for `target`, downloads and checks it, and makes its image for
-    /// `user`, telling `progress` how it goes. The download is removed once the image is made.
-    pub fn prepare(
+    /// Removes every build and image left in each user's folder: what an install or making an
+    /// image again left when a service stopped in the middle of it, and the builds a DSA from
+    /// before kept after it made their image. A user's folder that is then empty goes too.
+    /// Called as the service starts, while nothing uses those folders.
+    pub fn remove_leftovers(&self) {
+        let mut roots = vec![&self.work_dir];
+        if self.old_package_dir != self.work_dir {
+            roots.push(&self.old_package_dir);
+        }
+        for root in roots {
+            let Ok(users) = std::fs::read_dir(root) else {
+                continue;
+            };
+            for user in users.flatten() {
+                let dir = user.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                for name in WORK_FILES.iter().chain(KEPT_BEFORE.iter()) {
+                    let path = dir.join(name);
+                    if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                        eprintln!(
+                            "gapps: removed {}, which an earlier run left; nothing is kept once \
+                             an image is made",
+                            path.display()
+                        );
+                    }
+                }
+                for name in WORK_DIRS {
+                    let path = dir.join(name);
+                    if path.is_dir() && std::fs::remove_dir_all(&path).is_ok() {
+                        eprintln!("gapps: removed {}, left by an earlier run", path.display());
+                    }
+                }
+                // Only an empty folder can be removed, so nothing else of the user's goes.
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+    }
+
+    /// Finds the newest build for `from` and downloads it into `dir` as `name`, telling
+    /// `progress` how many bytes have arrived of how many, as `stage`. A download that breaks
+    /// off leaves nothing.
+    fn download_build(
         &self,
-        user: &str,
-        target: &Target,
+        dir: &Path,
+        from: &Target,
+        name: &str,
+        stage: Stage,
         progress: &mut dyn FnMut(Progress),
-    ) -> Result<Prepared, String> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = self.work_dir.join(user_file_stem(user)?);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
-        progress(Progress {
-            stage: Stage::Listing,
-            done: 0,
-            total: 0,
-        });
-        let build = listing::newest(&*self.fetch, &self.project, target)?;
+    ) -> Result<Download, String> {
+        let build = listing::newest(&*self.fetch, &self.project, from)?;
         let total = build.size;
-        let zip = dir.join("gapps-download.zip");
+        let zip = dir.join(name);
+        eprintln!(
+            "gapps: downloading LiteGapps' {} ({} MB){}; it is deleted once the image is made",
+            build.file,
+            total.div_ceil(1 << 20),
+            if stage == Stage::DownloadingServices {
+                " to take Google Play services from"
+            } else {
+                ""
+            }
+        );
         let mut told = 0u64;
         progress(Progress {
-            stage: Stage::Downloading,
+            stage,
             done: 0,
             total,
         });
         let package = listing::download(
             &*self.fetch,
             &self.project,
-            target,
+            from,
             &build,
             &zip,
             &mut |done| {
                 if done >= told + NEWS_STEP || done == total {
                     told = done;
-                    progress(Progress {
-                        stage: Stage::Downloading,
-                        done,
-                        total,
-                    });
+                    progress(Progress { stage, done, total });
                 }
             },
         )?;
+        Ok(Download { path: zip, package })
+    }
+
+    /// Downloads the newest build for `target` into `user`'s work folder under `names`, and
+    /// where Google Play services come from another build ([`services_sdk`]), the newest of that
+    /// one too. When either fails, nothing of either stays.
+    fn download_all(
+        &self,
+        user: &str,
+        target: &Target,
+        names: &Names,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Downloaded, String> {
+        let dir = self.user_work_dir(user)?;
+        progress(Progress {
+            stage: Stage::Listing,
+            done: 0,
+            total: 0,
+        });
+        let build = self.download_build(&dir, target, names.build, Stage::Downloading, progress)?;
+        let services = match services_sdk(target.sdk) {
+            None => None,
+            Some(sdk) => {
+                progress(Progress {
+                    stage: Stage::Listing,
+                    done: 0,
+                    total: 0,
+                });
+                let from = Target {
+                    arch: target.arch,
+                    sdk,
+                };
+                // On a failure `build` is dropped here, which deletes it.
+                let services = self
+                    .download_build(
+                        &dir,
+                        &from,
+                        names.services,
+                        Stage::DownloadingServices,
+                        progress,
+                    )
+                    .map_err(|why| {
+                        format!(
+                            "{why}; Google Play services are taken from that build, since the \
+                             ones in the build for API level {} do not work on this Android",
+                            target.sdk
+                        )
+                    })?;
+                Some((services, sdk))
+            }
+        };
+        Ok(Downloaded {
+            target: *target,
+            build,
+            services,
+        })
+    }
+
+    /// Makes the image of `downloaded` in `user`'s work folder, and deletes the builds as soon
+    /// as it is made or refused. The caller holds [`turn`](Self::turn).
+    fn build(
+        &self,
+        user: &str,
+        downloaded: Downloaded,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Prepared, String> {
+        let dir = self.user_work_dir(user)?;
         progress(Progress {
             stage: Stage::Building,
             done: 0,
             total: 0,
         });
-        let image = dir.join("gapps-system.img");
-        let built = match package::build_image(&zip, target, &image) {
+        let image = dir.join(IMAGE);
+        let built = package::build_image_with_services(
+            &downloaded.build.path,
+            downloaded
+                .services
+                .as_ref()
+                .map(|(services, sdk)| (services.path.as_path(), *sdk)),
+            &downloaded.target,
+            &image,
+        );
+        let mut package = downloaded.build.package.clone();
+        let services = downloaded.services().cloned();
+        // Both builds go now, made or not: nothing of them is kept.
+        drop(downloaded);
+        let built = match built {
             Ok(built) => built,
             Err(why) => {
-                let _ = std::fs::remove_file(&zip);
+                let _ = std::fs::remove_file(&image);
                 return Err(why);
             }
         };
-        let mut package = package;
         package.image_format = IMAGE_FORMAT;
+        package.services = services.map(|downloaded| {
+            ServicesPackage::from_download(downloaded, built.services_version.clone())
+        });
+        if let Some(services) = &package.services {
+            eprintln!(
+                "gapps: Google Play services {} come from LiteGapps {} {} for Android {}, since \
+                 the ones in the build for Android {} do not work there; everything else comes \
+                 from that build",
+                if services.services_version.is_empty() {
+                    "(no version)"
+                } else {
+                    services.services_version.as_str()
+                },
+                package.variant,
+                services.version,
+                services.android_version,
+                package.android_version
+            );
+        }
         if let Some(unread) = built.unread.first() {
             eprintln!(
                 "gapps: {unread} and {} more privileged apps of LiteGapps {} {} have no manifest \
@@ -524,17 +780,62 @@ impl Source {
                 package.version
             );
         }
-        measure(package, image, built, Some(zip))
+        measure(package, image, built)
+    }
+
+    /// Finds the newest build for `target`, downloads and checks it, and makes its image for
+    /// `user`, telling `progress` how it goes. The downloads are deleted once the image is
+    /// made or refused.
+    pub fn prepare(
+        &self,
+        user: &str,
+        target: &Target,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Prepared, String> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let downloaded = self.download_all(user, target, &INSTALL, progress)?;
+        self.build(user, downloaded, progress)
+    }
+
+    /// Downloads again what making `user`'s image again needs, since nothing is kept once an
+    /// image is made: the newest build for `target` (the guest's API level and architecture),
+    /// and where Google Play services come from another build, the newest of that one. This
+    /// holds no lock, so installs and other rebuilds go on meanwhile; then
+    /// [`rebuild_with`](Self::rebuild_with) makes the image.
+    pub fn download_again(
+        &self,
+        user: &str,
+        target: &Target,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Downloaded, String> {
+        self.download_all(user, target, &REBUILD, progress)
+    }
+
+    /// Makes `user`'s image again from `downloaded` ([`download_again`](Self::download_again)),
+    /// in the format this host makes. The record it returns names the builds just downloaded,
+    /// which may be newer than the ones the image was first made from. They are deleted once the
+    /// image is made or refused.
+    pub fn rebuild_with(&self, user: &str, downloaded: Downloaded) -> Result<Prepared, String> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.build(user, downloaded, &mut |_| {})
+    }
+
+    /// [`download_again`](Self::download_again) and then [`rebuild_with`](Self::rebuild_with).
+    pub fn rebuild(&self, user: &str, target: &Target) -> Result<Prepared, RebuildError> {
+        let downloaded = self
+            .download_again(user, target, &mut |_| {})
+            .map_err(RebuildError::Download)?;
+        self.rebuild_with(user, downloaded)
+            .map_err(RebuildError::Build)
     }
 }
 
 /// The size and SHA-256 digest of the image just made, which `Prepared` then holds. On a failure
-/// the image and the download are removed.
+/// the image is removed.
 fn measure(
     package: GappsPackage,
     image: PathBuf,
     built: package::Built,
-    download: Option<PathBuf>,
 ) -> Result<Prepared, String> {
     let measured = std::fs::metadata(&image)
         .map_err(|e| format!("{} cannot be read: {e}", image.display()))
@@ -548,34 +849,12 @@ fn measure(
             size,
             sha256,
             built,
-            download,
         }),
         Err(why) => {
             let _ = std::fs::remove_file(&image);
-            if let Some(download) = download {
-                let _ = std::fs::remove_file(download);
-            }
             Err(why)
         }
     }
-}
-
-/// The MD5 digest of the file at `path`, in lower-case hexadecimal.
-fn file_md5(path: &Path) -> Result<String, String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let mut digest = md5::Md5::new();
-    let mut buffer = vec![0u8; 1 << 20];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(md5::hex(&digest.finish()))
 }
 
 /// A reader that says how many bytes have been read, every [`NEWS_STEP`] bytes and at the end.
@@ -624,7 +903,93 @@ mod tests {
             source: "https://example.com/LiteGapps-core-x86_64-16.0-20261001-official.zip".into(),
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: IMAGE_FORMAT,
+            services: Some(services()),
         }
+    }
+
+    fn services() -> ServicesPackage {
+        ServicesPackage {
+            version: "20261001".into(),
+            android_version: "17.0".into(),
+            sdk: 37,
+            file: "LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+            source: "https://example.com/LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
+            md5: "0ba555455f04e4a667ebac137fbe4c02".into(),
+            services_version: "26.26.34".into(),
+        }
+    }
+
+    /// An Android 16 install from before Google Play services came from the Android 17 build.
+    fn before_services() -> GappsPackage {
+        GappsPackage {
+            services: None,
+            ..package()
+        }
+    }
+
+    #[test]
+    fn fr32_android16_takes_play_services_from_android17_and_android17_from_itself() {
+        assert_eq!(services_sdk(36), Some(37));
+        assert_eq!(services_sdk(37), None);
+        assert!(before_services().services_update_needed());
+        assert!(!package().services_update_needed());
+        let android17 = GappsPackage {
+            sdk: 37,
+            android_version: "17.0".into(),
+            services: None,
+            ..package()
+        };
+        assert!(!android17.services_update_needed());
+        // A record from before this field reads as one without it.
+        let recorded = r#"{"variant":"core","version":"20261001","android_version":"16.0",
+            "sdk":36,"arch":"x86_64","file":"LiteGapps-core-x86_64-16.0-20261001-official.zip",
+            "source":"https://example.com/x.zip","md5":"ea9945a6d63849fa9e51782edfe613a4",
+            "image_format":2}"#;
+        let old: GappsPackage = serde_json::from_str(recorded).unwrap();
+        assert_eq!(old, before_services());
+        let written = serde_json::to_string(&package()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GappsPackage>(&written).unwrap(),
+            package()
+        );
+    }
+
+    #[test]
+    fn fr32_an_android16_install_from_before_is_made_again_with_play_services_from_android17() {
+        let none = GuestGapps::default();
+        let left = GuestGapps {
+            left_on_data: true,
+            ..GuestGapps::default()
+        };
+        // Made again from builds downloaded again at the start of Android, whether or not a
+        // copy is left in /data.
+        assert_eq!(
+            upkeep(Some(&before_services()), &none, true, true),
+            Upkeep::ReplaceServices
+        );
+        assert_eq!(
+            upkeep(Some(&before_services()), &left, true, true),
+            Upkeep::ReplaceServices
+        );
+        // When the service cannot make it again, the image still works as before, and the
+        // status asks for an install.
+        assert_eq!(
+            upkeep(Some(&before_services()), &none, true, false),
+            Upkeep::Nothing
+        );
+        // An install that already has them needs nothing.
+        assert_eq!(upkeep(Some(&package()), &none, true, true), Upkeep::Nothing);
+        // An image still in /data is moved first; an image of an older format is made again,
+        // which takes Google Play services from the Android 17 build too.
+        assert_eq!(
+            upkeep(Some(&before_services()), &left, false, true),
+            Upkeep::MoveImage
+        );
+        let old = GappsPackage {
+            image_format: 0,
+            ..before_services()
+        };
+        assert_eq!(upkeep(Some(&old), &none, true, true), Upkeep::Rebuild);
     }
 
     #[test]
@@ -704,11 +1069,11 @@ mod tests {
         assert_eq!(bootconfig_for(&store, "uid:1000", &disk), "");
         store.set_gapps("uid:1000", Some(&package())).unwrap();
         assert!(bootconfig_for(&store, "uid:1000", &disk).starts_with(BOOTCONFIG_ON));
-        // The user is told to install it again only when it cannot be made again.
-        assert!(reinstall_needed(Some(&old), true, None, false));
-        assert!(!reinstall_needed(Some(&old), true, None, true));
-        assert!(!reinstall_needed(Some(&package()), true, None, false));
-        assert!(!reinstall_needed(None, false, None, false));
+        // The user is told to install it again only when the service could not make it again.
+        assert!(reinstall_needed(Some(&old), true, None, true));
+        assert!(!reinstall_needed(Some(&old), true, None, false));
+        assert!(!reinstall_needed(Some(&package()), true, None, true));
+        assert!(!reinstall_needed(None, false, None, true));
     }
 
     #[test]
@@ -752,8 +1117,8 @@ mod tests {
             upkeep(Some(&package()), &left, false, true),
             Upkeep::MoveImage
         );
-        // Neither on the disk nor in /data: made again from the kept package, or installed
-        // again by the user.
+        // Neither on the disk nor in /data: made again from builds downloaded again, or
+        // installed again by the user when the service cannot.
         assert_eq!(
             upkeep(Some(&package()), &none, false, true),
             Upkeep::Rebuild
@@ -762,20 +1127,19 @@ mod tests {
             upkeep(Some(&package()), &none, false, false),
             Upkeep::Reinstall
         );
-        assert!(reinstall_needed(
-            Some(&package()),
-            false,
-            Some(&none),
-            false
-        ));
+        assert!(reinstall_needed(Some(&package()), false, Some(&none), true));
+        assert!(
+            !reinstall_needed(Some(&package()), false, Some(&none), false),
+            "being made again"
+        );
         assert!(!reinstall_needed(
             Some(&package()),
             false,
             Some(&left),
-            false
+            true
         ));
         assert!(
-            !reinstall_needed(Some(&package()), false, None, false),
+            !reinstall_needed(Some(&package()), false, None, true),
             "Android not asked"
         );
     }
@@ -787,46 +1151,393 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn fr32_an_old_image_is_made_again_from_the_kept_package() {
-        let dir = scratch("rebuild");
-        let source = Source::new(Arc::new(crate::update::store::FileFetch), dir.join("work"))
-            .with_package_dir(dir.join("kept"));
-        let user = "uid:1000";
-        let zip = package::fixture::sample();
+    fn md5_of(data: &[u8]) -> String {
         let mut digest = md5::Md5::new();
-        digest.update(&zip);
-        let old = GappsPackage {
-            image_format: 0,
-            md5: md5::hex(&digest.finish()),
-            ..package()
-        };
-        assert!(!source.is_kept(user));
-        let why = source.rebuild(user, &old).err().unwrap();
-        assert!(why.contains("install Google Play again"), "{why}");
+        digest.update(data);
+        md5::hex(&digest.finish())
+    }
 
-        let kept = source.kept_package(user).unwrap();
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        std::fs::write(&kept, &zip).unwrap();
-        assert!(source.is_kept(user));
-        let rebuilt = source.rebuild(user, &old).unwrap();
-        assert_eq!(rebuilt.package.image_format, IMAGE_FORMAT);
-        assert_eq!(rebuilt.package.md5, old.md5);
+    /// Every file under `dir`, as paths from it with `/` between their parts, sorted.
+    fn files_under(dir: &Path) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, found);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap();
+                    let parts: Vec<_> = relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    found.push(parts.join("/"));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, dir, &mut found);
+        found.sort();
+        found
+    }
+
+    /// Serves fixed bodies by URL, as LiteGapps' file host would, and counts what it serves.
+    #[derive(Default)]
+    struct Served {
+        bodies: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        /// How many times each URL was asked for.
+        asked: Mutex<std::collections::HashMap<String, usize>>,
+        /// URLs whose body breaks off halfway, as a lost connection does.
+        broken: Mutex<std::collections::HashSet<String>>,
+    }
+
+    impl Served {
+        /// How many times `url` was asked for.
+        fn asked(&self, url: &str) -> usize {
+            self.asked.lock().unwrap().get(url).copied().unwrap_or(0)
+        }
+    }
+
+    impl Fetch for Served {
+        fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+            *self
+                .asked
+                .lock()
+                .unwrap()
+                .entry(url.to_string())
+                .or_insert(0) += 1;
+            let body = self
+                .bodies
+                .lock()
+                .unwrap()
+                .get(url)
+                .cloned()
+                .ok_or_else(|| format!("404 for {url}"))?;
+            if self.broken.lock().unwrap().contains(url) {
+                out.write_all(&body[..body.len() / 2])
+                    .map_err(|e| e.to_string())?;
+                return Err("the connection was reset".to_string());
+            }
+            out.write_all(&body).map_err(|e| e.to_string())?;
+            Ok(body.len() as u64)
+        }
+    }
+
+    const PROJECT: &str = "https://example.com/litegapps";
+
+    /// A file host with the Core build for `arch` at `sdk`, `zip`, dated 2026-10-01. Returns
+    /// where it is downloaded from.
+    fn serve(served: &Served, arch: &'static str, sdk: u32, zip: &[u8]) -> String {
+        serve_dated(served, arch, sdk, zip, "2026-10-01")
+    }
+
+    /// A file host whose newest Core build for `arch` at `sdk` is `zip`, dated `date`
+    /// (yyyy-mm-dd), in place of any it listed before. Returns where it is downloaded from.
+    fn serve_dated(
+        served: &Served,
+        arch: &'static str,
+        sdk: u32,
+        zip: &[u8],
+        date: &str,
+    ) -> String {
+        let target = Target { arch, sdk };
+        let android = if sdk == 37 { "17.0" } else { "16.0" };
+        let day = date.replace('-', "");
+        let path = format!(
+            "/litegapps/{arch}/{sdk}/core/{date}/LiteGapps-core-{arch}-{android}-{day}-official.zip"
+        );
+        let feed = listing::fixture::feed(&[listing::fixture::item(
+            &path,
+            zip.len() as u64,
+            &md5_of(zip),
+        )]);
+        let build = listing::builds(&feed, &target).remove(0);
+        let url = listing::download_url(PROJECT, &target, &build);
+        let mut map = served.bodies.lock().unwrap();
+        map.insert(listing::listing_url(PROJECT, &target), feed.into_bytes());
+        map.insert(url.clone(), zip.to_vec());
+        url
+    }
+
+    /// A source downloading from `served` into `dir`'s `work` folder, with `dir`'s `kept`
+    /// folder where a DSA from before kept packages.
+    fn source_in(served: &Arc<Served>, dir: &Path) -> Source {
+        Source::new(served.clone(), dir.join("work"))
+            .with_project(PROJECT)
+            .with_old_package_dir(dir.join("kept"))
+    }
+
+    /// The image waiting in `user`'s work folder, as [`files_under`] names it from `dir`.
+    fn image_only(user: &str) -> Vec<String> {
+        vec![format!("work/{}/{IMAGE}", user_file_stem(user).unwrap())]
+    }
+
+    const X86_36: Target = Target {
+        arch: "x86_64",
+        sdk: 36,
+    };
+
+    #[test]
+    fn fr32_nothing_is_kept_after_an_install_on_any_android() {
+        for sdk in SDKS {
+            let dir = scratch(&format!("install-{sdk}"));
+            let served = Arc::new(Served::default());
+            let zip = package::fixture::sample_for("x86_64", sdk);
+            let services_zip = package::fixture::sample_for("x86_64", 37);
+            let url = serve(&served, "x86_64", sdk, &zip);
+            let services_url = serve(&served, "x86_64", 37, &services_zip);
+            let source = source_in(&served, &dir);
+            let user = "uid:1000";
+            let target = Target::for_guest(sdk, "x86_64").unwrap();
+            let prepared = source.prepare(user, &target, &mut |_| {}).unwrap();
+            assert_eq!(prepared.package.sdk, sdk);
+            // Each build was downloaded once and is gone as soon as the image is made, before
+            // the image is even sent: only the image waits in the work folder.
+            assert_eq!(served.asked(&url), 1);
+            assert_eq!(
+                served.asked(&services_url),
+                usize::from(sdk == 36),
+                "the Android 17 build is downloaded only for Android 16"
+            );
+            assert_eq!(files_under(&dir), image_only(user), "API level {sdk}");
+            drop(prepared);
+            assert_eq!(files_under(&dir), Vec::<String>::new(), "API level {sdk}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn fr32_making_the_image_again_downloads_the_newest_builds_and_records_them() {
+        let dir = scratch("rebuild");
+        let served = Arc::new(Served::default());
+        let zip = package::fixture::sample();
+        let services_zip = package::fixture::sample_for("x86_64", 37);
+        serve(&served, "x86_64", 36, &zip);
+        serve(&served, "x86_64", 37, &services_zip);
+        let source = source_in(&served, &dir);
+        let user = "uid:1000";
+        let installed = source.prepare(user, &X86_36, &mut |_| {}).unwrap();
+        let installed = installed.package.clone();
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+
+        // LiteGapps has published newer builds since: making the image again (a new format, a
+        // lost image, an install from before) downloads those, with nothing kept to use.
+        let newer =
+            package::fixture::sample_signed("x86_64", 36, package::fixture::GOOGLE_CERTIFICATE, 30);
+        let newer_services =
+            package::fixture::sample_signed("x86_64", 37, package::fixture::GOOGLE_CERTIFICATE, 34);
+        let newer_url = serve_dated(&served, "x86_64", 36, &newer, "2026-11-01");
+        let newer_services_url = serve_dated(&served, "x86_64", 37, &newer_services, "2026-11-01");
+        let rebuilt = source.rebuild(user, &X86_36).unwrap();
+        assert_eq!(served.asked(&newer_url), 1);
+        assert_eq!(served.asked(&newer_services_url), 1);
+        // The record names the builds just downloaded.
+        let recorded = &rebuilt.package;
+        assert_eq!(recorded.image_format, IMAGE_FORMAT);
+        assert_eq!(
+            (recorded.version.as_str(), recorded.source.as_str()),
+            ("20261101", newer_url.as_str())
+        );
+        assert_eq!(recorded.md5, md5_of(&newer));
+        assert_ne!(recorded.md5, installed.md5);
+        let services = recorded
+            .services
+            .clone()
+            .expect("both sources are recorded");
+        assert_eq!(
+            (services.version.as_str(), services.source.as_str()),
+            ("20261101", newer_services_url.as_str())
+        );
+        assert_eq!(services.md5, md5_of(&newer_services));
+        assert_eq!(services.services_version, "26.26.34");
         let image = std::fs::read(&rebuilt.image).unwrap();
         let files = crate::erofs::read::files(&image);
         assert!(files.contains_key("product/etc/permissions/dsa-gapps-privapp-permissions.xml"));
-        let made = rebuilt.image.clone();
+        assert_eq!(
+            files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+            b"gmscore for 37"
+        );
+        // Both builds went as soon as the image was made.
+        assert_eq!(files_under(&dir), image_only(user));
         drop(rebuilt);
-        assert!(!made.exists(), "the image goes once it is sent");
-        assert!(kept.is_file(), "the kept package stays");
+        assert_eq!(files_under(&dir), Vec::<String>::new());
 
-        // A kept file that is not the one downloaded is not used.
-        std::fs::write(&kept, b"another file").unwrap();
-        let why = source.rebuild(user, &old).err().unwrap();
-        assert!(why.contains("MD5"), "{why}");
+        // Each time again.
+        let again = source.rebuild(user, &X86_36).unwrap();
+        assert_eq!(served.asked(&newer_url), 2);
+        assert_eq!(served.asked(&newer_services_url), 2);
+        drop(again);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
 
-        source.forget(user);
-        assert!(!source.is_kept(user));
+        // On Android 17 only the build for it is downloaded, and no second source recorded.
+        let android17 = package::fixture::sample_for("x86_64", 37);
+        let url17 = serve(&served, "x86_64", 37, &android17);
+        let target17 = Target::for_guest(37, "x86_64").unwrap();
+        let rebuilt = source.rebuild(user, &target17).unwrap();
+        assert_eq!(served.asked(&url17), 1);
+        assert_eq!(rebuilt.package.services, None);
+        drop(rebuilt);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr32_android16_install_downloads_both_builds_and_records_both_sources() {
+        let dir = scratch("both");
+        let served = Arc::new(Served::default());
+        let zip = package::fixture::sample_for("x86_64", 36);
+        let services_zip = package::fixture::sample_for("x86_64", 37);
+        serve(&served, "x86_64", 36, &zip);
+        let services_url = serve(&served, "x86_64", 37, &services_zip);
+        let source = source_in(&served, &dir);
+        let user = "uid:1000";
+        let mut stages = Vec::new();
+        let prepared = source
+            .prepare(user, &X86_36, &mut |news| {
+                if stages.last() != Some(&news.stage) {
+                    stages.push(news.stage);
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            stages,
+            [
+                Stage::Listing,
+                Stage::Downloading,
+                Stage::Listing,
+                Stage::DownloadingServices,
+                Stage::Building
+            ]
+        );
+        assert_eq!(prepared.package.sdk, 36);
+        assert_eq!(prepared.package.md5, md5_of(&zip));
+        let recorded = prepared.package.services.clone().expect("both sources");
+        assert_eq!(recorded.sdk, 37);
+        assert_eq!(recorded.android_version, "17.0");
+        assert_eq!(recorded.md5, md5_of(&services_zip));
+        assert_eq!(recorded.services_version, "26.26.34");
+        assert!(recorded.file.contains("17.0"), "{}", recorded.file);
+        assert!(!prepared.package.services_update_needed());
+        let files = crate::erofs::read::files(&std::fs::read(&prepared.image).unwrap());
+        assert_eq!(
+            files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
+            b"gmscore for 37"
+        );
+        assert_eq!(served.asked(&services_url), 1);
+        // Neither build waits for the image to be sent.
+        assert_eq!(files_under(&dir), image_only(user));
+        drop(prepared);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+
+        // A download that fails while making the image again leaves nothing, and says it was
+        // the download, so a later try may succeed.
+        served.bodies.lock().unwrap().clear();
+        match source.rebuild(user, &X86_36) {
+            Err(RebuildError::Download(why)) => assert!(why.contains("404"), "{why}"),
+            other => panic!("expected a failed download, got {:?}", other.err()),
+        }
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr32_a_broken_off_download_of_the_api37_package_leaves_nothing() {
+        let dir = scratch("broken");
+        let served = Arc::new(Served::default());
+        let zip = package::fixture::sample_for("x86_64", 36);
+        let services_zip = package::fixture::sample_for("x86_64", 37);
+        let url = serve(&served, "x86_64", 36, &zip);
+        let services_url = serve(&served, "x86_64", 37, &services_zip);
+        served.broken.lock().unwrap().insert(services_url.clone());
+        let source = source_in(&served, &dir);
+        let user = "uid:1000";
+        // An install: neither build, nor half of one, stays.
+        let why = source.prepare(user, &X86_36, &mut |_| {}).err().unwrap();
+        assert!(why.contains("reset"), "{why}");
+        assert_eq!(served.asked(&services_url), 1);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+
+        // Making the image again: the same.
+        match source.rebuild(user, &X86_36) {
+            Err(RebuildError::Download(why)) => assert!(why.contains("reset"), "{why}"),
+            other => panic!("expected a failed download, got {:?}", other.err()),
+        }
+        assert_eq!(served.asked(&services_url), 2);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+
+        // And when the build for Android 16 itself breaks off.
+        served.broken.lock().unwrap().insert(url.clone());
+        assert!(source.rebuild(user, &X86_36).is_err());
+        assert_eq!(served.asked(&services_url), 2, "not reached");
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr32_what_a_stopped_install_or_an_earlier_dsa_left_goes_when_the_service_starts() {
+        let user = "uid:1000";
+        let stem = user_file_stem(user).unwrap();
+        // The Windows layout, where a DSA from before kept packages apart from the work folder,
+        // and the Linux and macOS one, with both in one folder.
+        for apart in [true, false] {
+            let dir = scratch(if apart { "left-apart" } else { "left-together" });
+            let served = Arc::new(Served::default());
+            let source = if apart {
+                source_in(&served, &dir)
+            } else {
+                Source::new(served.clone(), dir.join("kept"))
+            };
+            let work = dir.join(if apart { "work" } else { "kept" }).join(&stem);
+            let kept = dir.join("kept").join(&stem);
+            let mut left: Vec<PathBuf> = WORK_FILES.iter().map(|name| work.join(name)).collect();
+            left.push(work.join("gapps-system.services").join("0.part"));
+            // What a DSA from before kept once the image was made: the Android 16 build, and in
+            // a development build, the Android 17 one too.
+            left.extend(KEPT_BEFORE.iter().map(|name| kept.join(name)));
+            for file in &left {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"left").unwrap();
+            }
+            source.remove_leftovers();
+            assert_eq!(files_under(&dir), Vec::<String>::new(), "apart: {apart}");
+            assert!(!work.exists() && !kept.exists(), "apart: {apart}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn fr32_android16_install_is_refused_when_play_services_are_signed_by_someone_else() {
+        let dir = scratch("refused");
+        let served = Arc::new(Served::default());
+        let zip = package::fixture::sample_for("x86_64", 36);
+        let services_zip =
+            package::fixture::sample_signed("x86_64", 37, package::fixture::OTHER_CERTIFICATE, 35);
+        serve(&served, "x86_64", 36, &zip);
+        let services_url = serve(&served, "x86_64", 37, &services_zip);
+        let source = source_in(&served, &dir);
+        let user = "uid:1000";
+        let why = source.prepare(user, &X86_36, &mut |_| {}).err().unwrap();
+        assert!(
+            why.contains("not signed with the same certificate"),
+            "{why}"
+        );
+        // Nothing of either build is left anywhere.
+        assert_eq!(files_under(&dir), Vec::<String>::new());
+
+        // Making the image again is refused the same way after both downloads, which are gone.
+        match source.rebuild(user, &X86_36) {
+            Err(RebuildError::Build(why)) => {
+                assert!(
+                    why.contains("not signed with the same certificate"),
+                    "{why}"
+                )
+            }
+            other => panic!("expected a refused build, got {:?}", other.err()),
+        }
+        assert_eq!(served.asked(&services_url), 2);
+        assert_eq!(files_under(&dir), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -236,6 +236,7 @@ fn download_to(
         md5,
         // No image is made from it yet.
         image_format: 0,
+        services: None,
     })
 }
 

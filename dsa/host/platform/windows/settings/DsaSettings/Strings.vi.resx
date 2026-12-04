@@ -779,11 +779,21 @@ DSA không phân phối chúng. DSA chỉ tải gói LiteGapps công khai khi b�
     <value>Đã gỡ bỏ: ứng dụng của Google sẽ rời Android ở lần khởi động tiếp theo.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} cho Android {1} ({2}), từ DSA cũ hơn, không còn được dùng, nên Android khởi động mà không có ứng dụng Google.
-Hãy cài đặt lại Google Play.</value>
+    <value>Cần tạo lại ảnh của LiteGapps Core {0} cho Android {1} ({2}), nên Android khởi động mà không có ứng dụng Google.
+DSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau.
+Hãy cài lại Google Play để làm việc này ngay.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Tải từ LiteGapps: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.
+Lần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.
+Trong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.
+DSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

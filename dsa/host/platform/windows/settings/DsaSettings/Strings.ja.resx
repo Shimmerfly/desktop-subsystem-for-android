@@ -779,11 +779,21 @@ DSA はこれらを配布しません。要求されたときにだけ、公開�
     <value>削除済み: Android の次回起動時に Google のアプリが削除されます。</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>以前の DSA の Android {1} ({2}) 用 LiteGapps Core {0} はもう使われないため、Android は Google のアプリなしで開始します。
-Google Play をもう一度インストールしてください。</value>
+    <value>LiteGapps Core {0}（Android {1}、{2}）のイメージを作り直す必要があるため、Android は Google アプリなしで起動します。
+DSA はイメージを作るパッケージを再ダウンロードできませんでした。後でもう一度試します。
+今すぐ行うには Google Play を再インストールしてください。</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps からダウンロード: {0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>Android {1} 用 LiteGapps パッケージの Google Play 開発者サービス {0}: {2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。
+次に Android が起動するとき、DSA はこの Android 用と次の Android バージョン用のパッケージを再ダウンロードし、後者からサービスを取り込みます。今すぐ行うには Google Play を再インストールしてください。
+それまでは今のイメージを使い続け、ダウンロードできない場合は DSA が後でもう一度試します。
+DSA はダウンロードしたパッケージを保持しません。イメージを作るとすぐに削除します。</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

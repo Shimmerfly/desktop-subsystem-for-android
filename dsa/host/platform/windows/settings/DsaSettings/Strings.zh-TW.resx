@@ -779,11 +779,21 @@ DSA 不會散布它們。只有在您要求時，才會下載公開的 LiteGapps
     <value>已移除：Google 的應用程式會在下次啟動 Android 時移除。</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>來自舊版 DSA、適用於 Android {1} ({2}) 的 LiteGapps Core {0} 已不再使用，因此 Android 啟動時不含 Google 應用程式。
-請重新安裝 Google Play。</value>
+    <value>需要重新製作 LiteGapps Core {0}（Android {1}，{2}）的映像，因此 Android 啟動時沒有 Google 應用程式。
+DSA 無法重新下載製作映像所需的套件，稍後會再試。
+若要立即完成，請重新安裝 Google Play。</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>從 LiteGapps 下載：{0}</value>
+  </data>
+  <data name="Gapps_ServicesSource" xml:space="preserve">
+    <value>來自 Android {1} 版 LiteGapps 套件的 Google Play 服務 {0}：{2}</value>
+  </data>
+  <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
+    <value>此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。
+下次 Android 啟動時，DSA 會重新下載適用於此 Android 與下一個 Android 版本的套件，並從後者取得服務。若要立即完成，請重新安裝 Google Play。
+在此之前仍使用現有映像；如果 DSA 無法下載，會稍後再試。
+DSA 不保留任何已下載的套件：映像製作完成後立即刪除。</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID：{0}</value>

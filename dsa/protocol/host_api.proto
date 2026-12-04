@@ -2604,6 +2604,30 @@ message GappsPackage {
   // The format of the system image the service made from it; 0 for an image made by a
   // service from before formats were recorded.
   uint32 image_format = 9;
+  // The build Google Play services were taken from, when they are not this build's own: on
+  // Android 16, whose own build carries Google Play services that do not work there, they
+  // come from LiteGapps' build for Android 17. Absent when the build's own are used.
+  GappsServices services = 10;
+}
+
+// The LiteGapps Core build of another Android version that the installed Google apps take
+// Google Play services from.
+message GappsServices {
+  // The build's date, yyyymmdd, from its file name.
+  string version = 1;
+  // The Android version the build is for, as LiteGapps names it ("17.0").
+  string android_version = 2;
+  // The Android API level the build is for.
+  uint32 sdk = 3;
+  // The file the service downloaded.
+  string file = 4;
+  // Where it downloaded it from.
+  string source = 5;
+  // The MD5 digest the file host published for it, which the download matched.
+  string md5 = 6;
+  // Google Play services' own version, as their manifest names it ("26.26.34"); empty when it
+  // names none.
+  string services_version = 7;
 }
 
 // Installs Google Play for the caller's Android: the service finds the newest LiteGapps Core
@@ -2633,6 +2657,9 @@ enum GappsStage {
   GAPPS_STAGE_BUILDING = 3;
   // Putting the image on the add-on disk: `done` of `total` bytes.
   GAPPS_STAGE_SENDING = 4;
+  // Downloading the build of the next Android version that Google Play services are taken
+  // from: `done` of `total` bytes.
+  GAPPS_STAGE_DOWNLOADING_SERVICES = 5;
 }
 
 // News of an InstallGapps under way.
@@ -2666,13 +2693,22 @@ message Gapps {
   // Android starts again.
   bool restart_needed = 9;
   // The installed package's image was made by an older DSA, which this one no longer lays
-  // over the system, and the downloaded package is not kept to make it again: Android starts
-  // without Google's apps until the user installs Google Play again.
+  // over the system, or is lost, so Android starts without Google's apps, and the service
+  // could not make it again: no downloaded package is kept, and it could not download the
+  // packages again (it tries again later) or make the image of them. Installing Google Play
+  // makes it at once.
   bool reinstall_needed = 10;
   // The running Android still has a Google apps image a DSA from before the add-on disk sent
   // to its own disk, which the service moves onto the add-on disk and then removes. Holds only
   // when guest_known.
   bool guest_left_on_data = 11;
+  // The installed package's image holds its own Google Play services on an Android where they
+  // do not work (Android 16), as an install from before they came from the Android 17 build
+  // does: Google sign-in fails until the image is made again, which the service does at
+  // Android's next start by downloading the packages again (none is kept), and an install
+  // does at once. Until then the image stays in use, and a download that fails is tried again
+  // later.
+  bool services_update_needed = 12;
 }
 
 // Asks for the device identity of the caller's Android.

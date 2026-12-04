@@ -1298,6 +1298,24 @@ pub struct GappsPackage {
     /// The file it came in, and where it was downloaded from.
     pub file: String,
     pub source: String,
+    /// The package of another Android version Google Play services were taken from, when
+    /// they are not this package's own: on Android 16, the one for Android 17.
+    pub services: Option<GappsServices>,
+}
+
+/// The LiteGapps package of another Android version that Google Play services were taken
+/// from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GappsServices {
+    /// LiteGapps' build, such as `20261001`.
+    pub version: String,
+    /// The Android version that package is for, such as `17.0`.
+    pub android_version: String,
+    pub sdk: u64,
+    pub file: String,
+    pub source: String,
+    /// Google Play services' own version, such as `26.26.34`; empty when they name none.
+    pub services_version: String,
 }
 
 /// What the Google Play item shows.
@@ -1310,8 +1328,9 @@ pub enum GappsState {
     /// What is installed differs from what the running Android booted with: a new package
     /// waits for a restart, or a removed one is still in use until then.
     RestartPending,
-    /// The installed package's image was made by an older DSA, which this one no longer
-    /// uses: Android starts without Google's apps until Google Play is installed again.
+    /// The installed package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not download the packages again to make it
+    /// again (it tries again later). Installing Google Play does it at once.
     ReinstallNeeded,
 }
 
@@ -1328,6 +1347,10 @@ pub struct Gapps {
     pub restart_needed: bool,
     /// The package must be installed again: see [`GappsState::ReinstallNeeded`].
     pub reinstall_needed: bool,
+    /// The package's own Google Play services are in use on an Android where they do not
+    /// work, so Google sign-in fails until the image is made again: by an install, or by the
+    /// service at Android's next start, which downloads the packages again since none is kept.
+    pub services_update_needed: bool,
     pub terms_url: String,
     pub registration_url: String,
 }
@@ -1345,6 +1368,17 @@ impl Gapps {
                 arch: text(p, "arch"),
                 file: text(p, "file"),
                 source: text(p, "source"),
+                services: p
+                    .get("services")
+                    .filter(|s| s.is_object())
+                    .map(|s| GappsServices {
+                        version: text(s, "version"),
+                        android_version: text(s, "android_version"),
+                        sdk: number(s, "sdk"),
+                        file: text(s, "file"),
+                        source: text(s, "source"),
+                        services_version: text(s, "services_version"),
+                    }),
             });
         let android = json.get("android").filter(|a| a.is_object());
         Gapps {
@@ -1353,6 +1387,7 @@ impl Gapps {
             device_id: android.and_then(|a| optional_text(a, "device_id")),
             restart_needed: flag(json, "restart_needed", false),
             reinstall_needed: flag(json, "reinstall_needed", false),
+            services_update_needed: flag(json, "services_update_needed", false),
             terms_url: optional_text(json, "terms_url")
                 .unwrap_or_else(|| GAPPS_TERMS_URL.to_string()),
             registration_url: optional_text(json, "registration_url")
@@ -1372,10 +1407,19 @@ impl Gapps {
         }
     }
 
-    /// Whether the install button may be pressed: without a package, or with one that must
-    /// be installed again, and not while a request is under way.
+    /// Whether the install button may be pressed: without a package, with one that must be
+    /// installed again, or with one whose Google Play services do not work on this Android,
+    /// and not while a request is under way.
     pub fn can_install(&self, busy: bool) -> bool {
-        !busy && (self.package.is_none() || self.state() == GappsState::ReinstallNeeded)
+        !busy
+            && (self.package.is_none()
+                || self.state() == GappsState::ReinstallNeeded
+                || self.services_update_needed())
+    }
+
+    /// Whether the installed package's own Google Play services do not work on this Android.
+    pub fn services_update_needed(&self) -> bool {
+        self.services_update_needed && self.package.is_some()
     }
 
     /// Whether the remove button may be pressed: only with a package, and not while a

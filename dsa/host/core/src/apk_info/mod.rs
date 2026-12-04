@@ -254,6 +254,58 @@ pub fn requested_permissions<R: Read + Seek>(reader: R) -> Result<(String, Vec<S
     Ok((package, permissions))
 }
 
+/// Who an APK says it is and who signed it: what deciding whether one app may stand in for
+/// another needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApkIdentity {
+    pub package: String,
+    /// The version name, when the manifest spells it out rather than naming a resource.
+    pub version_name: Option<String>,
+    /// The lowest API level the app runs on.
+    pub min_sdk: u32,
+    pub signer: Option<Signer>,
+}
+
+/// Reads an APK's package, version name, lowest API level and signer, as [`ApkInfo::read_from`]
+/// reads them, but from the manifest and the signature alone: no resource or icon is read, so a
+/// large app's file is read only that far.
+pub fn identity<R: Read + Seek>(reader: R) -> Result<ApkIdentity, String> {
+    let mut archive = Archive::open(reader)?;
+    let entry = archive
+        .entry("AndroidManifest.xml")
+        .cloned()
+        .ok_or("the file has no AndroidManifest.xml, so it is not an APK")?;
+    let manifest = archive.read(&entry, MAX_MANIFEST)?;
+    let manifest = axml::parse(&manifest).map_err(|why| format!("AndroidManifest.xml: {why}"))?;
+    let root = manifest
+        .elements
+        .first()
+        .filter(|element| element.name == "manifest")
+        .ok_or("AndroidManifest.xml has no manifest element")?;
+    let package = root
+        .string(0, "package", &manifest.pool)
+        .filter(|package| crate::apk::valid_package_name(package))
+        .ok_or("AndroidManifest.xml names no valid package")?;
+    let version_name = root
+        .attribute(attr::VERSION_NAME, "versionName")
+        .filter(|attribute| attribute.value.kind != TYPE_REFERENCE)
+        .and_then(|_| root.string(attr::VERSION_NAME, "versionName", &manifest.pool))
+        .filter(|name| !name.trim().is_empty());
+    let min_sdk = manifest
+        .elements
+        .iter()
+        .find(|e| e.depth == 1 && e.name == "uses-sdk")
+        .and_then(|e| e.integer(attr::MIN_SDK_VERSION, "minSdkVersion"))
+        .unwrap_or(1);
+    let signer = signing::signer(&mut archive);
+    Ok(ApkIdentity {
+        package,
+        version_name,
+        min_sdk,
+        signer,
+    })
+}
+
 /// An attribute's text: a literal string, or a string resource in the default language.
 fn text(
     element: &Element,
@@ -569,6 +621,24 @@ mod tests {
         let signer = info.signer.as_ref().expect("signed");
         assert_eq!(signer.certificate, b"\x30\x03\x02\x01\x07");
         assert_eq!(info.signers(), vec![signer.sha256()]);
+    }
+
+    #[test]
+    fn fr32_an_apks_identity_reads_as_the_install_window_reads_it() {
+        let data = notes_apk();
+        let size = data.len() as u64;
+        let info = ApkInfo::read_from(Cursor::new(data.clone()), size).unwrap();
+        let identity = identity(Cursor::new(data)).unwrap();
+        assert_eq!(identity.package, info.package);
+        assert_eq!(identity.version_name, info.version_name);
+        assert_eq!(identity.min_sdk, info.min_sdk);
+        assert_eq!(identity.signer, info.signer);
+        let unsigned = archive(&[("AndroidManifest.xml", &b"not a manifest"[..])], b"");
+        assert!(identity_of(&unsigned).is_err());
+    }
+
+    fn identity_of(data: &[u8]) -> Result<ApkIdentity, String> {
+        identity(Cursor::new(data.to_vec()))
     }
 
     #[test]

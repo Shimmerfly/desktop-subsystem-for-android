@@ -444,8 +444,9 @@
 //! an older DSA kept on Android's own disk moves to the add-on disk at the first start after
 //! the update, and leaves Android's disk then, or once Google Play is removed. Both apply from
 //! Android's next start, and say so. An image an older DSA made is never laid over: the
-//! service makes it again from the package it kept, or the status says to install Google Play
-//! again. Google's apps follow Google's terms. With `--json` each prints `package` (`variant`,
+//! service downloads the newest packages again at Android's next start and makes it again,
+//! since no downloaded package is kept, and while it cannot, the status says to install Google
+//! Play again. Google's apps follow Google's terms. With `--json` each prints `package` (`variant`,
 //! `version`, `android_version`, `sdk`, `arch`, `file`, `source`, `md5`, `image_format`, or
 //! null), `installed`, `reinstall_needed`, `android` (`installed`, `active`, `sdk`, `abi`,
 //! `abilist` and `device_id`, or null while Android is not running), `restart_needed`,
@@ -5085,6 +5086,7 @@ fn install_gapps(
         let name = match news.stage {
             gapps::Stage::Listing => "listing",
             gapps::Stage::Downloading => "downloading",
+            gapps::Stage::DownloadingServices => "downloading-services",
             gapps::Stage::Building => "building",
             gapps::Stage::Sending => "sending",
         };
@@ -5101,10 +5103,20 @@ fn install_gapps(
         .install_gapps(&mut step)
         .map_err(|e| format!("Google Play was not installed: {e}"))?;
     let done = match &status.package {
-        Some(package) => format!(
-            "Installed LiteGapps {} {} for Android {} ({})",
-            package.variant, package.version, package.android_version, package.arch
-        ),
+        Some(package) => {
+            let mut done = format!(
+                "Installed LiteGapps {} {} for Android {} ({})",
+                package.variant, package.version, package.android_version, package.arch
+            );
+            if let Some(services) = &package.services {
+                done.push_str(&format!(
+                    ", with Google Play services from its build for Android {}",
+                    services.android_version
+                ));
+            }
+            done.push_str("; the downloaded packages were deleted once the image was made");
+            done
+        }
         None => "Installed Google Play".to_string(),
     };
     Ok(show_gapps(invocation, &status, Some(&done)))
@@ -5137,9 +5149,19 @@ pub fn gapps_json(status: &GappsStatus) -> Value {
             "source": package.source,
             "md5": package.md5,
             "image_format": package.image_format,
+            "services": package.services.as_ref().map(|services| json!({
+                "version": services.version,
+                "android_version": services.android_version,
+                "sdk": services.sdk,
+                "file": services.file,
+                "source": services.source,
+                "md5": services.md5,
+                "services_version": services.services_version,
+            })),
         })),
         "installed": status.package.is_some(),
         "reinstall_needed": status.reinstall_needed,
+        "services_update_needed": status.services_update_needed,
         "android": status.guest.as_ref().map(|guest| json!({
             "installed": guest.installed,
             "active": guest.active,
@@ -5164,6 +5186,34 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
             package.variant, package.version, package.android_version, package.arch, package.source
         ),
     });
+    if let Some((package, services)) = status
+        .package
+        .as_ref()
+        .and_then(|package| Some((package, package.services.as_ref()?)))
+    {
+        let version = if services.services_version.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", services.services_version)
+        };
+        lines.push(format!(
+            "Google Play services: {version}from LiteGapps {} {} for Android {}, from {} (the \
+             ones in the build for Android {} do not work there)",
+            package.variant,
+            services.version,
+            services.android_version,
+            services.source,
+            package.android_version
+        ));
+    }
+    if status.package.is_some() {
+        lines.push(
+            "DSA keeps no downloaded package: each is deleted once the image is made. Whenever \
+             DSA makes the image again (a new image format, a lost image), it downloads the \
+             newest packages again"
+                .to_string(),
+        );
+    }
     match &status.guest {
         Some(guest) => {
             lines.push(format!(
@@ -5182,8 +5232,30 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
     }
     if status.reinstall_needed {
         lines.push(
-            "Install Google Play again (dsa gapps install): its image was made by an older DSA, \
-             so Android starts without Google's apps until then"
+            "Install Google Play again (dsa gapps install), or wait: its image was made by an \
+             older DSA or is lost, so Android starts without Google's apps, and DSA could not \
+             download the packages again to make it again. DSA tries again later"
+                .to_string(),
+        );
+    } else if status
+        .package
+        .as_ref()
+        .is_some_and(|package| package.outdated())
+    {
+        lines.push(
+            "Its image was made by an older DSA, so Android starts without Google's apps until \
+             DSA downloads the packages again and makes the image again, at Android's next start"
+                .to_string(),
+        );
+    }
+    if status.services_update_needed {
+        lines.push(
+            "Google Play services in this package do not work on this Android, so Google sign-in \
+             fails. At Android's next start DSA downloads the packages for this Android and the \
+             next Android version again (the latter about 150 MB) and makes the image again with \
+             Google Play services from the latter; dsa gapps install does it now. Until then the \
+             image stays in use, and when DSA cannot download, it tries again later. The \
+             packages are deleted once the image is made"
                 .to_string(),
         );
     }
