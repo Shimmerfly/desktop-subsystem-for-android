@@ -127,6 +127,7 @@ pub mod file_share;
 pub mod file_write;
 pub mod files;
 pub mod files_door;
+pub mod flyout;
 pub mod follower;
 pub mod gamepads;
 pub mod games;

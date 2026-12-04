@@ -41,12 +41,9 @@ use super::{
     centred, frame_attributes, key_of, layout, metrics, palette, render, Answer, Control,
     DialogArt, DialogLayout, DialogPalette, DialogState, DialogText, Font, Key, Outcome,
 };
-use crate::compositor::fluent::text::{
-    self, Align, ICON_FACES, REGULAR, SEMIBOLD, TEXT_FACES, TITLE_FACES,
-};
+use crate::compositor::fluent::text::{self, Align, ICON_FACES, SEMIBOLD, TEXT_FACES, TITLE_FACES};
 use crate::compositor::fluent::{glyph, read_theme, Theme};
 use crate::compositor::fluent_menu::{blit, work_area, Mask, Rect};
-use crate::compositor::widgets::px_of_dip;
 
 /// `WM_MOUSELEAVE`, which windows-sys names under another module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -122,7 +119,8 @@ pub fn show(request: Request<'_>) -> Answer {
         0 => 96,
         dpi => dpi,
     };
-    let (laid, art) = lay_out(request.text, dpi);
+    let colors = palette(&theme);
+    let (laid, art) = lay_out(request.text, dpi, &colors);
     let (width, height) = (laid.width, laid.height);
     let state = DialogState::new(request.text.check.is_some());
     // A client's request is done on this thread, as a key would be.
@@ -137,7 +135,7 @@ pub fn show(request: Request<'_>) -> Answer {
         *session.borrow_mut() = Some(Session {
             text: request.text.clone(),
             state,
-            palette: palette(&theme),
+            palette: colors,
             layout: laid,
             art,
             done: None,
@@ -179,6 +177,8 @@ pub fn show(request: Request<'_>) -> Answer {
         }
     }
     let answer = with_session(|s| s.done).flatten();
+    // Nothing of DirectWrite stays held while no dialog is open.
+    text::release();
     SESSION.with(|session| *session.borrow_mut() = None);
     answer.unwrap_or(Answer::Cancelled)
 }
@@ -209,35 +209,32 @@ fn run(hwnd: HWND) {
     }
 }
 
-/// `text` laid out at `dpi`, and its text rasterized for that layout.
-fn lay_out(text: &DialogText, dpi: u32) -> (DialogLayout, DialogArt) {
-    let px = |dip: u32| px_of_dip(dip, dpi);
-    let (title_em, body_em) = (px(metrics::TITLE_SIZE), px(metrics::BODY_SIZE));
+/// `text` laid out at `dpi`, and its text rasterized for that layout in the colors of
+/// `colors`, which DirectWrite's antialiasing follows.
+fn lay_out(text: &DialogText, dpi: u32, colors: &DialogPalette) -> (DialogLayout, DialogArt) {
+    let title_font = text::Font::new(&TITLE_FACES, metrics::TITLE_SIZE, dpi)
+        .weight(SEMIBOLD)
+        .ink(colors.text);
+    let body_font = text::Font::new(&TEXT_FACES, metrics::BODY_SIZE, dpi).ink(colors.text);
     let measure = |line: &str, font: Font| match font {
-        Font::Title => text::measure_weighted(line, &TITLE_FACES, title_em, SEMIBOLD),
-        Font::Body => text::measure(line, &TEXT_FACES, body_em),
+        Font::Title => text::measure(line, &title_font),
+        Font::Body => text::measure(line, &body_font),
     };
     let laid = layout(text, dpi, &measure);
-    let draw = |line: &str, faces: &[&str], em: i32, weight: i32, at: Rect, align: Align| {
+    let draw = |line: &str, font: &text::Font<'_>, at: Rect, align: Align| {
         let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
-        text::mask_weighted(line, faces, em, weight, (width, height), align).map(|cover| Mask {
+        text::mask(line, font, (width, height), align).map(|cover| Mask {
             width,
             height,
             cover,
         })
     };
-    let body = |line: &str, at: Rect| draw(line, &TEXT_FACES, body_em, REGULAR, at, Align::Left);
-    let button =
-        |label: &str, at: Rect| draw(label, &TEXT_FACES, body_em, REGULAR, at, Align::Center);
+    let body = |line: &str, at: Rect| draw(line, &body_font, at, Align::Left);
+    let on_accent = body_font.ink(colors.text_on_accent);
+    let check_font =
+        text::Font::new(&ICON_FACES, metrics::CHECK_GLYPH, dpi).ink(colors.text_on_accent);
     let art = DialogArt {
-        title: draw(
-            &text.title,
-            &TITLE_FACES,
-            title_em,
-            SEMIBOLD,
-            laid.title,
-            Align::Left,
-        ),
+        title: draw(&text.title, &title_font, laid.title, Align::Left),
         lines: laid
             .lines
             .iter()
@@ -247,18 +244,11 @@ fn lay_out(text: &DialogText, dpi: u32) -> (DialogLayout, DialogArt) {
             (Some(label), Some(at)) => body(label, at),
             _ => None,
         },
-        check_mark: laid.check_box.and_then(|at| {
-            draw(
-                &glyph::CHECK.to_string(),
-                &ICON_FACES,
-                px(metrics::CHECK_GLYPH),
-                REGULAR,
-                at,
-                Align::Center,
-            )
-        }),
-        primary: button(&text.primary, laid.primary),
-        secondary: button(&text.secondary, laid.secondary),
+        check_mark: laid
+            .check_box
+            .and_then(|at| draw(&glyph::CHECK.to_string(), &check_font, at, Align::Center)),
+        primary: draw(&text.primary, &on_accent, laid.primary, Align::Center),
+        secondary: draw(&text.secondary, &body_font, laid.secondary, Align::Center),
     };
     (laid, art)
 }
@@ -405,10 +395,10 @@ fn hit(at: (i32, i32)) -> Option<Control> {
 
 /// Lays the dialog out again at `dpi`, after a move to a monitor of another scale.
 fn rescale(hwnd: HWND, dpi: u32, suggested: &RECT) {
-    let Some(text) = with_session(|s| s.text.clone()) else {
+    let Some((text, colors)) = with_session(|s| (s.text.clone(), s.palette)) else {
         return;
     };
-    let (laid, art) = lay_out(&text, dpi);
+    let (laid, art) = lay_out(&text, dpi, &colors);
     let (width, height) = (laid.width, laid.height);
     with_session(|s| {
         s.layout = laid;
@@ -637,7 +627,7 @@ mod tests {
             secondary: "Cancel".into(),
             keys: [Some('D'), Some('S'), Some('C')],
         };
-        let (laid, art) = lay_out(&text, 96);
+        let (laid, art) = lay_out(&text, 96, &palette(&Theme::light()));
         assert!(art.title.is_some() && art.primary.is_some() && art.secondary.is_some());
         assert!(art.check_label.is_some() && art.check_mark.is_some());
         assert_eq!(art.lines.len(), laid.lines.len());
