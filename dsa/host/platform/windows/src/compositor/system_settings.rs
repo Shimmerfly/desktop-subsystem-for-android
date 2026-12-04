@@ -481,6 +481,20 @@ impl SystemSettingsSource for WindowsSettings {
         }
         CHANGED.with(|changed| changed.replace(false)) || text_size_changed
     }
+
+    /// Answers the hidden window's messages while the service cannot be reached, so a display
+    /// change reaches the sensors at once and broadcasters are not held up. A settings change
+    /// heard meanwhile is read with the rest once the service answers.
+    fn idle(&mut self, wait: Duration) {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            self.wait_for_change(left);
+        }
+    }
 }
 
 /// Gives the user's Android their Windows settings until `stop` is set, and hands each display
