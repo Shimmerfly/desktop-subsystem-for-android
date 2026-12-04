@@ -17,6 +17,9 @@ use crate::user_disk::{prepare_user_data_disk, VhdxBackend};
 
 /// The extension of the file beside a user's disk that records the image version it holds.
 const IMAGE_VERSION: &str = "image-version";
+/// The size the disk's partition table was grown to, recorded beside it: a fresh disk is grown
+/// and fitted again at its first start.
+const FITTED_SIZE: &str = "fitted-size";
 
 /// The data reset of the service: `images` is the update store the next start boots from, if
 /// the service uses one. A disk in the user's own folder is reset with that folder held and
@@ -46,7 +49,15 @@ impl UserDataReset for GuardedReset {
                     std::path::PathBuf::from(name)
                 };
                 let version = disk.with_extension(IMAGE_VERSION);
-                let mut files = vec![disk.clone(), version.clone(), aside(&disk), aside(&version)];
+                let fitted = disk.with_extension(FITTED_SIZE);
+                let mut files = vec![
+                    disk.clone(),
+                    version.clone(),
+                    fitted.clone(),
+                    aside(&disk),
+                    aside(&version),
+                    aside(&fitted),
+                ];
                 files.push(disk.with_extension("vhdx.new"));
                 let files: Vec<&Path> = files.iter().map(std::path::PathBuf::as_path).collect();
                 crate::safe_fs::guard_files(root, &files)?
@@ -64,11 +75,14 @@ fn template_reset(config: HostConfig, images: Option<Arc<ImageStore>>) -> Templa
             finder
                 .user_vm(sid)
                 .map(|user| user.config.data_disk)
+                // A compaction from the last stop has the disk open; the reset waits for it.
+                .inspect(|disk| crate::disk_return::Compactions::global().wait(disk))
                 .map_err(|e| e.to_string())
         }),
         Box::new(move |disk: &Path| make_fresh_disk(&config, images.as_deref(), disk)),
     )
     .with_beside(IMAGE_VERSION)
+    .with_beside(FITTED_SIZE)
 }
 
 fn make_fresh_disk(

@@ -251,6 +251,9 @@ public  final class Envelope extends
     BLUETOOTH_PAIRED(818),
     BLUETOOTH_NAME_REQUEST(819),
     BLUETOOTH_NAME(820),
+    GUEST_DISK_SPACE_QUERY(830),
+    GUEST_DISK_SPACE(831),
+    GUEST_DISK_RESERVE(832),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -497,6 +500,9 @@ public  final class Envelope extends
         case 818: return BLUETOOTH_PAIRED;
         case 819: return BLUETOOTH_NAME_REQUEST;
         case 820: return BLUETOOTH_NAME;
+        case 830: return GUEST_DISK_SPACE_QUERY;
+        case 831: return GUEST_DISK_SPACE;
+        case 832: return GUEST_DISK_RESERVE;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -12068,6 +12074,156 @@ public  final class Envelope extends
     }
   }
 
+  public static final int GUEST_DISK_SPACE_QUERY_FIELD_NUMBER = 830;
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   */
+  @java.lang.Override
+  public boolean hasGuestDiskSpaceQuery() {
+    return bodyCase_ == 830;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery getGuestDiskSpaceQuery() {
+    if (bodyCase_ == 830) {
+       return (io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   */
+  private void setGuestDiskSpaceQuery(io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 830;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   */
+  private void mergeGuestDiskSpaceQuery(io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery value) {
+    value.getClass();
+  if (bodyCase_ == 830 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 830;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   */
+  private void clearGuestDiskSpaceQuery() {
+    if (bodyCase_ == 830) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int GUEST_DISK_SPACE_FIELD_NUMBER = 831;
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   */
+  @java.lang.Override
+  public boolean hasGuestDiskSpace() {
+    return bodyCase_ == 831;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.GuestDiskSpace getGuestDiskSpace() {
+    if (bodyCase_ == 831) {
+       return (io.github.thisisthepy.dsa.control.v1.GuestDiskSpace) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   */
+  private void setGuestDiskSpace(io.github.thisisthepy.dsa.control.v1.GuestDiskSpace value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 831;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   */
+  private void mergeGuestDiskSpace(io.github.thisisthepy.dsa.control.v1.GuestDiskSpace value) {
+    value.getClass();
+  if (bodyCase_ == 831 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskSpace) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 831;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   */
+  private void clearGuestDiskSpace() {
+    if (bodyCase_ == 831) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int GUEST_DISK_RESERVE_FIELD_NUMBER = 832;
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   */
+  @java.lang.Override
+  public boolean hasGuestDiskReserve() {
+    return bodyCase_ == 832;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
+    if (bodyCase_ == 832) {
+       return (io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   */
+  private void setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 832;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   */
+  private void mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+    value.getClass();
+  if (bodyCase_ == 832 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.newBuilder((io.github.thisisthepy.dsa.control.v1.GuestDiskReserve) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 832;
+  }
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   */
+  private void clearGuestDiskReserve() {
+    if (bodyCase_ == 832) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -23267,6 +23423,150 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    @java.lang.Override
+    public boolean hasGuestDiskSpaceQuery() {
+      return instance.hasGuestDiskSpaceQuery();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery getGuestDiskSpaceQuery() {
+      return instance.getGuestDiskSpaceQuery();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    public Builder setGuestDiskSpaceQuery(io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery value) {
+      copyOnWrite();
+      instance.setGuestDiskSpaceQuery(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    public Builder setGuestDiskSpaceQuery(
+        io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.Builder builderForValue) {
+      copyOnWrite();
+      instance.setGuestDiskSpaceQuery(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    public Builder mergeGuestDiskSpaceQuery(io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery value) {
+      copyOnWrite();
+      instance.mergeGuestDiskSpaceQuery(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+     */
+    public Builder clearGuestDiskSpaceQuery() {
+      copyOnWrite();
+      instance.clearGuestDiskSpaceQuery();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    @java.lang.Override
+    public boolean hasGuestDiskSpace() {
+      return instance.hasGuestDiskSpace();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.GuestDiskSpace getGuestDiskSpace() {
+      return instance.getGuestDiskSpace();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    public Builder setGuestDiskSpace(io.github.thisisthepy.dsa.control.v1.GuestDiskSpace value) {
+      copyOnWrite();
+      instance.setGuestDiskSpace(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    public Builder setGuestDiskSpace(
+        io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.Builder builderForValue) {
+      copyOnWrite();
+      instance.setGuestDiskSpace(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    public Builder mergeGuestDiskSpace(io.github.thisisthepy.dsa.control.v1.GuestDiskSpace value) {
+      copyOnWrite();
+      instance.mergeGuestDiskSpace(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+     */
+    public Builder clearGuestDiskSpace() {
+      copyOnWrite();
+      instance.clearGuestDiskSpace();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    @java.lang.Override
+    public boolean hasGuestDiskReserve() {
+      return instance.hasGuestDiskReserve();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve() {
+      return instance.getGuestDiskReserve();
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    public Builder setGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+      copyOnWrite();
+      instance.setGuestDiskReserve(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    public Builder setGuestDiskReserve(
+        io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.Builder builderForValue) {
+      copyOnWrite();
+      instance.setGuestDiskReserve(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    public Builder mergeGuestDiskReserve(io.github.thisisthepy.dsa.control.v1.GuestDiskReserve value) {
+      copyOnWrite();
+      instance.mergeGuestDiskReserve(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+     */
+    public Builder clearGuestDiskReserve() {
+      copyOnWrite();
+      instance.clearGuestDiskReserve();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -23516,9 +23816,12 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.BluetoothPaired.class,
             io.github.thisisthepy.dsa.control.v1.BluetoothNameRequest.class,
             io.github.thisisthepy.dsa.control.v1.BluetoothName.class,
+            io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery.class,
+            io.github.thisisthepy.dsa.control.v1.GuestDiskSpace.class,
+            io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.class,
           };
           java.lang.String info =
-              "\u0000\u00e7\u0001\u0000\u0001\u0334\u00e7\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u00ea\u0001\u0000\u0001\u0340\u00ea\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -23550,7 +23853,8 @@ public  final class Envelope extends
               "<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000" +
               "\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a" +
               "<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000" +
-              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000";
+              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u033e<\u0000\u033f<\u0000\u0340" +
+              "<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

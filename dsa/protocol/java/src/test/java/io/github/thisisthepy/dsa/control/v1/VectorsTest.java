@@ -555,6 +555,22 @@ public final class VectorsTest {
         cases.put("guest_boot", Envelope.newBuilder()
                 .setGuestBoot(GuestBoot.newBuilder().setBootCompleted(true).setAgentConnected(true))
                 .build());
+        cases.put("guest_disk_space_query", Envelope.newBuilder()
+                .setGuestDiskSpaceQuery(GuestDiskSpaceQuery.getDefaultInstance())
+                .build());
+        cases.put("guest_disk_space", Envelope.newBuilder()
+                .setGuestDiskSpace(GuestDiskSpace.newBuilder().setTotalBytes(1L << 40)
+                        .setFreeBytes(500L << 30).setReserveBytes(200L << 30)
+                        .setUnwrittenBytes(64L << 20))
+                .build());
+        cases.put("guest_disk_space_error", Envelope.newBuilder()
+                .setGuestDiskSpace(GuestDiskSpace.newBuilder()
+                        .setError("/data could not be read: Permission denied"))
+                .build());
+        cases.put("guest_disk_reserve", Envelope.newBuilder()
+                .setGuestDiskReserve(GuestDiskReserve.newBuilder().setReserveBytes(200L << 30)
+                        .setDataPartitionBytes((1L << 40) + (4L << 20)))
+                .build());
         cases.put("clock_probe", Envelope.newBuilder()
                 .setClockProbe(ClockProbe.newBuilder().setHostSentNs(1_234_567_890_123L))
                 .build());

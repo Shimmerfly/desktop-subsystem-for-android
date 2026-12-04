@@ -165,8 +165,9 @@
 ; with a window. The kernel checks the advice against the target as a read of its address
 ; space, which SELinux checks as the file read above; the capabilities are the ones the kernel
 ; asks for: sys_nice for advising another process, sys_ptrace for reading the address space of
-; a process of another user. init gives the daemon both (dsa-channeld.rc).
-(allow dsa_channeld self (capability (sys_nice sys_ptrace)))
+; a process of another user. init gives the daemon both (dsa-channeld.rc), and sys_resource,
+; which growing /data online asks for (below).
+(allow dsa_channeld self (capability (sys_nice sys_ptrace sys_resource)))
 ;
 ; The agent's memory report lists the processes with the largest PSS, and the daemon fills in
 ; how much of each is the system disk mapped in place (DAX), from /proc/<pid>/smaps and its own
@@ -204,6 +205,14 @@
 (allow dsa_channeld system_data_root_file (dir (search)))
 (allow dsa_channeld vendor_data_file (dir (search read open getattr write add_name remove_name)))
 (allow dsa_channeld vendor_data_file (file (create read write open getattr setattr unlink rename)))
+
+; /data's space (data_disk.rs): the daemon keeps a reserve file in /data/vendor/dsa/disk (made by
+; dsa-channeld.rc), a vendor data file the rules above let it make and write. It reads how full
+; /data is (statfs, which asks getattr of /data's file system), and grows /data online to its
+; partition with the one ioctl, EXT4_IOC_RESIZE_FS, on that file (sys_resource, above).
+(allow dsa_channeld labeledfs (filesystem (getattr)))
+(allow dsa_channeld vendor_data_file (file (ioctl)))
+(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.
