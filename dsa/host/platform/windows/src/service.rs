@@ -480,6 +480,8 @@ pub fn create_user_android(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .unwrap_or(u64::from(vm.memory_mb));
+            // The user's adb public key, so developer mode's adb connects without a prompt
+            // the guest cannot show.
             dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
@@ -487,7 +489,7 @@ pub fn create_user_android(
                 &attached,
                 &crate::power::ComputerFacts,
                 Some(grows_to),
-            )
+            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&user))
         })
     })
     .with_verified_boot({

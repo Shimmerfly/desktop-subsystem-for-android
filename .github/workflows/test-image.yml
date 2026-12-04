@@ -1638,6 +1638,9 @@ jobs:
           done
           export WAYLAND_DISPLAY=wayland-dsa
           export DSA_ADB="$GITHUB_WORKSPACE/.scratch/platform-tools/adb"
+          # adb makes its key the first time it runs. The service gives Android the key it finds
+          # when Android starts, and adbd accepts no other, so the key is made before that.
+          "$DSA_ADB" start-server
           if [[ "${{ matrix.test }}" == media ]]; then
             export DSA_MEDIA_PROBE="$GITHUB_WORKSPACE/.scratch/media-probe/dsa-media-probe.apk"
           fi

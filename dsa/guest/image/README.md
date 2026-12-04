@@ -407,8 +407,11 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The build becomes a user build (`ro.debuggable=0`). adbd is in it but stopped, and starts
   only while the user's developer mode is on (`dsa settings set developer-mode on`, or the
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
-  adbd to match. adbd listens on vsock port 5555 alone, never on TCP, and asks for no
-  authorisation (`ro.adb.secure=0`), because the guest has no SystemUI to show the prompt.
+  adbd to match. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
+  client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
+  guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
+  (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
+  write it into `/data/misc/adb/adb_keys` whenever developer mode turns adbd on.
   The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
   `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own

@@ -573,13 +573,14 @@ PARTITION_IMAGES = {
     "vendor_boot_a": "vendor_boot.img",
 }
 
-# ro.adb.secure is 0 because the guest has no SystemUI to show the prompt that authorises an
-# adb key, so a secure adbd could never be used. adbd honours it on a user build because the
-# boot is unlocked (androidboot.verifiedbootstate=orange). adbd itself stays stopped, and
+# ro.adb.secure is 1: adbd authenticates every adb client. A user build's adbd follows 0 only on
+# an unlocked boot, and the host boots a verified image locked. The guest has no SystemUI to show
+# the prompt that authorises an unknown key, so the host gives the guest the user's adb public key
+# at each boot, which init writes into adbd's list (dsa-adb.rc). adbd itself stays stopped, and
 # reachable only through the host's loopback bridge, until the user turns developer mode on.
 USER_PROPS = {
     "ro.debuggable": "0",
-    "ro.adb.secure": "0",
+    "ro.adb.secure": "1",
     "ro.secure": "1",
     "ro.force.debuggable": "0",
 }
@@ -4049,10 +4050,14 @@ TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
+# Writes the user's adb public key, which the host passes at each boot, into adbd's list of keys
+# while developer mode is on. A system script, because only init itself may write /data/misc/adb.
+ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
 SYSTEM_FS_CONFIG = "META/filesystem_config.txt"
 TRACE_FS_CONFIG = [
     "system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
 ]
 # ARM app translation. The host puts androidboot.dsa.arm_translation=on in the boot's
 # bootconfig while the user has a translation package installed (`dsa arm-translation
@@ -7982,6 +7987,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
+        zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(ARM_TRANSLATION_RC, (HERE / "dsa-arm-translation.rc").read_bytes())
         for target, source_file in ARM_TRANSLATION_PROPS.items():
             zout.writestr(target, source_file.read_bytes())

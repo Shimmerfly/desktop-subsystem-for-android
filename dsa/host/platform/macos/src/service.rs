@@ -314,7 +314,15 @@ impl Planner {
                 dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
-            }) + &verified.bootconfig(),
+            }) + &verified.bootconfig()
+                // The user's adb public key, so developer mode's adb connects without a prompt
+                // the guest cannot show.
+                + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
+                    &user_folders().home,
+                    std::env::var_os("ANDROID_USER_HOME")
+                        .map(PathBuf::from)
+                        .as_deref(),
+                )),
         })
     }
 }

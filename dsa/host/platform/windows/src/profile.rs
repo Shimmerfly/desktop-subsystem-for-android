@@ -101,6 +101,28 @@ pub fn profile_folder(sid: &str) -> Result<PathBuf, String> {
     .ok_or_else(|| format!("Windows has no profile folder for {sid}; sign in once first"))
 }
 
+/// Where the adb of the user with SID `sid` keeps its public key: the folder their own
+/// `ANDROID_USER_HOME` names (read from their registry hive, which is loaded while they are
+/// signed in), then `.android` in their profile folder. Their `%USERPROFILE%` in it is theirs, not
+/// the service's.
+pub fn adb_key_files(sid: &str) -> Vec<PathBuf> {
+    let Ok(home) = profile_folder(sid) else {
+        return Vec::new();
+    };
+    let named = read_string(
+        HKEY_USERS,
+        &format!(r"{sid}\Environment"),
+        "ANDROID_USER_HOME",
+        false,
+    )
+    .ok()
+    .flatten()
+    .map(|text| text.replace("%USERPROFILE%", &home.to_string_lossy()))
+    .map(PathBuf::from)
+    .filter(|path| path.is_absolute());
+    dsa_host_core::adb_keys::key_files(&home, named.as_deref())
+}
+
 /// The profile folder of every user Windows has one for.
 pub fn profile_folders() -> Vec<PathBuf> {
     profiles().into_iter().map(|(_, folder)| folder).collect()

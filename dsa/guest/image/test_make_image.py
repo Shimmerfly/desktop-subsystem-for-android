@@ -5139,11 +5139,29 @@ class FilesystemConfigTests(unittest.TestCase):
 
 
 class DeveloperModeTests(unittest.TestCase):
-    def test_fr20_the_image_stays_a_user_build_whose_adbd_needs_no_authorisation(self):
-        props = make_image.edit_props("ro.debuggable=1\nro.adb.secure=1\nro.build.type=userdebug\n").splitlines()
+    def test_fr36_the_image_stays_a_user_build_whose_adbd_authenticates_every_client(self):
+        # A user build's adbd follows ro.adb.secure=0 only on an unlocked boot, and the host
+        # boots a verified image locked, so adbd checks each client's key.
+        props = make_image.edit_props("ro.debuggable=1\nro.adb.secure=0\nro.build.type=userdebug\n").splitlines()
         self.assertIn("ro.debuggable=0", props)
-        self.assertIn("ro.adb.secure=0", props)
+        self.assertIn("ro.adb.secure=1", props)
+        self.assertNotIn("ro.adb.secure=0", props)
         self.assertIn("ro.build.type=user", props)
+
+    def test_fr36_init_writes_the_users_adb_key_the_host_passes_whenever_developer_mode_is_on(self):
+        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
+        for trigger in ("on property:vendor.dsa.adb=1\n", "on post-fs-data && property:vendor.dsa.adb=1\n"):
+            block = rc[rc.index(trigger):]
+            self.assertTrue(block.startswith(trigger + "    write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}\n"
+                                             "    chown system shell /data/misc/adb/adb_keys\n"
+                                             "    chmod 0640 /data/misc/adb/adb_keys\n"), block)
+        # A system script: only init itself may write /data/misc/adb.
+        self.assertTrue(make_image.ADB_RC.startswith("SYSTEM/etc/init/"))
+        self.assertIn("system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
+        self.assertIn("(allow init adb_keys_file (file (create open write setattr getattr)))", adb)
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())', source)
 
     def test_fr20_adbd_listens_on_vsock_only_and_the_usb_configuration_does_not_start_it(self):
         props = make_image.edit_props(

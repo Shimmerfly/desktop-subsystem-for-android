@@ -126,13 +126,17 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     props = z.read("SYSTEM/build.prop").decode()
     if "ro.debuggable=1" in props or "ro.build.type=userdebug" in props:
         problems.append("the system is still a debuggable build")
-    # adb: present but stopped until the user turns developer mode on, never authorised on
-    # the device (there is no SystemUI to ask), and listening on vsock only, never on TCP.
+    # adb: present but stopped until the user turns developer mode on, authenticating each client
+    # against the key the host gives the boot (there is no SystemUI to ask), and listening on
+    # vsock only, never on TCP.
     lines = props.splitlines()
     if "ro.debuggable=0" not in lines:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
-    if "ro.adb.secure=0" not in lines:
-        problems.append("adbd would ask for an authorisation no screen can give (ro.adb.secure is not 0)")
+    if "ro.adb.secure=1" not in lines:
+        problems.append("adbd would let any adb client in (ro.adb.secure is not 1)")
+    if make_image.ADB_RC not in names:
+        problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
+                        "and asks for an authorisation no screen can give")
     if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
         problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
     if "persist.sys.usb.config=none" not in lines:
