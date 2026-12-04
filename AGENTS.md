@@ -237,6 +237,21 @@ These bind the agent and whoever dispatches it equally.
    other way. Running tests, `cargo build` of binaries for use, Gradle, Swift, the Android
    image, the guest kernel and gfxstream stay forbidden. A clean check is not a test result:
    CI still decides.
+8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest
+   already gives over polling for the same fact; no timer, periodic query, cache or fixed
+   delay that stands in for an event or papers over a cost; no extra thread, process, copy or
+   resident memory the feature does not need. Meet the SPEC's wording exactly, not
+   approximately. Every brief says this, and every agent works to it.
+9. **A disclosed compromise is sent back, not merged.** Before merging, the dispatching
+   session reads every "not verified", "limit", "trade-off" and "the owner decides" item in
+   the report. One that is a shortcut in the design (polling where an event exists, a cache
+   or delay hiding a cost, a missing fallback, a test changed instead of its cause, a
+   requirement met only approximately) goes back to the agent to be removed. Saying it in the
+   report does not make it acceptable (2), and passing it on to the owner as a caveat is the
+   same failure. Only a limit that truly cannot be removed goes to the owner, with why, and
+   the work is not called done. On 2026-12-05 a merged change polled the screen orientation
+   and cached it for 100 ms although every host sends an event when the screen turns, and the
+   report said so.
 
 ## Window behaviour changes
 
