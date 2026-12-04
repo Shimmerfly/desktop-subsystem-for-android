@@ -486,6 +486,22 @@ pub fn place(anchor: Anchor, size: (i32, i32), area: ScreenRect, gap: i32) -> (i
     )
 }
 
+/// The way a menu placed with its top left corner at `at` for `anchor` slides in as it opens,
+/// as a step of -1, 0 or 1 on each axis from where it ends to where it starts: out of its
+/// anchor, so a menu below the pointer comes down, one above it comes up, and a submenu comes
+/// out sideways from its item.
+pub fn slide_from(anchor: Anchor, at: (i32, i32)) -> (i32, i32) {
+    let (left, top) = at;
+    match anchor {
+        Anchor::Point { y, .. } if top >= y => (0, -1),
+        Anchor::Point { .. } => (0, 1),
+        Anchor::Below((_, _, _, bottom)) if top >= bottom => (0, -1),
+        Anchor::Below(_) => (0, 1),
+        Anchor::Beside((item_left, _, _, _)) if left >= item_left => (-1, 0),
+        Anchor::Beside(_) => (1, 0),
+    }
+}
+
 /// One open level of a menu: the menu itself, or a submenu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Level {
@@ -1398,6 +1414,27 @@ mod tests {
         // The separator's line is drawn.
         let line = laid.rows[1].highlight;
         assert_ne!(pixel(&plain, line.x + 10, line.y), [0xF9, 0xF9, 0xF9, 0xFF]);
+    }
+
+    #[test]
+    fn fr24_a_menu_slides_in_out_of_its_anchor() {
+        let area = (0, 0, 1920, 1040);
+        let at = |anchor: Anchor| place(anchor, (180, 120), area, 4);
+        // Below the pointer it comes down; above it (at the bottom of the screen) it goes up.
+        let low = point(100, 200);
+        assert_eq!(slide_from(low, at(low)), (0, -1));
+        let high = point(100, 1000);
+        assert_eq!(slide_from(high, at(high)), (0, 1));
+        // Under a button and above one.
+        let button = Anchor::Below((1000, 100, 1028, 128));
+        assert_eq!(slide_from(button, at(button)), (0, -1));
+        let bottom = Anchor::Below((1000, 1000, 1028, 1028));
+        assert_eq!(slide_from(bottom, at(bottom)), (0, 1));
+        // A submenu to the right of its item comes out rightwards, one to the left leftwards.
+        let item = Anchor::Beside((500, 300, 680, 334));
+        assert_eq!(slide_from(item, at(item)), (-1, 0));
+        let edge = Anchor::Beside((1700, 300, 1880, 334));
+        assert_eq!(slide_from(edge, at(edge)), (1, 0));
     }
 
     #[test]

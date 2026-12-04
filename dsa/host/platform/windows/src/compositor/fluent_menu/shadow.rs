@@ -10,6 +10,7 @@
 use std::ptr::{null, null_mut};
 
 use dsa_host_core::flyout::{shadows, Margins, Shadow};
+use dsa_host_core::widget_windows::paint::Image;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
@@ -77,7 +78,8 @@ fn register_class() -> Vec<u16> {
 impl ShadowWindow {
     /// The shadow of `layers` (in device-independent pixels) for a menu of `size` pixels
     /// with corners rounded to `radius` pixels at `dpi`, its menu's top left corner at `at`
-    /// on the screen, shown right below the menu's window `menu`. None when it cannot be
+    /// on the screen, shown right below the menu's window `menu` at `alpha` (0 to 255) of its
+    /// opacity. None when it cannot be
     /// made, and the menu then has DWM's shadow alone.
     pub(super) fn open(
         layers: &[Shadow],
@@ -86,6 +88,7 @@ impl ShadowWindow {
         dpi: u32,
         at: (i32, i32),
         menu: HWND,
+        alpha: u8,
     ) -> Option<ShadowWindow> {
         let scale = px_of_dip(1000, dpi) as f32 / 1000.0;
         let scaled: Vec<Shadow> = layers.iter().map(|layer| layer.scaled(scale)).collect();
@@ -118,7 +121,7 @@ impl ShadowWindow {
             }
             let window = ShadowWindow { hwnd, margins };
             let origin = window.origin(at);
-            if !update(hwnd, &picture.pixels, picture.width, picture.height, origin) {
+            if !update(hwnd, &picture, origin, alpha) {
                 return None;
             }
             window.move_to(at, menu);
@@ -141,6 +144,30 @@ impl ShadowWindow {
             SetWindowPos(self.hwnd, menu, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
+
+    /// Sets how opaque the whole shadow is, 0 to 255, as the menu fades in.
+    pub(super) fn set_opacity(&self, alpha: u8) {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: a layered window of this thread; only its blend changes.
+        unsafe {
+            UpdateLayeredWindow(
+                self.hwnd,
+                null_mut(),
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+        }
+    }
 }
 
 impl Drop for ShadowWindow {
@@ -150,9 +177,10 @@ impl Drop for ShadowWindow {
     }
 }
 
-/// Gives the layered window `hwnd` the premultiplied BGRA `pixels` of `width` by `height`,
-/// its top left corner at `at` on the screen. False when it could not.
-unsafe fn update(hwnd: HWND, pixels: &[u8], width: u32, height: u32, at: (i32, i32)) -> bool {
+/// Gives the layered window `hwnd` the premultiplied BGRA pixels of `picture` at `alpha` of
+/// their opacity, its top left corner at `at` on the screen. False when it could not.
+unsafe fn update(hwnd: HWND, picture: &Image, at: (i32, i32), alpha: u8) -> bool {
+    let (pixels, width, height) = (&picture.pixels, picture.width, picture.height);
     let screen = GetDC(null_mut());
     let memory = CreateCompatibleDC(screen);
     let mut info: BITMAPINFO = std::mem::zeroed();
@@ -175,7 +203,7 @@ unsafe fn update(hwnd: HWND, pixels: &[u8], width: u32, height: u32, at: (i32, i
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let position = POINT { x: at.0, y: at.1 };

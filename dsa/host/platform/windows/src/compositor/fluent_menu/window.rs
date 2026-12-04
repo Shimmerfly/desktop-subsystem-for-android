@@ -20,6 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
@@ -39,25 +40,27 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetMessageW, GetWindowRect, IsWindow, KillTimer, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, MA_NOACTIVATE, MSG, SPI_GETMENUSHOWDELAY, SWP_NOACTIVATE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    IDC_ARROW, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION, SPI_GETMENUSHOWDELAY,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE,
+    WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::automation::{self, Action, View, ViewLevel, ViewRow};
 use super::shadow::ShadowWindow;
 use super::{
-    key_of, layout_lines, metrics, place, render, Anchor, Look, Mask, MenuEntry, MenuLayout,
-    MenuState, Outcome, Rect, RowArt,
+    key_of, layout_lines, metrics, place, render, slide_from, Anchor, Look, Mask, MenuEntry,
+    MenuLayout, MenuState, Outcome, Rect, RowArt,
 };
 use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES};
 use crate::compositor::fluent::{
-    glyph, menu_palette, menu_shadow, read_theme, Backdrop, MenuPalette, Theme,
+    glyph, menu_entrance, menu_palette, menu_shadow, read_theme, Backdrop, MenuPalette, Theme,
 };
 use crate::compositor::widgets::{px_of_dip, ScreenRect};
+use dsa_host_core::flyout::Entrance;
 
 /// DWM's window attributes this needs, by number: windows-sys names some only on newer SDKs.
 const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
@@ -74,6 +77,9 @@ const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 
 /// The timer that settles a hover after the pointer rests on an item.
 const SETTLE_TIMER: usize = 1;
+
+/// The timer that moves a level's entrance on as it opens.
+const ENTRANCE_TIMER: usize = 2;
 
 /// The message UI Automation's calls post to the first level's window.
 pub(crate) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
@@ -103,6 +109,10 @@ struct LevelWindow {
     provider: Option<windows::Win32::UI::Accessibility::IRawElementProviderSimple>,
     /// The soft shadow under the window, which goes with it.
     shadow: Option<ShadowWindow>,
+    /// The entrance while the window slides and fades in.
+    opening: Option<Opening>,
+    /// How far its content has faded in, 0 to 1.
+    fade: f32,
 }
 
 /// The menu while it is open.
@@ -450,6 +460,14 @@ fn open_level(level: usize) -> Option<()> {
     let gap = px_of_dip(metrics::ANCHOR_GAP, dpi);
     let (left, top) = place(anchor, (laid.width, laid.height), area, gap);
     let (width, height) = (laid.width, laid.height);
+    // It slides and fades in out of its anchor, unless the user turned animations off.
+    let opening = animations_on().then(|| Opening {
+        started: Instant::now(),
+        from: slide_from(anchor, (left, top)),
+        entrance: menu_entrance(dpi),
+    });
+    let first = opening.as_ref().map(|o| o.frame()).unwrap_or_default();
+    let start = first.at((left, top));
     with_session(|s| {
         s.windows.push(LevelWindow {
             hwnd,
@@ -459,12 +477,40 @@ fn open_level(level: usize) -> Option<()> {
             art,
             provider: None,
             shadow: None,
+            opening,
+            fade: first.fade,
         });
     });
     // SAFETY: a window of this thread, shown once it has its place and its look.
     unsafe {
         style(hwnd, &theme);
-        SetWindowPos(hwnd, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            start.0,
+            start.1,
+            width,
+            height,
+            SWP_NOACTIVATE,
+        );
+    }
+    // WinUI's flyout shadow, under the menu's window, fading in with it.
+    let shadow = menu_shadow(&theme).and_then(|layers| {
+        let radius = if theme.rounded() {
+            px_of_dip(metrics::CORNER_RADIUS, dpi) as f32
+        } else {
+            0.0
+        };
+        let alpha = first.shadow_alpha();
+        ShadowWindow::open(&layers, (width, height), radius, dpi, start, hwnd, alpha)
+    });
+    with_session(|s| {
+        if let Some(window) = s.windows.iter_mut().find(|w| w.hwnd == hwnd) {
+            window.shadow = shadow;
+        }
+    });
+    // SAFETY: as above.
+    unsafe {
         if level == 0 {
             ShowWindow(hwnd, SW_SHOW);
         } else {
@@ -472,22 +518,132 @@ fn open_level(level: usize) -> Option<()> {
             // Drawn as active, so DWM keeps its acrylic.
             SendMessageW(hwnd, WM_NCACTIVATE, 1, 0);
         }
-    }
-    // WinUI's flyout shadow, under the menu's window.
-    let shadow = menu_shadow(&theme).and_then(|layers| {
-        let radius = if theme.rounded() {
-            px_of_dip(metrics::CORNER_RADIUS, dpi) as f32
-        } else {
-            0.0
-        };
-        ShadowWindow::open(&layers, (width, height), radius, dpi, (left, top), hwnd)
-    });
-    with_session(|s| {
-        if let Some(window) = s.windows.iter_mut().find(|w| w.hwnd == hwnd) {
-            window.shadow = shadow;
+        if !first.done {
+            SetTimer(hwnd, ENTRANCE_TIMER, ENTRANCE_STEP_MS, None);
         }
-    });
+    }
     Some(())
+}
+
+/// A level's entrance while it runs.
+struct Opening {
+    started: Instant,
+    /// The way it slides in ([`slide_from`]).
+    from: (i32, i32),
+    entrance: Entrance,
+}
+
+/// One step of a level's entrance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Step {
+    /// How far from where it ends the window is, in pixels on each axis.
+    offset: (i32, i32),
+    /// How far its content has faded in, 0 to 1.
+    fade: f32,
+    done: bool,
+}
+
+impl Default for Step {
+    /// Where it ends, fully shown.
+    fn default() -> Step {
+        Step {
+            offset: (0, 0),
+            fade: 1.0,
+            done: true,
+        }
+    }
+}
+
+impl Step {
+    /// Where the window's top left corner is in this step, for a level that ends at `origin`.
+    fn at(&self, origin: (i32, i32)) -> (i32, i32) {
+        (origin.0 + self.offset.0, origin.1 + self.offset.1)
+    }
+
+    /// The shadow's opacity in this step, 0 to 255.
+    fn shadow_alpha(&self) -> u8 {
+        (self.fade * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+}
+
+impl Opening {
+    /// The entrance now.
+    fn frame(&self) -> Step {
+        let elapsed = self.started.elapsed().as_secs_f64() * 1000.0;
+        let frame = self.entrance.at(elapsed);
+        let distance = frame.offset.round() as i32;
+        Step {
+            offset: (self.from.0 * distance, self.from.1 * distance),
+            fade: frame.opacity as f32,
+            done: frame.done,
+        }
+    }
+}
+
+/// How often an entrance moves on: about once a frame at 60 Hz, as often as a timer runs.
+const ENTRANCE_STEP_MS: u32 = 10;
+
+/// Whether the user lets windows animate (Settings, Accessibility, Animation effects), which
+/// WinUI follows for its own animations.
+fn animations_on() -> bool {
+    let mut on = 1i32;
+    // SAFETY: a plain read of a setting into a value of its size.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut on as *mut i32 as *mut std::ffi::c_void,
+            0,
+        )
+    };
+    read == 0 || on != 0
+}
+
+/// Moves the entrance of the level whose window is `hwnd` on a step: the window and its
+/// shadow towards where they end, its content further in. Stops the timer once it is over.
+fn step_entrance(hwnd: HWND) {
+    let stepped = with_session(|s| {
+        let window = s.windows.iter_mut().find(|w| w.hwnd == hwnd)?;
+        let step = window
+            .opening
+            .as_ref()
+            .map(Opening::frame)
+            .unwrap_or_default();
+        window.fade = step.fade;
+        if step.done {
+            window.opening = None;
+        }
+        let at = step.at(window.origin);
+        if let Some(shadow) = &window.shadow {
+            shadow.move_to(at, hwnd);
+            shadow.set_opacity(step.shadow_alpha());
+        }
+        Some((at, step.done))
+    })
+    .flatten();
+    // SAFETY: a window of this thread.
+    unsafe {
+        match stepped {
+            Some((at, done)) => {
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    at.0,
+                    at.1,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                InvalidateRect(hwnd, null(), 0);
+                if done {
+                    KillTimer(hwnd, ENTRANCE_TIMER);
+                }
+            }
+            None => {
+                KillTimer(hwnd, ENTRANCE_TIMER);
+            }
+        }
+    }
 }
 
 /// The window styles of a level's window: a popup with a sizing frame, which `WM_NCCALCSIZE`
@@ -528,8 +684,8 @@ fn create_level_window(class: &[u16], name: &str, level: usize, at: (i32, i32)) 
 }
 
 /// DWM's window attributes a level's window takes for `theme`, as (attribute, value): dark or
-/// light, no open animation (a menu has none), the larger rounded corners of a flyout from
-/// Windows 11, and the transient acrylic backdrop where it is drawn.
+/// light, none of DWM's own open animation (the menu plays WinUI's), the larger rounded
+/// corners of a flyout from Windows 11, and the transient acrylic backdrop where it is drawn.
 pub(super) fn frame_attributes(theme: &Theme) -> Vec<(u32, i32)> {
     let mut attributes = vec![
         (DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(theme.dark)),
@@ -703,7 +859,7 @@ impl Session {
             pressed,
             cues: self.cues,
             focus_visual: self.focus_visual,
-            fade: 1.0,
+            fade: window.fade,
             palette: &self.palette,
         };
         Some((render(&look), window.layout.width, window.layout.height))
@@ -1029,6 +1185,10 @@ unsafe extern "system" fn menu_proc(
         }
         // The characters the keys make are not wanted: no beep, no system menu.
         WM_CHAR | WM_SYSCHAR => 0,
+        WM_TIMER if wparam == ENTRANCE_TIMER => {
+            step_entrance(hwnd);
+            0
+        }
         WM_TIMER if wparam == SETTLE_TIMER => {
             KillTimer(hwnd, SETTLE_TIMER);
             let outcome = with_session(|s| s.state.settle(&s.entries));
@@ -1106,7 +1266,7 @@ mod tests {
     #[test]
     fn fr24_the_tray_menu_window_is_a_windows_11_flyout() {
         // On Windows 11 22H2 and later: rounded, acrylic, in the user's light or dark theme,
-        // with no open animation.
+        // with none of DWM's own open animation.
         let light = Theme::light();
         let attributes = frame_attributes(&light);
         assert_eq!(

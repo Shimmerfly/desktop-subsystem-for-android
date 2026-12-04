@@ -278,6 +278,23 @@ pub fn menu_shadow(theme: &Theme) -> Option<[dsa_host_core::flyout::Shadow; 2]> 
     ])
 }
 
+/// How far a menu slides as it opens, in device-independent pixels. WinUI's resources give
+/// its timing but not this distance, which its flyout code sets; this is a short slide of
+/// the size Windows 11's menus make.
+pub const MENU_SLIDE: u32 = 16;
+
+/// How a menu comes in as it opens, at `dpi`: it slides over `ControlNormalAnimationDuration`
+/// (250 ms) along `ControlFastOutSlowInKeySpline` (0,0,0,1) and fades in over
+/// `ControlFasterAnimationDuration` (83 ms), WinUI's control timings.
+pub fn menu_entrance(dpi: u32) -> dsa_host_core::flyout::Entrance {
+    dsa_host_core::flyout::Entrance {
+        slide_ms: 250,
+        fade_ms: 83,
+        distance: f64::from(dsa_host_core::widget_windows::px_of_dip(MENU_SLIDE, dpi)),
+        spline: (0.0, 0.0, 0.0, 1.0),
+    }
+}
+
 /// The menu's colors for `theme`: WinUI 3's `MenuFlyout` theme resources
 /// (`MenuFlyout_themeresources.xaml`) and the colors they name
 /// (`Common_themeresources_any.xaml`).
@@ -644,6 +661,15 @@ mod tests {
         // A pressed item keeps TextFillColorPrimary, as WinUI's does.
         assert_eq!(light.text_pressed, light.text);
         assert_eq!(dark.text_pressed, dark.text);
+    }
+
+    #[test]
+    fn fr24_the_menu_opens_with_winuis_control_timings() {
+        let entrance = menu_entrance(144);
+        assert_eq!((entrance.slide_ms, entrance.fade_ms), (250, 83));
+        assert_eq!(entrance.spline, (0.0, 0.0, 0.0, 1.0));
+        // The slide grows with the scale: 16 px at 100% is 24 at 150%.
+        assert_eq!(entrance.distance, 24.0);
     }
 
     #[test]
