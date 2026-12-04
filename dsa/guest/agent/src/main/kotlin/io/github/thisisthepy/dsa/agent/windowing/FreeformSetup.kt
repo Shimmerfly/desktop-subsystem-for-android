@@ -11,6 +11,15 @@ interface WindowingControl {
     /** Turns freeform window support on and lets every activity be resized. */
     fun enableFreeform()
 
+    /**
+     * Puts the default display back at its natural rotation with auto-rotation off, and keeps
+     * it there when the settings change later. The host turns each task's window with its
+     * desktop, so a display that turned as well would show apps turned twice. The image fixes
+     * the display to the user rotation; this keeps that rotation at 0 on a data partition from
+     * before, or after an app with the settings permission writes another.
+     */
+    fun keepDisplayUnturned()
+
     /** The default display's windowing mode. */
     fun displayWindowingMode(): Int
 
@@ -50,6 +59,11 @@ class FreeformSetup(
             control.enableFreeform()
         } catch (e: Exception) {
             log.warn("turning freeform windows on failed", e)
+        }
+        try {
+            control.keepDisplayUnturned()
+        } catch (e: Exception) {
+            log.warn("keeping the display at its natural rotation failed", e)
         }
         attempt(1)
     }

@@ -11,6 +11,14 @@
 //! Where iio-sensor-proxy holds the devices (it buffers them, and some drivers then refuse
 //! direct reads), the light level and the accelerometer's orientation come from the proxy
 //! instead: the light in lux, and gravity along the screen edge that points down.
+//!
+//! The readings stay on the device's own axes; the core turns them to the screen as the user
+//! sees it, by how the desktop has turned the built-in screen ([`LinuxSensors`]'s
+//! `screen_orientation`). GNOME says so for each monitor: its display configuration
+//! (`org.gnome.Mutter.DisplayConfig`) gives the built-in monitor's transform. Other desktops
+//! name no such thing on a bus, and turn their screens by iio-sensor-proxy's orientation,
+//! which the proxy keeps while the desktop listens to it for its own turning; that is asked
+//! instead. With neither, the screen counts as not turned.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,11 +27,15 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use dsa_host_core::sensors::{
-    HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind,
-    STANDARD_GRAVITY,
+    HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
+    SensorKind, STANDARD_GRAVITY,
 };
 use zbus::blocking::Connection;
+use zbus::zvariant::OwnedValue;
 
 use super::dbus::proxy;
 
@@ -43,14 +55,141 @@ enum Source {
     Proxy,
 }
 
+const MUTTER_SERVICE: &str = "org.gnome.Mutter.DisplayConfig";
+const MUTTER_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
+
 /// The computer's sensors.
 #[derive(Default)]
-pub struct LinuxSensors;
+pub struct LinuxSensors {
+    /// The session bus, for GNOME's display configuration, opened when first needed.
+    session: Mutex<Option<Connection>>,
+    /// The system bus, for iio-sensor-proxy, opened when first needed.
+    system: Mutex<Option<Connection>>,
+}
 
 impl LinuxSensors {
     pub fn new() -> LinuxSensors {
-        LinuxSensors
+        LinuxSensors::default()
     }
+}
+
+/// The bus kept in `slot`, opened with `open` when there is none yet.
+fn bus(
+    slot: &Mutex<Option<Connection>>,
+    open: fn() -> zbus::Result<Connection>,
+) -> Option<Connection> {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = open().ok();
+    }
+    slot.clone()
+}
+
+/// How far a screen with the Wayland output transform `transform` (as GNOME and wlroots name
+/// it: 0 normal, 1 to 3 a quarter, a half and three quarters, 4 to 7 the same mirrored) is
+/// turned. A transform of 90 degrees draws the desktop a quarter counter-clockwise on the
+/// panel, for a device turned a quarter clockwise. A mirror does not turn the axes, so a
+/// mirrored transform counts as its turn alone.
+pub fn orientation_for_transform(transform: u32) -> ScreenOrientation {
+    match transform % 4 {
+        1 => ScreenOrientation::Deg90,
+        2 => ScreenOrientation::Deg180,
+        3 => ScreenOrientation::Deg270,
+        _ => ScreenOrientation::Deg0,
+    }
+}
+
+/// How far the device is turned for the orientation iio-sensor-proxy names: "left-up" is its
+/// left edge up, a quarter clockwise. Nothing for "undefined", which the proxy says before it
+/// knows.
+pub fn orientation_for_proxy(orientation: &str) -> Option<ScreenOrientation> {
+    match orientation {
+        "normal" => Some(ScreenOrientation::Deg0),
+        "left-up" => Some(ScreenOrientation::Deg90),
+        "bottom-up" => Some(ScreenOrientation::Deg180),
+        "right-up" => Some(ScreenOrientation::Deg270),
+        _ => None,
+    }
+}
+
+/// A monitor as GNOME's display configuration names it: connector, vendor, product, serial.
+type MonitorSpec = (String, String, String, String);
+/// One mode of a monitor: id, width, height, refresh rate, preferred scale, supported scales,
+/// properties.
+type MonitorMode = (
+    String,
+    i32,
+    i32,
+    f64,
+    f64,
+    Vec<f64>,
+    HashMap<String, OwnedValue>,
+);
+/// A monitor, its modes and its properties.
+type Monitor = (MonitorSpec, Vec<MonitorMode>, HashMap<String, OwnedValue>);
+/// A logical monitor: x, y, scale, transform, primary, the monitors it shows on, properties.
+type LogicalMonitor = (
+    i32,
+    i32,
+    f64,
+    u32,
+    bool,
+    Vec<MonitorSpec>,
+    HashMap<String, OwnedValue>,
+);
+/// GetCurrentState's answer: serial, monitors, logical monitors, properties.
+type DisplayState = (
+    u32,
+    Vec<Monitor>,
+    Vec<LogicalMonitor>,
+    HashMap<String, OwnedValue>,
+);
+
+/// The transform of the logical monitor the built-in monitor shows, among `logical` (each its
+/// transform and its monitors' connectors), with `built_in` the built-in monitors' connectors.
+/// Nothing when no built-in monitor is on.
+pub fn built_in_transform(built_in: &[String], logical: &[(u32, Vec<String>)]) -> Option<u32> {
+    logical
+        .iter()
+        .find(|(_, connectors)| connectors.iter().any(|c| built_in.contains(c)))
+        .map(|(transform, _)| *transform)
+}
+
+/// How GNOME has turned the built-in monitor, when GNOME's display configuration answers.
+/// `None` on another desktop, and on GNOME with no built-in monitor on, where the proxy's
+/// orientation does not say how any screen is turned either: `Some(Deg0)` then.
+fn mutter_orientation(session: &Connection) -> Option<ScreenOrientation> {
+    let mutter = proxy(session, MUTTER_SERVICE, MUTTER_PATH.into(), MUTTER).ok()?;
+    let (_, monitors, logical, _): DisplayState = mutter.call("GetCurrentState", &()).ok()?;
+    let built_in: Vec<String> = monitors
+        .iter()
+        .filter(|(_, _, properties)| {
+            properties
+                .get("is-builtin")
+                .and_then(|value| bool::try_from(value).ok())
+                .unwrap_or(false)
+        })
+        .map(|((connector, _, _, _), _, _)| connector.clone())
+        .collect();
+    let logical: Vec<(u32, Vec<String>)> = logical
+        .iter()
+        .map(|(_, _, _, transform, _, shown_on, _)| {
+            let connectors = shown_on.iter().map(|(c, _, _, _)| c.clone()).collect();
+            (*transform, connectors)
+        })
+        .collect();
+    Some(
+        built_in_transform(&built_in, &logical)
+            .map_or(ScreenOrientation::Deg0, orientation_for_transform),
+    )
+}
+
+/// The orientation iio-sensor-proxy keeps, when it runs and knows one.
+fn proxy_orientation(system: &Connection) -> Option<ScreenOrientation> {
+    let sensor_proxy = proxy(system, PROXY_SERVICE, PROXY_PATH.into(), PROXY).ok()?;
+    let orientation: String = sensor_proxy.get_property("AccelerometerOrientation").ok()?;
+    orientation_for_proxy(&orientation)
 }
 
 /// The IIO channel prefix for a kind of sensor.
@@ -339,6 +478,17 @@ impl HostSensors for LinuxSensors {
             thread: Some(thread),
         }))
     }
+
+    fn screen_orientation(&self) -> ScreenOrientation {
+        if let Some(screen) =
+            bus(&self.session, Connection::session).and_then(|c| mutter_orientation(&c))
+        {
+            return screen;
+        }
+        bus(&self.system, Connection::system)
+            .and_then(|c| proxy_orientation(&c))
+            .unwrap_or_default()
+    }
 }
 
 struct Running {
@@ -424,6 +574,55 @@ mod tests {
             })
         );
         assert_eq!(gravity_for("undefined"), None);
+    }
+
+    #[test]
+    fn fr26_the_screen_orientation_is_the_desktops_turn_of_the_built_in_screen() {
+        assert_eq!(orientation_for_transform(0), ScreenOrientation::Deg0);
+        // Drawn a quarter counter-clockwise: the device is turned a quarter clockwise.
+        assert_eq!(orientation_for_transform(1), ScreenOrientation::Deg90);
+        assert_eq!(orientation_for_transform(2), ScreenOrientation::Deg180);
+        assert_eq!(orientation_for_transform(3), ScreenOrientation::Deg270);
+        // Mirrored: the turn alone.
+        assert_eq!(orientation_for_transform(6), ScreenOrientation::Deg180);
+
+        // GNOME turns the built-in screen a quarter for "left-up", as the proxy names it.
+        assert_eq!(
+            orientation_for_proxy("normal"),
+            Some(ScreenOrientation::Deg0)
+        );
+        assert_eq!(
+            orientation_for_proxy("left-up"),
+            Some(ScreenOrientation::Deg90)
+        );
+        assert_eq!(
+            orientation_for_proxy("bottom-up"),
+            Some(ScreenOrientation::Deg180)
+        );
+        assert_eq!(
+            orientation_for_proxy("right-up"),
+            Some(ScreenOrientation::Deg270)
+        );
+        assert_eq!(orientation_for_proxy("undefined"), None);
+        // "left-up" is the turn whose gravity pulls toward the device's right edge.
+        assert_eq!(
+            gravity_for("left-up"),
+            Some(HostReading::Acceleration {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0
+            })
+        );
+
+        let built_in = vec!["eDP-1".to_string()];
+        let logical = vec![
+            (2, vec!["DP-1".to_string()]),
+            (3, vec!["eDP-1".to_string()]),
+        ];
+        assert_eq!(built_in_transform(&built_in, &logical), Some(3));
+        // A laptop closed on an external monitor.
+        assert_eq!(built_in_transform(&built_in, &logical[..1]), None);
+        assert_eq!(built_in_transform(&[], &logical), None);
     }
 
     #[test]

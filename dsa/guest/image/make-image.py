@@ -75,6 +75,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
@@ -4052,6 +4053,88 @@ DISPLAY_BOOTCONFIG = {
 MEMORY_RC = "VENDOR/etc/init/dsa-memory.rc"
 # Sets the density SurfaceFlinger starts at from the boot's androidboot.lcd_density.
 DISPLAY_RC = "VENDOR/etc/init/dsa-display.rc"
+# The window manager's base settings for the guest's display, which it reads from the product
+# partition's etc/display_settings.xml, else the vendor's, below the user's own
+# (/data/system/display_settings.xml). The display is fixed to the user rotation
+# (fixedToUserRotation, IWindowManager.FIXED_TO_USER_ROTATION_ENABLED): the window manager then
+# gives it the user rotation, 0, whatever an app asks for (setRequestedOrientation, a
+# manifest's screenOrientation, a full screen task) and whatever the accelerometer says, and
+# never turns it. An app that asks for portrait or landscape still gets a task window of that
+# shape from the host, as before. Turning auto-rotation off (AUTO_ROTATION) alone would leave
+# an app's own request for an orientation turning the whole display.
+#
+# The display is named by its port (identifier 1, IDENTIFIER_PORT): the hwcomposer gives no
+# identification data (EDID), so SurfaceFlinger names its one display by the legacy primary
+# port, 0, on Android 16 and 17, and its unique id is derived from that. A product file would
+# replace this one, so the image has none (DISPLAY_SETTINGS_SHADOWS).
+DISPLAY_SETTINGS = "VENDOR/etc/display_settings.xml"
+DISPLAY_SETTINGS_SHADOWS = ("PRODUCT/etc/display_settings.xml",)
+DISPLAY_SETTINGS_IDENTIFIER_PORT = 1
+DISPLAY_SETTINGS_NAME = "port:0"
+FIXED_TO_USER_ROTATION_ENABLED = 2
+
+
+def display_settings_xml():
+    """The window manager's base settings for the guest's display (DISPLAY_SETTINGS)."""
+    return ("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n"
+            "<!-- The guest's display never turns: the host turns each task's window. Written by"
+            " make-image.py. -->\n"
+            "<display-settings>\n"
+            f'    <config identifier="{DISPLAY_SETTINGS_IDENTIFIER_PORT}" />\n'
+            f'    <display name="{DISPLAY_SETTINGS_NAME}" userRotationMode="1" userRotation="0"'
+            f' fixedToUserRotation="{FIXED_TO_USER_ROTATION_ENABLED}" />\n'
+            "</display-settings>\n")
+
+
+def display_rotation_problems(names, read):
+    """What would let the guest's display turn by itself, in an image whose names are `names`
+    and whose files `read` reads: auto-rotation supported by the framework overlay or on by
+    default in the SettingsProvider overlay, or a display not fixed to the user rotation by the
+    window manager's base settings."""
+    problems = []
+    turns = "so Android turns its display by itself and an app on a turned convertible shows upside down"
+    for path, name in [(FRAMEWORK_OVERLAY_APK, AUTO_ROTATION),
+                       (f"VENDOR/overlay/{SETTINGS_PROVIDER_OVERLAY_APK}", ACCELEROMETER_ROTATION_DEFAULT)]:
+        if path not in names:
+            problems.append(f"{path} is missing, so nothing sets {name} to false, {turns}")
+            continue
+        try:
+            found = arsc_booleans(apk_resource_table(read(path))).get(name)
+        except (zipfile.BadZipFile, KeyError, ValueError, IndexError, struct.error):
+            problems.append(f"{path}: its resource table cannot be read, so {name} is not known to be false")
+            continue
+        if not found:
+            problems.append(f"{path}: {name} has no value, {turns}")
+        elif any(found):
+            problems.append(f"{path}: {name} is true, not false, {turns}")
+    for shadow in DISPLAY_SETTINGS_SHADOWS:
+        if shadow in names:
+            problems.append(f"{shadow} is in the image, so the window manager reads it instead of "
+                            f"{DISPLAY_SETTINGS}, {turns}")
+    if DISPLAY_SETTINGS not in names:
+        problems.append(f"{DISPLAY_SETTINGS} is missing, so an app's request for an orientation turns the "
+                        "guest's display")
+        return problems
+    try:
+        root = ET.fromstring(read(DISPLAY_SETTINGS))
+    except ET.ParseError as error:
+        problems.append(f"{DISPLAY_SETTINGS} cannot be read ({error}), so the window manager ignores it and "
+                        "an app's request for an orientation turns the guest's display")
+        return problems
+    config = root.find("config")
+    displays = [d for d in root.findall("display") if d.get("name") == DISPLAY_SETTINGS_NAME]
+    if root.tag != "display-settings":
+        problems.append(f"{DISPLAY_SETTINGS} is not a display-settings file")
+    elif config is None or config.get("identifier") != str(DISPLAY_SETTINGS_IDENTIFIER_PORT):
+        problems.append(f"{DISPLAY_SETTINGS} does not name displays by port, so its {DISPLAY_SETTINGS_NAME} "
+                        "entry matches no display")
+    elif not displays:
+        problems.append(f"{DISPLAY_SETTINGS} has no entry for {DISPLAY_SETTINGS_NAME}, the guest's display")
+    elif displays[0].get("fixedToUserRotation") != str(FIXED_TO_USER_ROTATION_ENABLED):
+        problems.append(f"{DISPLAY_SETTINGS} does not fix {DISPLAY_SETTINGS_NAME} to the user rotation "
+                        f"(fixedToUserRotation={FIXED_TO_USER_ROTATION_ENABLED}), so an app's request for an "
+                        "orientation turns the guest's display")
+    return problems
 # Main thread timing for the input trace (dsa-trace.rc). A system script, so init itself runs it.
 TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # Quiets the serial console once boot completes, so it carries only the kernel's early boot and
@@ -6200,8 +6283,17 @@ FRAMEWORK_OVERLAY_INTEGERS = {"config_tapTimeoutMillis": 0, "config_customizedMa
 # Settings counts its adaptive brightness pages unavailable, in search too (the Display
 # page's row goes with its category: SETTINGS_PREFERENCES_WITHOUT_BRIGHTNESS).
 ADAPTIVE_BRIGHTNESS = "config_automatic_brightness_available"
+# The guest's display never turns by itself (AUTO_ROTATION off, and DISPLAY_SETTINGS). The
+# host turns each task window with its desktop when the user turns a convertible, and hands
+# the apps sensor readings on the axes of the screen as the user sees it. Cuttlefish's display
+# turned by the accelerometer the host lends it (Cuttlefish's SettingsProvider overlay turns
+# auto-rotation on), so an app on a laptop turned upside down was turned twice and showed
+# upside down. Without auto-rotation the window manager neither listens to the accelerometer
+# for the display nor offers the switch in Settings, whatever the user's setting says.
+AUTO_ROTATION = "config_supportAutoRotation"
 FRAMEWORK_OVERLAY_BOOLEANS = {
     ADAPTIVE_BRIGHTNESS: False,
+    AUTO_ROTATION: False,
     "config_appCompatUserAppAspectRatioSettingsIsEnabled": True,
     "config_checkWallpaperAtBoot": False,
     "config_enableNetworkLocationOverlay": False,
@@ -6242,9 +6334,15 @@ GAPPS_FRAMEWORK_OVERLAY = {
 # (about 13 MiB, and more in swap) and the guest's Bluetooth HAL running while no app uses
 # Bluetooth. The agent turns the adapter on while an app that uses Bluetooth is open, and off
 # again after it closes, which keeps the setting off from then on.
+#
+# Auto-rotation starts off too. Cuttlefish's own SettingsProvider overlay turns it on (AOSP's
+# default is off); AUTO_ROTATION makes the window manager ignore the setting either way, and
+# this keeps the setting itself from saying the display turns.
 SETTINGS_PROVIDER_OVERLAY_APK = "DsaSettingsProviderOverlay.apk"
+ACCELEROMETER_ROTATION_DEFAULT = "def_accelerometer_rotation"
 SETTINGS_PROVIDER_DEFAULTS = {
     "bool/def_bluetooth_on": False,
+    f"bool/{ACCELEROMETER_ROTATION_DEFAULT}": False,
 }
 # The host window's title bar is Android's status bar (see SERVICES_INSETS_CODE): many apps
 # take the status bar's height from the framework's resources (getIdentifier("status_bar_height",
@@ -6451,7 +6549,7 @@ SYSTEM_OVERLAYS = [
     {"apk": SETTINGS_PROVIDER_OVERLAY_APK, "package": "io.github.thisisthepy.dsa.overlay.settingsprovider",
      "target": "com.android.providers.settings", "target_apk": "/priv-app/SettingsProvider/SettingsProvider.apk",
      "without": "a fresh Android turns Bluetooth on at every boot, and the Bluetooth app and HAL run while no "
-                "app uses Bluetooth"},
+                "app uses Bluetooth, and its display starts with auto-rotation on"},
 ]
 SYSTEM_OVERLAY_FILES = [overlay["apk"] for overlay in SYSTEM_OVERLAYS]
 # The overlays built from a resource map (design_overlay_resources): the design's, and the
@@ -7033,6 +7131,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
         ("vendor/lib64/libOpenglSystemCommon.so", "vendor/lib64/libOpenglSystemCommon.so 0 0 644 capabilities=0x0"),
         ("vendor/etc/init/dsa-memory.rc", "vendor/etc/init/dsa-memory.rc 0 0 644 capabilities=0x0"),
         ("vendor/etc/init/dsa-display.rc", "vendor/etc/init/dsa-display.rc 0 0 644 capabilities=0x0"),
+        ("vendor/etc/display_settings.xml", "vendor/etc/display_settings.xml 0 0 644 capabilities=0x0"),
         ("vendor/etc/selinux/vendor_property_contexts",
          "vendor/etc/selinux/vendor_property_contexts 0 0 644 capabilities=0x0"),
         # Always labels Widevine's service, so it is always there.
@@ -7908,6 +8007,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 if name.endswith((".apk", ".apex", ".capex")):
                     print(f"removing {name}", flush=True)
                 continue
+            if name == DISPLAY_SETTINGS or name in DISPLAY_SETTINGS_SHADOWS:
+                # The guest's display settings are DSA's own, written below; a product file
+                # would replace them.
+                continue
             if (has_sensors and name.startswith("VENDOR/etc/vintf/manifest/")
                     and other_sensors_manifest(name, zin.read(name))):
                 print(f"removing {name}, which declares another sensors HAL", flush=True)
@@ -8102,6 +8205,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
         zout.writestr(DISPLAY_RC, (HERE / "dsa-display.rc").read_bytes())
+        zout.writestr(DISPLAY_SETTINGS, display_settings_xml())
         zout.writestr(TRACE_RC, (HERE / "dsa-trace.rc").read_bytes())
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())

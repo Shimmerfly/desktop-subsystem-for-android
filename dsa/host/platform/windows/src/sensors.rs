@@ -11,10 +11,25 @@
 //! the rest of the time. The readings go to the core ([`dsa_host_core::sensors`]) as Windows
 //! gives them, in g, degrees per second, a quaternion and lux; the core converts them.
 //!
-//! [`report_interval_ms`] is the rate rule, and is tested on every platform; the rest is
-//! Windows only.
+//! The readings keep the device's own axes: no sensor's `ReadingTransform` is set, so Windows
+//! reports them in the built-in screen's natural orientation. The core turns them to the
+//! screen as the user sees it, from [`HostSensors::screen_orientation`]: here the rotation
+//! the display configuration (`QueryDisplayConfig`) gives the built-in panel, which is how
+//! far the desktop is turned on the screen the sensors are built into. An external monitor
+//! does not turn with the device, so its rotation is not asked. The two agree with
+//! Microsoft's own table for `ReadingTransform` and `DisplayOrientations`: a panel whose
+//! desktop is turned 90 degrees clockwise (`DISPLAYCONFIG_ROTATION_ROTATE90`, Portrait on a
+//! landscape panel) reads the device's y as the screen's x and the device's -x as its y,
+//! which is the core's turn of 90 degrees.
+//!
+//! [`report_interval_ms`] is the rate rule and [`built_in_orientation`] the choice of the
+//! panel's rotation, and both are tested on every platform; the rest is Windows only.
+//!
+//! [`HostSensors::screen_orientation`]: dsa_host_core::sensors::HostSensors::screen_orientation
 
 use std::time::Duration;
+
+use dsa_host_core::sensors::ScreenOrientation;
 
 /// The report interval, in milliseconds, Windows is asked for when a reading is wanted about
 /// every `interval`: never shorter than the sensor's `minimum_ms`, and never 0, which would
@@ -22,6 +37,43 @@ use std::time::Duration;
 pub fn report_interval_ms(interval: Duration, minimum_ms: u32) -> u32 {
     let asked = u32::try_from(interval.as_millis()).unwrap_or(u32::MAX);
     asked.max(minimum_ms).max(1)
+}
+
+/// The display configuration's names for a path's output technology and rotation
+/// (`DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY`, `DISPLAYCONFIG_ROTATION`), kept here so the choice
+/// is tested on every platform.
+pub mod display_config {
+    pub const OUTPUT_TECHNOLOGY_INTERNAL: i32 = i32::MIN;
+    pub const OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED: i32 = 11;
+    pub const OUTPUT_TECHNOLOGY_UDI_EMBEDDED: i32 = 13;
+    pub const ROTATION_IDENTITY: i32 = 1;
+    pub const ROTATION_ROTATE90: i32 = 2;
+    pub const ROTATION_ROTATE180: i32 = 3;
+    pub const ROTATION_ROTATE270: i32 = 4;
+}
+
+/// How the built-in screen is turned, from the active display paths, each its output
+/// technology and its rotation: the rotation of the first path to a built-in panel (one wired
+/// inside the computer, as a laptop's or a tablet's is). Not turned when no built-in panel is
+/// on, as with a desktop or a laptop closed on an external monitor: the device is then not
+/// held in front of a screen it carries.
+pub fn built_in_orientation(paths: &[(i32, i32)]) -> ScreenOrientation {
+    use display_config::*;
+    let built_in = paths.iter().find(|(technology, _)| {
+        matches!(
+            *technology,
+            OUTPUT_TECHNOLOGY_INTERNAL
+                | OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                | OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+        )
+    });
+    match built_in.map(|(_, rotation)| *rotation) {
+        Some(ROTATION_ROTATE90) => ScreenOrientation::Deg90,
+        Some(ROTATION_ROTATE180) => ScreenOrientation::Deg180,
+        Some(ROTATION_ROTATE270) => ScreenOrientation::Deg270,
+        // ROTATION_IDENTITY, none, or a value a later Windows adds.
+        _ => ScreenOrientation::Deg0,
+    }
 }
 
 #[cfg(windows)]
@@ -33,7 +85,8 @@ mod system {
     use std::time::Duration;
 
     use dsa_host_core::sensors::{
-        HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind,
+        HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
+        SensorKind,
     };
     use windows::core::Result as WinResult;
     use windows::Devices::Sensors::{
@@ -43,8 +96,78 @@ mod system {
     };
     use windows::Foundation::TypedEventHandler;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows_sys::Win32::Devices::Display::{
+        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
+    };
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 
-    use super::report_interval_ms;
+    use super::{built_in_orientation, report_interval_ms};
+
+    // The names this file keeps for the display configuration are Windows' own.
+    const _: () = {
+        use super::display_config as ours;
+        use windows_sys::Win32::Devices::Display as sys;
+        assert!(ours::OUTPUT_TECHNOLOGY_INTERNAL == sys::DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL);
+        assert!(
+            ours::OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                == sys::DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+        );
+        assert!(
+            ours::OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+                == sys::DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+        );
+        assert!(ours::ROTATION_IDENTITY == sys::DISPLAYCONFIG_ROTATION_IDENTITY);
+        assert!(ours::ROTATION_ROTATE90 == sys::DISPLAYCONFIG_ROTATION_ROTATE90);
+        assert!(ours::ROTATION_ROTATE180 == sys::DISPLAYCONFIG_ROTATION_ROTATE180);
+        assert!(ours::ROTATION_ROTATE270 == sys::DISPLAYCONFIG_ROTATION_ROTATE270);
+    };
+
+    /// Each active display path's output technology and rotation.
+    fn display_paths() -> Result<Vec<(i32, i32)>, String> {
+        // The configuration can change between asking for the sizes and reading it.
+        for _ in 0..3 {
+            let mut path_count = 0u32;
+            let mut mode_count = 0u32;
+            // SAFETY: both counts are valid out pointers.
+            let status = unsafe {
+                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            };
+            if status != ERROR_SUCCESS {
+                return Err(format!(
+                    "could not size the display configuration (error {status})"
+                ));
+            }
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+            // SAFETY: the arrays hold the counts passed with them; no topology is asked for
+            // with QDC_ONLY_ACTIVE_PATHS.
+            let status = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut path_count,
+                    paths.as_mut_ptr(),
+                    &mut mode_count,
+                    modes.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if status == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if status != ERROR_SUCCESS {
+                return Err(format!(
+                    "could not read the display configuration (error {status})"
+                ));
+            }
+            paths.truncate(path_count as usize);
+            return Ok(paths
+                .iter()
+                .map(|path| (path.targetInfo.outputTechnology, path.targetInfo.rotation))
+                .collect());
+        }
+        Err("the display configuration kept changing while it was read".into())
+    }
 
     /// Where a sensor's handler hands its readings, until the sensor stops. Emptied before
     /// the handler is removed, so a reading Windows delivers while it is being removed goes
@@ -312,6 +435,14 @@ mod system {
                 SensorKind::RotationVector => start::<OrientationSensor>(kind, interval, sink),
                 SensorKind::Light => start::<LightSensor>(kind, interval, sink),
             }
+        }
+
+        /// The built-in panel's rotation. A configuration that cannot be read counts as not
+        /// turned: the readings still go out, on the device's own axes.
+        fn screen_orientation(&self) -> ScreenOrientation {
+            display_paths()
+                .map(|paths| built_in_orientation(&paths))
+                .unwrap_or_default()
         }
     }
 }

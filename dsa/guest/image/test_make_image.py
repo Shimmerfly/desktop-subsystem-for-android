@@ -4868,7 +4868,7 @@ class TouchLatencyTests(unittest.TestCase):
         self.assertIsNone(overlay.get("required_property"))
         self.assertIn(make_image.SETTINGS_PROVIDER_OVERLAY_APK, make_image.DESIGN_OVERLAYS)
         self.assertEqual(make_image.overlaid_resources(make_image.SETTINGS_PROVIDER_OVERLAY_APK),
-                         ["bool/def_bluetooth_on"])
+                         ["bool/def_bluetooth_on", "bool/def_accelerometer_rotation"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_image.design_overlay_sources(root / "src", make_image.SETTINGS_PROVIDER_OVERLAY_APK)
@@ -11630,6 +11630,133 @@ class SystemScreensTests(unittest.TestCase):
         # The default apps' sysconfig is not theirs.
         names = {app["name"] for app in make_image.default_apps()}
         self.assertFalse(names & set(by_name))
+
+
+class DisplayRotationTests(unittest.TestCase):
+    """The guest's display never turns by itself: the host turns each task's window with its
+    desktop, and an app on a convertible turned upside down would otherwise be turned twice."""
+
+    # A display settings file a build may bring, naming its display by unique id.
+    BUILD_SETTINGS = (b"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n"
+                           b"<display-settings>\n"
+                           b'    <display name="local:4619827259835644672" fixedToUserRotation="1" />\n'
+                           b"</display-settings>\n")
+
+    def _modify(self, root, extra=None):
+        source = root / "target-files.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+            archive.writestr("META/vendor_filesystem_config.txt", "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+            for name, data in (extra or {}).items():
+                archive.writestr(name, data)
+        modified = root / "modified.zip"
+        make_image.modify(source, modified)
+        return zipfile.ZipFile(modified)
+
+    @staticmethod
+    def overlays():
+        """The framework and SettingsProvider overlays as make_image builds them."""
+        settings = {name.split("/", 1)[1]: value for name, value in make_image.SETTINGS_PROVIDER_DEFAULTS.items()}
+        return {
+            make_image.FRAMEWORK_OVERLAY_APK: apk_with_table(framework_overlay_table()),
+            f"VENDOR/overlay/{make_image.SETTINGS_PROVIDER_OVERLAY_APK}": apk_with_table(booleans_table(settings)),
+        }
+
+    def test_fr26_the_guest_display_never_rotates_on_its_own(self):
+        # Every release DSA ships gets the same files: the overlays are built against each
+        # release's own framework-res and SettingsProvider, and the image is not made when one
+        # of them lacks a resource the overlay replaces (missing_overlaid), so a release that
+        # dropped config_supportAutoRotation or def_accelerometer_rotation fails its build.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertLessEqual({16, 17}, set(supported["supported_majors"]))
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major), tempfile.TemporaryDirectory() as tmp:
+                # A file the build brings, under either partition, does not survive.
+                extra = {make_image.DISPLAY_SETTINGS: self.BUILD_SETTINGS,
+                         "PRODUCT/etc/display_settings.xml": self.BUILD_SETTINGS}
+                with self._modify(Path(tmp), extra) as archive:
+                    names = archive.namelist()
+                    files = {name: archive.read(name) for name in names}
+                files.update(self.overlays())
+                self.assertEqual(make_image.display_rotation_problems(list(files), files.__getitem__), [])
+                self.assertEqual(names.count(make_image.DISPLAY_SETTINGS), 1)
+                self.assertNotIn("PRODUCT/etc/display_settings.xml", names)
+                self.assertIn("vendor/etc/display_settings.xml 0 0 644 capabilities=0x0",
+                              files["META/vendor_filesystem_config.txt"].decode())
+
+                # The window manager's base settings fix the display, named by its port, to the
+                # user rotation, which is 0: no app request and no sensor turns it.
+                root = ET.fromstring(files[make_image.DISPLAY_SETTINGS])
+                self.assertEqual(root.tag, "display-settings")
+                self.assertEqual(root.find("config").get("identifier"), "1")
+                display = root.find("display")
+                self.assertEqual(display.get("name"), "port:0")
+                self.assertEqual(display.get("fixedToUserRotation"), "2")
+                self.assertEqual(display.get("userRotation"), "0")
+
+        # The framework does not support auto-rotation, and a fresh data partition starts with
+        # it off.
+        self.assertIs(make_image.FRAMEWORK_OVERLAY_BOOLEANS["config_supportAutoRotation"], False)
+        self.assertIn("bool/config_supportAutoRotation", make_image.framework_overlaid())
+        self.assertIs(make_image.SETTINGS_PROVIDER_DEFAULTS["bool/def_accelerometer_rotation"], False)
+        with tempfile.TemporaryDirectory() as tmp:
+            make_image.framework_overlay_sources(Path(tmp) / "framework")
+            make_image.design_overlay_sources(Path(tmp) / "settings", make_image.SETTINGS_PROVIDER_OVERLAY_APK)
+            framework = (Path(tmp) / "framework/res/values/dsa.xml").read_text()
+            settings = (Path(tmp) / "settings/res/values/dsa.xml").read_text()
+        self.assertIn('<bool name="config_supportAutoRotation">false</bool>', framework)
+        self.assertIn('<bool name="def_accelerometer_rotation">false</bool>', settings)
+
+    def test_fr26_check_image_rejects_an_image_whose_display_can_turn(self):
+        good = {make_image.DISPLAY_SETTINGS: make_image.display_settings_xml().encode(), **self.overlays()}
+        self.assertEqual(make_image.display_rotation_problems(list(good), good.__getitem__), [])
+        framework = make_image.FRAMEWORK_OVERLAY_APK
+        settings = f"VENDOR/overlay/{make_image.SETTINGS_PROVIDER_OVERLAY_APK}"
+        auto = make_image.AUTO_ROTATION
+        for change, wanted in [
+            # Cuttlefish's framework: auto-rotation supported.
+            ({framework: apk_with_table(framework_overlay_table(
+                booleans={**make_image.FRAMEWORK_OVERLAY_BOOLEANS, auto: True}))},
+             f"{auto} is true, not false"),
+            # An overlay made before the switch.
+            ({framework: apk_with_table(framework_overlay_table(
+                booleans={k: v for k, v in make_image.FRAMEWORK_OVERLAY_BOOLEANS.items() if k != auto}))},
+             f"{auto} has no value"),
+            # Cuttlefish's SettingsProvider default.
+            ({settings: apk_with_table(booleans_table({"def_bluetooth_on": False, "def_accelerometer_rotation": True}))},
+             "def_accelerometer_rotation is true, not false"),
+            ({settings: b"not an apk"}, "its resource table cannot be read"),
+            ({framework: None}, f"{framework} is missing"),
+            ({make_image.DISPLAY_SETTINGS: None}, "display_settings.xml is missing"),
+            ({"PRODUCT/etc/display_settings.xml": self.BUILD_SETTINGS},
+             "the window manager reads it instead"),
+            ({make_image.DISPLAY_SETTINGS: self.BUILD_SETTINGS}, "does not name displays by port"),
+            ({make_image.DISPLAY_SETTINGS: make_image.display_settings_xml().replace(
+                'fixedToUserRotation="2"', 'fixedToUserRotation="1"').encode()},
+             "does not fix port:0 to the user rotation"),
+            ({make_image.DISPLAY_SETTINGS: make_image.display_settings_xml().replace("port:0", "port:1").encode()},
+             "has no entry for port:0"),
+            ({make_image.DISPLAY_SETTINGS: b"<display-settings>"}, "cannot be read"),
+        ]:
+            with self.subTest(wanted=wanted):
+                files = {**good, **change}
+                files = {name: data for name, data in files.items() if data is not None}
+                problems = make_image.display_rotation_problems(list(files), files.__getitem__)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(wanted, problems[0])
+
+    def test_fr26_check_image_checks_the_display_rotation(self):
+        check_script = Path(__file__).with_name("check-image.py").read_text()
+        self.assertIn("make_image.display_rotation_problems(names, z.read)", check_script)
+
+    def test_fr26_the_guest_display_is_named_by_the_legacy_primary_port(self):
+        # SurfaceFlinger names a display by its EDID's port when the hwcomposer gives
+        # identification data, and by the legacy primary port, 0, when it gives none. The
+        # display settings name port:0, so they hold only while DSA's hwcomposer gives none.
+        source = (Path(make_image.__file__).parents[1] / "hwcomposer/src/composer_client.cpp").read_text()
+        start = source.index("ComposerClient::getDisplayIdentificationData(")
+        body = source[start:source.index("\n}\n", start)]
+        self.assertIn("EX_UNSUPPORTED", body)
 
 
 if __name__ == "__main__":
