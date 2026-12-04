@@ -23,6 +23,11 @@
 (allow init dsa_widevine_fs (filesystem (mount relabelfrom relabelto)))
 (allow vendor_apex_file dsa_widevine_fs (filesystem (associate)))
 (allow init tmpfs (dir (mounton)))
+; The mount points are under /mnt/vendor (dsa-widevine-early.rc), so that vold's sweep of /mnt
+; when it starts leaves them alone. The platform labels the folder mnt_vendor_file and keeps the
+; system's other domains out of it; init is not one of them, and makes the folders and mounts on
+; them.
+(allow init mnt_vendor_file (dir (create search getattr setattr open read write add_name mounton)))
 ; The overlay over /vendor/apex: init mounts on the folder, and overlayfs looks every file up and
 ; reads it with init's credentials, whichever process (apexd) asked for it.
 (allow init vendor_apex_file (dir (mounton search read open getattr)))

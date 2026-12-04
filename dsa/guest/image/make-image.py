@@ -5067,11 +5067,19 @@ INIT_RC = "SYSTEM/etc/init/hw/init.rc"
 WIDEVINE_EARLY_RC = HERE / "dsa-widevine-early.rc"
 APEXD_BOOTSTRAP = "exec_start apexd-bootstrap"
 WIDEVINE_TRIGGER = "on early-init && property:ro.boot.dsa.widevine=on"
-WIDEVINE_OVERLAY = "mount overlay overlay /vendor/apex ro nodev noexec lowerdir=/mnt/dsa-widevine:/vendor/apex"
+# Where the module's image and the add-on disk it comes from are mounted. Both are mounted at
+# early-init, before vold starts at early-fs, and vold starts by force-unmounting every mount
+# under /mnt except those under the prefixes it keeps (VolumeManager::unmountAll, the same in
+# Android 16 and 17). The mounts are under one of those, so vold leaves them alone; at
+# /mnt/dsa-widevine SELinux refused vold the unmount, and vold spent about 20 seconds retrying.
+WIDEVINE_POINT = "/mnt/vendor/dsa-widevine"
+WIDEVINE_DISK_POINT = "/mnt/vendor/dsa-widevine-disk"
+VOLD_KEEPS_MOUNTS_UNDER = ("/mnt/vendor", "/mnt/product", "/mnt/installer", "/mnt/androidwritable")
+WIDEVINE_OVERLAY = f"mount overlay overlay /vendor/apex ro nodev noexec lowerdir={WIDEVINE_POINT}:/vendor/apex"
 # Where the module's image is mounted from: its file on the add-on disk, or its own partition in
 # the host's direct-mapped mode.
 WIDEVINE_IMAGES = {
-    "disk": "/mnt/dsa-widevine-disk/widevine.img",
+    "disk": f"{WIDEVINE_DISK_POINT}/widevine.img",
     "dax": "/dev/block/by-name/dsa_widevine",
 }
 WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
@@ -5157,6 +5165,24 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+def early_mounts_vold_unmounts(sections):
+    """The mounts that the init script sections `sections` (as rc_sections gives them, all run
+    before vold starts) make under /mnt where vold, when it starts, force-unmounts them: it is
+    refused the unmount by SELinux and retries for about 20 seconds, or, where it is allowed,
+    takes the mount away from whatever was laid over it."""
+    problems = []
+    for trigger, commands in sections:
+        for command in commands:
+            words = command.split()
+            if words[:1] != ["mount"] or len(words) < 4:
+                continue
+            point = words[3]
+            if point.startswith("/mnt/") and not point.startswith(VOLD_KEEPS_MOUNTS_UNDER):
+                problems.append(f"{trigger}: {point} is mounted before vold starts, under /mnt but not under "
+                                f"{', '.join(VOLD_KEEPS_MOUNTS_UNDER)}, so vold force-unmounts it when it starts")
+    return problems
+
+
 def widevine_problems(names, read):
     """The problems with how an image takes the Widevine module a user installs, given the names in
     its target files and a function that reads one: init.rc mounts the module's image and lays it
@@ -5182,10 +5208,11 @@ def widevine_problems(names, read):
                         "never activates it and its HAL never registers")
     for kind, image in WIDEVINE_IMAGES.items():
         trigger = f"{WIDEVINE_TRIGGER} && property:ro.boot.dsa.widevine_image={kind}"
-        if not any(c.startswith(f"mount erofs {image} /mnt/dsa-widevine ")
+        if not any(c.startswith(f"mount erofs {image} {WIDEVINE_POINT} ")
                    for t, commands in early if t == trigger for c in commands):
             problems.append(f"init.rc does not mount the module's image ({image}) before apexd-bootstrap "
                             f"when the host says it is there ({kind})")
+    problems += early_mounts_vold_unmounts(early)
     for trigger, commands in early:
         if "widevine=on" not in trigger and any("dsa-widevine" in c for c in commands if c.startswith("mount ")):
             problems.append(f"init.rc mounts Widevine's image without the host's word: {trigger}")

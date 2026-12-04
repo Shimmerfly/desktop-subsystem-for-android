@@ -8084,7 +8084,7 @@ on post-fs-data
         triggers = [trigger for trigger, _ in sections]
         on = make_image.WIDEVINE_TRIGGER
         images = {
-            f"{on} && property:ro.boot.dsa.widevine_image=disk": "/mnt/dsa-widevine-disk/widevine.img",
+            f"{on} && property:ro.boot.dsa.widevine_image=disk": "/mnt/vendor/dsa-widevine-disk/widevine.img",
             # In the host's direct-mapped mode, the image's own partition on persistent memory.
             f"{on} && property:ro.boot.dsa.widevine_image=dax": "/dev/block/by-name/dsa_widevine",
         }
@@ -8093,7 +8093,7 @@ on post-fs-data
         for trigger, image in images.items():
             commands = dict(sections)[trigger]
             option = "dax=always" if trigger.endswith("=dax") else "directio"
-            mount = (f"mount erofs {image} /mnt/dsa-widevine ro nodev nosuid noexec "
+            mount = (f"mount erofs {image} /mnt/vendor/dsa-widevine ro nodev nosuid noexec "
                      f"{option},fscontext=u:object_r:dsa_widevine_fs:s0,"
                      "context=u:object_r:vendor_apex_file:s0")
             self.assertEqual([c for c in commands if c.startswith("mount erofs ")][-1], mount, trigger)
@@ -8106,7 +8106,7 @@ on post-fs-data
         # The add-on disk is mounted for it at a point of its own, read only and labelled as
         # dsa-addons.rc labels it, so that script's own mount at post-fs shares the superblock.
         disk = dict(sections)[f"{on} && property:ro.boot.dsa.widevine_image=disk"]
-        self.assertIn(make_image.ADDONS_MOUNT.replace("/mnt/dsa-addons", "/mnt/dsa-widevine-disk"), disk)
+        self.assertIn(make_image.ADDONS_MOUNT.replace("/mnt/dsa-addons", "/mnt/vendor/dsa-widevine-disk"), disk)
         # Laid over /vendor/apex at early-init, with the vendor's own beneath it.
         self.assertEqual([c for c in dict(sections)[on] if c.startswith("mount ")],
                          [make_image.WIDEVINE_OVERLAY])
@@ -8120,6 +8120,41 @@ on post-fs-data
         late = self._sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
         self.assertFalse([c for _, commands in late for c in commands if c.startswith("mount ")])
         self.assertIn(make_image.WIDEVINE_RESET, dict(late)[make_image.WIDEVINE_OFF_TRIGGER])
+
+    def test_fr37_vold_leaves_widevines_mounts_alone_when_it_starts(self):
+        # Image test run 47263986256 (develop 1ffe2179d, Android 17, x86_64): with the module at
+        # /mnt/dsa-widevine, vold's sweep of /mnt as it started was refused four times, 5 to 10
+        # seconds apart: "avc: denied { unmount } for comm="vold"
+        # scontext=u:r:vold:s0 tcontext=u:object_r:dsa_widevine_fs:s0 tclass=filesystem".
+        # vold starts at early-fs and force-unmounts every mount under /mnt but those under
+        # /mnt/vendor, /mnt/product, /mnt/installer and /mnt/androidwritable.
+        spliced = make_image.with_widevine_early(self.ANDROID_17_INIT_RC)
+        early = [(t, c) for t, c in self._sections(spliced) if t.startswith("on early-init")]
+        self.assertEqual(make_image.early_mounts_vold_unmounts(early), [])
+        points = [c.split()[3] for _, commands in early for c in commands if c.startswith("mount erofs ")]
+        self.assertEqual(sorted(set(points)), [make_image.WIDEVINE_POINT, make_image.WIDEVINE_DISK_POINT])
+        for point in points:
+            self.assertTrue(point.startswith("/mnt/vendor/"), point)
+        # The folder vold keeps is made before anything is made in it.
+        for trigger, commands in early:
+            made = [c.split()[1] for c in commands if c.startswith("mkdir ")]
+            if any(m.startswith("/mnt/vendor/") for m in made):
+                self.assertEqual(made[0], "/mnt/vendor", trigger)
+        # What run 47263986256 booted is found, and so is the disk mounted beside it.
+        old = spliced.replace("/mnt/vendor/dsa-widevine", "/mnt/dsa-widevine")
+        old_early = [(t, c) for t, c in self._sections(old) if t.startswith("on early-init")]
+        found = make_image.early_mounts_vold_unmounts(old_early)
+        self.assertTrue(any(" /mnt/dsa-widevine is mounted" in p for p in found), found)
+        self.assertTrue(any(" /mnt/dsa-widevine-disk is mounted" in p for p in found), found)
+        widevine_rc = (Path(make_image.__file__).with_name("dsa-widevine.rc")).read_bytes()
+        files = {make_image.WIDEVINE_RC: widevine_rc, make_image.INIT_RC: old.encode()}
+        self.assertTrue(any("vold force-unmounts" in p
+                            for p in make_image.widevine_problems(list(files), files.__getitem__)))
+        # init may make the folders under /mnt/vendor and mount on them.
+        policy = (Path(make_image.__file__).with_name("sepolicy") / "widevine.cil").read_text()
+        granted = self._allowed(policy)
+        for permission in ("create", "add_name", "write", "search", "mounton"):
+            self.assertIn(("init", "mnt_vendor_file", "dir", permission), granted)
 
     def test_fr37_widevine_is_laid_over_vendor_apex_before_apexd_bootstrap_activates_the_apexes(self):
         # On the owner's PC (0.2.4-dev.15, image dev.14, Android 17) dsa-widevine.rc laid the
@@ -8194,7 +8229,7 @@ on post-fs-data
             files = {name: archive.read(name) for name in archive.namelist()}
         self.assertEqual(self._context_mount_problems("dsa-widevine-early.rc", policy), [])
         for point, fs, files_type in self._erofs_mounts(make_image.WIDEVINE_EARLY_RC.read_text()):
-            if point == "/mnt/dsa-widevine-disk":
+            if point == "/mnt/vendor/dsa-widevine-disk":
                 # The add-on disk, labelled as dsa-addons.rc labels it.
                 self.assertEqual((fs, files_type), ("dsa_addons_fs", "system_file"), point)
             else:
