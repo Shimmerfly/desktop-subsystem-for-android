@@ -917,12 +917,15 @@ mod daemon {
     /// it (see `pageout`), instead of leaving what the wake read back resident until the next
     /// idle reclaim. Logs what each pageout returned. Starts once Android has booted, so the
     /// boot's own work is left alone, and stops for good if the kernel or the policy refuses it.
+    /// Between looks it sleeps until an app's process starts, exits, freezes or thaws, or a
+    /// decision falls due, and without a limit while none is.
     #[cfg(target_os = "android")]
     fn page_out_after_wakes(router: Arc<Router>) {
-        use dsa_guest_channeld::pageout::system::{page_out, samples, Refused};
+        use dsa_guest_channeld::pageout::system::{page_out, samples, KernelWakes, Refused};
         use dsa_guest_channeld::pageout::{
-            is_resident_service, Pageout, PageoutPolicy, SAMPLE_INTERVAL,
+            is_resident_service, watch, Pageout, PageoutPolicy, SAMPLE_INTERVAL,
         };
+        use std::ops::ControlFlow;
         // The daemon runs ahead of apps so pointer events never wait; a pageout is work that
         // may wait for them, so this thread runs behind them.
         // SAFETY: setpriority on this thread's own id has no other effect.
@@ -935,23 +938,30 @@ mod daemon {
         let start = std::time::Instant::now();
         let mut pageout = Pageout::new(PageoutPolicy::default());
         let mut unreadable = false;
-        loop {
-            thread::sleep(SAMPLE_INTERVAL);
+        let mut wakes = KernelWakes::open();
+        for note in wakes.take_notes() {
+            say!("{note}");
+        }
+        let look = |pageout: &mut Pageout,
+                    unreadable: &mut bool|
+         -> ControlFlow<(), Option<std::time::Duration>> {
             let looked = match samples() {
                 Ok(looked) => {
-                    unreadable = false;
+                    *unreadable = false;
                     looked
                 }
                 Err(error) => {
-                    if !unreadable {
+                    if !*unreadable {
                         say!("cannot list the processes, so no app is paged out after it wakes: {error}");
-                        unreadable = true;
+                        *unreadable = true;
                     }
-                    continue;
+                    // Listing /proc failing is not an event the kernel tells of: try again.
+                    return ControlFlow::Continue(Some(SAMPLE_INTERVAL));
                 }
             };
             let windows = router.task_packages();
-            for target in pageout.look(start.elapsed(), &looked, &windows) {
+            let now = start.elapsed();
+            for target in pageout.look(now, &looked, &windows) {
                 let resident = is_resident_service(&target.name);
                 match page_out(&target) {
                     Ok(done) => {
@@ -1000,11 +1010,25 @@ mod daemon {
                              the next idle reclaim; no pageout is tried again until the daemon \
                              restarts."
                         );
-                        return;
+                        return ControlFlow::Break(());
                     }
                 }
             }
+            ControlFlow::Continue(pageout.next_look(now))
+        };
+        struct Logged<'a>(&'a mut KernelWakes);
+        impl dsa_guest_channeld::pageout::Wakes for Logged<'_> {
+            fn wait(&mut self, timeout: Option<std::time::Duration>) -> bool {
+                let woke = self.0.wait(timeout);
+                for note in self.0.take_notes() {
+                    say!("{note}");
+                }
+                woke
+            }
         }
+        watch(&mut Logged(&mut wakes), || {
+            look(&mut pageout, &mut unreadable)
+        });
     }
 
     /// Off Android there are no app processes to page out.
