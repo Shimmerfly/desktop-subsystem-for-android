@@ -115,12 +115,13 @@ public sealed record GappsInfo(
     string TermsUrl,
     string RegistrationUrl)
 {
-    /// <summary>The package's image was made by an older DSA and cannot be made again, so
-    /// Android starts without Google's apps until the user installs Google Play again.</summary>
+    /// <summary>The package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not download the packages again to make it
+    /// again (it tries again later). Installing Google Play does it at once.</summary>
     public bool ReinstallNeeded { get; init; }
 
     /// <summary>The package's own Google Play services are in use on an Android where they do
     /// not work, so Google sign-in fails until the image is made again: by an install, or by the
-    /// service at Android's next start when it kept the package.</summary>
+    /// service at Android's next start, which downloads the packages again since none is kept.</summary>
     public bool ServicesUpdateNeeded { get; init; }
 }

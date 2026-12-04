@@ -51,12 +51,13 @@ public struct GappsInfo: Equatable, Sendable {
     public var restartNeeded: Bool
     public var termsUrl: String
     public var registrationUrl: String
-    /// The package's image was made by an older DSA and cannot be made again, so Android starts
-    /// without Google's apps until the user installs Google Play again.
+    /// The package's image was made by an older DSA or is lost, so Android starts without
+    /// Google's apps, and the service could not download the packages again to make it again (it
+    /// tries again later). Installing Google Play does it at once.
     public var reinstallNeeded: Bool = false
     /// The package's own Google Play services are in use on an Android where they do not work,
     /// so Google sign-in fails until the image is made again: by an install, or by the service
-    /// at Android's next start when it kept the package.
+    /// at Android's next start, which downloads the packages again since none is kept.
     public var servicesUpdateNeeded: Bool = false
 
     public static let defaultTermsUrl = "https://policies.google.com/terms"

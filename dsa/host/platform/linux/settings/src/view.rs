@@ -1004,7 +1004,7 @@ pub fn gapps_status(gapps: &Gapps) -> String {
     if gapps.services_update_needed() {
         format!(
             "{status}\n{}",
-            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards.")
+            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made.")
         )
     } else {
         status
@@ -1021,7 +1021,7 @@ fn gapps_state_text(gapps: &Gapps, package: &str) -> String {
             tr("Removed. The Google apps stay in Android until it restarts.")
         }
         GappsState::ReinstallNeeded => trf(
-            "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again.",
+            "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now.",
             &[package],
         ),
         GappsState::Installed if gapps.package.is_some() => trf("Installed: {0}.", &[package]),

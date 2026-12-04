@@ -779,8 +779,9 @@ DSA bunları dağıtmaz. Herkese açık LiteGapps paketini yalnızca siz istedi�
     <value>Kaldırıldı: Google'ın uygulamaları Android'in sonraki başlatılışında kaldırılır.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>Eski bir DSA'dan kalan Android {1} ({2}) için LiteGapps Core {0} artık kullanılmıyor; Android Google uygulamaları olmadan başlar.
-Google Play'i yeniden yükleyin.</value>
+    <value>Android {1} ({2}) için LiteGapps Core {0} görüntüsünün yeniden oluşturulması gerekiyor, bu nedenle Android Google uygulamaları olmadan başlıyor.
+DSA bunun için paketleri yeniden indiremedi ve daha sonra tekrar deneyecek.
+Bunu şimdi yapmak için Google Play'i yeniden yükleyin.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>LiteGapps'ten indirildi: {0}</value>
@@ -790,9 +791,9 @@ Google Play'i yeniden yükleyin.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.
-Bunları sonraki Android sürümünün paketinden almak için Google Play'i yeniden yükleyin.
-Paket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar.
-DSA her seferinde sonraki Android sürümünün paketini (yaklaşık 150 MB) indirir ve ardından siler.</value>
+Android bir sonraki başlatılışında DSA, bu Android ve sonraki Android sürümü için paketleri yeniden indirir ve hizmetleri ikincisinden alır. Bunu şimdi yapmak için Google Play'i yeniden yükleyin.
+O zamana kadar görüntü kullanılmaya devam eder; DSA indiremezse daha sonra tekrar dener.
+DSA indirilen hiçbir paketi saklamaz: görüntü oluşturulur oluşturulmaz onları siler.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android kimliği: {0}</value>

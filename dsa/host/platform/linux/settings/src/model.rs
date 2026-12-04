@@ -1328,8 +1328,9 @@ pub enum GappsState {
     /// What is installed differs from what the running Android booted with: a new package
     /// waits for a restart, or a removed one is still in use until then.
     RestartPending,
-    /// The installed package's image was made by an older DSA, which this one no longer
-    /// uses: Android starts without Google's apps until Google Play is installed again.
+    /// The installed package's image was made by an older DSA or is lost, so Android starts
+    /// without Google's apps, and the service could not download the packages again to make it
+    /// again (it tries again later). Installing Google Play does it at once.
     ReinstallNeeded,
 }
 
@@ -1348,7 +1349,7 @@ pub struct Gapps {
     pub reinstall_needed: bool,
     /// The package's own Google Play services are in use on an Android where they do not
     /// work, so Google sign-in fails until the image is made again: by an install, or by the
-    /// service at Android's next start when it kept the package.
+    /// service at Android's next start, which downloads the packages again since none is kept.
     pub services_update_needed: bool,
     pub terms_url: String,
     pub registration_url: String,

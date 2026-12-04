@@ -1248,8 +1248,8 @@ msgstr "Rimosso. Le app Google restano in Android fino al suo riavvio."
 msgid "Installed: {0}."
 msgstr "Installato: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} è stato installato da un DSA precedente e non è più in uso: Android si avvia senza le app Google. Reinstallare Google Play."
+msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
+msgstr "L'immagine di {0} va ricreata, quindi Android si avvia senza le app Google. DSA non è riuscito a scaricare di nuovo i pacchetti per crearla e riproverà più tardi. Reinstalla Google Play per farlo ora."
 
 msgid "Not installed."
 msgstr "Non installato."
@@ -1260,8 +1260,8 @@ msgstr "Scaricato dal progetto LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Servizi Google Play {0} dal pacchetto LiteGapps per Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
-msgstr "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nReinstalla Google Play per prenderli dal pacchetto della versione successiva di Android.\nDSA lo fa anche al prossimo avvio di Android se ha conservato il pacchetto.\nOgni volta DSA scarica il pacchetto della versione successiva di Android (circa 150 MB) e poi lo elimina."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nAl prossimo avvio di Android, DSA scarica di nuovo i pacchetti per questo Android e per la versione successiva di Android e prende i servizi dal secondo. Reinstalla Google Play per farlo ora.\nFino ad allora l'immagine resta in uso e, se DSA non riesce a scaricare, riprova più tardi.\nDSA non conserva alcun pacchetto scaricato: li elimina appena l'immagine è creata."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Download e installazione di Google Play in corso. Può richiedere diversi minuti."

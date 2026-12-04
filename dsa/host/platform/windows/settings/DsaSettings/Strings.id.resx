@@ -779,8 +779,9 @@ DSA tidak mendistribusikannya. DSA hanya mengunduh paket publik LiteGapps saat A
     <value>Dihapus: aplikasi Google hilang dari Android saat dimulai berikutnya.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} untuk Android {1} ({2}), dari DSA versi lama, tidak lagi digunakan, jadi Android dimulai tanpa aplikasi Google.
-Instal Google Play lagi.</value>
+    <value>Image LiteGapps Core {0} untuk Android {1} ({2}) perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google.
+DSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti.
+Instal ulang Google Play untuk melakukannya sekarang.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Diunduh dari LiteGapps: {0}</value>
@@ -790,9 +791,9 @@ Instal Google Play lagi.</value>
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.
-Instal ulang Google Play untuk mengambilnya dari paket versi Android berikutnya.
-DSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan.
-Setiap kali, DSA mengunduh paket versi Android berikutnya (sekitar 150 MB) lalu menghapusnya.</value>
+Saat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.
+Sampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.
+DSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

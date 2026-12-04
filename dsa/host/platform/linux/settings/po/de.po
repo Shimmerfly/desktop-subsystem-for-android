@@ -1248,8 +1248,8 @@ msgstr "Entfernt. Die Google-Apps bleiben in Android, bis es neu startet."
 msgid "Installed: {0}."
 msgstr "Installiert: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} stammt von einem älteren DSA und wird nicht mehr genutzt, daher startet Android ohne Google-Apps. Installieren Sie Google Play neu."
+msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
+msgstr "Das Image von {0} muss neu erstellt werden, daher startet Android ohne Google-Apps. DSA konnte die Pakete dafür nicht erneut herunterladen und versucht es später noch einmal. Installieren Sie Google Play erneut, um es jetzt zu tun."
 
 msgid "Not installed."
 msgstr "Nicht installiert."
@@ -1260,8 +1260,8 @@ msgstr "Vom LiteGapps-Projekt heruntergeladen: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Google Play-Dienste {0} aus dem LiteGapps-Paket für Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
-msgstr "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nInstallieren Sie Google Play erneut, um sie aus dem Paket für die nächste Android-Version zu übernehmen.\nDSA erledigt das auch beim nächsten Start von Android, wenn es das Paket aufbewahrt hat.\nDafür lädt DSA jedes Mal das Paket für die nächste Android-Version (etwa 150 MB) herunter und löscht es danach."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nBeim nächsten Start von Android lädt DSA die Pakete für dieses Android und die nächste Android-Version erneut herunter und nimmt die Dienste aus dem zweiten. Installieren Sie Google Play erneut, um es jetzt zu tun.\nBis dahin bleibt das Image in Gebrauch; kann DSA nichts herunterladen, versucht es das später erneut.\nDSA behält keine heruntergeladenen Pakete: Sie werden gelöscht, sobald das Image erstellt ist."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Google Play wird heruntergeladen und installiert. Dies kann einige Minuten dauern."

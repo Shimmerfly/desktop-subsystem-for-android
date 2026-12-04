@@ -1248,8 +1248,8 @@ msgstr "Đã gỡ bỏ. Các ứng dụng Google vẫn ở trong Android cho đ�
 msgid "Installed: {0}."
 msgstr "Đã cài: {0}."
 
-msgid "{0} was installed by an older DSA and is no longer used, so Android starts without Google's apps. Install Google Play again."
-msgstr "{0} do DSA cũ cài và không còn được dùng, nên Android khởi động không có ứng dụng Google. Hãy cài lại Google Play."
+msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
+msgstr "Cần tạo lại ảnh của {0}, nên Android khởi động mà không có ứng dụng Google. DSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau. Hãy cài lại Google Play để làm việc này ngay."
 
 msgid "Not installed."
 msgstr "Chưa cài đặt."
@@ -1260,8 +1260,8 @@ msgstr "Tải từ dự án LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
-msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nHãy cài lại Google Play để lấy chúng từ gói cho phiên bản Android kế tiếp.\nDSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói.\nMỗi lần như vậy, DSA tải gói cho phiên bản Android kế tiếp (khoảng 150 MB) rồi xóa đi."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Đang tải và cài Google Play. Việc này có thể mất vài phút."

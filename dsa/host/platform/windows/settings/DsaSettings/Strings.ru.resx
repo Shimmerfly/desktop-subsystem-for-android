@@ -779,8 +779,9 @@ DSA не распространяет их. Публичный пакет LiteGa
     <value>Удалено: приложения Google исчезнут из Android при следующем запуске.</value>
   </data>
   <data name="Gapps_ReinstallNeeded" xml:space="preserve">
-    <value>LiteGapps Core {0} для Android {1} ({2}) от прежней версии DSA больше не используется, и Android запускается без приложений Google.
-Установите Google Play снова.</value>
+    <value>Образ LiteGapps Core {0} для Android {1} ({2}) нужно создать заново, поэтому Android запускается без приложений Google.
+DSA не удалось заново скачать пакеты для него; он попробует ещё раз позже.
+Чтобы сделать это сейчас, установите Google Play заново.</value>
   </data>
   <data name="Gapps_Source" xml:space="preserve">
     <value>Скачано из LiteGapps: {0}</value>
@@ -790,9 +791,9 @@ DSA не распространяет их. Публичный пакет LiteGa
   </data>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.
-Установите Google Play заново, чтобы взять их из пакета для следующей версии Android.
-DSA также делает это при следующем запуске Android, если пакет сохранён.
-Каждый раз DSA скачивает пакет для следующей версии Android (около 150 МБ) и затем удаляет его.</value>
+При следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго. Чтобы сделать это сейчас, установите Google Play заново.
+До тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.
+DSA не хранит скачанные пакеты: он удаляет их, как только образ создан.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
