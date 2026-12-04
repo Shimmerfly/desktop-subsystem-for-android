@@ -3302,8 +3302,9 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
     let one_window =
         MEMORY_APP_WAIT + MEMORY_SETTLE + MEMORY_EVERY * MEMORY_READINGS + Duration::from_secs(60);
     // The making of the disk and a boot, the mapped measurement, then a boot and the cached
-    // measurement.
-    let after = DIRECT_MAPPED_DISK_WAIT + one_window * 2 + Duration::from_secs(720);
+    // measurement, and the guest's report of its disks' read-only flags.
+    let after =
+        DIRECT_MAPPED_DISK_WAIT + one_window * 2 + KERNEL_REPORT_WAIT + Duration::from_secs(720);
     let Some(mut boot) =
         boot_with_google_play(deadline, after, IDLE_MEMORY_MB, IDLE_PROCESSORS, "", true)
     else {
@@ -3420,11 +3421,25 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
         );
     }
     // The persistent memory disks are read only in the guest, and a write to one does not
-    // reach the host's file.
-    let read_only = boot
-        .adb
-        .shell("for d in /sys/block/pmem*; do echo \"$d $(cat $d/ro)\"; done")
-        .unwrap_or_default();
+    // reach the host's file. SELinux does not let the shell read a disk's ro flag in sysfs, so
+    // the guest's kernel memory report, which runs as root, reads the flags.
+    let (read_only, problems) = match kernel_memory_report(&boot.adb, &boot.dir) {
+        Ok(lines) => (
+            lines
+                .iter()
+                .filter(|l| l.contains("block-read-only"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n"),
+            memory_check::persistent_memory_problems(&lines),
+        ),
+        Err(why) => (
+            String::new(),
+            vec![format!(
+                "the guest's kernel memory report did not come: {why}"
+            )],
+        ),
+    };
     let write = boot
         .adb
         .shell("dd if=/dev/zero of=/dev/block/pmem0 bs=4096 count=1 seek=1 2>&1; echo status $?")
@@ -3433,10 +3448,11 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
         boot.dir.join("direct-mapped-read-only.txt"),
         format!("{read_only}\n---\n{write}"),
     );
-    let flags: Vec<&str> = read_only.lines().filter(|l| !l.trim().is_empty()).collect();
-    if flags.is_empty() || flags.iter().any(|l| !l.trim_end().ends_with(" 1")) {
+    if !problems.is_empty() {
         boot.fail(format!(
-            "the guest's persistent memory disks are not all read only:\n{read_only}"
+            "the guest's persistent memory disks are not all read only:\n{}\n\
+             the guest's report:\n{read_only}",
+            problems.join("\n")
         ));
     }
     let mapped = one_window_readings(&mut boot, "direct-mapped");
