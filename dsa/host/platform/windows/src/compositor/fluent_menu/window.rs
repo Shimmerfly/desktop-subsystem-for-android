@@ -51,7 +51,7 @@ use super::{
     key_of, layout_with_shortcuts, metrics, place, render, Anchor, Look, Mask, MenuEntry,
     MenuLayout, MenuState, Outcome, Rect, RowArt,
 };
-use crate::compositor::fluent::text::{self, Align, ICON_FACES, TEXT_FACES};
+use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES};
 use crate::compositor::fluent::{glyph, menu_palette, read_theme, Backdrop, MenuPalette, Theme};
 use crate::compositor::widgets::{px_of_dip, ScreenRect};
 
@@ -220,7 +220,10 @@ pub fn show(request: Request<'_>) -> Option<u32> {
         announce();
         run(root);
     }
-    close(previous)
+    let chosen = close(previous);
+    // Nothing of DirectWrite stays held while no menu is open.
+    text::release();
+    chosen
 }
 
 /// The menu's UI Automation view.
@@ -403,26 +406,27 @@ fn open_level(level: usize) -> Option<()> {
         dpi => dpi,
     };
     let area = work_area(hwnd).unwrap_or((x - 4000, y - 4000, x + 4000, y + 4000));
-    let em = px_of_dip(metrics::TEXT_SIZE, dpi);
+    let label_font = Font::new(&TEXT_FACES, metrics::TEXT_SIZE, dpi);
     let widths: Vec<i32> = entries
         .iter()
         .map(|entry| match entry.item() {
-            Some(item) => text::measure(&item.label, &TEXT_FACES, em),
+            Some(item) => text::measure(&item.label, &label_font),
             None => 0,
         })
         .collect();
-    let shortcut_em = px_of_dip(metrics::SHORTCUT_TEXT_SIZE, dpi);
+    let shortcut_font = Font::new(&TEXT_FACES, metrics::SHORTCUT_TEXT_SIZE, dpi);
     let shortcut_widths: Vec<i32> = entries
         .iter()
         .map(
             |entry| match entry.item().and_then(|item| item.shortcut.as_deref()) {
-                Some(shortcut) => text::measure(shortcut, &TEXT_FACES, shortcut_em),
+                Some(shortcut) => text::measure(shortcut, &shortcut_font),
                 None => 0,
             },
         )
         .collect();
     let laid = layout_with_shortcuts(&entries, &widths, &shortcut_widths, dpi);
-    let art = row_art(&entries, &laid);
+    let palette = with_session(|s| s.palette)?;
+    let art = row_art(&entries, &laid, &palette);
     let gap = px_of_dip(metrics::ANCHOR_GAP, dpi);
     let (left, top) = place(anchor, (laid.width, laid.height), area, gap);
     let (width, height) = (laid.width, laid.height);
@@ -545,15 +549,15 @@ pub(crate) fn work_area(hwnd: HWND) -> Option<ScreenRect> {
     }
 }
 
-/// The text and glyphs of each row of `laid`, rasterized at its DPI.
-pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
-    let px = |dip: u32| px_of_dip(dip, laid.dpi);
-    let em = px(metrics::TEXT_SIZE);
-    let glyph_mask = |symbol: Option<char>, at: Option<Rect>, size: u32| {
+/// The text and glyphs of each row of `laid`, rasterized at its DPI for the colors of
+/// `palette`, which DirectWrite's antialiasing follows.
+pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) -> Vec<RowArt> {
+    let label_font = Font::new(&TEXT_FACES, metrics::TEXT_SIZE, laid.dpi).ink(palette.text);
+    let glyph_mask = |symbol: Option<char>, at: Option<Rect>, size: u32, ink| {
         let (symbol, at) = (symbol?.to_string(), at?);
         let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
-        let em = px(size);
-        let cover = text::mask(&symbol, &ICON_FACES, em, (width, height), Align::Center)?;
+        let font = Font::new(&ICON_FACES, size, laid.dpi).ink(ink);
+        let cover = text::mask(&symbol, &font, (width, height), Align::Center)?;
         Some(Mask {
             width,
             height,
@@ -567,7 +571,7 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
                 return RowArt::default();
             };
             let (width, height) = (row.text.w.max(0) as usize, row.text.h.max(0) as usize);
-            let label = text::mask(&item.label, &TEXT_FACES, em, (width, height), Align::Left);
+            let label = text::mask(&item.label, &label_font, (width, height), Align::Left);
             let check = (item.checked == Some(true)).then_some(glyph::CHECK);
             let chevron = item.opens_submenu().then_some(glyph::CHEVRON_RIGHT);
             let shortcut = item
@@ -576,8 +580,9 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
                 .zip(row.shortcut)
                 .and_then(|(text, at)| {
                     let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
-                    let em = px(metrics::SHORTCUT_TEXT_SIZE);
-                    let cover = text::mask(text, &TEXT_FACES, em, (width, height), Align::Left)?;
+                    let font = Font::new(&TEXT_FACES, metrics::SHORTCUT_TEXT_SIZE, laid.dpi)
+                        .ink(palette.chevron);
+                    let cover = text::mask(text, &font, (width, height), Align::Left)?;
                     Some(Mask {
                         width,
                         height,
@@ -591,10 +596,10 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
                     height,
                     cover,
                 }),
-                glyph: glyph_mask(item.glyph, row.glyph, metrics::GLYPH_SIZE),
-                check: glyph_mask(check, row.check, metrics::GLYPH_SIZE),
-                chevron: glyph_mask(chevron, row.chevron, metrics::CHEVRON_SIZE),
-                underline: underline(&item.label, item.access_key, row.text, em),
+                glyph: glyph_mask(item.glyph, row.glyph, metrics::GLYPH_SIZE, palette.text),
+                check: glyph_mask(check, row.check, metrics::GLYPH_SIZE, palette.check),
+                chevron: glyph_mask(chevron, row.chevron, metrics::CHEVRON_SIZE, palette.chevron),
+                underline: underline(&item.label, item.access_key, row.text, &label_font),
             }
         })
         .collect()
@@ -602,13 +607,14 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
 
 /// The line under the first letter of `label` that is its access key `key`, a little below
 /// the baseline of the label's line, vertically centred in `bounds`.
-fn underline(label: &str, key: Option<char>, bounds: Rect, em: i32) -> Option<Rect> {
+fn underline(label: &str, key: Option<char>, bounds: Rect, font: &Font<'_>) -> Option<Rect> {
     let key = key?;
+    let em = font.em();
     let (at, letter) = label
         .char_indices()
         .find(|(_, c)| super::same_key(key, *c))?;
-    let before = text::measure(&label[..at], &TEXT_FACES, em);
-    let width = text::measure(&letter.to_string(), &TEXT_FACES, em);
+    let before = text::measure(&label[..at], font);
+    let width = text::measure(&letter.to_string(), font);
     if before + width > bounds.w {
         return None;
     }
