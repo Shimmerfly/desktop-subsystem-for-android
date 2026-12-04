@@ -8,10 +8,40 @@
 //! inotify tells the daemon of each, so it learns of a process starting, ending or thawing
 //! without listing `/proc`, and sleeps while none does.
 //!
-//! The names are read and tested on any platform; [`system`] watches the folders on Linux and
-//! Android.
+//! A process that stays unfrozen and runs where it is (a binder call or an alarm wakes it) does
+//! none of those. For it, the pageout's watch arms a CPU stall trigger ([`RUN_TRIGGER`]) on the
+//! `cpu.pressure` file of each process group as the group appears, and the kernel wakes the
+//! watch with `POLLPRI` when that process has run ([`RunTriggers`]). The trigger is closed when
+//! the group goes.
+//!
+//! The names and the triggers' bookkeeping are read and tested on any platform; [`system`]
+//! watches the folders and arms the triggers on Linux and Android.
+
+use std::collections::BTreeMap;
 
 use crate::pageout::{FIRST_APPLICATION_UID, NETWORK_STACK_UID, PER_USER_RANGE};
+
+/// The trigger the pageout arms on each app process group's `cpu.pressure`: wake the watch when
+/// the group's tasks have waited at least 1 microsecond in total for a CPU within 2 seconds.
+///
+/// Why 1 microsecond: a process that is idle has no task that can run, so its group's CPU stall
+/// does not grow at all, and no threshold above zero fires for it. A process that runs has a task
+/// made runnable before it is on a CPU (a binder thread woken by a call, a looper woken by an
+/// alarm), and the kernel counts that wait, from the wakeup to the switch onto the CPU, as stall
+/// of the group: a few microseconds on an idle virtual CPU, more when it waits behind another
+/// task, and once for each thread a run wakes. 1 is the smallest threshold the kernel takes (it
+/// refuses 0), so the shortest run is heard, and an idle process never is.
+///
+/// Why 2 seconds: the shortest window the kernel lets a process without `CAP_SYS_RESOURCE` use.
+/// Such a trigger is checked by the kernel's own averaging work, which runs every 2 seconds and
+/// only while the group has activity; a privileged one would start a real-time kernel thread
+/// (`psimon`) for every process group. The kernel signals a trigger at most once per window, so
+/// a process that keeps running costs one read of its own `/proc` files every 2 seconds, and an
+/// idle one nothing.
+pub const RUN_TRIGGER: &str = "some 1 2000000";
+
+/// The `cpu.pressure` file in a process group's folder, where [`RUN_TRIGGER`] is armed.
+pub const CPU_PRESSURE: &str = "cpu.pressure";
 
 /// The folders that hold the `uid_<uid>` groups, in the layouts Android uses: all of them in
 /// the root, or apps in `apps` and the system's users in `system`.
@@ -57,7 +87,101 @@ impl Change {
     }
 }
 
-/// The inotify watch on the groups, on Linux and Android.
+/// Arms [`RUN_TRIGGER`] on one process group: the kernel's `cpu.pressure`, or a test's fake. The
+/// trigger stays armed while the value lives, and dropping it closes it.
+pub trait ArmTrigger {
+    type Trigger;
+    /// Arms the trigger on the process group in the folder `group`. An error of kind
+    /// `NotFound` means the group is already gone: its process came and went.
+    fn arm(&mut self, group: &str) -> std::io::Result<Self::Trigger>;
+}
+
+/// What a wait saw on one armed trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// The kernel signalled it (`POLLPRI`): the group's process ran.
+    Fired,
+    /// The file is no longer there (`POLLERR`): the group was removed.
+    Gone,
+}
+
+/// The armed CPU stall triggers of the app process groups, one for each group, by its folder.
+pub struct RunTriggers<A: ArmTrigger> {
+    arm: A,
+    armed: BTreeMap<String, (i32, A::Trigger)>,
+}
+
+impl<A: ArmTrigger> RunTriggers<A> {
+    pub fn new(arm: A) -> RunTriggers<A> {
+        RunTriggers {
+            arm,
+            armed: BTreeMap::new(),
+        }
+    }
+
+    /// The process group of `pid` appeared in the folder `group`: arms its trigger, unless it is
+    /// armed already. `Err` says why it cannot be armed, for the log; a group already gone is
+    /// not an error.
+    pub fn appeared(&mut self, group: &str, pid: i32) -> Result<(), String> {
+        if self.armed.contains_key(group) {
+            return Ok(());
+        }
+        match self.arm.arm(group) {
+            Ok(trigger) => {
+                self.armed.insert(group.to_string(), (pid, trigger));
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "cannot arm a CPU stall trigger on {group}/{CPU_PRESSURE}: {error}"
+            )),
+        }
+    }
+
+    /// The process group in the folder `group` was removed: closes its trigger. Whether one
+    /// was armed.
+    pub fn gone(&mut self, group: &str) -> bool {
+        self.armed.remove(group).is_some()
+    }
+
+    /// Whether a trigger is armed on the group in the folder `group`.
+    pub fn is_armed(&self, group: &str) -> bool {
+        self.armed.contains_key(group)
+    }
+
+    /// The armed triggers, by the folder of their group.
+    pub fn armed(&self) -> impl Iterator<Item = (&str, &A::Trigger)> {
+        self.armed
+            .iter()
+            .map(|(group, (_, trigger))| (group.as_str(), trigger))
+    }
+
+    /// The folders of the groups armed, for a check of which still exist.
+    pub fn groups(&self) -> Vec<String> {
+        self.armed.keys().cloned().collect()
+    }
+
+    /// Takes in what a wait saw, by the folder of each group, and says which processes ran.
+    /// A trigger whose group is gone is closed.
+    pub fn seen(&mut self, seen: &[(String, Seen)]) -> Vec<i32> {
+        let mut ran = Vec::new();
+        for (group, what) in seen {
+            match what {
+                Seen::Fired => {
+                    if let Some((pid, _)) = self.armed.get(group) {
+                        ran.push(*pid);
+                    }
+                }
+                Seen::Gone => {
+                    self.gone(group);
+                }
+            }
+        }
+        ran
+    }
+}
+
+/// The inotify watch on the groups and the CPU stall triggers, on Linux and Android.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod system {
     use std::collections::HashMap;
@@ -67,6 +191,145 @@ pub mod system {
     use std::path::{Path, PathBuf};
 
     use super::{pid_dir, uid_dir, watched_uid, Change, PARENTS};
+    use super::{ArmTrigger, RunTriggers, Seen, CPU_PRESSURE, RUN_TRIGGER};
+
+    /// `CAP_DAC_OVERRIDE`: writing a file whose mode does not let the caller write it. Only the
+    /// opening of a group's `cpu.pressure` uses it ([`KernelArm`]).
+    pub const CAP_DAC_OVERRIDE: u32 = 1;
+    /// `CAP_SYS_RESOURCE`: with it in effect, the kernel takes a stall trigger as a privileged
+    /// one and starts a real-time thread for its group.
+    pub const CAP_SYS_RESOURCE: u32 = 24;
+
+    const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+    #[repr(C)]
+    struct CapHeader {
+        version: u32,
+        pid: libc::c_int,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CapData {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+
+    /// The calling thread's capability sets. Capabilities belong to each thread: `pid` 0 is the
+    /// thread itself.
+    fn capabilities() -> std::io::Result<[CapData; 2]> {
+        let mut header = CapHeader {
+            version: CAPABILITY_VERSION_3,
+            pid: 0,
+        };
+        let mut data = [CapData::default(); 2];
+        // SAFETY: the header and the two data words live through the call, as version 3 asks.
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_capget,
+                &mut header as *mut CapHeader,
+                data.as_mut_ptr(),
+            )
+        };
+        if done < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(data)
+    }
+
+    fn set_capabilities(data: &[CapData; 2]) -> std::io::Result<()> {
+        let mut header = CapHeader {
+            version: CAPABILITY_VERSION_3,
+            pid: 0,
+        };
+        // SAFETY: the header and the two data words live through the call, as version 3 asks.
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_capset,
+                &mut header as *mut CapHeader,
+                data.as_ptr(),
+            )
+        };
+        if done < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn set_effective(data: &mut [CapData; 2], cap: u32, on: bool) {
+        let (word, bit) = ((cap / 32) as usize, 1u32 << (cap % 32));
+        if on && data[word].permitted & bit != 0 {
+            data[word].effective |= bit;
+        } else {
+            data[word].effective &= !bit;
+        }
+    }
+
+    /// Takes `cap` out of the calling thread's effective set. It stays permitted, so a thread
+    /// can put it in effect again for one call; threads started from this one afterwards start
+    /// without it in effect too.
+    pub fn lower_capability(cap: u32) -> std::io::Result<()> {
+        let mut data = capabilities()?;
+        set_effective(&mut data, cap, false);
+        set_capabilities(&data)
+    }
+
+    /// Opens a group's `cpu.pressure` for writing a trigger. zygote makes each app process's
+    /// group as root, so the file is root's and mode 0644: the thread puts `CAP_DAC_OVERRIDE`
+    /// in effect for this one open and takes it out again at once. It also takes
+    /// `CAP_SYS_RESOURCE` out for the open, since the kernel decides from the opener's
+    /// capabilities whether a trigger is privileged, and a privileged one would start a
+    /// real-time kernel thread for each group instead of riding on its averaging work.
+    fn open_for_trigger(path: &Path) -> std::io::Result<OwnedFd> {
+        let name = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let saved = capabilities()?;
+        let mut opening = saved;
+        set_effective(&mut opening, CAP_DAC_OVERRIDE, true);
+        set_effective(&mut opening, CAP_SYS_RESOURCE, false);
+        set_capabilities(&opening)?;
+        // SAFETY: open takes a valid C string and flags and returns a descriptor or -1.
+        let fd = unsafe {
+            libc::open(
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        let restored = set_capabilities(&saved);
+        if fd < 0 {
+            return Err(error);
+        }
+        // SAFETY: the descriptor was just opened and is owned here alone.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        restored?;
+        Ok(fd)
+    }
+
+    /// Arms [`RUN_TRIGGER`] on a group's `cpu.pressure`, which the kernel then signals with
+    /// `POLLPRI` each time the group's process has run.
+    pub struct KernelArm;
+
+    impl ArmTrigger for KernelArm {
+        type Trigger = OwnedFd;
+
+        fn arm(&mut self, group: &str) -> std::io::Result<OwnedFd> {
+            let fd = open_for_trigger(&Path::new(group).join(CPU_PRESSURE))?;
+            let text = format!("{RUN_TRIGGER}\0");
+            // SAFETY: the buffer is valid for its length; the kernel copies it.
+            let written = unsafe { libc::write(fd.as_raw_fd(), text.as_ptr().cast(), text.len()) };
+            if written < 0 {
+                let error = std::io::Error::last_os_error();
+                // The group was removed between the open and the write.
+                if error.raw_os_error() == Some(libc::ENODEV) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+                }
+                return Err(error);
+            }
+            Ok(fd)
+        }
+    }
 
     enum Watch {
         /// A folder that holds `uid_<uid>` groups.
@@ -77,22 +340,24 @@ pub mod system {
         Events,
     }
 
-    /// The watch: one inotify descriptor, which the caller polls for `POLLIN`.
+    /// The watch: one inotify descriptor, which the caller polls for `POLLIN`, and, when each
+    /// process is watched, a CPU stall trigger on each process group, polled for `POLLPRI`.
     pub struct AppCgroups {
         fd: OwnedFd,
         watches: HashMap<i32, Watch>,
-        /// Whether each process group's `cgroup.events` is watched too (freezing, thawing).
-        events: bool,
+        /// Each process group is watched too: its `cgroup.events` (freezing, thawing) and its
+        /// CPU stall trigger (running in place).
+        processes: Option<RunTriggers<KernelArm>>,
         /// Folders or files that could not be watched, for the log; a process there is not
         /// heard of.
         failures: Vec<String>,
     }
 
     impl AppCgroups {
-        /// Watches every app's group in the folders of [`PARENTS`] that exist, and the
-        /// `cgroup.events` of each process group when `events` is set. Fails when inotify
-        /// cannot be had or none of the folders can be watched.
-        pub fn open(events: bool) -> std::io::Result<AppCgroups> {
+        /// Watches every app's group in the folders of [`PARENTS`] that exist, and, when
+        /// `processes` is set, each process group: its `cgroup.events` and its CPU stall trigger.
+        /// Fails when inotify cannot be had or none of the folders can be watched.
+        pub fn open(processes: bool) -> std::io::Result<AppCgroups> {
             // SAFETY: inotify_init1 takes flags and returns a new descriptor or -1.
             let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
             if fd < 0 {
@@ -103,7 +368,7 @@ pub mod system {
             let mut cgroups = AppCgroups {
                 fd,
                 watches: HashMap::new(),
-                events,
+                processes: processes.then(|| RunTriggers::new(KernelArm)),
                 failures: Vec::new(),
             };
             let mut parents = 0;
@@ -139,6 +404,37 @@ pub mod system {
         /// The descriptor to poll for `POLLIN`.
         pub fn fd(&self) -> RawFd {
             self.fd.as_raw_fd()
+        }
+
+        /// The armed CPU stall triggers' descriptors, in the order [`AppCgroups::triggers_seen`]
+        /// takes them back, to poll for `POLLPRI`.
+        pub fn trigger_fds(&self) -> Vec<RawFd> {
+            self.processes.as_ref().map_or_else(Vec::new, |triggers| {
+                triggers.armed().map(|(_, fd)| fd.as_raw_fd()).collect()
+            })
+        }
+
+        /// Takes in the `revents` a poll gave the descriptors of [`AppCgroups::trigger_fds`], in
+        /// the same order and before anything else changes the watch, and says which processes
+        /// ran. A trigger whose group was removed is closed.
+        pub fn triggers_seen(&mut self, revents: &[libc::c_short]) -> Vec<i32> {
+            let Some(triggers) = &mut self.processes else {
+                return Vec::new();
+            };
+            let seen: Vec<(String, Seen)> = triggers
+                .armed()
+                .zip(revents)
+                .filter_map(|((group, _), revents)| {
+                    if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                        Some((group.to_string(), Seen::Gone))
+                    } else if revents & libc::POLLPRI != 0 {
+                        Some((group.to_string(), Seen::Fired))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            triggers.seen(&seen)
         }
 
         /// What could not be watched since the last call, for the log.
@@ -196,9 +492,9 @@ pub mod system {
                     // Processes that started before the watch: each counts as started.
                     if let Ok(entries) = std::fs::read_dir(path) {
                         for entry in entries.flatten() {
-                            if entry.file_name().to_str().and_then(pid_dir).is_some() {
+                            if let Some(pid) = entry.file_name().to_str().and_then(pid_dir) {
                                 change.started += 1;
-                                self.watch_process(&entry.path());
+                                self.watch_process(&entry.path(), pid);
                             }
                         }
                     }
@@ -207,9 +503,12 @@ pub mod system {
             }
         }
 
-        fn watch_process(&mut self, group: &Path) {
-            if !self.events {
+        fn watch_process(&mut self, group: &Path, pid: i32) {
+            let Some(triggers) = &mut self.processes else {
                 return;
+            };
+            if let Err(why) = triggers.appeared(&group.to_string_lossy(), pid) {
+                self.failures.push(why);
             }
             let file = group.join("cgroup.events");
             match self.add(&file, libc::IN_MODIFY) {
@@ -217,6 +516,47 @@ pub mod system {
                     self.watches.insert(wd, Watch::Events);
                 }
                 Err(error) => self.note(&file, error),
+            }
+        }
+
+        /// After the kernel dropped events: closes the triggers of groups that are gone, and
+        /// watches the process groups that appeared meanwhile in the `uid_<uid>` groups already
+        /// watched (each counts as started).
+        fn rescan_processes(&mut self, change: &mut Change) {
+            let Some(triggers) = &mut self.processes else {
+                return;
+            };
+            for group in triggers.groups() {
+                if !Path::new(&group).is_dir() && triggers.gone(&group) {
+                    change.exited += 1;
+                }
+            }
+            let uids: Vec<PathBuf> = self
+                .watches
+                .values()
+                .filter_map(|w| match w {
+                    Watch::Uid(p) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect();
+            for uid in uids {
+                let Ok(entries) = std::fs::read_dir(&uid) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let Some(pid) = entry.file_name().to_str().and_then(pid_dir) else {
+                        continue;
+                    };
+                    let group = entry.path();
+                    let armed = self
+                        .processes
+                        .as_ref()
+                        .is_some_and(|t| t.is_armed(&group.to_string_lossy()));
+                    if !armed {
+                        change.started += 1;
+                        self.watch_process(&group, pid);
+                    }
+                }
             }
         }
 
@@ -280,6 +620,7 @@ pub mod system {
                 for parent in parents {
                     self.scan_parent(&parent, change);
                 }
+                self.rescan_processes(change);
                 return;
             }
             if mask & libc::IN_IGNORED != 0 {
@@ -305,14 +646,17 @@ pub mod system {
                     }
                 }
                 Watch::Uid(group) => {
-                    if pid_dir(name).is_none() {
+                    let Some(pid) = pid_dir(name) else {
                         return;
-                    }
+                    };
                     if mask & libc::IN_CREATE != 0 {
                         change.started += 1;
-                        self.watch_process(&group.join(name));
+                        self.watch_process(&group.join(name), pid);
                     } else if mask & libc::IN_DELETE != 0 {
                         change.exited += 1;
+                        if let Some(triggers) = &mut self.processes {
+                            triggers.gone(&group.join(name).to_string_lossy());
+                        }
                     }
                 }
                 Watch::Events => {}

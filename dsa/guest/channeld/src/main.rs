@@ -917,13 +917,16 @@ mod daemon {
     /// it (see `pageout`), instead of leaving what the wake read back resident until the next
     /// idle reclaim. Logs what each pageout returned. Starts once Android has booted, so the
     /// boot's own work is left alone, and stops for good if the kernel or the policy refuses it.
-    /// Between looks it sleeps until an app's process starts, exits, freezes or thaws, or a
-    /// decision falls due, and without a limit while none is.
+    /// Between looks it sleeps until an app's process starts, exits, freezes, thaws or runs
+    /// where it is (the CPU stall trigger on its group), or a decision falls due, and without a
+    /// limit while none is.
     #[cfg(target_os = "android")]
     fn page_out_after_wakes(router: Arc<Router>) {
-        use dsa_guest_channeld::pageout::system::{page_out, samples, KernelWakes, Refused};
+        use dsa_guest_channeld::pageout::system::{
+            page_out, samples, samples_of, KernelWakes, Refused,
+        };
         use dsa_guest_channeld::pageout::{
-            is_resident_service, watch, Pageout, PageoutPolicy, SAMPLE_INTERVAL,
+            is_resident_service, watch, Pageout, PageoutPolicy, Wake, SAMPLE_INTERVAL,
         };
         use std::ops::ControlFlow;
         // The daemon runs ahead of apps so pointer events never wait; a pageout is work that
@@ -943,8 +946,17 @@ mod daemon {
             say!("{note}");
         }
         let look = |pageout: &mut Pageout,
-                    unreadable: &mut bool|
+                    unreadable: &mut bool,
+                    wake: &Wake|
          -> ControlFlow<(), Option<std::time::Duration>> {
+            if let Wake::Ran(pids) = wake {
+                // Only these processes ran where they were: read them alone. Their quiet period
+                // starts now, and the look it falls due at pages them out.
+                let ran = samples_of(pids);
+                let now = start.elapsed();
+                pageout.ran(now, &ran, &router.task_packages());
+                return ControlFlow::Continue(pageout.next_look(now));
+            }
             let looked = match samples() {
                 Ok(looked) => {
                     *unreadable = false;
@@ -1018,7 +1030,7 @@ mod daemon {
         };
         struct Logged<'a>(&'a mut KernelWakes);
         impl dsa_guest_channeld::pageout::Wakes for Logged<'_> {
-            fn wait(&mut self, timeout: Option<std::time::Duration>) -> bool {
+            fn wait(&mut self, timeout: Option<std::time::Duration>) -> Option<Wake> {
                 let woke = self.0.wait(timeout);
                 for note in self.0.take_notes() {
                     say!("{note}");
@@ -1026,8 +1038,8 @@ mod daemon {
                 woke
             }
         }
-        watch(&mut Logged(&mut wakes), || {
-            look(&mut pageout, &mut unreadable)
+        watch(&mut Logged(&mut wakes), |wake| {
+            look(&mut pageout, &mut unreadable, wake)
         });
     }
 
@@ -1498,6 +1510,15 @@ mod daemon {
                 return 2;
             }
         };
+        // init gives the daemon CAP_DAC_OVERRIDE for one thing alone: the pageout thread opens
+        // each app process group's cpu.pressure, which is root's, to arm a CPU stall trigger.
+        // It is taken out of effect here, before any thread starts, so no thread writes past a
+        // file's mode; that thread puts it in effect only around each of those opens.
+        if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
+            dsa_guest_channeld::app_cgroups::system::CAP_DAC_OVERRIDE,
+        ) {
+            say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
+        }
         let secret = match std::fs::read_to_string(&options.bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
