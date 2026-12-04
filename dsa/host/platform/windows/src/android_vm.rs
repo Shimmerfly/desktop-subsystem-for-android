@@ -108,6 +108,9 @@ pub struct AndroidVmLauncher {
     volume_error_logged: bool,
     /// The running boot's zram backing disk, made new at each start and removed at each stop.
     zram_disk: Option<PathBuf>,
+    /// Checks each boot's image before it boots, as a bootloader does (see
+    /// `dsa_host_core::verified_boot`).
+    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
 }
 
 /// How the boot `config` describes maps its read-only disks in the host's direct-mapped mode:
@@ -334,7 +337,19 @@ impl AndroidVmLauncher {
             guest_disk: None,
             volume_error_logged: false,
             zram_disk: None,
+            verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
         }
+    }
+
+    /// Checks every boot with `verifier`, which keeps its hashes where the service says. Without
+    /// it, the boot is checked with the key built into this host and nothing is kept between
+    /// runs of the service.
+    pub fn with_verified_boot(
+        mut self,
+        verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    ) -> AndroidVmLauncher {
+        self.verifier = verifier;
+        self
     }
 
     /// Gets the user's disk ready for this boot (see `crate::disk_return`): sparse where this
@@ -804,6 +819,43 @@ impl GuestLauncher for AndroidVmLauncher {
                 ),
             }
         }
+        // The host is the guest's bootloader: it checks the image it is about to boot, the
+        // disk it attaches, the kernel and the initrd, and tells the guest how it was booted.
+        // An image that fails is not booted.
+        let verified = {
+            use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+            let system = config
+                .system_image
+                .clone()
+                .unwrap_or_else(|| config.data_disk.clone());
+            let image_dir = config
+                .initrd
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| system.parent().map(Path::to_path_buf).unwrap_or_default());
+            let image = BootImage {
+                image_dir: &image_dir,
+                kernel: &config.kernel,
+                initrd: config.initrd.as_deref(),
+                system_disk: &system,
+                mapped_copy: config.direct_mapped.as_ref().map(|mapped| MappedCopy {
+                    path: &mapped.system_disk,
+                    disk: &mapped.support.system_disk,
+                }),
+            };
+            match self.verifier.verify(&image) {
+                Ok(verified) => {
+                    eprintln!("{}: {}", self.id, verified.describe());
+                    verified
+                }
+                Err(why) => {
+                    eprintln!("{}: {why}", self.id);
+                    return Err(why);
+                }
+            }
+        };
+        config.kernel_cmdline = dsa_host_core::verified_boot::strip_cmdline(&config.kernel_cmdline);
         // zram's backing disk, made new for this boot and sized from the memory it starts with.
         // Android starts without it when it cannot be made: zram then keeps all it holds.
         if let Some(path) = config.zram_disk.clone() {
@@ -837,6 +889,7 @@ impl GuestLauncher for AndroidVmLauncher {
         if config.zram_disk.is_some() {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
+        more.push_str(&verified.bootconfig());
         self.zram_disk = config.zram_disk.clone();
         let properties = self
             .boot_properties

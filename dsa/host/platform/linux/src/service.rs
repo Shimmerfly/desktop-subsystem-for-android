@@ -379,6 +379,18 @@ pub fn create_user_android(
             )
         })
     })
+    .with_verified_boot({
+        // The hashes of the image's files, kept in the machine's folder, which only the
+        // service writes, so each is made once per file.
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+            config
+                .machine_dir
+                .join("verified-boot")
+                .join(format!("{uid}.json")),
+        ));
+        eprintln!("{}", verifier.describe_key());
+        Arc::new(verifier)
+    })
     .with_boot_properties({
         // The user's device identity on this computer, which Android reads once while it
         // boots. The computer is read again at each start, so a renamed one is followed.
