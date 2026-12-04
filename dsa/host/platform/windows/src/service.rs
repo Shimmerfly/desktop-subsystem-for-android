@@ -1334,14 +1334,15 @@ where
         service = service.with_android_version(source);
     }
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
-    // service's own temporary folder, and the installed package kept in the machine's DSA
-    // folder, which outlasts the service's restarts and updates.
+    // service's own temporary folder, where nothing stays once the image is made. A DSA from
+    // before kept the downloaded packages in the machine's DSA folder; what it kept there goes
+    // as the service starts.
     service = service.with_gapps(
         dsa_host_core::gapps::Source::new(
             Arc::new(UrlFetch::default()),
             config.machine_root().tmp().join("gapps"),
         )
-        .with_package_dir(config.machine_root().gapps()),
+        .with_old_package_dir(config.machine_root().gapps()),
     );
     // Each user's add-ons, on their add-on disk, which their VM attaches read only: in the
     // machine's folder for them when their Android disk is in their profile, else beside it.

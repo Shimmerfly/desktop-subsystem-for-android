@@ -4991,9 +4991,9 @@ fn fr32_dsa_installs_reports_and_removes_google_play() {
         ),
         "{text}"
     );
-    // That package is gone once the image is made, and the status says so.
+    // No package is kept once the image is made, and the status says so.
     assert!(
-        text.contains("That package is not kept: DSA downloads it again whenever it makes"),
+        text.contains("DSA keeps no downloaded package: each is deleted once the image is made"),
         "{text}"
     );
     assert!(text.contains("Restart Android"), "{text}");
@@ -5037,11 +5037,17 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         ));
     let _service = RunningService::start_service(listener, service);
 
+    // Nothing is kept to make the image again from: the packages are downloaded again at
+    // Android's next start, so the user need not install again yet.
     let status = json_of(&dsa(&endpoint, "gapps --json"));
-    assert_eq!(status["reinstall_needed"], true);
+    assert_eq!(status["reinstall_needed"], false);
     assert_eq!(status["package"]["image_format"], 0);
     let text = stdout(&dsa(&endpoint, "gapps status"));
-    assert!(text.contains("Install Google Play again"), "{text}");
+    assert!(
+        text.contains("DSA downloads the packages again and makes the image again"),
+        "{text}"
+    );
+    assert!(!text.contains("Install Google Play again"), "{text}");
     assert!(!text.contains("Restart Android"), "{text}");
 
     let removed = json_of(&dsa(&endpoint, "gapps remove --json"));
