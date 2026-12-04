@@ -249,6 +249,35 @@ pub fn menu_acrylic(dark: bool) -> AcrylicValues {
     }
 }
 
+/// The shadow under a menu, in device-independent pixels: Fluent's `shadow16`, the elevation
+/// Fluent gives menus and flyouts, a tight shadow (no offset, 2 px blur) and a wide one
+/// (8 px down, 16 px blur), twice as dark on the dark theme. WinUI gives a flyout's
+/// `ThemeShadow` no numbers to copy; these are what Fluent publishes for that elevation.
+/// None under high contrast, whose themes draw no shadows.
+pub fn menu_shadow(theme: &Theme) -> Option<[dsa_host_core::flyout::Shadow; 2]> {
+    use dsa_host_core::flyout::Shadow;
+    if theme.high_contrast.is_some() {
+        return None;
+    }
+    let (tight, wide) = if theme.dark {
+        (0x3D00_0000, 0x4700_0000)
+    } else {
+        (0x1F00_0000, 0x2400_0000)
+    };
+    Some([
+        Shadow {
+            offset_y: 0.0,
+            blur: 2.0,
+            color: tight,
+        },
+        Shadow {
+            offset_y: 8.0,
+            blur: 16.0,
+            color: wide,
+        },
+    ])
+}
+
 /// The menu's colors for `theme`: WinUI 3's `MenuFlyout` theme resources
 /// (`MenuFlyout_themeresources.xaml`) and the colors they name
 /// (`Common_themeresources_any.xaml`).
@@ -615,6 +644,34 @@ mod tests {
         // A pressed item keeps TextFillColorPrimary, as WinUI's does.
         assert_eq!(light.text_pressed, light.text);
         assert_eq!(dark.text_pressed, dark.text);
+    }
+
+    #[test]
+    fn fr24_the_menu_casts_fluents_flyout_shadow() {
+        let light = menu_shadow(&Theme::light()).unwrap();
+        // 12% and 14% black on light: a tight one, and one 8 px down blurred by 16.
+        assert_eq!((light[0].blur, light[0].color), (2.0, 0x1F00_0000));
+        assert_eq!((light[1].offset_y, light[1].blur), (8.0, 16.0));
+        assert_eq!(light[1].color, 0x2400_0000);
+        // Twice as dark on dark.
+        let dark = menu_shadow(&Theme {
+            dark: true,
+            ..Theme::light()
+        })
+        .unwrap();
+        assert_eq!((dark[0].color, dark[1].color), (0x3D00_0000, 0x4700_0000));
+        // None under high contrast.
+        let contrast = Theme {
+            high_contrast: Some(HighContrast {
+                window: 0xFF00_0000,
+                text: 0xFFFF_FFFF,
+                highlight: 0xFF1A_EBFF,
+                highlight_text: 0xFF00_0000,
+                gray_text: 0xFF3F_F23F,
+            }),
+            ..Theme::light()
+        };
+        assert!(menu_shadow(&contrast).is_none());
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`, the transient acrylic). Its whole client area is
 //! DWM's frame (`DwmExtendFrameIntoClientArea`), so the pixels it paints with alpha below
 //! opaque show the backdrop through them. Where the backdrop is not drawn the menu paints an
-//! opaque fill instead.
+//! opaque fill instead. The larger, softer shadow of a WinUI flyout is a window of its own
+//! under the menu's (`shadow`), which the mouse passes through.
 //!
 //! [`show`] opens the menu and runs its messages until it closes, as a Windows menu does,
 //! and returns what was chosen. The menu takes the foreground, so the keyboard reaches it,
@@ -47,12 +48,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::automation::{self, Action, View, ViewLevel, ViewRow};
+use super::shadow::ShadowWindow;
 use super::{
     key_of, layout_lines, metrics, place, render, Anchor, Look, Mask, MenuEntry, MenuLayout,
     MenuState, Outcome, Rect, RowArt,
 };
 use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES};
-use crate::compositor::fluent::{glyph, menu_palette, read_theme, Backdrop, MenuPalette, Theme};
+use crate::compositor::fluent::{
+    glyph, menu_palette, menu_shadow, read_theme, Backdrop, MenuPalette, Theme,
+};
 use crate::compositor::widgets::{px_of_dip, ScreenRect};
 
 /// DWM's window attributes this needs, by number: windows-sys names some only on newer SDKs.
@@ -97,6 +101,8 @@ struct LevelWindow {
     art: Vec<RowArt>,
     /// The UI Automation provider the window answered `WM_GETOBJECT` with.
     provider: Option<windows::Win32::UI::Accessibility::IRawElementProviderSimple>,
+    /// The soft shadow under the window, which goes with it.
+    shadow: Option<ShadowWindow>,
 }
 
 /// The menu while it is open.
@@ -452,6 +458,7 @@ fn open_level(level: usize) -> Option<()> {
             layout: laid,
             art,
             provider: None,
+            shadow: None,
         });
     });
     // SAFETY: a window of this thread, shown once it has its place and its look.
@@ -466,6 +473,20 @@ fn open_level(level: usize) -> Option<()> {
             SendMessageW(hwnd, WM_NCACTIVATE, 1, 0);
         }
     }
+    // WinUI's flyout shadow, under the menu's window.
+    let shadow = menu_shadow(&theme).and_then(|layers| {
+        let radius = if theme.rounded() {
+            px_of_dip(metrics::CORNER_RADIUS, dpi) as f32
+        } else {
+            0.0
+        };
+        ShadowWindow::open(&layers, (width, height), radius, dpi, (left, top), hwnd)
+    });
+    with_session(|s| {
+        if let Some(window) = s.windows.iter_mut().find(|w| w.hwnd == hwnd) {
+            window.shadow = shadow;
+        }
+    });
     Some(())
 }
 

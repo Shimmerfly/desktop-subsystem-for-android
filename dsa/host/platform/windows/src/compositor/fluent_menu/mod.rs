@@ -19,6 +19,8 @@
 #[cfg(windows)]
 pub(crate) mod automation;
 #[cfg(windows)]
+mod shadow;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]

@@ -146,6 +146,48 @@ impl Shadow {
     }
 }
 
+/// The shadows of `layers` together (a design system's elevation is often a tight shadow and
+/// a wide one), around a surface of `width` by `height` pixels with corners rounded to
+/// `radius`: premultiplied BGRA pixels and the margins they reach past the surface on each
+/// side. Each layer is laid over the ones before it.
+pub fn shadows(layers: &[Shadow], width: u32, height: u32, radius: f32) -> (Image, Margins) {
+    let mut m = Margins::default();
+    for layer in layers {
+        let each = layer.margins();
+        m.left = m.left.max(each.left);
+        m.top = m.top.max(each.top);
+        m.right = m.right.max(each.right);
+        m.bottom = m.bottom.max(each.bottom);
+    }
+    let w = (width as i32 + m.left + m.right).max(0) as usize;
+    let h = (height as i32 + m.top + m.bottom).max(0) as usize;
+    let mut pixels = vec![0u8; w * h * 4];
+    for layer in layers {
+        let each = layer.margins();
+        let picture = layer.picture(width, height, radius);
+        let (dx, dy) = ((m.left - each.left) as usize, (m.top - each.top) as usize);
+        let pw = picture.width as usize;
+        for (row, line) in picture.pixels.chunks_exact(pw * 4).enumerate() {
+            for (column, source) in line.chunks_exact(4).enumerate() {
+                let at = ((row + dy) * w + column + dx) * 4;
+                let keep = 1.0 - f32::from(source[3]) / 255.0;
+                for channel in 0..4 {
+                    let under = f32::from(pixels[at + channel]);
+                    pixels[at + channel] = (f32::from(source[channel]) + under * keep)
+                        .round()
+                        .min(255.0) as u8;
+                }
+            }
+        }
+    }
+    let image = Image {
+        width: w as u32,
+        height: h as u32,
+        pixels,
+    };
+    (image, m)
+}
+
 /// Where a cubic Bézier timing curve from (0, 0) to (1, 1), with its control points at
 /// (`x1`, `y1`) and (`x2`, `y2`) as a key spline gives them, is at time `t` (0 to 1).
 pub fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
@@ -290,6 +332,33 @@ mod tests {
         // At 150% everything is half again as large.
         let big = shadow.scaled(1.5);
         assert_eq!(big.margins().bottom, 48);
+    }
+
+    #[test]
+    fn fr24_a_tight_and_a_wide_shadow_add_up_around_the_surface() {
+        let tight = Shadow {
+            offset_y: 0.0,
+            blur: 2.0,
+            color: 0x1F_000000,
+        };
+        let wide = Shadow {
+            offset_y: 8.0,
+            blur: 16.0,
+            color: 0x24_000000,
+        };
+        let (both, m) = shadows(&[tight, wide], 100, 60, 8.0);
+        // The wide one reaches furthest on every side.
+        assert_eq!(m, wide.margins());
+        assert_eq!((both.width, both.height), (148, 108));
+        // Right beside the surface's side, both add to more than the wide one alone.
+        let alone = wide.picture(100, 60, 8.0);
+        let (x, y) = (m.left as usize - 1, m.top as usize + 30);
+        assert!(alpha(&both, x, y) > alpha(&alone, x, y));
+        // The surface's own area stays clear.
+        assert_eq!(alpha(&both, m.left as usize + 50, m.top as usize + 30), 0);
+        // No layers, no shadow.
+        let (none, nothing) = shadows(&[], 10, 10, 0.0);
+        assert_eq!((none.width, nothing), (10, Margins::default()));
     }
 
     #[test]
