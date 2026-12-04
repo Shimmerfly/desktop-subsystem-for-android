@@ -1,9 +1,12 @@
-//! The computer's sensors for the guest: the rate Windows is asked for, and, on Windows,
-//! reading a computer that may have no sensors at all without failing.
+//! The computer's sensors for the guest: the rate Windows is asked for, the built-in screen's
+//! orientation, and, on Windows, reading a computer that may have no sensors at all without
+//! failing.
 
 use std::time::Duration;
 
-use dsa_host_windows::sensors::report_interval_ms;
+use dsa_host_core::sensors::ScreenOrientation;
+use dsa_host_windows::sensors::display_config::*;
+use dsa_host_windows::sensors::{built_in_orientation, report_interval_ms};
 
 #[test]
 fn fr26_the_report_interval_is_never_shorter_than_the_sensor_gives() {
@@ -13,6 +16,49 @@ fn fr26_the_report_interval_is_never_shorter_than_the_sensor_gives() {
     assert_eq!(report_interval_ms(Duration::ZERO, 0), 1);
     let forever = Duration::from_secs(u64::MAX);
     assert_eq!(report_interval_ms(forever, 0), u32::MAX);
+}
+
+#[test]
+fn fr26_the_screen_orientation_is_the_built_in_panels_rotation() {
+    // DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL: a monitor on a DisplayPort cable.
+    let external = (10, ROTATION_ROTATE180);
+    for (rotation, wanted) in [
+        (ROTATION_IDENTITY, ScreenOrientation::Deg0),
+        // Portrait on a landscape panel: the device turned a quarter clockwise.
+        (ROTATION_ROTATE90, ScreenOrientation::Deg90),
+        (ROTATION_ROTATE180, ScreenOrientation::Deg180),
+        (ROTATION_ROTATE270, ScreenOrientation::Deg270),
+    ] {
+        for technology in [
+            OUTPUT_TECHNOLOGY_INTERNAL,
+            OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+        ] {
+            // An external monitor turned its own way does not count, before or after.
+            let paths = [external, (technology, rotation), external];
+            assert_eq!(
+                built_in_orientation(&paths),
+                wanted,
+                "{technology} {rotation}"
+            );
+        }
+    }
+    // A desktop, or a laptop closed on an external monitor: nothing the device carries turns.
+    assert_eq!(built_in_orientation(&[external]), ScreenOrientation::Deg0);
+    assert_eq!(built_in_orientation(&[]), ScreenOrientation::Deg0);
+    // A rotation a later Windows might add reads as not turned.
+    let unknown = [(OUTPUT_TECHNOLOGY_INTERNAL, 9)];
+    assert_eq!(built_in_orientation(&unknown), ScreenOrientation::Deg0);
+}
+
+#[cfg(windows)]
+#[test]
+fn fr26_asking_the_screen_orientation_never_fails() {
+    use dsa_host_core::sensors::HostSensors;
+    use dsa_host_windows::sensors::WindowsSensors;
+
+    // A build machine has no built-in panel, or one that is not turned; either answers.
+    let _ = WindowsSensors.screen_orientation();
 }
 
 #[cfg(windows)]
