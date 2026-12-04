@@ -271,7 +271,7 @@ impl ScreenOrientation {
 /// quarter clockwise makes x' = y and y' = -x, as the device's top edge, its y, is then the
 /// screen's right. The orientation's quaternion turns the device's axes into the world's; the
 /// screen's are the device's turned by a about z, so the screen's quaternion is the device's
-/// times the quarter-angle quaternion of that turn, (cos a/2, 0, 0, sin a/2), on the right.
+/// times the half-angle quaternion of that turn, (cos a/2, 0, 0, sin a/2), on the right.
 /// Illuminance has no axes.
 pub fn to_screen(reading: HostReading, screen: ScreenOrientation) -> HostReading {
     // cos a and sin a, exact for the four quarter turns.
