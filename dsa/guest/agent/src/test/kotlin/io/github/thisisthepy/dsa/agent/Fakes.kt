@@ -400,8 +400,21 @@ class FakeWindowing(var acceptAfter: Int = 0) : WindowingControl {
     var sets = 0
     var size: Size? = Size(1920, 1080)
 
+    /** The display's user rotation and auto-rotation, as the settings say. */
+    var userRotation = 0
+    var autoRotation = false
+    var keptUnturned = false
+    var unturnFails = false
+
     override fun enableFreeform() {
         freeformEnabled = true
+    }
+
+    override fun keepDisplayUnturned() {
+        if (unturnFails) throw SecurityException("the settings cannot be written")
+        userRotation = 0
+        autoRotation = false
+        keptUnturned = true
     }
 
     override fun displayWindowingMode() = mode
