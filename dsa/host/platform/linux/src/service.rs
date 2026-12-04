@@ -363,12 +363,14 @@ pub fn create_user_android(
         let (store, user) = (Arc::clone(&store), user.to_string());
         let addons = files.addon_disk.clone();
         let apps_memory = Arc::clone(&apps_memory_mb);
+        let home = account.home.clone();
         Box::new(move |image: &ImageFiles| {
             use dsa_host_core::addon_disk::{AddonDisk, Format};
             let dir = image.initrd.as_deref().and_then(Path::parent);
             let attached = AddonDisk::new(&addons, Format::Raw).attached();
             // The memory the VM may grow to, which apps see as the device's memory; set by
-            // this start's plan.
+            // this start's plan. The user's adb public key, so developer mode's adb connects
+            // without a prompt the guest cannot show.
             dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
@@ -376,8 +378,22 @@ pub fn create_user_android(
                 &attached,
                 &ProcFacts,
                 *apps_memory.lock().unwrap_or_else(|e| e.into_inner()),
-            )
+            ) + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
+                &home, None,
+            ))
         })
+    })
+    .with_verified_boot({
+        // The hashes of the image's files, kept in the machine's folder, which only the
+        // service writes, so each is made once per file.
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+            config
+                .machine_dir
+                .join("verified-boot")
+                .join(format!("{uid}.json")),
+        ));
+        eprintln!("{}", verifier.describe_key());
+        Arc::new(verifier)
     })
     .with_boot_properties({
         // The user's device identity on this computer, which Android reads once while it

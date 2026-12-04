@@ -39,6 +39,14 @@ inputs:
   channel:
     description: The installer's release channel, stable or prerelease
     required: true
+  avb-key:
+    description: "DSA's AVB public key, as the modulus openssl rsa -noout -modulus prints, which the host is built with to verify every boot; empty builds a host that boots every image unverified"
+    required: false
+    default: ""
+  require-avb-key:
+    description: "A release: refuse to build without avb-key"
+    required: false
+    default: "false"
   windows-renderer-only:
     description: "A development build: take the graphics library from the newest Graphics test run on develop whose Windows x64 renderer job passed, even while other jobs of that run are still running or failed"
     required: false
@@ -104,12 +112,16 @@ runs:
         VERSION: ${{ inputs.version }}
         RELEASE_TAG: ${{ inputs.release-tag }}
         PRESET_MAJORS: ${{ inputs.preset-majors }}
+        AVB_KEY: ${{ inputs.avb-key }}
+        REQUIRE_AVB_KEY: ${{ inputs.require-avb-key }}
       run: |
         # A hashtable, not an array: splatting an array passes '-ReleaseTag' as a
         # positional value, which build.ps1 then takes as -ImageDir.
-        $tag = @{}
-        if ($env:RELEASE_TAG) { $tag = @{ ReleaseTag = $env:RELEASE_TAG } }
-        dsa/host/platform/windows/installer/build.ps1 -Version $env:VERSION @tag `
+        $named = @{}
+        if ($env:RELEASE_TAG) { $named = @{ ReleaseTag = $env:RELEASE_TAG } }
+        $named.AvbKey = $env:AVB_KEY
+        if ($env:REQUIRE_AVB_KEY -eq 'true') { $named.RequireAvbKey = $true }
+        dsa/host/platform/windows/installer/build.ps1 -Version $env:VERSION @named `
           -Kernel .scratch/kernel-out/bzImage -GfxstreamBackend $env:GFXSTREAM_DLL `
           -ListUrl '${{ inputs.list-url }}' `
           -TrustedKey '${{ inputs.trusted-key }}' `

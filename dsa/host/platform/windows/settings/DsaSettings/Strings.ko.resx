@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>이 컴퓨터에서 Android를 실행하지 못했습니다. Android가 아닌 컴퓨터 쪽 문제이며, 쓰던 Android 버전은 그대로 유지됩니다. 이유는 자세히 보기를 확인하십시오.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android 이미지가 검증 부팅을 통과하지 못해 DSA가 시작하지 않았습니다. 이유는 자세히 보기를 확인하십시오.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>자세히 보기</value>
   </data>

@@ -114,6 +114,9 @@ Sus ventanas de aplicaciones se cierran. Vuelve a abrir las aplicaciones cuando 
   <data name="LastReason_Host" xml:space="preserve">
     <value>Este equipo no pudo ejecutar Android. Es un problema del equipo, no de Android; se conserva la versión de Android en uso. Consulta los detalles para ver el motivo.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>La imagen de Android no superó el arranque verificado y DSA no la inició. Vea el motivo en los detalles.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Detalles</value>
   </data>

@@ -192,6 +192,9 @@ pub struct LinuxVmLauncher {
     /// The service's maker of direct-mapped system disks, while the host's direct-mapped mode
     /// is on: each boot maps the read-only disks as virtio-pmem where it can.
     direct_mapped: Option<Arc<DirectMappedImages>>,
+    /// Checks each boot's image before it boots, as a bootloader does (see
+    /// `dsa_host_core::verified_boot`).
+    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
 }
 
 /// What a launcher is made from: who it is for and where their files are.
@@ -247,6 +250,7 @@ impl LinuxVmLauncher {
             signs: Arc::default(),
             report: None,
             direct_mapped: None,
+            verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
         }
     }
 
@@ -339,6 +343,57 @@ impl LinuxVmLauncher {
         self
     }
 
+    /// Checks every boot with `verifier`, which keeps its hashes where the service says. Without
+    /// it, the boot is checked with the key built into this host and nothing is kept between
+    /// runs of the service.
+    pub fn with_verified_boot(
+        mut self,
+        verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    ) -> LinuxVmLauncher {
+        self.verifier = verifier;
+        self
+    }
+
+    /// Checks the image of the boot `files` describe (with the copy of the system disk
+    /// `mapped` attaches instead, in the direct-mapped mode) before anything boots it.
+    fn verify(
+        &self,
+        files: &ImageFiles,
+        mapped: Option<&crate::crosvm::DirectMapped>,
+    ) -> Result<dsa_host_core::verified_boot::VerifiedBoot, String> {
+        use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+        let system = files
+            .system_disk
+            .clone()
+            .unwrap_or_else(|| self.data_disk.clone());
+        let image_dir = files
+            .initrd
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let image = BootImage {
+            image_dir: &image_dir,
+            kernel: &files.kernel,
+            initrd: files.initrd.as_deref(),
+            system_disk: &system,
+            mapped_copy: mapped.map(|mapped| MappedCopy {
+                path: &mapped.system_disk,
+                disk: &mapped.support.system_disk,
+            }),
+        };
+        match self.verifier.verify(&image) {
+            Ok(verified) => {
+                eprintln!("{}: {}", self.name, verified.describe());
+                Ok(verified)
+            }
+            Err(why) => {
+                eprintln!("{}: {why}", self.name);
+                Err(why)
+            }
+        }
+    }
+
     pub fn with_boot_properties(mut self, properties: BootProperties) -> LinuxVmLauncher {
         self.boot_properties = Some(properties);
         self
@@ -364,6 +419,7 @@ impl LinuxVmLauncher {
         secret: &BootSecret,
         mapped: Option<&crate::crosvm::DirectMapped>,
         zram_disk: bool,
+        verified: &dsa_host_core::verified_boot::VerifiedBoot,
     ) -> Result<TransientFile, String> {
         let source = files.initrd.as_ref().ok_or(
             "the Android image has no initrd, which is what carries the boot's secret to the guest",
@@ -390,6 +446,7 @@ impl LinuxVmLauncher {
         if zram_disk {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
+        more.push_str(&verified.bootconfig());
         let text = format!("{}{more}", bootconfig_entry(secret));
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -501,11 +558,14 @@ impl LinuxVmLauncher {
             }
             None => None,
         };
+        // The host is the guest's bootloader: an image that fails its check is not booted.
+        let verified = self.verify(&plan.files, direct_mapped.as_ref())?;
         let initrd = self.boot_initrd(
             &plan.files,
             secret,
             direct_mapped.as_ref(),
             zram_disk.is_some(),
+            &verified,
         )?;
         let (backend, mac, tap) = match &mut self.networking {
             Some(networking) => {
@@ -539,7 +599,7 @@ impl LinuxVmLauncher {
             arch: self.arch,
             kernel: plan.files.kernel.clone(),
             initrd: initrd.0.clone(),
-            kernel_cmdline: plan.files.kernel_cmdline.clone(),
+            kernel_cmdline: dsa_host_core::verified_boot::strip_cmdline(&plan.files.kernel_cmdline),
             memory_mb: plan.memory_mb,
             memory_max_mb,
             processors: self.processors,

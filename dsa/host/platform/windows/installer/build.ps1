@@ -53,6 +53,10 @@
 # address-boundaries.bin and NOTICE.txt): the boundaries the window manager turns positions
 # into addresses with. Without it this script runs build-geodata.py, which downloads its pinned
 # sources once into .scratch\geodata in the repository.
+#
+# -AvbKey gives DSA's AVB public key (the modulus `openssl rsa -noout -modulus` prints for the
+# key set's avb.pem), which the service is built with to verify every boot. -RequireAvbKey, which
+# a release passes, refuses to build without it.
 param(
     [string]$Version = "0.1.0",
     [string]$Kernel,
@@ -74,7 +78,9 @@ param(
     [string]$ReleaseTag,
     [string]$GeodataDir,
     [ValidateSet("x64", "arm64")]
-    [string]$Arch
+    [string]$Arch,
+    [string]$AvbKey,
+    [switch]$RequireAvbKey
 )
 $ErrorActionPreference = "Stop"
 
@@ -123,6 +129,20 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 # The programs report this release's version, not their crates' own.
 $env:DSA_VERSION = $Version
+# DSA's AVB public key (-AvbKey, the modulus `openssl rsa -noout -modulus` prints), built into
+# the service so it verifies every boot as a bootloader does and refuses an image the key did not
+# sign. Without it the service boots every image unverified (orange, unlocked); a release refuses
+# to build so (-RequireAvbKey).
+$avbModulus = ($AvbKey -replace '^Modulus=', '').Trim()
+if ($avbModulus) {
+    if ($avbModulus -notmatch '^[0-9A-Fa-f]{512,}$') { throw "-AvbKey is not an RSA modulus of 2048 bits or more in hexadecimal" }
+    $env:DSA_AVB_PUBLIC_KEY = $avbModulus
+} elseif ($RequireAvbKey) {
+    throw "-RequireAvbKey: a release builds DSA's AVB public key into the host, and -AvbKey is empty"
+} else {
+    Remove-Item Env:DSA_AVB_PUBLIC_KEY -ErrorAction SilentlyContinue
+    Write-Warning "no -AvbKey: this build's service boots every image unverified"
+}
 Push-Location $dsa
 try {
     cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx --bin dsa-app-window -p dsa-cli --bin dsa

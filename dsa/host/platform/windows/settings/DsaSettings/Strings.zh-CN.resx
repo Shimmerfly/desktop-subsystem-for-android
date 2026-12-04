@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>此电脑无法运行 Android。这是电脑的问题，不是 Android 的问题，正在使用的 Android 版本会保留。原因请查看详细信息。</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android 映像未通过验证启动，因此 DSA 未启动它。请查看详细信息了解原因。</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>详细信息</value>
   </data>

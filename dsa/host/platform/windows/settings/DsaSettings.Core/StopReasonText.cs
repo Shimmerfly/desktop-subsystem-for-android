@@ -18,6 +18,9 @@ public static partial class StopReasonText
     public const string Lost = "LastReason_Lost";
     public const string General = "LastReason_General";
     public const string Host = "LastReason_Host";
+    /// <summary>The host refused to boot Android's image because it did not pass verified boot: it is
+    /// not DSA's, or it was changed.</summary>
+    public const string NotVerified = "LastReason_NotVerified";
 
     /// <summary>What the service's account of a start the host refused starts with. The image
     /// is not to blame for it and is kept.</summary>
@@ -26,7 +29,7 @@ public static partial class StopReasonText
     /// <summary>Every sentence a reason can map to.</summary>
     public static readonly IReadOnlyList<string> AllKeys = new[]
     {
-        Requested, Updating, Virtualization, InvalidConfiguration, OutOfMemory, Disk, TimedOut, Lost, General, Host,
+        Requested, Updating, Virtualization, InvalidConfiguration, OutOfMemory, Disk, TimedOut, Lost, General, Host, NotVerified,
     };
 
     /// <summary>Virtualization is off, with the one cause the service found ({0}).</summary>
@@ -76,6 +79,8 @@ public static partial class StopReasonText
     // words alone say nothing about what failed.
     private static readonly (string Phrase, string Key)[] Phrases =
     {
+        // First: the reason after it is the verification's, whose words may match another phrase.
+        ("android's image did not pass verified boot", NotVerified),
         ("host compute system is not available", Virtualization),
         ("virtual machine platform", Virtualization),
         // HCS's own words when no hypervisor runs, and the service's account of finding that

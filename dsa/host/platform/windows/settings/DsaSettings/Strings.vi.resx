@@ -114,6 +114,9 @@ Các cửa sổ ứng dụng của nó sẽ đóng. Hãy mở lại ứng dụng
   <data name="LastReason_Host" xml:space="preserve">
     <value>Máy tính này không chạy được Android. Đây là sự cố của máy tính, không phải của Android; phiên bản Android đang dùng được giữ nguyên. Xem lý do trong phần chi tiết.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Ảnh hệ thống Android không vượt qua khởi động xác minh nên DSA đã không khởi động. Xem chi tiết để biết lý do.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Chi tiết</value>
   </data>
