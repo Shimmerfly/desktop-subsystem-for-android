@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The image CI makes the booted image with a released default ARM translator and checks, with
+# The image CI makes the booted image with the default ARM translator and checks, with
 # SELinux enforcing, that it and a user's Google apps are laid over the system: an image whose
 # policy refused both mounts at every boot passed every other check.
 set -euo pipefail
@@ -7,6 +7,17 @@ set -euo pipefail
 workflow="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/test-image.yml"
 grep -Fq 'name: Download the default ARM translator' "$workflow"
 grep -Fq 'echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"' "$workflow"
+# The translator is the one this commit's lock and patches make, from the Translator build, as a
+# release takes it. The booted image once carried the newest release's translator instead,
+# built before a fix to the translator's SHA-512 instructions, so the check kept failing on a
+# fault this commit had already fixed.
+grep -Fq 'name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"' "$workflow"
+grep -Fq -- '--workflow translator.yml --branch develop' "$workflow"
+grep -Fq 'gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation' "$workflow"
+if grep -Fq 'arm-translation.zip -D' "$workflow"; then
+  echo "the image test takes a released translator, not the one this commit's lock and patches make" >&2
+  exit 1
+fi
 grep -Fq 'args+=(${{ steps.translator.outputs.args }})' "$workflow"
 grep -Fq -- '--test overlays --no-run' "$workflow"
 grep -Fq 'check: Lay the ARM translator and Google Play over the booted system' "$workflow"

@@ -44,6 +44,8 @@ on:
   #     - "dsa/guest/media-probe/**"
   #     - "dsa/guest/widget-probe/**"
   #     - "dsa/guest/arm-probe/**"
+  #     - "dsa/guest/arm-translation/digitalis-lock.json"
+  #     - "dsa/guest/arm-translation/patches/**"
   #     - "dsa/guest/gms-probe/**"
   #     - "dsa/host/platform/linux/tests/widgets.rs"
   #     - "dsa/host/platform/linux/tests/media.rs"
@@ -979,29 +981,34 @@ jobs:
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
-      # The default ARM translator a released x86_64 Android 17 image carries, from the newest
-      # release that has one, so the image booted below lays it over its system as a release
-      # does and the overlay check has it to look at. Releases are published by the official
-      # repository only, so a fork takes it from there too.
+      # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
+      # it: the package the Translator build made from this commit's lock and patches, from the
+      # newest passing Translator build run on develop that has it. The image booted below lays
+      # it over its system and the overlay check runs ARM code through it, so the check tests
+      # the translator this commit ships. A package from a published release was built from
+      # that release's commit: a fix to the translator's patches could never pass the check
+      # before it was released, and the check reported the released translator's faults as
+      # this commit's. make-image.py refuses a package of another version.
       - name: Download the default ARM translator
         id: translator
         if: matrix.android == '17' && matrix.arch == 'x86_64'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          repo=thisisthepy/desktop-subsystem-for-android
-          for tag in $(gh release list -R "$repo" -L 50 --json tagName -q '.[] | select(.tagName | startswith("android-17") and (endswith("-arm64") | not)) | .tagName'); do
-            if gh release view "$tag" -R "$repo" --json assets -q '.assets[].name' | grep -qx 'arm-translation.zip'; then
-              echo "default ARM translator from: $tag"
-              gh release download "$tag" -R "$repo" -p arm-translation.zip -D "$RUNNER_TEMP/arm-translation-zip"
-              unzip -o "$RUNNER_TEMP/arm-translation-zip/arm-translation.zip" -d .scratch/arm-translation
-              rm -rf "$RUNNER_TEMP/arm-translation-zip"
-              ls -l .scratch/arm-translation
-              echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          android="android${{ matrix.android }}"
+          name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"
+          echo "looking for $name"
+          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch develop \
+                         --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
+              --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
+            echo "default ARM translator from: Translator build run $run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation
+            ls -l .scratch/arm-translation
+            echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
+            exit 0
           done
-          echo "::error::no published x86_64 Android 17 image release carries arm-translation.zip"
+          echo "::error::No passing Translator build run on develop has $name, the translator this commit's lock and patches make. Run the Translator build workflow (translator.yml) on develop, then this test."
           exit 1
 
       # Everything that decides the image names its cache entry: the pinned AOSP build
