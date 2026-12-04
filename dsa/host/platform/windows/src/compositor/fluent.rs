@@ -8,8 +8,9 @@
 //!
 //! Everything is drawn on a small canvas of premultiplied BGRA pixels ([`Canvas`]), the
 //! format a layered window and a DWM surface both take. Shapes are anti-aliased by their
-//! distance to the pixel's centre. Text and Segoe Fluent Icons glyphs are rasterized by GDI
-//! into coverage masks ([`text`]) and blended in the color they are drawn in.
+//! distance to the pixel's centre. Text and Segoe Fluent Icons glyphs are laid out by
+//! DirectWrite and rasterized by Direct2D into coverage masks ([`text`]), and blended in the
+//! color they are drawn in.
 
 /// A color as `0xAARRGGBB`, with straight (not premultiplied) alpha.
 pub type Argb = u32;
@@ -32,6 +33,8 @@ pub mod glyph {
     pub const CHECK: char = '\u{E73E}';
     /// "ChevronRight": an item that opens a submenu.
     pub const CHEVRON_RIGHT: char = '\u{E76C}';
+    /// "ChevronRightMed": the chevron of a WinUI `MenuFlyoutSubItem` (`SubItemChevron`).
+    pub const CHEVRON_RIGHT_MED: char = '\u{E974}';
     /// "FullScreen": arrows out to the four corners, for resizing.
     pub const RESIZE: char = '\u{E740}';
     /// "Unpin": taking something off where it was put.
@@ -181,8 +184,15 @@ impl Theme {
 /// The colors a menu is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuPalette {
-    /// What the menu is filled with: see-through over acrylic, else the acrylic's fallback.
+    /// What the menu is filled with: over acrylic, the layer that gives it WinUI's tint and
+    /// lightness; else the acrylic's fallback color.
     pub background: Argb,
+    /// The line around the menu, inside its edge.
+    pub stroke: Argb,
+    /// How thick that line is, in device-independent pixels.
+    pub stroke_width: u32,
+    /// Whether the menu's corners are rounded (by DWM, which the line follows).
+    pub rounded: bool,
     pub text: Argb,
     /// An item's text while the pointer or the keyboard is on it.
     pub text_highlighted: Argb,
@@ -194,17 +204,109 @@ pub struct MenuPalette {
     /// The highlight behind a pressed item.
     pub pressed: Argb,
     pub separator: Argb,
-    /// The check mark of the chosen item.
+    /// The check mark of the chosen item, and while its item is highlighted.
     pub check: Argb,
-    /// The chevron of an item that opens a submenu.
+    pub check_highlighted: Argb,
+    /// The chevron of an item that opens a submenu, and while that item is pressed.
     pub chevron: Argb,
+    pub chevron_pressed: Argb,
+    /// A keyboard accelerator's text, and while its item is highlighted.
+    pub shortcut: Argb,
+    pub shortcut_highlighted: Argb,
+    /// The keyboard focus rectangle: its outer line and the inner one inside it.
+    pub focus_outer: Argb,
+    pub focus_inner: Argb,
 }
 
-/// The menu's colors for `theme`: WinUI's `MenuFlyout` theme resources.
+/// An acrylic material's values, from WinUI's theme resources.
+pub struct AcrylicValues {
+    pub tint: Argb,
+    pub tint_opacity: f64,
+    pub luminosity_opacity: f64,
+    pub fallback: Argb,
+}
+
+/// The acrylic a WinUI menu is drawn on. `MenuFlyoutPresenter` fills itself with
+/// `DesktopAcrylicTransparentBrush` over its `MenuFlyoutSystemBackdrop`, which is
+/// `AcrylicBackgroundFillColorDefaultBackdrop`: a `DesktopAcrylicBackdrop` with the values of
+/// `AcrylicBackgroundFillColorDefaultBrush` (`AcrylicBrush_themeresources.xaml`), the same as
+/// `AcrylicInAppFillColorDefaultBrush`.
+pub fn menu_acrylic(dark: bool) -> AcrylicValues {
+    if dark {
+        AcrylicValues {
+            tint: 0xFF2C_2C2C,
+            tint_opacity: 0.15,
+            luminosity_opacity: 0.96,
+            fallback: 0xFF2C_2C2C,
+        }
+    } else {
+        AcrylicValues {
+            tint: 0xFFFC_FCFC,
+            tint_opacity: 0.0,
+            luminosity_opacity: 0.85,
+            fallback: 0xFFF9_F9F9,
+        }
+    }
+}
+
+/// The shadow under a menu, in device-independent pixels: Fluent's `shadow16`, the elevation
+/// Fluent gives menus and flyouts, a tight shadow (no offset, 2 px blur) and a wide one
+/// (8 px down, 16 px blur), twice as dark on the dark theme. WinUI gives a flyout's
+/// `ThemeShadow` no numbers to copy; these are what Fluent publishes for that elevation.
+/// None under high contrast, whose themes draw no shadows.
+pub fn menu_shadow(theme: &Theme) -> Option<[dsa_host_core::flyout::Shadow; 2]> {
+    use dsa_host_core::flyout::Shadow;
+    if theme.high_contrast.is_some() {
+        return None;
+    }
+    let (tight, wide) = if theme.dark {
+        (0x3D00_0000, 0x4700_0000)
+    } else {
+        (0x1F00_0000, 0x2400_0000)
+    };
+    Some([
+        Shadow {
+            offset_y: 0.0,
+            blur: 2.0,
+            color: tight,
+        },
+        Shadow {
+            offset_y: 8.0,
+            blur: 16.0,
+            color: wide,
+        },
+    ])
+}
+
+/// How far a menu slides as it opens, in device-independent pixels. WinUI's resources give
+/// its timing but not this distance, which its flyout code sets; this is a short slide of
+/// the size Windows 11's menus make.
+pub const MENU_SLIDE: u32 = 16;
+
+/// How a menu comes in as it opens, at `dpi`: it slides over `ControlNormalAnimationDuration`
+/// (250 ms) along `ControlFastOutSlowInKeySpline` (0,0,0,1) and fades in over
+/// `ControlFasterAnimationDuration` (83 ms), WinUI's control timings.
+pub fn menu_entrance(dpi: u32) -> dsa_host_core::flyout::Entrance {
+    dsa_host_core::flyout::Entrance {
+        slide_ms: 250,
+        fade_ms: 83,
+        distance: f64::from(dsa_host_core::widget_windows::px_of_dip(MENU_SLIDE, dpi)),
+        spline: (0.0, 0.0, 0.0, 1.0),
+    }
+}
+
+/// The menu's colors for `theme`: WinUI 3's `MenuFlyout` theme resources
+/// (`MenuFlyout_themeresources.xaml`) and the colors they name
+/// (`Common_themeresources_any.xaml`).
 pub fn menu_palette(theme: &Theme) -> MenuPalette {
     if let Some(hc) = theme.high_contrast {
+        // The HighContrast dictionary: system colors, and a two-pixel border
+        // (`MenuFlyoutPresenterBorderThemeThickness`).
         return MenuPalette {
             background: hc.window | 0xFF00_0000,
+            stroke: hc.text,
+            stroke_width: 2,
+            rounded: theme.rounded(),
             text: hc.text,
             text_highlighted: hc.highlight_text,
             text_pressed: hc.highlight_text,
@@ -213,37 +315,65 @@ pub fn menu_palette(theme: &Theme) -> MenuPalette {
             pressed: hc.highlight,
             separator: hc.text,
             check: hc.text,
+            check_highlighted: hc.highlight_text,
             chevron: hc.text,
+            chevron_pressed: hc.highlight_text,
+            shortcut: hc.text,
+            shortcut_highlighted: hc.highlight_text,
+            focus_outer: hc.text,
+            focus_inner: hc.window | 0xFF00_0000,
         };
     }
-    let acrylic = theme.backdrop() == Backdrop::Acrylic;
-    if theme.dark {
-        MenuPalette {
-            // AcrylicBackgroundFillColorDefault's fallback.
-            background: if acrylic { 0 } else { 0xFF2C_2C2C },
-            text: 0xFFFF_FFFF,
-            text_highlighted: 0xFFFF_FFFF,
-            text_pressed: 0xC5FF_FFFF,
-            text_disabled: 0x5DFF_FFFF,
-            hover: 0x0FFF_FFFF,
-            pressed: 0x0AFF_FFFF,
-            separator: 0x15FF_FFFF,
-            check: theme.accent.light2,
-            chevron: 0xC5FF_FFFF,
+    let acrylic = menu_acrylic(theme.dark);
+    let background = if theme.backdrop() == Backdrop::Acrylic {
+        dsa_host_core::flyout::Acrylic {
+            tint: acrylic.tint,
+            tint_opacity: acrylic.tint_opacity,
+            luminosity_opacity: acrylic.luminosity_opacity,
         }
+        .overlay()
     } else {
-        MenuPalette {
-            background: if acrylic { 0 } else { 0xFFF9_F9F9 },
-            text: 0xE400_0000,
-            text_highlighted: 0xE400_0000,
-            text_pressed: 0x9E00_0000,
-            text_disabled: 0x5C00_0000,
-            hover: 0x0900_0000,
-            pressed: 0x0600_0000,
-            separator: 0x0F00_0000,
-            check: theme.accent.dark1,
-            chevron: 0x9E00_0000,
-        }
+        // Transparency effects off: the acrylic's FallbackColor, as WinUI draws it.
+        acrylic.fallback
+    };
+    // TextFillColorPrimary, Secondary, Tertiary and Disabled.
+    let (primary, secondary, tertiary, disabled) = if theme.dark {
+        (0xFFFF_FFFF, 0xC5FF_FFFF, 0x87FF_FFFF, 0x5DFF_FFFF)
+    } else {
+        (0xE400_0000, 0x9E00_0000, 0x7200_0000, 0x5C00_0000)
+    };
+    let dark = theme.dark;
+    let pick = |light: Argb, dark_value: Argb| if dark { dark_value } else { light };
+    MenuPalette {
+        background,
+        // MenuFlyoutPresenterBorderBrush: SurfaceStrokeColorFlyout, one pixel.
+        stroke: pick(0x0F00_0000, 0x3300_0000),
+        stroke_width: 1,
+        rounded: theme.rounded(),
+        // MenuFlyoutItemForeground in every state but Disabled.
+        text: primary,
+        text_highlighted: primary,
+        text_pressed: primary,
+        text_disabled: disabled,
+        // MenuFlyoutItemBackgroundPointerOver (SubtleFillColorSecondary) and Pressed
+        // (SubtleFillColorTertiary).
+        hover: pick(0x0900_0000, 0x0FFF_FFFF),
+        pressed: pick(0x0600_0000, 0x0AFF_FFFF),
+        // MenuFlyoutSeparatorBackground: DividerStrokeColorDefault.
+        separator: pick(0x0F00_0000, 0x15FF_FFFF),
+        // ToggleMenuFlyoutItem's CheckGlyph: MenuFlyoutSubItemChevron at rest, the item's
+        // foreground under the pointer and pressed.
+        check: secondary,
+        check_highlighted: primary,
+        // MenuFlyoutSubItemChevron, and MenuFlyoutSubItemChevronPressed.
+        chevron: secondary,
+        chevron_pressed: tertiary,
+        // MenuFlyoutItemKeyboardAcceleratorTextForeground in every state but Disabled.
+        shortcut: secondary,
+        shortcut_highlighted: secondary,
+        // FocusStrokeColorOuter and FocusStrokeColorInner.
+        focus_outer: primary,
+        focus_inner: pick(0xB3FF_FFFF, 0xB300_0000),
     }
 }
 
@@ -505,211 +635,10 @@ mod registry {
     }
 }
 
-/// Text and icon glyphs rasterized by GDI into coverage masks: one byte per pixel, 255 where
-/// the text covers the pixel fully. GDI writes no alpha, so the text is drawn white on black
-/// and each pixel's brightness is its coverage, as the app window's title is.
+/// Text and icon glyphs drawn by DirectWrite into coverage masks.
 #[cfg(windows)]
-pub mod text {
-    use windows_sys::Win32::Foundation::{RECT, SIZE};
-    use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject,
-        DrawTextW, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, SelectObject, SetBkMode,
-        SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET,
-        DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-        DT_VCENTER, HDC, HFONT, LOGFONTW, TRANSPARENT,
-    };
-
-    /// The faces text is written in, the first one installed winning: Segoe UI Variable at
-    /// its text size, as WinUI's controls use, then Segoe UI, which Windows 10 has.
-    pub const TEXT_FACES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
-
-    /// The faces of the icon glyphs: Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets
-    /// before it. Both put the same glyphs at the same code points.
-    pub const ICON_FACES: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
-
-    /// The faces of a title: Segoe UI Variable at its display size, then Segoe UI.
-    pub const TITLE_FACES: [&str; 2] = ["Segoe UI Variable Display", "Segoe UI"];
-
-    /// The weights text is drawn at: WinUI's body text, and its titles' semibold.
-    pub const REGULAR: i32 = 400;
-    pub const SEMIBOLD: i32 = 600;
-
-    /// Where text sits in its box: at the left, cut with an ellipsis where it runs past the
-    /// box, or in the middle, as a glyph is.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Align {
-        Left,
-        Center,
-    }
-
-    /// The first face of `faces` that is installed at `em` pixels, selected into nothing;
-    /// the last one when none is. Null when GDI could make none.
-    unsafe fn font(dc: HDC, faces: &[&str], em: i32, weight: i32) -> HFONT {
-        for (index, face) in faces.iter().enumerate() {
-            let mut font: LOGFONTW = std::mem::zeroed();
-            // A negative height is the em size, as WinUI gives font sizes.
-            font.lfHeight = -em.max(1);
-            font.lfWeight = weight;
-            font.lfCharSet = DEFAULT_CHARSET as _;
-            // Gray antialiasing: the text is drawn as coverage.
-            font.lfQuality = ANTIALIASED_QUALITY as _;
-            let units = face.encode_utf16().take(31);
-            for (slot, unit) in font.lfFaceName.iter_mut().zip(units) {
-                *slot = unit;
-            }
-            let handle = CreateFontIndirectW(&font);
-            if handle.is_null() {
-                continue;
-            }
-            if index == faces.len() - 1 {
-                return handle;
-            }
-            // GDI makes a font of another face when the one asked for is not installed.
-            let old = SelectObject(dc, handle);
-            let mut got = [0u16; 32];
-            let length = GetTextFaceW(dc, 32, got.as_mut_ptr()).max(0) as usize;
-            SelectObject(dc, old);
-            let got = String::from_utf16_lossy(&got[..length.min(got.len())]);
-            if got.trim_end_matches('\0').eq_ignore_ascii_case(face) {
-                return handle;
-            }
-            DeleteObject(handle);
-        }
-        std::ptr::null_mut()
-    }
-
-    /// How wide `text` is in the first installed face of `faces` at `em` pixels.
-    pub fn measure(text: &str, faces: &[&str], em: i32) -> i32 {
-        measure_weighted(text, faces, em, REGULAR)
-    }
-
-    /// How wide `text` is in the first installed face of `faces` at `em` pixels and `weight`.
-    pub fn measure_weighted(text: &str, faces: &[&str], em: i32, weight: i32) -> i32 {
-        if text.is_empty() {
-            return 0;
-        }
-        // SAFETY: a memory DC and a font made, used and freed here; the string outlives the
-        // call that reads it.
-        unsafe {
-            let dc = CreateCompatibleDC(std::ptr::null_mut());
-            if dc.is_null() {
-                return 0;
-            }
-            let font = font(dc, faces, em, weight);
-            let old = (!font.is_null()).then(|| SelectObject(dc, font));
-            let units: Vec<u16> = text.encode_utf16().collect();
-            let mut size = SIZE { cx: 0, cy: 0 };
-            GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
-            if let Some(old) = old {
-                SelectObject(dc, old);
-                DeleteObject(font);
-            }
-            DeleteDC(dc);
-            size.cx.max(0)
-        }
-    }
-
-    /// `text` in the first installed face of `faces` at `em` pixels, in a box of `size`
-    /// pixels, vertically centred and placed as `align` says, as a coverage mask of the
-    /// box's size. None when there is nothing to draw or GDI cannot draw it.
-    pub fn mask(
-        text: &str,
-        faces: &[&str],
-        em: i32,
-        size: (usize, usize),
-        align: Align,
-    ) -> Option<Vec<u8>> {
-        mask_weighted(text, faces, em, REGULAR, size, align)
-    }
-
-    /// As [`mask`], at `weight` ([`REGULAR`] or [`SEMIBOLD`]).
-    pub fn mask_weighted(
-        text: &str,
-        faces: &[&str],
-        em: i32,
-        weight: i32,
-        size: (usize, usize),
-        align: Align,
-    ) -> Option<Vec<u8>> {
-        if text.trim().is_empty() || size.0 == 0 || size.1 == 0 {
-            return None;
-        }
-        let (width, height) = (size.0 as i32, size.1 as i32);
-        // SAFETY: a memory DC, a DIB section and a font made, used and freed here; the DIB's
-        // bits are read only while it is alive, and the string outlives the call.
-        unsafe {
-            let dc = CreateCompatibleDC(std::ptr::null_mut());
-            if dc.is_null() {
-                return None;
-            }
-            let mut info: BITMAPINFO = std::mem::zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // Negative: the rows come top first.
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..std::mem::zeroed()
-            };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(
-                dc,
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            );
-            if bitmap.is_null() || bits.is_null() {
-                if !bitmap.is_null() {
-                    DeleteObject(bitmap);
-                }
-                DeleteDC(dc);
-                return None;
-            }
-            let old_bitmap = SelectObject(dc, bitmap);
-            let font = font(dc, faces, em, weight);
-            let old_font = (!font.is_null()).then(|| SelectObject(dc, font));
-            SetBkMode(dc, TRANSPARENT as _);
-            SetTextColor(dc, 0x00FF_FFFF);
-            let mut units: Vec<u16> = text.encode_utf16().collect();
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            };
-            let placement = match align {
-                Align::Left => DT_LEFT | DT_END_ELLIPSIS,
-                Align::Center => DT_CENTER,
-            };
-            DrawTextW(
-                dc,
-                units.as_mut_ptr(),
-                units.len() as i32,
-                &mut rect,
-                placement | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            GdiFlush();
-            let pixels =
-                std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
-            let mask = pixels
-                .chunks_exact(4)
-                .map(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))
-                .collect();
-            if let Some(old) = old_font {
-                SelectObject(dc, old);
-                DeleteObject(font);
-            }
-            SelectObject(dc, old_bitmap);
-            DeleteObject(bitmap);
-            DeleteDC(dc);
-            Some(mask)
-        }
-    }
-}
+#[path = "fluent_text.rs"]
+pub mod text;
 
 #[cfg(test)]
 mod tests {
@@ -729,13 +658,83 @@ mod tests {
         // SubtleFillColorSecondary behind the item the pointer is on.
         assert_eq!(light.hover, 0x0900_0000);
         assert_eq!(dark.hover, 0x0FFF_FFFF);
-        // Over acrylic the menu itself is see-through; DWM draws the backdrop.
-        assert_eq!(light.background >> 24, 0);
-        assert_eq!(dark.background >> 24, 0);
-        // The check mark is in the accent: its dark shade on light, its light one on dark.
-        let accent = AccentShades::from_accent(DEFAULT_ACCENT);
-        assert_eq!(light.check, accent.dark1);
-        assert_eq!(dark.check, accent.light2);
+        // A pressed item keeps TextFillColorPrimary, as WinUI's does.
+        assert_eq!(light.text_pressed, light.text);
+        assert_eq!(dark.text_pressed, dark.text);
+    }
+
+    #[test]
+    fn fr24_the_menu_opens_with_winuis_control_timings() {
+        let entrance = menu_entrance(144);
+        assert_eq!((entrance.slide_ms, entrance.fade_ms), (250, 83));
+        assert_eq!(entrance.spline, (0.0, 0.0, 0.0, 1.0));
+        // The slide grows with the scale: 16 px at 100% is 24 at 150%.
+        assert_eq!(entrance.distance, 24.0);
+    }
+
+    #[test]
+    fn fr24_the_menu_casts_fluents_flyout_shadow() {
+        let light = menu_shadow(&Theme::light()).unwrap();
+        // 12% and 14% black on light: a tight one, and one 8 px down blurred by 16.
+        assert_eq!((light[0].blur, light[0].color), (2.0, 0x1F00_0000));
+        assert_eq!((light[1].offset_y, light[1].blur), (8.0, 16.0));
+        assert_eq!(light[1].color, 0x2400_0000);
+        // Twice as dark on dark.
+        let dark = menu_shadow(&Theme {
+            dark: true,
+            ..Theme::light()
+        })
+        .unwrap();
+        assert_eq!((dark[0].color, dark[1].color), (0x3D00_0000, 0x4700_0000));
+        // None under high contrast.
+        let contrast = Theme {
+            high_contrast: Some(HighContrast {
+                window: 0xFF00_0000,
+                text: 0xFFFF_FFFF,
+                highlight: 0xFF1A_EBFF,
+                highlight_text: 0xFF00_0000,
+                gray_text: 0xFF3F_F23F,
+            }),
+            ..Theme::light()
+        };
+        assert!(menu_shadow(&contrast).is_none());
+    }
+
+    #[test]
+    fn fr24_the_menu_is_tinted_as_winuis_acrylic_and_outlined() {
+        let light = menu_palette(&Theme::light());
+        let dark = menu_palette(&Theme {
+            dark: true,
+            ..Theme::light()
+        });
+        // AcrylicBackgroundFillColorDefault over DWM's acrylic: #FCFCFC at a luminosity
+        // opacity of 0.85 on light; #2C2C2C at 0.96 under a 0.15 tint on dark.
+        assert_eq!(light.background, 0xD9FC_FCFC);
+        assert_eq!(dark.background, 0xF62C_2C2C);
+        // SurfaceStrokeColorFlyout, one pixel.
+        assert_eq!((light.stroke, light.stroke_width), (0x0F00_0000, 1));
+        assert_eq!((dark.stroke, dark.stroke_width), (0x3300_0000, 1));
+        assert!(light.rounded);
+        // The check mark and the chevron in TextFillColorSecondary, the check turning
+        // primary under the pointer, the chevron tertiary when pressed.
+        assert_eq!(
+            (light.check, light.check_highlighted),
+            (0x9E00_0000, 0xE400_0000)
+        );
+        assert_eq!(
+            (dark.chevron, dark.chevron_pressed),
+            (0xC5FF_FFFF, 0x87FF_FFFF)
+        );
+        assert_eq!(dark.shortcut, 0xC5FF_FFFF);
+        // FocusStrokeColorOuter and Inner.
+        assert_eq!(
+            (light.focus_outer, light.focus_inner),
+            (0xE400_0000, 0xB3FF_FFFF)
+        );
+        assert_eq!(
+            (dark.focus_outer, dark.focus_inner),
+            (0xFFFF_FFFF, 0xB300_0000)
+        );
     }
 
     #[test]
@@ -787,6 +786,8 @@ mod tests {
         assert_eq!(palette.hover, hc.highlight);
         assert_eq!(palette.text_highlighted, hc.highlight_text);
         assert_eq!(palette.text_disabled, hc.gray_text);
+        // The border in the text color, two pixels thick.
+        assert_eq!((palette.stroke, palette.stroke_width), (hc.text, 2));
     }
 
     #[test]
