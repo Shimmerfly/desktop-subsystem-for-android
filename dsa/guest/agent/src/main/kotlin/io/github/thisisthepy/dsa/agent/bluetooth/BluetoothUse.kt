@@ -55,6 +55,13 @@ interface BluetoothPort {
      */
     fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit)
 
+    /**
+     * Calls [changed] whenever the adapter's state changes (on, turning on, turning off, off),
+     * whoever changed it: the system turns the adapter on at boot when it was last left on, and
+     * reports the low energy states it passes through first as off.
+     */
+    fun followState(changed: () -> Unit)
+
     companion object {
         val NONE = object : BluetoothPort {
             override fun present() = false
@@ -68,6 +75,7 @@ interface BluetoothPort {
             override fun bond(device: HostPaired) = false
             override fun usesBluetooth(packageName: String) = false
             override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) = Unit
+            override fun followState(changed: () -> Unit) = Unit
         }
     }
 }
@@ -127,12 +135,33 @@ class BluetoothUse(
         if (started || !port.present()) return
         started = true
         port.keepScanningOff()
+        // Followed before the first look below, so a boot-time enable that is still in its
+        // low energy states now (which read as off) is caught when it reaches on. Called on
+        // another thread: looked at on the agent's.
+        port.followState { schedule(0) { adapterChanged() } }
         // Called on another thread: looked at again on the agent's.
         port.listen(::confirm) { schedule(0) { recheck() } }
         // Android may have kept the adapter on from before: off until an app uses it.
         if (port.enabled()) {
             log.info("bluetooth: no app uses Bluetooth yet; turning the adapter off")
             port.disable()
+        }
+    }
+
+    /**
+     * The adapter's state changed. On while no open app uses Bluetooth, and not in the grace
+     * after the last one closed, it goes off: the system turns it on by itself at boot when it
+     * was left on. On while an app uses it, it follows the host's radio as before.
+     */
+    private fun adapterChanged() {
+        if (!started || !port.enabled()) return
+        when {
+            wanted -> follow()
+            lastUserGone != null -> Unit
+            else -> {
+                log.info("bluetooth: Android turned the adapter on while no app uses Bluetooth; turning it off")
+                port.disable()
+            }
         }
     }
 
