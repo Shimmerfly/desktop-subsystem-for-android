@@ -2878,6 +2878,10 @@ impl HostApiService {
     /// Accepts connections until `stop` is set, serving each on its own thread. A failed
     /// accept is logged and the loop goes on; only `stop` ends it.
     pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Arc<AtomicBool>) {
+        // Nothing uses the Google Play work folder yet: what a stopped run left there goes.
+        if let Some(source) = &self.gapps {
+            source.remove_leftovers();
+        }
         if (self.gapps.is_some() || self.addon_disks.is_some()) && self.settings.is_some() {
             let (service, stop) = (Arc::downgrade(&self), Arc::clone(&stop));
             if let Err(error) = thread::Builder::new()

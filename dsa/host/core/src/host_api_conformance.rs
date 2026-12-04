@@ -4042,7 +4042,7 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
 
 /// Serves LiteGapps' file host from memory: the feed of x86_64 builds for API level 36, and
 /// `zip` as its one build.
-struct FakeLiteGapps(HashMap<String, Vec<u8>>);
+struct FakeLiteGapps(HashMap<String, Vec<u8>>, Arc<Mutex<Vec<String>>>);
 
 const FAKE_PROJECT: &str = "https://litegapps.test/projects/litegapps";
 
@@ -4079,12 +4079,59 @@ impl FakeLiteGapps {
                 data.to_vec(),
             );
         }
-        FakeLiteGapps(served)
+        FakeLiteGapps(served, Arc::default())
     }
+
+    /// The URLs asked for so far, in order, which stays readable once the fake is handed over.
+    fn asked(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.1)
+    }
+}
+
+/// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
+/// Android 16 come from.
+const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
+
+/// How many times the Android 17 build was downloaded, of the URLs in `asked`.
+fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|url| url.as_str() == FAKE_SERVICES_DOWNLOAD)
+        .count()
+}
+
+/// Every file under `dir`, as paths from it, sorted.
+fn files_under(dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                let parts: Vec<_> = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                found.push(parts.join("/"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, dir, &mut found);
+    found.sort();
+    found
 }
 
 impl crate::update::store::Fetch for FakeLiteGapps {
     fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+        self.1.lock().unwrap().push(url.to_string());
         let body = self.0.get(url).ok_or_else(|| format!("404 for {url}"))?;
         out.write_all(body).map_err(|e| e.to_string())?;
         Ok(body.len() as u64)
@@ -4132,6 +4179,12 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     let androids = Arc::new(FakeAndroids::default());
     let zip = gapps::package::fixture::sample();
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let work = scratch.join(format!(
+        "dsa-conformance-gapps-reach-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&work);
     let disks = gapps_disks("reach", scratch);
     let service = gapps_service(
         androids.clone(),
@@ -4178,6 +4231,11 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     );
     assert_eq!(services.services_version, "26.26.34");
     assert!(!installed.services_update_needed);
+    // The Android 17 build was downloaded once and deleted once the image was made: only the
+    // Android 16 build is kept.
+    assert_eq!(services_downloads(&asked), 1);
+    let stem = crate::settings::user_file_stem(&user).unwrap();
+    assert_eq!(files_under(&work), [format!("{stem}/gapps-package.zip")]);
     let guest = installed
         .guest
         .clone()
@@ -4446,6 +4504,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     };
     store.set_gapps(&user, Some(&before)).unwrap();
     let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
     let work = scratch.join(format!("dsa-conformance-gapps-mend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let kept = gapps::Source::new(Arc::new(crate::update::store::FileFetch), &work)
@@ -4453,6 +4512,15 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
         .unwrap();
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::write(&kept, &zip).unwrap();
+    // What a stopped run left: a copy of the Android 17 build a development build kept beside
+    // the package, and half a download of it.
+    let stem = crate::settings::user_file_stem(&user).unwrap();
+    std::fs::write(kept.with_file_name("gapps-services.zip"), b"kept before").unwrap();
+    std::fs::write(
+        work.join(&stem).join("gapps-services-rebuild.zip"),
+        b"half a download",
+    )
+    .unwrap();
     let disks = gapps_disks("mend", scratch);
     let disk = disks(&user).unwrap();
     let old = erofs_image(4096);
@@ -4472,6 +4540,8 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     assert!(
         gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
     );
+    // The service removed what the stopped run left as it started.
+    assert_eq!(files_under(&work), [format!("{stem}/gapps-package.zip")]);
 
     // The first boot that reaches the desktop makes the image again, with Google Play services
     // from the Android 17 build, without the user removing anything.
@@ -4499,7 +4569,14 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     let status = client.gapps().unwrap();
     assert!(!status.services_update_needed);
     assert!(!status.reinstall_needed);
-    assert!(kept.with_file_name("gapps-services.zip").is_file());
+    // The Android 17 build was downloaded for it, since none was kept, and is deleted once the
+    // image is made: only the Android 16 build stays.
+    assert_eq!(services_downloads(&asked), 1);
+    assert!(
+        eventually(|| files_under(&work) == [format!("{stem}/gapps-package.zip")]),
+        "{:?}",
+        files_under(&work)
+    );
     let _ = std::fs::remove_dir_all(&work);
 }
 
