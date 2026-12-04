@@ -13,6 +13,10 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   default display's windowing mode to freeform through the window manager. Every task
   then has bounds of its own on the one display. The window manager takes the setting
   through an observer, so the agent sets the mode and checks again until it holds.
+- **An unturned display.** The host turns each task window with its desktop, so the
+  display itself never turns: the image fixes it to the user rotation, and the agent keeps
+  the `user_rotation` system setting at 0 and `accelerometer_rotation` off, now and whenever
+  either changes (a data partition from before, or an app with the settings permission).
 - **Task placement.** No two app tasks overlap on the display. Android's freeform launch
   puts every new task at the same default place, and on one shared display a covered task
   shows in no window, so the agent moves a task that overlaps another (see below).
