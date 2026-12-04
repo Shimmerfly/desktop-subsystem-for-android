@@ -58,7 +58,38 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_nice\b[^)]*\bsys_ptrace\b")
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_NICE SYS_PTRACE\n", service)
+        self.assertIn("capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE\n", service)
+
+    def test_nfr9_data_is_mounted_with_discard_at_its_whole_size(self):
+        # The guest's discards reach the host's sparse disk file, which gives the space back,
+        # and df shows /data's whole size, the host volume's, on Android 16 and 17 alike (one
+        # mount table, one kernel).
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line)
+        metadata = next(line.split() for line in fstab.splitlines() if " /metadata " in line)
+        self.assertIn("discard", data[3].split(","))
+        self.assertIn("minixdf", data[3].split(","))
+        self.assertIn("discard", metadata[3].split(","))
+        # The direct-mapped mode's table keeps the same options.
+        mapped = make_image.direct_mapped_fstab(fstab)
+        self.assertIn(" ".join(data), mapped)
+
+    def test_nfr9_channeld_may_grow_data_and_hold_its_reserve(self):
+        # The daemon grows /data online (EXT4_IOC_RESIZE_FS, which asks CAP_SYS_RESOURCE) and
+        # keeps a reserve file in /data/vendor/dsa/disk, which init makes for it as the system
+        # user. Every type named is in both Android 16's and 17's policy.
+        here = Path(__file__).parent
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_resource\b")
+        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", cil)
+        self.assertIn("(allow dsa_channeld vendor_data_file (file (ioctl)))", cil)
+        self.assertIn("(allowx dsa_channeld vendor_data_file (ioctl file (0x6610)))", cil)
+        rc = (here / "dsa-channeld.rc").read_text()
+        self.assertIn("    mkdir /data/vendor/dsa 0770 system system\n", rc)
+        self.assertIn("    mkdir /data/vendor/dsa/disk 0700 system system\n", rc)
+        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
+        self.assertIn("EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610", source)
+        self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -304,6 +335,8 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
+        # The reserve file that keeps /data's free space to the host volume's.
+        "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
     }

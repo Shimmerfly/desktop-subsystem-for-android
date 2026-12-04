@@ -28,9 +28,13 @@ vendor_dlkm /vendor_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb=
 vendor_dlkm /vendor_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb=vbmeta_vendor_dlkm,nofail
 odm_dlkm /odm_dlkm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail
 odm_dlkm /odm_dlkm ext4 noatime,ro,errors=panic wait,logical,first_stage_mount,slotselect,avb,nofail
-/dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid wait,check,formattable,first_stage_mount
+# discard on /metadata and /data: each block the guest frees is unmapped on its disk, so the host's
+# sparse disk file gives the space back at once rather than only when the file is compacted.
+# minixdf on /data: df and Android see the file system's whole size, the size of the host volume
+# its disk is grown to, without the share its own metadata takes off.
+/dev/block/by-name/metadata /metadata ext4 nodev,noatime,nosuid,discard wait,check,formattable,first_stage_mount
 /dev/block/by-name/misc /misc emmc defaults defaults
-/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
+/dev/block/by-name/userdata /data ext4 nodev,noatime,nosuid,errors=panic,discard,minixdf latemount,wait,check,quota,formattable,checkpoint=block,fileencryption=aes-256-xts:aes-256-hctr2
 # Compressed swap, turned on by swapon_all (dsa-memory.rc). fs_mgr writes a stream count to
 # zram's max_comp_streams for any value of 0 or more, its default, and skips the device when
 # that file is missing. The guest's kernel no longer has it (zram keeps a stream per CPU), so
