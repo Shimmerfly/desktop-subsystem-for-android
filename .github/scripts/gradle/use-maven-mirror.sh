@@ -15,7 +15,8 @@
 # takes precedence over a project's own. The Kotlin CLI (./kotlin) resolves libraries
 # without Gradle; it reads Maven Central's address from KOTLIN_DEFAULT_MAVEN_CENTRAL_URL, which
 # this step points at the mirror for the rest of the job. The CLI takes one address only, so
-# its builds have the mirror without Maven Central behind it.
+# the jobs run it through kotlin-cli.sh, which runs it again with Maven Central's address
+# when a run through the mirror fails for any reason but a compile error or a failing test.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -739,8 +739,8 @@ jobs:
       # generated protocol and channel code and packages the APK with the SDK tools.
       - name: Run the tests and build the agent
         run: |
-          ./kotlin test
-          ./kotlin do assembleRelease
+          bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" test
+          bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
   protocol:
     name: Check the generated protocol code (ubuntu-latest)
