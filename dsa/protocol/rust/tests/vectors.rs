@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use dsa_protocol::control::DisplaySize;
+use dsa_protocol::control::{GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery};
 use dsa_protocol::control::{
     envelope::Body, AccessibilityAction, AccessibilityActionResult, AccessibilityAnnouncement,
     AccessibilityListening, AccessibilityNode, AccessibilityTree, AccessibilityWatch,
@@ -907,6 +908,34 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::GuestBoot(GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
+            })),
+        ),
+        (
+            "guest_disk_space_query",
+            wrap(Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})),
+        ),
+        (
+            "guest_disk_space",
+            wrap(Body::GuestDiskSpace(GuestDiskSpace {
+                total_bytes: 1 << 40,
+                free_bytes: 500 << 30,
+                reserve_bytes: 200 << 30,
+                unwritten_bytes: 64 << 20,
+                error: String::new(),
+            })),
+        ),
+        (
+            "guest_disk_space_error",
+            wrap(Body::GuestDiskSpace(GuestDiskSpace {
+                error: "/data could not be read: Permission denied".into(),
+                ..GuestDiskSpace::default()
+            })),
+        ),
+        (
+            "guest_disk_reserve",
+            wrap(Body::GuestDiskReserve(GuestDiskReserve {
+                reserve_bytes: 200 << 30,
+                data_partition_bytes: (1 << 40) + (4 << 20),
             })),
         ),
         (
