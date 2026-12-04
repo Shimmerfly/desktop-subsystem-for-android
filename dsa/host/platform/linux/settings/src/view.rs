@@ -1004,7 +1004,7 @@ pub fn gapps_status(gapps: &Gapps) -> String {
     if gapps.services_update_needed() {
         format!(
             "{status}\n{}",
-            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.")
+            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards.")
         )
     } else {
         status

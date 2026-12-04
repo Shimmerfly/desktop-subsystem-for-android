@@ -791,7 +791,8 @@ Réinstallez Google Play.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.
 Réinstallez Google Play pour les prendre dans le paquet de la version suivante d'Android.
-DSA le fait aussi au prochain démarrage d'Android s'il a conservé le paquet.</value>
+DSA le fait aussi au prochain démarrage d'Android s'il a conservé le paquet.
+À chaque fois, DSA télécharge le paquet de la version suivante d'Android (environ 150 Mo) puis le supprime.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID : {0}</value>

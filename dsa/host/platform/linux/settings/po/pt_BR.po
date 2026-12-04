@@ -1260,8 +1260,8 @@ msgstr "Baixado do projeto LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Serviços do Google Play {0} do pacote LiteGapps para Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
-msgstr "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nReinstale o Google Play para pegá-los do pacote da próxima versão do Android.\nO DSA também faz isso na próxima inicialização do Android se tiver guardado o pacote."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
+msgstr "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nReinstale o Google Play para pegá-los do pacote da próxima versão do Android.\nO DSA também faz isso na próxima inicialização do Android se tiver guardado o pacote.\nToda vez, o DSA baixa o pacote da próxima versão do Android (cerca de 150 MB) e depois o exclui."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Baixando e instalando o Google Play. Isso pode levar vários minutos."

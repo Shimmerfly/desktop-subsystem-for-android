@@ -791,7 +791,8 @@ Google Play를 다시 설치하세요.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.
 Google Play를 다시 설치하면 다음 Android 버전용 패키지에서 가져옵니다.
-패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다.</value>
+패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다.
+DSA는 그때마다 다음 Android 버전용 패키지(약 150 MB)를 내려받고, 가져온 뒤에는 지웁니다.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

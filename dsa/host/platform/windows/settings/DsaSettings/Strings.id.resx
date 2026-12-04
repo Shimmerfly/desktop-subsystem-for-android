@@ -791,7 +791,8 @@ Instal Google Play lagi.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.
 Instal ulang Google Play untuk mengambilnya dari paket versi Android berikutnya.
-DSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan.</value>
+DSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan.
+Setiap kali, DSA mengunduh paket versi Android berikutnya (sekitar 150 MB) lalu menghapusnya.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

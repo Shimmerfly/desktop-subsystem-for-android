@@ -791,7 +791,8 @@ Google Play をもう一度インストールしてください。</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。
 Google Play を再インストールすると、次の Android バージョン用のパッケージから取り込みます。
-パッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。</value>
+パッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。
+そのたびに DSA は次の Android バージョン用のパッケージ（約 150 MB）をダウンロードし、取り込んだ後に削除します。</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

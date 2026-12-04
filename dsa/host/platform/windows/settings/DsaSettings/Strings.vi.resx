@@ -791,7 +791,8 @@ Hãy cài đặt lại Google Play.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.
 Hãy cài lại Google Play để lấy chúng từ gói cho phiên bản Android kế tiếp.
-DSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói.</value>
+DSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói.
+Mỗi lần như vậy, DSA tải gói cho phiên bản Android kế tiếp (khoảng 150 MB) rồi xóa đi.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

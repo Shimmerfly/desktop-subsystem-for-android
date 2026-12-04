@@ -791,7 +791,8 @@ DSA не распространяет их. Публичный пакет LiteGa
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.
 Установите Google Play заново, чтобы взять их из пакета для следующей версии Android.
-DSA также делает это при следующем запуске Android, если пакет сохранён.</value>
+DSA также делает это при следующем запуске Android, если пакет сохранён.
+Каждый раз DSA скачивает пакет для следующей версии Android (около 150 МБ) и затем удаляет его.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

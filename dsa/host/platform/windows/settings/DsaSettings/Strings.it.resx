@@ -791,7 +791,8 @@ Installa di nuovo Google Play.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.
 Reinstalla Google Play per prenderli dal pacchetto della versione successiva di Android.
-DSA lo fa anche al prossimo avvio di Android se ha conservato il pacchetto.</value>
+DSA lo fa anche al prossimo avvio di Android se ha conservato il pacchetto.
+Ogni volta DSA scarica il pacchetto della versione successiva di Android (circa 150 MB) e poi lo elimina.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>

@@ -4991,6 +4991,11 @@ fn fr32_dsa_installs_reports_and_removes_google_play() {
         ),
         "{text}"
     );
+    // That package is gone once the image is made, and the status says so.
+    assert!(
+        text.contains("That package is not kept: DSA downloads it again whenever it makes"),
+        "{text}"
+    );
     assert!(text.contains("Restart Android"), "{text}");
     assert!(text.contains("google.com/android/uncertified"), "{text}");
 

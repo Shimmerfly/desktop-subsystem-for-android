@@ -791,7 +791,8 @@ Google Play'i yeniden yükleyin.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.
 Bunları sonraki Android sürümünün paketinden almak için Google Play'i yeniden yükleyin.
-Paket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar.</value>
+Paket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar.
+DSA her seferinde sonraki Android sürümünün paketini (yaklaşık 150 MB) indirir ve ardından siler.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android kimliği: {0}</value>

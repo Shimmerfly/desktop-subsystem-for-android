@@ -18880,85 +18880,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nInstallieren Sie Google Play erneut, um sie aus dem Paket für die nächste Android-Version zu übernehmen.\nDSA erledigt das auch beim nächsten Start von Android, wenn es das Paket aufbewahrt hat."
+            "value": "Die Google Play-Dienste dieses Pakets funktionieren auf diesem Android nicht, daher schlägt die Google-Anmeldung fehl.\nInstallieren Sie Google Play erneut, um sie aus dem Paket für die nächste Android-Version zu übernehmen.\nDSA erledigt das auch beim nächsten Start von Android, wenn es das Paket aufbewahrt hat.\nDafür lädt DSA jedes Mal das Paket für die nächste Android-Version (etwa 150 MB) herunter und löscht es danach."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
+            "value": "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nVuelve a instalar Google Play para tomarlos del paquete de la siguiente versión de Android.\nDSA también lo hace la próxima vez que se inicie Android si conservó el paquete."
+            "value": "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nVuelve a instalar Google Play para tomarlos del paquete de la siguiente versión de Android.\nDSA también lo hace la próxima vez que se inicie Android si conservó el paquete.\nCada vez, DSA descarga el paquete de la siguiente versión de Android (unos 150 MB) y lo elimina después."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nRéinstallez Google Play pour les prendre dans le paquet de la version suivante d'Android.\nDSA le fait aussi au prochain démarrage d'Android s'il a conservé le paquet."
+            "value": "Les services Google Play de ce paquet ne fonctionnent pas sur cet Android, donc la connexion à Google échoue.\nRéinstallez Google Play pour les prendre dans le paquet de la version suivante d'Android.\nDSA le fait aussi au prochain démarrage d'Android s'il a conservé le paquet.\nÀ chaque fois, DSA télécharge le paquet de la version suivante d'Android (environ 150 Mo) puis le supprime."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nInstal ulang Google Play untuk mengambilnya dari paket versi Android berikutnya.\nDSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan."
+            "value": "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nInstal ulang Google Play untuk mengambilnya dari paket versi Android berikutnya.\nDSA juga melakukannya saat Android dimulai berikutnya jika paketnya disimpan.\nSetiap kali, DSA mengunduh paket versi Android berikutnya (sekitar 150 MB) lalu menghapusnya."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nReinstalla Google Play per prenderli dal pacchetto della versione successiva di Android.\nDSA lo fa anche al prossimo avvio di Android se ha conservato il pacchetto."
+            "value": "I servizi Google Play di questo pacchetto non funzionano su questo Android, quindi l'accesso a Google non riesce.\nReinstalla Google Play per prenderli dal pacchetto della versione successiva di Android.\nDSA lo fa anche al prossimo avvio di Android se ha conservato il pacchetto.\nOgni volta DSA scarica il pacchetto della versione successiva di Android (circa 150 MB) e poi lo elimina."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\nGoogle Play を再インストールすると、次の Android バージョン用のパッケージから取り込みます。\nパッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。"
+            "value": "このパッケージの Google Play 開発者サービスはこの Android では動作しないため、Google へのログインに失敗します。\nGoogle Play を再インストールすると、次の Android バージョン用のパッケージから取り込みます。\nパッケージが保存されていれば、DSA は次回 Android の起動時にも同じ処理を行います。\nそのたびに DSA は次の Android バージョン用のパッケージ（約 150 MB）をダウンロードし、取り込んだ後に削除します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\nGoogle Play를 다시 설치하면 다음 Android 버전용 패키지에서 가져옵니다.\n패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다."
+            "value": "이 패키지의 Google Play 서비스는 이 Android에서 동작하지 않아 Google 로그인이 실패합니다.\nGoogle Play를 다시 설치하면 다음 Android 버전용 패키지에서 가져옵니다.\n패키지가 보관되어 있으면 DSA가 다음 Android 시작 때에도 이렇게 합니다.\nDSA는 그때마다 다음 Android 버전용 패키지(약 150 MB)를 내려받고, 가져온 뒤에는 지웁니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nReinstale o Google Play para pegá-los do pacote da próxima versão do Android.\nO DSA também faz isso na próxima inicialização do Android se tiver guardado o pacote."
+            "value": "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nReinstale o Google Play para pegá-los do pacote da próxima versão do Android.\nO DSA também faz isso na próxima inicialização do Android se tiver guardado o pacote.\nToda vez, o DSA baixa o pacote da próxima versão do Android (cerca de 150 MB) e depois o exclui."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nУстановите Google Play заново, чтобы взять их из пакета для следующей версии Android.\nDSA также делает это при следующем запуске Android, если пакет сохранён."
+            "value": "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nУстановите Google Play заново, чтобы взять их из пакета для следующей версии Android.\nDSA также делает это при следующем запуске Android, если пакет сохранён.\nКаждый раз DSA скачивает пакет для следующей версии Android (около 150 МБ) и затем удаляет его."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nBunları sonraki Android sürümünün paketinden almak için Google Play'i yeniden yükleyin.\nPaket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar."
+            "value": "Bu paketteki Google Play hizmetleri bu Android'de çalışmadığı için Google ile oturum açma başarısız oluyor.\nBunları sonraki Android sürümünün paketinden almak için Google Play'i yeniden yükleyin.\nPaket saklandıysa DSA bunu Android'in bir sonraki başlatılışında da yapar.\nDSA her seferinde sonraki Android sürümünün paketini (yaklaşık 150 MB) indirir ve ardından siler."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nHãy cài lại Google Play để lấy chúng từ gói cho phiên bản Android kế tiếp.\nDSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói."
+            "value": "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nHãy cài lại Google Play để lấy chúng từ gói cho phiên bản Android kế tiếp.\nDSA cũng làm việc này ở lần khởi động Android tiếp theo nếu đã giữ lại gói.\nMỗi lần như vậy, DSA tải gói cho phiên bản Android kế tiếp (khoảng 150 MB) rồi xóa đi."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n重新安装 Google Play 即可从下一个 Android 版本的软件包中取用。\n如果 DSA 保留了软件包，也会在下次启动 Android 时自动完成。"
+            "value": "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n重新安装 Google Play 即可从下一个 Android 版本的软件包中取用。\n如果 DSA 保留了软件包，也会在下次启动 Android 时自动完成。\n每次 DSA 都会下载下一个 Android 版本的软件包（约 150 MB），取用后即将其删除。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。\n重新安裝 Google Play 即可改用下一個 Android 版本套件中的服務。\n如果 DSA 保留了套件，也會在下次啟動 Android 時自動完成。"
+            "value": "此套件中的 Google Play 服務無法在這個 Android 上運作，因此 Google 登入會失敗。\n重新安裝 Google Play 即可改用下一個 Android 版本套件中的服務。\n如果 DSA 保留了套件，也會在下次啟動 Android 時自動完成。\n每次 DSA 都會下載下一個 Android 版本的套件（約 150 MB），取用後即將其刪除。"
           }
         }
       }

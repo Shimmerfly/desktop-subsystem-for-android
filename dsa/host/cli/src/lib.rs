@@ -5109,7 +5109,8 @@ fn install_gapps(
             );
             if let Some(services) = &package.services {
                 done.push_str(&format!(
-                    ", with Google Play services from its build for Android {}",
+                    ", with Google Play services from its build for Android {}, which was \
+                     deleted once they were taken from it",
                     services.android_version
                 ));
             }
@@ -5196,7 +5197,8 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
         };
         lines.push(format!(
             "Google Play services: {version}from LiteGapps {} {} for Android {}, from {} (the \
-             ones in the build for Android {} do not work there)",
+             ones in the build for Android {} do not work there). That package is not kept: \
+             DSA downloads it again whenever it makes the image again",
             package.variant,
             services.version,
             services.android_version,
@@ -5231,7 +5233,9 @@ pub fn describe_gapps(status: &GappsStatus, done: Option<&str>) -> String {
         lines.push(
             "Google Play services in this package do not work on this Android, so Google sign-in \
              fails. DSA replaces them with the ones from the next Android version's build at \
-             Android's next start when it kept the package; dsa gapps install does it now"
+             Android's next start when it kept the package; dsa gapps install does it now. \
+             Either way DSA downloads that build (about 150 MB) and deletes it once the image is \
+             made"
                 .to_string(),
         );
     }

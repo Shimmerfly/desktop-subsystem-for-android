@@ -1260,8 +1260,8 @@ msgstr "从 LiteGapps 项目下载：{0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "来自 Android {1} 版 LiteGapps 软件包的 Google Play 服务 {0}：{2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package."
-msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n重新安装 Google Play 即可从下一个 Android 版本的软件包中取用。\n如果 DSA 保留了软件包，也会在下次启动 Android 时自动完成。"
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nInstall Google Play again to take them from the package for the next Android version.\nDSA also does this the next time Android starts if it kept the package.\nEach time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards."
+msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n重新安装 Google Play 即可从下一个 Android 版本的软件包中取用。\n如果 DSA 保留了软件包，也会在下次启动 Android 时自动完成。\n每次 DSA 都会下载下一个 Android 版本的软件包（约 150 MB），取用后即将其删除。"
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "正在下载并安装 Google Play。这可能需要几分钟。"

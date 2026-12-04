@@ -791,7 +791,8 @@ Install Google Play again.</value>
   <data name="Gapps_ServicesUpdateNeeded" xml:space="preserve">
     <value>The Google Play services in this package do not work on this Android, so Google sign-in fails.
 Install Google Play again to take them from the package for the next Android version.
-DSA also does this the next time Android starts if it kept the package.</value>
+DSA also does this the next time Android starts if it kept the package.
+Each time, DSA downloads the package for the next Android version (about 150 MB) and deletes it afterwards.</value>
   </data>
   <data name="Gapps_DeviceId" xml:space="preserve">
     <value>Android ID: {0}</value>
