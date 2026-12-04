@@ -265,7 +265,7 @@ class Agent(
      * processors, and every window size and request from the host waits for that thread.
      * The fakes' default runs the read at once.
      */
-    reads: (() -> Unit) -> Unit = { work -> work() },
+    private val reads: (() -> Unit) -> Unit = { work -> work() },
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
