@@ -1146,7 +1146,9 @@ impl CaptionWindow {
         };
         // The buttons go in a slot of their own, as wide as they are at the highest scale of
         // the monitors, so the window moves them with its content in a resize and they stay at
-        // its right edge when it moves to a monitor of another scale.
+        // its right edge when it moves to a monitor of another scale. They are drawn with
+        // Maximize and with Restore in the middle, and the window shows the one its state calls
+        // for from the commit that takes a maximise or a restore.
         let highest = match self.highest_dpi.get() {
             Some(highest) => highest,
             None => {
@@ -1162,7 +1164,10 @@ impl CaptionWindow {
         let slot = buttons_slot(&layout, highest.max(dpi), self.slot.get());
         self.slot.set(slot);
         let image = paint_caption_image(&layout, dpi, &palette, &state, &content, slot);
-        if presenter.show_caption(image, layout.width).is_ok() {
+        if presenter
+            .show_caption(image, layout.width, self.full_screen.get())
+            .is_ok()
+        {
             *self.drawn.borrow_mut() = now;
         }
     }

@@ -1276,7 +1276,7 @@ pub fn paint_title_bar(
 /// The pixel the band is filled with, premultiplied BGRA: the fill, if any, else transparent.
 /// A high contrast theme gives the band its own background, as it does the buttons. An app
 /// that draws its own title bar keeps the band as it drew it.
-fn band_base(palette: &CaptionPalette, content: &TitleBarContent) -> [u8; 4] {
+pub fn band_base(palette: &CaptionPalette, content: &TitleBarContent) -> [u8; 4] {
     let fill = if content.app_drawn {
         None
     } else if palette.rest >> 24 != 0 {

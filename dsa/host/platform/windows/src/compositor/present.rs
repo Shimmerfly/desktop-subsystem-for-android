@@ -4,7 +4,7 @@
 //! DirectComposition device made without a rendering device (`DCompositionCreateDevice2` with
 //! none), which can build visual trees and show surfaces another process draws, and nothing
 //! else. The window manager, which has each task's frame texture on its own Direct3D device,
-//! owns each window's swapchains (the frame's, the caption buttons', the splash's and the
+//! owns each window's swapchains (the frame's, the title bar's, the splash's and the
 //! one-pixel fill's), each made for a DirectComposition surface handle it places in this
 //! process (see `surfaces`). [`WindowPresenter`] shows each surface in the window's visual
 //! tree (`CreateSurfaceFromHandle`), keeps the tree's transforms, and commits it; what is done
@@ -50,7 +50,8 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
 use dsa_host_core::compositor::caption_pieces::{
-    drawn_detail, CaptionFollow, CaptionImage, CaptionPlacement, CAPTION_DRAWN_STAGE, CAPTION_STAGE,
+    drawn_detail, CaptionFollow, CaptionImage, CaptionPlacement, CAPTION_DRAWN_STAGE,
+    CAPTION_STAGE, FILL_COLUMN, FILL_STRETCH,
 };
 use dsa_host_core::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
@@ -219,8 +220,8 @@ impl Drop for Handle {
 }
 
 /// A task window's DirectComposition target and its visuals: the frame's, the title bar's
-/// band and its buttons above it (two visuals of one image, [`caption_pieces`]), the splash's
-/// under it and the solid fill under all of them.
+/// fill, band and buttons above it (three visuals of one image, [`caption_pieces`]), the
+/// splash's under it and the solid fill under all of them.
 ///
 /// [`caption_pieces`]: dsa_host_core::compositor::caption_pieces
 struct Tree {
@@ -228,6 +229,10 @@ struct Tree {
     generation: u64,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual2,
+    /// The band's fill column of the title bar's image, stretched under the whole title bar,
+    /// so the band's colour reaches the buttons while the band drawn for an older width or
+    /// scale does not.
+    caption_fill: IDCompositionVisual2,
     /// The title bar's band (fill, icon, name), cut before the buttons.
     caption: IDCompositionVisual2,
     /// The title bar's buttons, above the band, at the window's right edge.
@@ -256,7 +261,32 @@ fn compose_window(hwnd: isize) -> Result<Tree, String> {
             let caption = visual()?;
             root.AddVisual(&frame, false, None::<&IDCompositionVisual>)
                 .map_err(|e| failed("adding a task window's frame visual", e))?;
-            root.AddVisual(&caption, true, &frame)
+            // Under the band, its fill column stretched past any width the window takes: one
+            // column of the title bar's image, cut out by the clip (in the visual's own
+            // coordinates, before its transform) and stretched by the transform, nearest and
+            // with hard edges so it stays one solid colour. It is placed once, here.
+            let caption_fill = visual()?;
+            root.AddVisual(&caption_fill, true, &frame)
+                .map_err(|e| failed("adding a task window's caption fill visual", e))?;
+            let _ = caption_fill.SetBitmapInterpolationMode(
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            );
+            let _ = caption_fill.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD);
+            let _ = caption_fill.SetClip2(&D2D_RECT_F {
+                left: FILL_COLUMN as f32,
+                top: 0.0,
+                right: (FILL_COLUMN + 1) as f32,
+                bottom: 1.0e6,
+            });
+            let _ = caption_fill.SetTransform2(&Matrix3x2 {
+                M11: FILL_STRETCH,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: -(FILL_COLUMN as f32) * FILL_STRETCH,
+                M32: 0.0,
+            });
+            root.AddVisual(&caption, true, &caption_fill)
                 .map_err(|e| failed("adding a task window's caption visual", e))?;
             // The buttons are a visual of their own over the band, so a new width moves them in
             // the commit that shows the content at that width.
@@ -288,6 +318,7 @@ fn compose_window(hwnd: isize) -> Result<Tree, String> {
                 generation,
                 _target: target,
                 visual: frame,
+                caption_fill,
                 caption,
                 caption_buttons,
                 splash,
@@ -329,15 +360,16 @@ type Committed = (
 /// The newest frame: the window manager's texture it came in and the region it fills.
 type Newest = (u64, (u32, u32));
 
-/// Places the title bar's two visuals as `placement` says, shown or (`hidden`) moved far above
+/// Places the title bar's visuals as `placement` says, shown or (`hidden`) moved far above
 /// the window. Plain property changes: the next commit shows them, together with whatever
-/// else it carries.
+/// else it carries. The fill column's visual keeps the place it was given when it was made.
 ///
 /// # Safety
 ///
 /// Plain COM calls on the tree's visuals, under the state's lock.
 unsafe fn place_caption_visuals(tree: &Tree, placement: CaptionPlacement, hidden: bool) {
     let top = if hidden { -1.0e6 } else { 0.0 };
+    let _ = tree.caption_fill.SetOffsetY2(top);
     for (visual, offset, clip) in [
         (&tree.caption, placement.band_offset, placement.band_clip),
         (
@@ -369,9 +401,12 @@ struct State {
     wm_generation: u64,
     /// The title bar last drawn, drawn again after a GPU reset.
     caption_image: Option<CaptionImage>,
-    /// Where its two visuals are, and for which width ([`CaptionFollow`]).
+    /// Where its visuals are, and for which width and middle button ([`CaptionFollow`]).
     caption_follow: CaptionFollow,
     caption_hidden: bool,
+    /// Whether the window filled its monitor when its title bar was last drawn: its middle
+    /// button then restores it, as it does while the window is maximized.
+    caption_full_screen: bool,
     /// Whether the splash's surface is shown, at which client size.
     splash_shown: Option<(u32, u32)>,
     splash_image: Option<SplashImage>,
@@ -564,6 +599,7 @@ impl WindowPresenter {
                 caption_image: None,
                 caption_follow: CaptionFollow::new(),
                 caption_hidden: false,
+                caption_full_screen: false,
                 splash_shown: None,
                 splash_image: None,
                 splash_background: None,
@@ -762,49 +798,40 @@ impl WindowPresenter {
             }
             return;
         };
-        // The title bar's image is the content of both its visuals: the band and the buttons.
-        type Slot<'a> = (
-            u64,
-            &'a IDCompositionVisual2,
-            Option<&'a IDCompositionVisual2>,
-            &'a mut Option<Handle>,
-        );
+        // The title bar's image is the content of its three visuals: the fill column, the band
+        // and the buttons.
+        type Slot<'a> = (u64, Vec<&'a IDCompositionVisual2>, &'a mut Option<Handle>);
         let slots: [Slot; 4] = [
             (
                 answer.frame_surface,
-                &tree.visual,
-                None,
+                vec![&tree.visual],
                 &mut state.frame_surface,
             ),
             (
                 answer.caption_surface,
-                &tree.caption,
-                Some(&tree.caption_buttons),
+                vec![&tree.caption_fill, &tree.caption, &tree.caption_buttons],
                 &mut state.caption_surface,
             ),
             (
                 answer.splash_surface,
-                &tree.splash,
-                None,
+                vec![&tree.splash],
                 &mut state.splash_surface,
             ),
             (
                 answer.fill_surface,
-                &tree.fill,
-                None,
+                vec![&tree.fill],
                 &mut state.fill_surface,
             ),
         ];
-        for (value, visual, also, slot) in slots {
+        for (value, visuals, slot) in slots {
             if value == 0 {
                 continue;
             }
             let handle = Handle(HANDLE(value as usize as *mut c_void));
             match surface_of(&tree.device, &handle) {
                 Ok(surface) => {
-                    let _ = visual.SetContent(&surface);
-                    if let Some(also) = also {
-                        let _ = also.SetContent(&surface);
+                    for visual in visuals {
+                        let _ = visual.SetContent(&surface);
                     }
                 }
                 Err(why) => note(self.logger.as_deref(), &why),
@@ -885,7 +912,8 @@ impl WindowPresenter {
                 .caption_follow
                 .placed()
                 .map_or(image.pieces.band, |placed| placed.width);
-            if let Err(why) = self.draw_caption(state, &image, width) {
+            let restores = self.caption_restores(state);
+            if let Err(why) = self.draw_caption(state, &image, width, restores) {
                 note(self.logger.as_deref(), &why);
             }
         }
@@ -932,6 +960,7 @@ impl WindowPresenter {
                 unsafe {
                     let slots = [
                         (&state.frame_surface, &tree.visual),
+                        (&state.caption_surface, &tree.caption_fill),
                         (&state.caption_surface, &tree.caption),
                         (&state.caption_surface, &tree.caption_buttons),
                         (&state.splash_surface, &tree.splash),
@@ -947,6 +976,7 @@ impl WindowPresenter {
                     if let Some(placement) = state.caption_follow.placed() {
                         place_caption_visuals(&tree, placement, state.caption_hidden);
                     } else if state.caption_hidden {
+                        let _ = tree.caption_fill.SetOffsetY2(-1.0e6);
                         let _ = tree.caption.SetOffsetY2(-1.0e6);
                         let _ = tree.caption_buttons.SetOffsetY2(-1.0e6);
                     }
@@ -1114,10 +1144,13 @@ impl WindowPresenter {
             }
         }
         // The title bar's buttons move to the new right edge in the commit below, which shows
-        // the content at the new width: a property change on their visual, with nothing drawn,
-        // no window manager call and no wait. The band is drawn again for its new width after
-        // this returns, as before.
-        let caption_moved = state.caption_follow.resized(view.0);
+        // the content at the new width, with the middle button the window's new state calls
+        // for (Restore once it is maximized): property changes on their visual, with nothing
+        // drawn, no window manager call and no wait. The band is drawn again for its new width
+        // after this returns, as before; until then its fill column carries its colour to the
+        // buttons.
+        let restores = self.caption_restores(&state);
+        let caption_moved = state.caption_follow.resized(view.0, restores);
         if let (Some(placement), Some(tree)) = (caption_moved, &state.tree) {
             // SAFETY: plain COM calls on this window's visuals, under the state's lock.
             unsafe {
@@ -1306,6 +1339,7 @@ impl WindowPresenter {
         if let Some(tree) = &state.tree {
             // SAFETY: plain COM calls on this window's visuals.
             unsafe {
+                let _ = tree.caption_fill.SetOffsetY2(-1.0e6);
                 let _ = tree.caption.SetOffsetY2(-1.0e6);
                 let _ = tree.caption_buttons.SetOffsetY2(-1.0e6);
             }
@@ -1313,8 +1347,14 @@ impl WindowPresenter {
         self.commit(&mut state);
     }
 
-    /// Shows `image`, the title bar drawn for a window `width` pixels wide, in its two visuals.
-    pub fn show_caption(&self, image: CaptionImage, width: u32) -> Result<(), String> {
+    /// Shows `image`, the title bar drawn for a window `width` pixels wide, in its visuals. A
+    /// window that fills its monitor (`full_screen`) has Restore as its middle button.
+    pub fn show_caption(
+        &self,
+        image: CaptionImage,
+        width: u32,
+        full_screen: bool,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (image_width, height) = image.pieces.size();
         if state.closed || image_width == 0 || height == 0 {
@@ -1325,8 +1365,10 @@ impl WindowPresenter {
         }
         state.band = height;
         state.caption_hidden = false;
+        state.caption_full_screen = full_screen;
         let generation = state.wm_generation;
-        let drawn = self.draw_caption(&mut state, &image, width);
+        let restores = self.caption_restores(&state);
+        let drawn = self.draw_caption(&mut state, &image, width, restores);
         state.caption_image = Some(image);
         if generation != 0 && generation != state.wm_generation {
             // Everything else this window drew went with the old devices.
@@ -1335,8 +1377,21 @@ impl WindowPresenter {
         drawn
     }
 
-    /// Hands `image` to the window manager, which shows it at once, and commits where its two
-    /// visuals go in a window `width` pixels wide. The buttons sit at the same place in every
+    /// Whether the window's middle caption button restores it now: it is maximized, or it
+    /// filled its monitor when its title bar was last drawn.
+    fn caption_restores(&self, state: &State) -> bool {
+        // SAFETY: a plain call that reads the window's state; no message is sent.
+        let zoomed = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(
+                self.hwnd as windows_sys::Win32::Foundation::HWND,
+            ) != 0
+        };
+        zoomed || state.caption_full_screen
+    }
+
+    /// Hands `image` to the window manager, which shows it at once, and commits where its
+    /// visuals go in a window `width` pixels wide whose middle button restores it or not
+    /// (`restores`). The fill column and the buttons' slots sit at the same place in every
     /// image ([`caption_pieces`]), so an image shown before that commit already has them where
     /// the placement committed before puts them.
     ///
@@ -1346,6 +1401,7 @@ impl WindowPresenter {
         state: &mut State,
         image: &CaptionImage,
         width: u32,
+        restores: bool,
     ) -> Result<(), String> {
         let (image_width, height) = image.pieces.size();
         let call = SurfaceCall {
@@ -1356,9 +1412,10 @@ impl WindowPresenter {
             ..Default::default()
         };
         self.ask(state, call, CALL_WAIT)?;
-        let (placement, behind) = state
-            .caption_follow
-            .drawn(image.pieces, width, Instant::now());
+        let (placement, behind) =
+            state
+                .caption_follow
+                .drawn(image.pieces, width, restores, Instant::now());
         if let Some(tree) = &state.tree {
             // SAFETY: plain COM calls on this window's visuals, under the state's lock.
             unsafe {
