@@ -1470,6 +1470,19 @@ impl UserAndroid for WithProgramStatus {
     fn language_server_gone(&self, server: u64) {
         UserAndroid::language_server_gone(&*self.android, server)
     }
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        UserAndroid::serve_bluetooth(&*self.android)
+    }
+    fn bluetooth_answer(
+        &self,
+        server: u64,
+        envelope: dsa_protocol::control::Envelope,
+    ) -> Result<(), String> {
+        UserAndroid::bluetooth_answer(&*self.android, server, envelope)
+    }
+    fn bluetooth_server_gone(&self, server: u64) {
+        UserAndroid::bluetooth_server_gone(&*self.android, server)
+    }
     fn watch_background(&self) -> Option<BackgroundWatch> {
         UserAndroid::watch_background(&*self.android)
     }
@@ -1493,6 +1506,9 @@ impl UserAndroid for WithProgramStatus {
     }
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         UserAndroid::widgets(&*self.android)
+    }
+    fn announce_widgets(&self, ids: &[i32]) {
+        UserAndroid::announce_widgets(&*self.android, ids)
     }
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         UserAndroid::widget_providers(&*self.android)

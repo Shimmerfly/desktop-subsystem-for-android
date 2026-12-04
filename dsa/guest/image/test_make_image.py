@@ -4734,6 +4734,35 @@ class TouchLatencyTests(unittest.TestCase):
         self.assertIn('<bool name="config_enableGeocoderOverlay">false</bool>', values)
         self.assertIn("string/config_geocoderProviderPackageName", make_image.framework_overlaid())
 
+    def test_fr26_bluetooth_is_off_on_a_fresh_data_partition(self):
+        # SettingsProvider writes BLUETOOTH_ON from def_bluetooth_on the first time it runs, and
+        # the Bluetooth service turns on at every boot while it is on (AOSP's default is on).
+        overlay = make_image.system_overlay(make_image.SETTINGS_PROVIDER_OVERLAY_APK)
+        self.assertEqual(overlay["target"], "com.android.providers.settings")
+        self.assertEqual(overlay["target_apk"], "/priv-app/SettingsProvider/SettingsProvider.apk")
+        # SettingsProvider declares no overlayable sets on Android 16 or 17.
+        self.assertIsNone(overlay.get("overlayable"))
+        self.assertIsNone(overlay.get("required_property"))
+        self.assertIn(make_image.SETTINGS_PROVIDER_OVERLAY_APK, make_image.DESIGN_OVERLAYS)
+        self.assertEqual(make_image.overlaid_resources(make_image.SETTINGS_PROVIDER_OVERLAY_APK),
+                         ["bool/def_bluetooth_on"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_image.design_overlay_sources(root / "src", make_image.SETTINGS_PROVIDER_OVERLAY_APK)
+            manifest = ET.fromstring((root / "src/AndroidManifest.xml").read_text())
+            values = (root / "src/res/values/dsa.xml").read_text()
+        element = manifest.find("overlay")
+        self.assertEqual(element.get(NS + "targetPackage"), "com.android.providers.settings")
+        self.assertEqual(element.get(NS + "isStatic"), "true")
+        # Above Cuttlefish's own SettingsProvider overlay, whose priority is 1.
+        self.assertGreater(int(element.get(NS + "priority")), 1)
+        self.assertIn('<bool name="def_bluetooth_on">false</bool>', values)
+        # Signed with the platform key, in /vendor/overlay, as the other overlays.
+        self.assertIn('name="DsaSettingsProviderOverlay.apk"',
+                      make_image.overlay_apkcerts(make_image.SETTINGS_PROVIDER_OVERLAY_APK))
+        self.assertIn("vendor/overlay/DsaSettingsProviderOverlay.apk 0 0 644 capabilities=0x0",
+                      make_image.overlay_fs_config(make_image.SETTINGS_PROVIDER_OVERLAY_APK))
+
     def test_fr36_network_location_and_geocoder_come_from_the_host_and_google_plays_geocoder_wins_with_play(self):
         # The Google apps overlay applies only on a boot with the Google apps image: the property
         # is the one the host's bootconfig sets and the image's own Google apps import reads.
@@ -6326,7 +6355,7 @@ class SystemScreenDesignTests(unittest.TestCase):
         targets = {overlay["target"] for overlay in make_image.SYSTEM_OVERLAYS}
         self.assertEqual(targets, {"android", "com.android.settings", "com.android.documentsui",
                                    "com.android.permissioncontroller", "com.android.packageinstaller",
-                                   "com.android.intentresolver"})
+                                   "com.android.intentresolver", "com.android.providers.settings"})
         for apk, files in self.every_overlay().items():
             overlay = make_image.system_overlay(apk)
             manifest = ET.fromstring(files["AndroidManifest.xml"])
