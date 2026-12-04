@@ -109,6 +109,14 @@ class BluetoothUse(
     /** The open apps that use Bluetooth. */
     private var users: Set<String> = emptySet()
 
+    /**
+     * Whether each open app uses Bluetooth, as Android last answered. The tasks are followed on
+     * every change, a window's new size among them, and each answer was two or three calls
+     * into the package manager on the agent's thread, which the next size waited behind. An
+     * app is asked again when Android says permissions changed, and when it opens anew.
+     */
+    private val usesBluetooth = HashMap<String, Boolean>()
+
     /** Whether the host has been told an app uses Bluetooth. */
     private var told = false
 
@@ -127,12 +135,15 @@ class BluetoothUse(
 
     private var started = false
 
+    /** Whether Android has a Bluetooth adapter, which does not change while it runs. */
+    private val present: Boolean by lazy { port.present() }
+
     /** Whether an app that uses Bluetooth is open now. */
     val wanted: Boolean get() = users.isNotEmpty()
 
     /** Starts following the apps' permissions and Android's pairings. */
     fun start() {
-        if (started || !port.present()) return
+        if (started || !present) return
         started = true
         port.keepScanningOff()
         // Followed before the first look below, so a boot-time enable that is still in its
@@ -167,8 +178,11 @@ class BluetoothUse(
 
     /** The packages whose windows are open now. */
     fun openApps(packages: Set<String>) {
-        if (!port.present()) return
-        val now = packages.filterTo(mutableSetOf()) { port.usesBluetooth(it) }
+        if (!present) return
+        usesBluetooth.keys.retainAll(packages)
+        val now = packages.filterTo(mutableSetOf()) { packageName ->
+            usesBluetooth.getOrPut(packageName) { port.usesBluetooth(packageName) }
+        }
         if (now == users) return
         val before = users
         users = now
@@ -184,8 +198,11 @@ class BluetoothUse(
         }
     }
 
-    /** The open apps' permissions may have changed: the same apps are looked at again. */
-    private fun recheck() = openApps(pendingOpen)
+    /** The open apps' permissions may have changed: the same apps are asked about again. */
+    private fun recheck() {
+        usesBluetooth.clear()
+        openApps(pendingOpen)
+    }
 
     /** The packages last given, for a permission change to look at again. */
     private var pendingOpen: Set<String> = emptySet()
@@ -242,7 +259,7 @@ class BluetoothUse(
 
     /** Makes Android's adapter follow the host's radio while an app uses Bluetooth. */
     private fun follow() {
-        if (!port.present()) return
+        if (!present) return
         val on = radio == BluetoothRadio.BLUETOOTH_RADIO_ON
         if (wanted && on) {
             if (!port.enabled()) {

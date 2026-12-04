@@ -48,6 +48,13 @@ class AgentApplication : Application() {
         } else {
             null
         }
+        val slowReads = java.util.concurrent.ThreadPoolExecutor(
+            0,
+            1,
+            SLOW_READS_IDLE_SECONDS,
+            java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+        ) { work -> Thread(work, "dsa-agent-reads") }
         val dragCatcher = AndroidDragCatcher(this, log)
         val installer = AndroidPackageInstaller(this, log)
         val uninstaller = AndroidPackageUninstaller(this, log)
@@ -139,6 +146,10 @@ class AgentApplication : Application() {
                     android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
                 }
             },
+            // The guest's memory and the launcher's apps are read on a thread of their own,
+            // which ends after a short idle time: each read took most of a second, and the
+            // agent's thread answers the host's sizes and requests meanwhile.
+            reads = { work -> slowReads.execute(work) },
         )
         AgentApplication.agent = agent
         HostInputMethod.onCursor = { rect -> agent.cursorMoved(rect.left, rect.top, rect.right, rect.bottom) }
@@ -164,6 +175,9 @@ class AgentApplication : Application() {
         @Volatile
         var agent: Agent? = null
             private set
+
+        /** How long the thread for slow reads waits for more before it ends. */
+        private const val SLOW_READS_IDLE_SECONDS = 30L
     }
 
     /** SystemProperties is not in the SDK and is called by reflection; off when it fails. */

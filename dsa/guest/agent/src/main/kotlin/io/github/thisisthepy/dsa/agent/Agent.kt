@@ -89,7 +89,9 @@ import io.github.thisisthepy.dsa.agent.tasks.BackStacks
 import io.github.thisisthepy.dsa.agent.tasks.FullScreenHolds
 import io.github.thisisthepy.dsa.agent.tasks.WindowingChange
 import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
+import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
+import io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut
 import io.github.thisisthepy.dsa.agent.tasks.PinRequest
 import io.github.thisisthepy.dsa.agent.tasks.PinRequests
 import io.github.thisisthepy.dsa.agent.tasks.ShortcutReporter
@@ -257,6 +259,13 @@ class Agent(
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
     /** Android's Bluetooth adapter, which is on only while an app that uses it is open. */
     bluetooth: BluetoothPort = BluetoothPort.NONE,
+    /**
+     * Runs a slow read off the scheduler's thread: the guest's memory and the launcher's apps
+     * with their icons and shortcuts. Each took most of a second on a test runner with two
+     * processors, and every window size and request from the host waits for that thread.
+     * The fakes' default runs the read at once.
+     */
+    reads: (() -> Unit) -> Unit = { work -> work() },
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -365,7 +374,14 @@ class Agent(
     )
     private val lifecycle = Lifecycle(power, { frame -> channel.send(frame) }, log, { reporter.reported.isNotEmpty() })
     private val memoryReporter = memory?.let {
-        MemoryReporter(it, scheduler, log, isConnected = { channel.connected }, send = { frame -> channel.send(frame) })
+        MemoryReporter(
+            it,
+            scheduler,
+            log,
+            isConnected = { channel.connected },
+            send = { frame -> channel.send(frame) },
+            background = reads,
+        )
     }
     private val clipboardSync = ClipboardSync(clipboard, { frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val settingsSync = SystemSettingsSync(systemSettings, log)
@@ -604,6 +620,10 @@ class Agent(
     private var pastFirstScreen: Set<Int> = emptySet()
     private var refreshPending = false
     private var appsPending = false
+
+    /** Whether [refreshApps] is reading the apps off the scheduler's thread now, and whether another refresh was asked for meanwhile. */
+    private var appsReading = false
+    private var appsAgain = false
     private var appsForced = false
     private var checkPending = false
 
@@ -817,12 +837,6 @@ class Agent(
         }
     }
 
-    /** Tells the host the shortcuts of each listed app that changed, after the list itself. */
-    private fun refreshShortcuts() {
-        if (!channel.connected) return
-        shortcutReporter.update(listedPackages, ::readShortcuts)
-    }
-
     private fun readShortcuts(packageName: String): List<io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut>? = try {
         shortcuts.shortcuts(packageName)
     } catch (e: Exception) {
@@ -846,6 +860,10 @@ class Agent(
 
     private fun requestAppsRefresh(force: Boolean = false) {
         if (force) appsForced = true
+        if (appsReading) {
+            appsAgain = true
+            return
+        }
         if (appsPending) return
         appsPending = true
         scheduler.post {
@@ -859,18 +877,56 @@ class Agent(
     /**
      * Tells the host which apps a launcher lists, when that changed; when [force]d, sends the
      * list even when nothing changed, since the host waits for it.
+     *
+     * The apps, their icons and their shortcuts are read through [reads], off the scheduler's
+     * thread: drawing every app's icon and reading its sizes and shortcuts took most of a
+     * second, which a window's new size waited behind. What was read goes to the host from
+     * the scheduler's thread. A refresh asked for while a read runs follows it.
      */
     private fun refreshApps(force: Boolean) {
         if (!channel.connected) return
-        val apps = try {
-            launcherApps.list()
+        appsReading = true
+        val started = try {
+            reads {
+                val read: Pair<List<LauncherApp>?, Map<String, List<LauncherShortcut>?>> =
+                    try {
+                        val apps = launcherApps.list()
+                        val shortcutsOf = apps.orEmpty()
+                            .map { it.packageName }
+                            .filter { it.isNotEmpty() && it != ownPackage }
+                            .distinct()
+                            .associateWith { packageName -> readShortcuts(packageName) }
+                        apps to shortcutsOf
+                    } catch (e: Throwable) {
+                        log.warn("reading the installed apps failed", e)
+                        null to emptyMap()
+                    }
+                scheduler.post { appsRead(read.first, read.second, force) }
+            }
+            true
         } catch (e: Exception) {
-            log.warn("reading the installed apps failed", e)
-            return
-        } ?: return
-        installed.update(apps, force)
-        listedPackages = apps.map { it.packageName }
-        refreshShortcuts()
+            log.warn("could not start reading the installed apps", e)
+            false
+        }
+        if (!started) appsReading = false
+    }
+
+    /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
+    private fun appsRead(
+        apps: List<LauncherApp>?,
+        shortcutsOf: Map<String, List<LauncherShortcut>?>,
+        force: Boolean,
+    ) {
+        appsReading = false
+        if (apps != null && channel.connected) {
+            installed.update(apps, force)
+            listedPackages = apps.map { it.packageName }
+            shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
+        }
+        if (appsAgain) {
+            appsAgain = false
+            requestAppsRefresh()
+        }
     }
 
     private fun listen() {
