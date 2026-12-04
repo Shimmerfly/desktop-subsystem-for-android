@@ -559,7 +559,7 @@ jobs:
       - name: Build the agent
         id: agent
         working-directory: dsa/guest/agent
-        run: ./kotlin do assembleRelease
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
       # Unsigned: make-image.py signs it with the platform key.
       - name: Keep the agent
