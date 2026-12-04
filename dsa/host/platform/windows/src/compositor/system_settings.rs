@@ -7,15 +7,18 @@
 //! A hidden top-level window hears Windows announce a change (`WM_SETTINGCHANGE` for the
 //! languages, the regional format and the theme, `WM_TIMECHANGE` for the time zone,
 //! `WM_DWMCOLORIZATIONCOLORCHANGED` for the accent color), and the settings are read again
-//! then. Windows names its time zones its own way ("Korea Standard Time"); the ICU that ships
-//! with Windows gives the IANA name Android uses ("Asia/Seoul").
+//! then. The same window hears `WM_DISPLAYCHANGE`, which Windows sends when a display's mode
+//! changes, a turn of the screen included, and hands it to the sensors ([`ScreenWatch`]), so
+//! they read the built-in panel's rotation only then. Windows names its time zones its own
+//! way ("Korea Standard Time"); the ICU that ships with Windows gives the IANA name Android
+//! uses ("Asia/Seoul").
 //!
 //! The text size (Settings > Accessibility > Text size, `UISettings.TextScaleFactor`) is the
 //! current user's `TextScaleFactor` under `Software\Microsoft\Accessibility`. Windows tells
 //! running apps of a change through WinRT, not with a broadcast every window hears, so that
 //! key is watched for changes too ([`TextSizeWatch`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +28,7 @@ use dsa_transport::Connector;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use super::log::{note, CompositorLogger};
+use crate::sensors::ScreenWatch;
 
 /// The build the window manager names itself by when it gives the settings.
 const BUILD: &str = "dsa-wm system settings";
@@ -38,6 +42,8 @@ const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 thread_local! {
     /// Set by the hidden window when Windows announces a change.
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// Where the hidden window hands a display change: the sensors' watch of the screen.
+    static SCREEN: RefCell<Option<ScreenWatch>> = const { RefCell::new(None) };
 }
 
 /// The accent color as `0xAARRGGBB`, from DWM's `AccentColor`, which is `0xAABBGGRR`. The
@@ -338,8 +344,18 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+        DefWindowProcW, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+        WM_TIMECHANGE,
     };
+    if message == WM_DISPLAYCHANGE {
+        // A display's mode changed, a turn of the screen included: the sensors read the
+        // built-in panel's rotation again. None of the settings depend on it.
+        SCREEN.with(|screen| {
+            if let Some(screen) = screen.borrow().as_ref() {
+                screen.display_changed();
+            }
+        });
+    }
     if matches!(
         message,
         WM_SETTINGCHANGE
@@ -361,9 +377,9 @@ pub struct WindowsSettings {
 }
 
 impl WindowsSettings {
-    /// Opens the hidden window. Without it, changes are still found when the settings are
-    /// read again every so often.
-    pub fn open() -> WindowsSettings {
+    /// Opens the hidden window, which also hands display changes to `screen`. Without it,
+    /// changes are still found when the settings are read again every so often.
+    pub fn open(screen: ScreenWatch) -> WindowsSettings {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, RegisterClassExW, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
@@ -396,6 +412,12 @@ impl WindowsSettings {
                 std::ptr::null(),
             )
         };
+        if !window.is_null() {
+            // A turn before the window was there was heard by no one: read the rotation once
+            // now that the next one will be heard.
+            screen.display_changed();
+            SCREEN.with(|slot| *slot.borrow_mut() = Some(screen));
+        }
         WindowsSettings {
             window,
             text_size: TextSizeWatch::open(),
@@ -461,13 +483,15 @@ impl SystemSettingsSource for WindowsSettings {
     }
 }
 
-/// Gives the user's Android their Windows settings until `stop` is set.
+/// Gives the user's Android their Windows settings until `stop` is set, and hands each display
+/// change Windows announces to `screen`.
 pub fn follow(
     mut connector: Box<dyn Connector>,
     stop: Arc<AtomicBool>,
     logger: Option<Arc<CompositorLogger>>,
+    screen: ScreenWatch,
 ) {
-    let mut source = WindowsSettings::open();
+    let mut source = WindowsSettings::open(screen);
     let log = |line: &str| note(logger.as_deref(), line);
     system_settings::follow(&mut *connector, BUILD, &mut source, &stop, &log);
 }

@@ -558,9 +558,12 @@ impl Compositor {
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
-        let sensors_thread = self.start_sensors(&stop);
+        // The sensors follow the screen's orientation through the settings' hidden window,
+        // which hears Windows announce each display change.
+        let screen = crate::sensors::ScreenWatch::default();
+        let sensors_thread = self.start_sensors(&stop, screen.clone());
         let camera_thread = self.start_camera(&stop);
-        let system_settings_thread = self.start_system_settings(&stop);
+        let system_settings_thread = self.start_system_settings(&stop, screen);
         let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. Monitor thread that tracks the VM ID and state via the local API.
@@ -940,7 +943,12 @@ impl Compositor {
     /// with `stop`: the guest's sensors HAL connects to the sensor port, and each sensor runs
     /// only while an app in the guest listens to it. The window manager serves them because
     /// it runs in the user's session, where Windows lets the user's own apps read sensors.
-    fn start_sensors(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    /// The screen's orientation reaches them through `screen`.
+    fn start_sensors(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+        screen: crate::sensors::ScreenWatch,
+    ) -> Option<thread::JoinHandle<()>> {
         let bind = self.bind_sensors.take()?;
         let listener = VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind);
         let stop = Arc::clone(stop);
@@ -956,7 +964,7 @@ impl Compositor {
                 let build = format!("dsa-wm {}", crate::VERSION);
                 dsa_host_core::sensors::serve(
                     Box::new(listener),
-                    Arc::new(crate::sensors::WindowsSensors),
+                    Arc::new(crate::sensors::WindowsSensors::new(screen)),
                     build,
                     stop,
                     log,
@@ -1038,14 +1046,19 @@ impl Compositor {
 
     /// Starts giving the user's Android the user's time zone, languages, regional format, theme
     /// and accent color, on a thread of its own that ends with `stop`.
-    fn start_system_settings(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    /// Its hidden window also hands each display change Windows announces to `screen`.
+    fn start_system_settings(
+        &self,
+        stop: &Arc<AtomicBool>,
+        screen: crate::sensors::ScreenWatch,
+    ) -> Option<thread::JoinHandle<()>> {
         let connector = (self.local_api_connector)();
         let stop = Arc::clone(stop);
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
             .name("dsa-wm-system-settings".into())
-            .spawn(move || system_settings::follow(connector, stop, logger))
+            .spawn(move || system_settings::follow(connector, stop, logger, screen))
             .map_err(|e| {
                 note(
                     failed.as_deref(),

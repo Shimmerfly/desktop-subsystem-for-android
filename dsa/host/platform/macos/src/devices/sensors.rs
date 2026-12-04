@@ -7,13 +7,12 @@
 //! desktop without a sensor hub, rather than a port that refuses the connection.
 //!
 //! With no reading to turn, the screen's orientation changes nothing, and a Mac's built-in
-//! screen does not turn with the device anyway: it says the screen is not turned.
+//! screen does not turn with the device anyway: nothing is followed, and the screen stays not
+//! turned (the default [`HostSensors::follow_screen`]).
 
 use std::time::Duration;
 
-use dsa_host_core::sensors::{
-    HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation, SensorKind,
-};
+use dsa_host_core::sensors::{HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind};
 
 /// The Mac's sensors: none that macOS lets a program read.
 #[derive(Debug, Default)]
@@ -34,15 +33,12 @@ impl HostSensors for MacSensors {
             "this Mac has no {kind:?} sensor that macOS lets a program read"
         ))
     }
-
-    fn screen_orientation(&self) -> ScreenOrientation {
-        ScreenOrientation::Deg0
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_host_core::sensors::{ScreenOrientation, ScreenOrientationCell};
     use std::sync::Arc;
 
     #[test]
@@ -53,6 +49,8 @@ mod tests {
         assert!(sensors
             .start(SensorKind::Accelerometer, Duration::from_millis(20), sink)
             .is_err());
-        assert_eq!(sensors.screen_orientation(), ScreenOrientation::Deg0);
+        let screen = ScreenOrientationCell::default();
+        sensors.follow_screen(screen.clone());
+        assert_eq!(screen.get(), ScreenOrientation::Deg0);
     }
 }
