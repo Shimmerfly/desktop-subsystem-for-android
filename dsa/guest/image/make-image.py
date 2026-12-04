@@ -864,6 +864,10 @@ LOG_PROPS = {
 # product one decides. The system, system_ext and vendor ramdisk files say 0 too. The vendor
 # and odm files carry no line for it (VENDOR_FORBIDDEN_PROPS): init reads them as vendor_init,
 # which the platform's policy does not let set it, so a line there is refused and logged.
+# The boot state an image says for a host that does not verify the boot (see kernel_cmdline).
+# A host that verifies it removes every verified boot word from the command line and gives its own.
+OLD_HOST_BOOT_STATE = ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked")
+
 KEY_ATTESTATION_PROPS = {
     "remote_provisioning.tee.rkp_only": "0",
 }
@@ -9974,8 +9978,13 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
         "firmware_class.path=/vendor/etc/", "loop.max_part=7", "init=/init", partition_cmdline,
         "androidboot.boot_devices=vmbus", "androidboot.fstab_suffix=dsa",
         "androidboot.slot_suffix=_a", "androidboot.force_normal_boot=1",
-        # No verified boot state: the host is the guest's bootloader, so it checks the image at
-        # each boot and passes the state and the vbmeta digest in the boot's bootconfig.
+        # The host is the guest's bootloader: it checks the image at each boot, removes these
+        # words and passes the verified state and the vbmeta digest in the boot's bootconfig.
+        # They stay here for a host from before it verified the boot, which passes the command
+        # line as it is: without them Android takes the boot as locked, finds no vbmeta digest to
+        # compare and cannot mount its partitions, so an image that arrives before the program
+        # update would not start.
+        *OLD_HOST_BOOT_STATE,
         "androidboot.hardware=cutf_cvm",
         "androidboot.hardware.gltransport=hvsocket",
         "androidboot.hardware.egl=angle",
