@@ -37,6 +37,21 @@ class HandlerScheduler(looper: Looper) : Scheduler {
         watch.postDelayed(watcher, WATCH_MILLIS)
     }
 
+    // Where the thread was once a piece of work had run for SlowWork.SLOW_MILLIS, and the start
+    // of that piece, so the line that says it ran long also says where it spent the time. Read
+    // on the watch thread, once per piece that runs that long.
+    @Volatile private var slowStack: List<String> = emptyList()
+    @Volatile private var slowStackOf = 0L
+    private val sampler = Runnable {
+        val since = runningSince
+        if (since == 0L) return@Runnable
+        val stack = looper.thread.stackTrace.map { "${it.className}.${it.methodName}" }
+        if (runningSince == since) {
+            slowStack = stack
+            slowStackOf = since
+        }
+    }
+
     override fun post(work: () -> Unit) {
         handler.post(guarded(work))
     }
@@ -54,15 +69,18 @@ class HandlerScheduler(looper: Looper) : Scheduler {
         val started = SystemClock.uptimeMillis()
         running = work
         runningSince = started
+        watch.postDelayed(sampler, SlowWork.SLOW_MILLIS)
         try {
             work()
         } catch (e: Exception) {
             AndroidLog.warn("the agent's work failed", e)
         } finally {
+            watch.removeCallbacks(sampler)
             runningSince = 0L
             running = null
         }
-        slow.ran(work, started, SystemClock.uptimeMillis())
+        val stack = if (slowStackOf == started) slowStack else emptyList()
+        slow.ran(work, started, SystemClock.uptimeMillis(), stack)
     }
 
     private companion object {

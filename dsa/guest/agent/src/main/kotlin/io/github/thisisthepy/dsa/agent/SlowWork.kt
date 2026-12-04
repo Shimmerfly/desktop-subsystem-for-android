@@ -4,7 +4,10 @@ package io.github.thisisthepy.dsa.agent
  * Says when one piece of a thread's work ran long. Everything else on that thread waited for
  * it: on the agent's thread that is the host's requests, a window's new size among them, so a
  * resize that is slow for no reason the trace shows can be matched against what held the
- * thread. At most one line every [quietMillis], with how many more there were meanwhile.
+ * thread. The line names the work's class and, when the thread's stack was read while it ran
+ * long, where the thread was then. Each kind of work (its class) is said at most once every
+ * [quietMillis], with how many more of that kind there were meanwhile, so one kind that is
+ * often slow does not hide another that held a window's size.
  */
 class SlowWork(
     private val thread: String,
@@ -12,21 +15,27 @@ class SlowWork(
     private val slowMillis: Long = SLOW_MILLIS,
     private val quietMillis: Long = QUIET_MILLIS,
 ) {
-    private var lastLogged = Long.MIN_VALUE / 2
-    private var unlogged = 0
+    private val lastLogged = HashMap<String, Long>()
+    private val unlogged = HashMap<String, Int>()
 
-    /** [work] (the work's class, which names where it was posted) ran from [startMillis] to [endMillis]. */
-    fun ran(work: Any, startMillis: Long, endMillis: Long) {
+    /**
+     * [work] (the work's class, which names where it was posted) ran from [startMillis] to
+     * [endMillis]; [stack] is where the thread was while it ran long, empty when not read.
+     */
+    fun ran(work: Any, startMillis: Long, endMillis: Long, stack: List<String> = emptyList()) {
         val took = endMillis - startMillis
         if (took < slowMillis) return
-        if (endMillis - lastLogged < quietMillis) {
-            unlogged++
+        val kind = work.javaClass.name
+        val last = lastLogged[kind]
+        if (last != null && endMillis - last < quietMillis) {
+            unlogged[kind] = (unlogged[kind] ?: 0) + 1
             return
         }
-        val more = if (unlogged > 0) "; $unlogged more since the last line" else ""
-        log.warn("the $thread thread spent $took ms on one piece of work (${work.javaClass.name}); what was posted after it waited$more")
-        lastLogged = endMillis
-        unlogged = 0
+        val count = unlogged.remove(kind) ?: 0
+        val more = if (count > 0) "; $count more since the last line" else ""
+        val at = if (stack.isEmpty()) "" else ", at: ${stack.take(STACK_LINES).joinToString(" <- ")}"
+        log.warn("the $thread thread spent $took ms on one piece of work ($kind)$at; what was posted after it waited$more")
+        lastLogged[kind] = endMillis
     }
 
     private var stuckSince = Long.MIN_VALUE
