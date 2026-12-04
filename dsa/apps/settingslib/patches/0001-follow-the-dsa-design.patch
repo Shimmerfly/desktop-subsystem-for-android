@@ -316,7 +316,7 @@ diff --git a/SettingsTheme/res/values-v36/settingslib_dsa_cards.xml b/SettingsTh
 new file mode 100644
 --- /dev/null
 +++ b/SettingsTheme/res/values-v36/settingslib_dsa_cards.xml
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,17 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
 +     SPDX-FileCopyrightText: The Desktop Subsystem for Android authors
@@ -326,8 +326,9 @@ new file mode 100644
 +    <!-- DSA's cards: the rows of a group on a surface that stands clear of the window's
 +         background, in light and dark. -->
 +    <color name="settingslib_dsa_card">@color/settingslib_materialColorSurfaceContainerLowest</color>
-+    <!-- The corners inside a card, between two of its rows. -->
-+    <dimen name="settingslib_dsa_inner_corner">6dp</dimen>
++    <!-- The corners inside a card, between two of its rows: square, so the rows of a group
++         read as one card and only the group's outer corners are round. -->
++    <dimen name="settingslib_dsa_inner_corner">0dp</dimen>
 +    <!-- The room above a group's title, which sets one group apart from the next. -->
 +    <dimen name="settingslib_dsa_group_gap">28dp</dimen>
 +    <!-- How long a pressed row takes to change its shape. -->

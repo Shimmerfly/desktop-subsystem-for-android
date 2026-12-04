@@ -397,6 +397,31 @@ class SystemScreensTests(unittest.TestCase):
         # Emphasized group titles in the accent colour.
         self.assertIn("+        <item name=\"android:textColor\">@color/settingslib_materialColorPrimary</item>", lib)
 
+    def test_fr34_the_rows_of_a_group_join_in_one_card(self):
+        # Rows of a group are drawn one background each, with a little room between them. A
+        # rounded corner between two rows shows the page at it, so every row reads as a card
+        # of its own; square inner corners make the group one card with round outer corners.
+        lib = "".join(p.read_text() for p in apps.patches("settingslib"))
+        self.assertIn("+    <dimen name=\"settingslib_dsa_inner_corner\">0dp</dimen>", lib)
+        self.assertNotRegex(lib, r"(?m)^\+.*name=\"settingslib_dsa_inner_corner\">(?!0dp<)")
+        inner = "@dimen/settingslib_dsa_inner_corner"
+        outer = "@dimen/settingslib_preference_corner_radius"
+        # Each background's resting shape (its last <shape>): which corners are inner ones.
+        expected = {
+            "": {"top": outer, "bottom": outer},
+            "_top": {"top": outer, "bottom": inner},
+            "_center": {"top": inner, "bottom": inner},
+            "_bottom": {"top": inner, "bottom": outer},
+        }
+        for card, corners in expected.items():
+            path = f"b/SettingsTheme/res/drawable-v36/settingslib_round_background{card}.xml"
+            start = lib.index(f"+++ {path}")
+            end = lib.find("\ndiff --git ", start)
+            resting = lib[start:end if end != -1 else len(lib)].rsplit("<shape", 1)[1]
+            for side, radius in corners.items():
+                for corner in ("Left", "Right"):
+                    self.assertIn(f"android:{side}{corner}Radius=\"{radius}\"", resting, path)
+
     def test_fr34_pressed_rows_morph_their_shape_and_spring(self):
         lib = "".join(p.read_text() for p in apps.patches("settingslib"))
         self.assertIn("+            <item android:state_pressed=\"true\">", lib)
