@@ -4387,16 +4387,16 @@ mod tests {
                     .map(|item| item.submenu.clone())
                     .unwrap_or_default();
                 let draw = |entries: &[MenuEntry], focus: Option<usize>| {
-                    let em = px_of_dip(metrics::TEXT_SIZE, dpi);
+                    let font = text::Font::new(&TEXT_FACES, metrics::TEXT_SIZE, dpi);
                     let widths: Vec<i32> = entries
                         .iter()
                         .map(|entry| match entry.item() {
-                            Some(item) => text::measure(&item.label, &TEXT_FACES, em),
+                            Some(item) => text::measure(&item.label, &font),
                             None => 0,
                         })
                         .collect();
                     let laid = fluent_menu::layout(entries, &widths, dpi);
-                    let art = fluent_menu::row_art(entries, &laid);
+                    let art = fluent_menu::row_art(entries, &laid, &palette);
                     let look = Look {
                         layout: &laid,
                         art: &art,
@@ -4404,6 +4404,8 @@ mod tests {
                         focus,
                         pressed: None,
                         cues: true,
+                        focus_visual: false,
+                        fade: 1.0,
                         palette: &palette,
                     };
                     let pixels = fluent_menu::render(&look);

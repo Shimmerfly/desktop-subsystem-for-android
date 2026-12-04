@@ -6,7 +6,8 @@
 //! backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`, the transient acrylic). Its whole client area is
 //! DWM's frame (`DwmExtendFrameIntoClientArea`), so the pixels it paints with alpha below
 //! opaque show the backdrop through them. Where the backdrop is not drawn the menu paints an
-//! opaque fill instead.
+//! opaque fill instead. The larger, softer shadow of a WinUI flyout is a window of its own
+//! under the menu's (`shadow`), which the mouse passes through.
 //!
 //! [`show`] opens the menu and runs its messages until it closes, as a Windows menu does,
 //! and returns what was chosen. The menu takes the foreground, so the keyboard reaches it,
@@ -19,6 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
@@ -38,28 +40,36 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetMessageW, GetWindowRect, IsWindow, KillTimer, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, MA_NOACTIVATE, MSG, SPI_GETMENUSHOWDELAY, SWP_NOACTIVATE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    IDC_ARROW, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION, SPI_GETMENUSHOWDELAY,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE,
+    WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::automation::{self, Action, View, ViewLevel, ViewRow};
+use super::shadow::ShadowWindow;
 use super::{
-    key_of, layout_with_shortcuts, metrics, place, render, Anchor, Look, Mask, MenuEntry,
+    key_of, layout_lines, metrics, place, render, slide_from, Anchor, Look, Mask, MenuEntry,
     MenuLayout, MenuState, Outcome, Rect, RowArt,
 };
-use crate::compositor::fluent::text::{self, Align, ICON_FACES, TEXT_FACES};
-use crate::compositor::fluent::{glyph, menu_palette, read_theme, Backdrop, MenuPalette, Theme};
+use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES};
+use crate::compositor::fluent::{
+    glyph, menu_entrance, menu_palette, menu_shadow, read_theme, Backdrop, MenuPalette, Theme,
+};
 use crate::compositor::widgets::{px_of_dip, ScreenRect};
+use dsa_host_core::flyout::Entrance;
 
 /// DWM's window attributes this needs, by number: windows-sys names some only on newer SDKs.
 const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMWA_BORDER_COLOR: u32 = 34;
+/// `DWMWA_COLOR_NONE` (0xFFFFFFFE): no border at all.
+const DWMWA_COLOR_NONE: i32 = -2;
 /// `DWMWCP_ROUND`: the larger of Windows 11's two corner radii, as a flyout has.
 const DWMWCP_ROUND: i32 = 2;
 /// `DWMSBT_TRANSIENTWINDOW`: Desktop Acrylic, the backdrop of flyouts and menus.
@@ -67,6 +77,9 @@ const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 
 /// The timer that settles a hover after the pointer rests on an item.
 const SETTLE_TIMER: usize = 1;
+
+/// The timer that moves a level's entrance on as it opens.
+const ENTRANCE_TIMER: usize = 2;
 
 /// The message UI Automation's calls post to the first level's window.
 pub(crate) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
@@ -94,6 +107,12 @@ struct LevelWindow {
     art: Vec<RowArt>,
     /// The UI Automation provider the window answered `WM_GETOBJECT` with.
     provider: Option<windows::Win32::UI::Accessibility::IRawElementProviderSimple>,
+    /// The soft shadow under the window, which goes with it.
+    shadow: Option<ShadowWindow>,
+    /// The entrance while the window slides and fades in.
+    opening: Option<Opening>,
+    /// How far its content has faded in, 0 to 1.
+    fade: f32,
 }
 
 /// The menu while it is open.
@@ -113,6 +132,8 @@ struct Session {
     pointer: (i32, i32),
     /// Whether the access keys are underlined.
     cues: bool,
+    /// Whether the focused item shows the keyboard focus rectangle.
+    focus_visual: bool,
     /// The deepest focused item UI Automation was last told of.
     announced: Option<(usize, usize)>,
     view: Arc<Mutex<View>>,
@@ -199,6 +220,7 @@ pub fn show(request: Request<'_>) -> Option<u32> {
             press: None,
             pointer: (pointer.x, pointer.y),
             cues: request.keyboard,
+            focus_visual: request.keyboard,
             announced: None,
             view: Arc::new(Mutex::new(View::open())),
             done: false,
@@ -220,7 +242,10 @@ pub fn show(request: Request<'_>) -> Option<u32> {
         announce();
         run(root);
     }
-    close(previous)
+    let chosen = close(previous);
+    // Nothing of DirectWrite stays held while no menu is open.
+    text::release();
+    chosen
 }
 
 /// The menu's UI Automation view.
@@ -381,7 +406,10 @@ fn open_level(level: usize) -> Option<()> {
                 let above = s.windows.get(level - 1)?;
                 let row = above.layout.row_of(entry)?;
                 let px = |dip: u32| px_of_dip(dip, above.layout.dpi);
-                let inset = px(metrics::PRESENTER_PADDING_Y) + px(metrics::ITEM_MARGIN_Y);
+                // The submenu's first item lines up with the item it opens from.
+                let inset = px(metrics::BORDER)
+                    + px(metrics::PRESENTER_PADDING_Y)
+                    + px(metrics::ITEM_MARGIN_Y);
                 let top = above.origin.1 + row.highlight.y - inset;
                 let left = above.origin.0;
                 let right = left + above.layout.width;
@@ -403,29 +431,43 @@ fn open_level(level: usize) -> Option<()> {
         dpi => dpi,
     };
     let area = work_area(hwnd).unwrap_or((x - 4000, y - 4000, x + 4000, y + 4000));
-    let em = px_of_dip(metrics::TEXT_SIZE, dpi);
+    let label_font = Font::new(&TEXT_FACES, metrics::TEXT_SIZE, dpi);
     let widths: Vec<i32> = entries
         .iter()
         .map(|entry| match entry.item() {
-            Some(item) => text::measure(&item.label, &TEXT_FACES, em),
+            Some(item) => text::measure(&item.label, &label_font),
             None => 0,
         })
         .collect();
-    let shortcut_em = px_of_dip(metrics::SHORTCUT_TEXT_SIZE, dpi);
+    let shortcut_font = Font::new(&TEXT_FACES, metrics::SHORTCUT_TEXT_SIZE, dpi);
     let shortcut_widths: Vec<i32> = entries
         .iter()
         .map(
             |entry| match entry.item().and_then(|item| item.shortcut.as_deref()) {
-                Some(shortcut) => text::measure(shortcut, &TEXT_FACES, shortcut_em),
+                Some(shortcut) => text::measure(shortcut, &shortcut_font),
                 None => 0,
             },
         )
         .collect();
-    let laid = layout_with_shortcuts(&entries, &widths, &shortcut_widths, dpi);
-    let art = row_art(&entries, &laid);
+    // The label's line as the face measures it, as a TextBlock is as high as its line.
+    let line = match text::line_height(&label_font) {
+        line if line > 0 => line,
+        _ => px_of_dip(metrics::LINE_HEIGHT, dpi),
+    };
+    let laid = layout_lines(&entries, &widths, &shortcut_widths, line, dpi);
+    let palette = with_session(|s| s.palette)?;
+    let art = row_art(&entries, &laid, &palette);
     let gap = px_of_dip(metrics::ANCHOR_GAP, dpi);
     let (left, top) = place(anchor, (laid.width, laid.height), area, gap);
     let (width, height) = (laid.width, laid.height);
+    // It slides and fades in out of its anchor, unless the user turned animations off.
+    let opening = animations_on().then(|| Opening {
+        started: Instant::now(),
+        from: slide_from(anchor, (left, top)),
+        entrance: menu_entrance(dpi),
+    });
+    let first = opening.as_ref().map(|o| o.frame()).unwrap_or_default();
+    let start = first.at((left, top));
     with_session(|s| {
         s.windows.push(LevelWindow {
             hwnd,
@@ -434,12 +476,41 @@ fn open_level(level: usize) -> Option<()> {
             layout: laid,
             art,
             provider: None,
+            shadow: None,
+            opening,
+            fade: first.fade,
         });
     });
     // SAFETY: a window of this thread, shown once it has its place and its look.
     unsafe {
         style(hwnd, &theme);
-        SetWindowPos(hwnd, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            start.0,
+            start.1,
+            width,
+            height,
+            SWP_NOACTIVATE,
+        );
+    }
+    // WinUI's flyout shadow, under the menu's window, fading in with it.
+    let shadow = menu_shadow(&theme).and_then(|layers| {
+        let radius = if theme.rounded() {
+            px_of_dip(metrics::CORNER_RADIUS, dpi) as f32
+        } else {
+            0.0
+        };
+        let alpha = first.shadow_alpha();
+        ShadowWindow::open(&layers, (width, height), radius, dpi, start, hwnd, alpha)
+    });
+    with_session(|s| {
+        if let Some(window) = s.windows.iter_mut().find(|w| w.hwnd == hwnd) {
+            window.shadow = shadow;
+        }
+    });
+    // SAFETY: as above.
+    unsafe {
         if level == 0 {
             ShowWindow(hwnd, SW_SHOW);
         } else {
@@ -447,8 +518,132 @@ fn open_level(level: usize) -> Option<()> {
             // Drawn as active, so DWM keeps its acrylic.
             SendMessageW(hwnd, WM_NCACTIVATE, 1, 0);
         }
+        if !first.done {
+            SetTimer(hwnd, ENTRANCE_TIMER, ENTRANCE_STEP_MS, None);
+        }
     }
     Some(())
+}
+
+/// A level's entrance while it runs.
+struct Opening {
+    started: Instant,
+    /// The way it slides in ([`slide_from`]).
+    from: (i32, i32),
+    entrance: Entrance,
+}
+
+/// One step of a level's entrance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Step {
+    /// How far from where it ends the window is, in pixels on each axis.
+    offset: (i32, i32),
+    /// How far its content has faded in, 0 to 1.
+    fade: f32,
+    done: bool,
+}
+
+impl Default for Step {
+    /// Where it ends, fully shown.
+    fn default() -> Step {
+        Step {
+            offset: (0, 0),
+            fade: 1.0,
+            done: true,
+        }
+    }
+}
+
+impl Step {
+    /// Where the window's top left corner is in this step, for a level that ends at `origin`.
+    fn at(&self, origin: (i32, i32)) -> (i32, i32) {
+        (origin.0 + self.offset.0, origin.1 + self.offset.1)
+    }
+
+    /// The shadow's opacity in this step, 0 to 255.
+    fn shadow_alpha(&self) -> u8 {
+        (self.fade * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+}
+
+impl Opening {
+    /// The entrance now.
+    fn frame(&self) -> Step {
+        let elapsed = self.started.elapsed().as_secs_f64() * 1000.0;
+        let frame = self.entrance.at(elapsed);
+        let distance = frame.offset.round() as i32;
+        Step {
+            offset: (self.from.0 * distance, self.from.1 * distance),
+            fade: frame.opacity as f32,
+            done: frame.done,
+        }
+    }
+}
+
+/// How often an entrance moves on: about once a frame at 60 Hz, as often as a timer runs.
+const ENTRANCE_STEP_MS: u32 = 10;
+
+/// Whether the user lets windows animate (Settings, Accessibility, Animation effects), which
+/// WinUI follows for its own animations.
+fn animations_on() -> bool {
+    let mut on = 1i32;
+    // SAFETY: a plain read of a setting into a value of its size.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut on as *mut i32 as *mut std::ffi::c_void,
+            0,
+        )
+    };
+    read == 0 || on != 0
+}
+
+/// Moves the entrance of the level whose window is `hwnd` on a step: the window and its
+/// shadow towards where they end, its content further in. Stops the timer once it is over.
+fn step_entrance(hwnd: HWND) {
+    let stepped = with_session(|s| {
+        let window = s.windows.iter_mut().find(|w| w.hwnd == hwnd)?;
+        let step = window
+            .opening
+            .as_ref()
+            .map(Opening::frame)
+            .unwrap_or_default();
+        window.fade = step.fade;
+        if step.done {
+            window.opening = None;
+        }
+        let at = step.at(window.origin);
+        if let Some(shadow) = &window.shadow {
+            shadow.move_to(at, hwnd);
+            shadow.set_opacity(step.shadow_alpha());
+        }
+        Some((at, step.done))
+    })
+    .flatten();
+    // SAFETY: a window of this thread.
+    unsafe {
+        match stepped {
+            Some((at, done)) => {
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    at.0,
+                    at.1,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                InvalidateRect(hwnd, null(), 0);
+                if done {
+                    KillTimer(hwnd, ENTRANCE_TIMER);
+                }
+            }
+            None => {
+                KillTimer(hwnd, ENTRANCE_TIMER);
+            }
+        }
+    }
 }
 
 /// The window styles of a level's window: a popup with a sizing frame, which `WM_NCCALCSIZE`
@@ -489,8 +684,8 @@ fn create_level_window(class: &[u16], name: &str, level: usize, at: (i32, i32)) 
 }
 
 /// DWM's window attributes a level's window takes for `theme`, as (attribute, value): dark or
-/// light, no open animation (a menu has none), the larger rounded corners of a flyout from
-/// Windows 11, and the transient acrylic backdrop where it is drawn.
+/// light, none of DWM's own open animation (the menu plays WinUI's), the larger rounded
+/// corners of a flyout from Windows 11, and the transient acrylic backdrop where it is drawn.
 pub(super) fn frame_attributes(theme: &Theme) -> Vec<(u32, i32)> {
     let mut attributes = vec![
         (DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(theme.dark)),
@@ -498,6 +693,8 @@ pub(super) fn frame_attributes(theme: &Theme) -> Vec<(u32, i32)> {
     ];
     if theme.rounded() {
         attributes.push((DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND));
+        // The menu draws WinUI's own border (SurfaceStrokeColorFlyout), so DWM draws none.
+        attributes.push((DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE));
     }
     if theme.backdrop() == Backdrop::Acrylic {
         attributes.push((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW));
@@ -545,15 +742,15 @@ pub(crate) fn work_area(hwnd: HWND) -> Option<ScreenRect> {
     }
 }
 
-/// The text and glyphs of each row of `laid`, rasterized at its DPI.
-pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
-    let px = |dip: u32| px_of_dip(dip, laid.dpi);
-    let em = px(metrics::TEXT_SIZE);
-    let glyph_mask = |symbol: Option<char>, at: Option<Rect>, size: u32| {
+/// The text and glyphs of each row of `laid`, rasterized at its DPI for the colors of
+/// `palette`, which DirectWrite's antialiasing follows.
+pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout, palette: &MenuPalette) -> Vec<RowArt> {
+    let label_font = Font::new(&TEXT_FACES, metrics::TEXT_SIZE, laid.dpi).ink(palette.text);
+    let glyph_mask = |symbol: Option<char>, at: Option<Rect>, size: u32, ink| {
         let (symbol, at) = (symbol?.to_string(), at?);
         let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
-        let em = px(size);
-        let cover = text::mask(&symbol, &ICON_FACES, em, (width, height), Align::Center)?;
+        let font = Font::new(&ICON_FACES, size, laid.dpi).ink(ink);
+        let cover = text::mask(&symbol, &font, (width, height), Align::Center)?;
         Some(Mask {
             width,
             height,
@@ -567,17 +764,18 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
                 return RowArt::default();
             };
             let (width, height) = (row.text.w.max(0) as usize, row.text.h.max(0) as usize);
-            let label = text::mask(&item.label, &TEXT_FACES, em, (width, height), Align::Left);
+            let label = text::mask(&item.label, &label_font, (width, height), Align::Top);
             let check = (item.checked == Some(true)).then_some(glyph::CHECK);
-            let chevron = item.opens_submenu().then_some(glyph::CHEVRON_RIGHT);
+            let chevron = item.opens_submenu().then_some(glyph::CHEVRON_RIGHT_MED);
             let shortcut = item
                 .shortcut
                 .as_deref()
                 .zip(row.shortcut)
                 .and_then(|(text, at)| {
                     let (width, height) = (at.w.max(0) as usize, at.h.max(0) as usize);
-                    let em = px(metrics::SHORTCUT_TEXT_SIZE);
-                    let cover = text::mask(text, &TEXT_FACES, em, (width, height), Align::Left)?;
+                    let font = Font::new(&TEXT_FACES, metrics::SHORTCUT_TEXT_SIZE, laid.dpi)
+                        .ink(palette.shortcut);
+                    let cover = text::mask(text, &font, (width, height), Align::Top)?;
                     Some(Mask {
                         width,
                         height,
@@ -591,30 +789,33 @@ pub fn row_art(entries: &[MenuEntry], laid: &MenuLayout) -> Vec<RowArt> {
                     height,
                     cover,
                 }),
-                glyph: glyph_mask(item.glyph, row.glyph, metrics::GLYPH_SIZE),
-                check: glyph_mask(check, row.check, metrics::GLYPH_SIZE),
-                chevron: glyph_mask(chevron, row.chevron, metrics::CHEVRON_SIZE),
-                underline: underline(&item.label, item.access_key, row.text, em),
+                glyph: glyph_mask(item.glyph, row.glyph, metrics::GLYPH_SIZE, palette.text),
+                check: glyph_mask(check, row.check, metrics::CHECK_SIZE, palette.check),
+                chevron: glyph_mask(chevron, row.chevron, metrics::CHEVRON_SIZE, palette.chevron),
+                underline: underline(&item.label, item.access_key, row.text, &label_font),
             }
         })
         .collect()
 }
 
 /// The line under the first letter of `label` that is its access key `key`, a little below
-/// the baseline of the label's line, vertically centred in `bounds`.
-fn underline(label: &str, key: Option<char>, bounds: Rect, em: i32) -> Option<Rect> {
+/// the baseline of the label, whose line starts at the top of `bounds`. WinUI has no access
+/// key underlines; Windows menus do, and these keep the menu usable as one.
+fn underline(label: &str, key: Option<char>, bounds: Rect, font: &Font<'_>) -> Option<Rect> {
     let key = key?;
+    let em = font.em();
     let (at, letter) = label
         .char_indices()
         .find(|(_, c)| super::same_key(key, *c))?;
-    let before = text::measure(&label[..at], &TEXT_FACES, em);
-    let width = text::measure(&letter.to_string(), &TEXT_FACES, em);
+    let before = text::measure(&label[..at], font);
+    let width = text::measure(&letter.to_string(), font);
     if before + width > bounds.w {
         return None;
     }
     Some(Rect {
         x: bounds.x + before,
-        y: bounds.y + bounds.h / 2 + em * 42 / 100 + 1,
+        // Segoe UI's baseline is 1.08 em below the top of its line.
+        y: bounds.y + em * 108 / 100 + (em / 14).max(1),
         w: width,
         h: (em / 14).max(1),
     })
@@ -657,6 +858,8 @@ impl Session {
             focus: self.state.focus(level),
             pressed,
             cues: self.cues,
+            focus_visual: self.focus_visual,
+            fade: window.fade,
             palette: &self.palette,
         };
         Some((render(&look), window.layout.width, window.layout.height))
@@ -740,7 +943,12 @@ fn pointer(screen: (i32, i32), action: Pointer) {
                 s.pointer = screen;
                 let deepest = s.state.depth() - 1;
                 let (level, entry) = hit.unwrap_or((deepest, None));
-                s.state.hover(&s.entries, level, entry)
+                let outcome = s.state.hover(&s.entries, level, entry);
+                // The pointer took the focus over: no focus rectangle, as in WinUI.
+                if outcome == Outcome::Changed && s.focus_visual {
+                    s.focus_visual = false;
+                }
+                outcome
             }
             Pointer::Down => match hit {
                 None => Outcome::Dismiss,
@@ -782,7 +990,8 @@ fn keyed(vk: u16, alt: bool) {
     };
     let outcome = with_session(|s| {
         let cued = !std::mem::replace(&mut s.cues, true);
-        match (cued, s.state.key(&s.entries, key)) {
+        let shown = !std::mem::replace(&mut s.focus_visual, true);
+        match (cued || shown, s.state.key(&s.entries, key)) {
             (true, Outcome::Nothing) => Outcome::Changed,
             (_, outcome) => outcome,
         }
@@ -976,6 +1185,10 @@ unsafe extern "system" fn menu_proc(
         }
         // The characters the keys make are not wanted: no beep, no system menu.
         WM_CHAR | WM_SYSCHAR => 0,
+        WM_TIMER if wparam == ENTRANCE_TIMER => {
+            step_entrance(hwnd);
+            0
+        }
         WM_TIMER if wparam == SETTLE_TIMER => {
             KillTimer(hwnd, SETTLE_TIMER);
             let outcome = with_session(|s| s.state.settle(&s.entries));
@@ -1053,7 +1266,7 @@ mod tests {
     #[test]
     fn fr24_the_tray_menu_window_is_a_windows_11_flyout() {
         // On Windows 11 22H2 and later: rounded, acrylic, in the user's light or dark theme,
-        // with no open animation.
+        // with none of DWM's own open animation.
         let light = Theme::light();
         let attributes = frame_attributes(&light);
         assert_eq!(
@@ -1065,6 +1278,11 @@ mod tests {
             Some(DWMSBT_TRANSIENTWINDOW)
         );
         assert_eq!(value(&attributes, DWMWA_USE_IMMERSIVE_DARK_MODE), Some(0));
+        // The menu draws WinUI's border itself; DWM's own is turned off.
+        assert_eq!(
+            value(&attributes, DWMWA_BORDER_COLOR),
+            Some(DWMWA_COLOR_NONE)
+        );
         assert_eq!(value(&attributes, DWMWA_TRANSITIONS_FORCEDISABLED), Some(1));
         let dark = Theme {
             dark: true,
@@ -1125,7 +1343,9 @@ mod tests {
             assert_eq!(answers.len(), frame_attributes(&theme).len());
             for (attribute, answer) in &answers {
                 let known = match *attribute {
-                    DWMWA_WINDOW_CORNER_PREFERENCE => theme.build >= ROUNDED_BUILD,
+                    DWMWA_WINDOW_CORNER_PREFERENCE | DWMWA_BORDER_COLOR => {
+                        theme.build >= ROUNDED_BUILD
+                    }
                     DWMWA_SYSTEMBACKDROP_TYPE => theme.build >= BACKDROP_BUILD,
                     _ => true,
                 };

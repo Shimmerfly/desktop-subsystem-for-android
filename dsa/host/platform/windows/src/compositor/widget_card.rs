@@ -106,10 +106,10 @@ mod window {
     };
     use crate::compositor::fluent::glyph;
     use crate::compositor::fluent::text::{self, Align, ICON_FACES, TEXT_FACES};
+    use crate::compositor::fluent::Argb;
     use crate::compositor::fluent::{read_theme, Canvas};
     use crate::compositor::fluent_menu::automation::{self, Action, View, ViewLevel, ViewRow};
     use crate::compositor::fluent_menu::{work_area, WM_MENU_ACTION};
-    use crate::compositor::widgets::px_of_dip;
 
     /// The timer that fades the card in.
     const FADE_TIMER: usize = 1;
@@ -169,10 +169,10 @@ mod window {
     /// How wide each action's label is in pixels on a monitor of `dpi`, in the text face and
     /// size the card writes it in, which the card's width follows.
     pub fn label_widths(actions: &[CardAction], text: &MenuText, dpi: u32) -> Vec<i32> {
-        let em = px_of_dip(LABEL_TEXT_DIP, dpi);
+        let font = text::Font::new(&TEXT_FACES, LABEL_TEXT_DIP, dpi);
         actions
             .iter()
-            .map(|action| text::measure(action.label(text), &TEXT_FACES, em))
+            .map(|action| text::measure(action.label(text), &font))
             .collect()
     }
 
@@ -252,7 +252,7 @@ mod window {
         let look = card_look(&theme);
         // The glass shows what is under the card now, taken before the card covers it.
         let behind = look.glass().then(|| capture(layout.window)).flatten();
-        let masks = masks(&layout, &text, &title);
+        let masks = masks(&layout, &text, &title, look.text);
         let mut names: Vec<String> = actions
             .iter()
             .map(|action| action.label(&text).to_string())
@@ -309,7 +309,10 @@ mod window {
         automation::raise_opened(&view, 0);
         announce();
         run(hwnd);
-        close(previous)
+        let chosen = close(previous);
+        // Nothing of DirectWrite stays held while no card is open.
+        text::release();
+        chosen
     }
 
     /// The card's UI Automation view.
@@ -374,26 +377,21 @@ mod window {
 
     /// The text and glyphs of the card, rasterized at its DPI: the app's name, the info
     /// button's "i", and each action's icon and label.
-    fn masks(layout: &CardLayout, text: &MenuText, title: &str) -> Vec<Mask> {
-        let px = |dip: u32| px_of_dip(dip, layout.dpi);
-        let draw = |content: &str, faces: &[&str], em: i32, at: Rect| {
+    fn masks(layout: &CardLayout, text: &MenuText, title: &str, ink: Argb) -> Vec<Mask> {
+        let draw = |content: &str, faces: &[&str], size_dip: u32, at: Rect| {
             let size = (at.2.max(0) as usize, at.3.max(0) as usize);
-            text::mask(content, faces, em, size, Align::Center).map(|cover| Mask { at, cover })
+            let font = text::Font::new(faces, size_dip, layout.dpi).ink(ink);
+            text::mask(content, &font, size, Align::Center).map(|cover| Mask { at, cover })
         };
         let mut out = Vec::new();
-        out.extend(draw(title, &TEXT_FACES, px(TITLE_TEXT_DIP), layout.title));
+        out.extend(draw(title, &TEXT_FACES, TITLE_TEXT_DIP, layout.title));
         let info = layout.bounds_of(CardPart::Info);
-        out.extend(draw(
-            &glyph::INFO.to_string(),
-            &ICON_FACES,
-            px(ICON_DIP),
-            info,
-        ));
+        out.extend(draw(&glyph::INFO.to_string(), &ICON_FACES, ICON_DIP, info));
         for cell in &layout.cells {
             let icon = action_glyph(cell.action).to_string();
-            out.extend(draw(&icon, &ICON_FACES, px(ICON_DIP), cell.icon));
+            out.extend(draw(&icon, &ICON_FACES, ICON_DIP, cell.icon));
             let label = cell.action.label(text);
-            out.extend(draw(label, &TEXT_FACES, px(LABEL_TEXT_DIP), cell.label));
+            out.extend(draw(label, &TEXT_FACES, LABEL_TEXT_DIP, cell.label));
         }
         out
     }
@@ -502,7 +500,13 @@ mod window {
         text: &MenuText,
         title: &str,
     ) -> Vec<u8> {
-        compose(layout, look, behind, state, &masks(layout, text, title))
+        compose(
+            layout,
+            look,
+            behind,
+            state,
+            &masks(layout, text, title, look.text),
+        )
     }
 
     /// The card's picture with `masks` written over it in its text color.
