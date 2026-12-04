@@ -22,8 +22,9 @@ apps see the computer as it is.
    (`batch`). The HAL passes both to the host (`SensorActivate`), which starts the sensor.
    The host runs a sensor only while the framework has it on, and stops every sensor when
    the connection ends.
-3. The host converts each reading to Android's units and axes and sends what it has every
-   10 ms (`SensorReadings`). The HAL stamps the readings on the guest's boot clock, keeping
+3. The host converts each reading to Android's units and to the axes of the host's screen
+   as the user holds it (the guest's display never turns; the host turns each window with
+   its desktop), and sends what it has every 10 ms (`SensorReadings`). The HAL stamps the readings on the guest's boot clock, keeping
    their spacing on the host's, and writes them into the framework's event queue.
 
 The event queue is a fast message queue the framework makes and hands over in `initialize`.
