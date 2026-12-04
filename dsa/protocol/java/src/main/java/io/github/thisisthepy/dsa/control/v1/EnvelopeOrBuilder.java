@@ -2548,5 +2548,38 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.BluetoothName getBluetoothName();
 
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   * @return Whether the guestDiskSpaceQuery field is set.
+   */
+  boolean hasGuestDiskSpaceQuery();
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>
+   * @return The guestDiskSpaceQuery.
+   */
+  io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery getGuestDiskSpaceQuery();
+
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   * @return Whether the guestDiskSpace field is set.
+   */
+  boolean hasGuestDiskSpace();
+  /**
+   * <code>.dsa.control.v1.GuestDiskSpace guest_disk_space = 831;</code>
+   * @return The guestDiskSpace.
+   */
+  io.github.thisisthepy.dsa.control.v1.GuestDiskSpace getGuestDiskSpace();
+
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * @return Whether the guestDiskReserve field is set.
+   */
+  boolean hasGuestDiskReserve();
+  /**
+   * <code>.dsa.control.v1.GuestDiskReserve guest_disk_reserve = 832;</code>
+   * @return The guestDiskReserve.
+   */
+  io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

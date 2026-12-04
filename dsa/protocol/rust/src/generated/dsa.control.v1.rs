@@ -994,6 +994,47 @@ pub struct HostSleep {
 /// once the guest's pending file data is on its disk.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSleepReady {}
+/// Host to guest, to the control daemon: asks how full /data is now, answered with
+/// GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
+/// guest may write only what that volume still has free; the host asks when its volume's free
+/// space has moved since the last answer, and once after the daemon connects.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskSpaceQuery {}
+/// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskSpace {
+    /// The file system's size (statfs f_blocks times f_bsize).
+    #[prost(uint64, tag = "1")]
+    pub total_bytes: u64,
+    /// Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
+    /// file holds is not free.
+    #[prost(uint64, tag = "2")]
+    pub free_bytes: u64,
+    /// What the reserve file holds now: free space on /data the guest may not use, because the
+    /// host volume does not have it.
+    #[prost(uint64, tag = "3")]
+    pub reserve_bytes: u64,
+    /// Data the guest has written that is not on its disk yet (Dirty and Writeback in
+    /// /proc/meminfo). Once it lands it takes room on the host volume.
+    #[prost(uint64, tag = "4")]
+    pub unwritten_bytes: u64,
+    /// Why /data could not be read, when it could not; the other fields are zero then.
+    #[prost(string, tag = "5")]
+    pub error: ::prost::alloc::string::String,
+}
+/// Host to guest, to the control daemon: how large /data may be and how much of its free space
+/// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
+/// smaller (online, and never shrinks it), and sizes the reserve file on /data to `reserve_bytes`,
+/// so the space apps see free is what the host volume still has.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestDiskReserve {
+    /// Bytes the reserve file must hold.
+    #[prost(uint64, tag = "1")]
+    pub reserve_bytes: u64,
+    /// The size of the partition /data is on. Zero leaves the file system's size alone.
+    #[prost(uint64, tag = "2")]
+    pub data_partition_bytes: u64,
+}
 /// Guest to host, from the guest's power HAL: the framework turned a power mode on or off, or
 /// asked for a boost. The host runs the guest's processors faster or more frugally to match.
 /// The HAL sends every mode that is on each time it subscribes to the channel, and the
@@ -4142,7 +4183,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 830, 831, 832"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4612,6 +4653,12 @@ pub mod envelope {
         BluetoothNameRequest(super::BluetoothNameRequest),
         #[prost(message, tag = "820")]
         BluetoothName(super::BluetoothName),
+        #[prost(message, tag = "830")]
+        GuestDiskSpaceQuery(super::GuestDiskSpaceQuery),
+        #[prost(message, tag = "831")]
+        GuestDiskSpace(super::GuestDiskSpace),
+        #[prost(message, tag = "832")]
+        GuestDiskReserve(super::GuestDiskReserve),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

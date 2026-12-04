@@ -11,12 +11,20 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # system's resident services (the extension services, the media provider, the network
     # stack), the daemon pages its anonymous memory back to zram (process_madvise with
     # MADV_PAGEOUT). The kernel asks SYS_NICE of a caller that advises another process, and
-    # SYS_PTRACE to read the address space of another user's process.
-    capabilities SYS_NICE SYS_PTRACE
+    # SYS_PTRACE to read the address space of another user's process. SYS_RESOURCE: the daemon
+    # grows /data online to its partition (EXT4_IOC_RESIZE_FS), which the kernel asks it of.
+    capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.
     priority -10
+
+# /data's space. The host grows the guest's disk to the size of the host volume it is on, and
+# dsa-channeld grows /data to the disk and keeps a reserve file in this folder, allocated and never
+# written, sized as the host says, so the free space apps see is what the host volume has free.
+on post-fs-data
+    mkdir /data/vendor/dsa 0770 system system
+    mkdir /data/vendor/dsa/disk 0700 system system
 
 # Tells the daemon, which tells the host, that Android has finished booting. A property of the
 # daemon's own, because the policy that lets a vendor process read system properties varies.
