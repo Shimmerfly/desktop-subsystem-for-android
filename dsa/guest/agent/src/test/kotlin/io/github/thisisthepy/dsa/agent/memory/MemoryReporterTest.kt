@@ -163,6 +163,45 @@ Hugepagesize:       2048 kB
     }
 
     @Test
+    fun fr4_reading_the_guest_memory_does_not_hold_the_agents_thread() {
+        // Reading every process's memory took 0.6 to 1.2 s on a test runner, and a window's
+        // new size waited that long behind it on the agent's thread. The reading runs
+        // elsewhere; the agent's thread only sends what was read.
+        val reads = mutableListOf<() -> Unit>()
+        locator.up = daemon
+        Agent(
+            AGENT, FakeTasks(), FakeActions(), locator, FakeWindowing(), FakeInjector(), scheduler, log,
+            memory = memory,
+            reads = { work -> reads += work },
+        ).start()
+        scheduler.runDue()
+        val ask = Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray()
+        daemon.deliver(ask)
+        scheduler.runDue()
+
+        // The agent's thread is free again with the reading still under way.
+        assertEquals(1, reads.size)
+        assertTrue(memoryReports().isEmpty())
+
+        // A second request meanwhile starts no second reading at once, but is answered by one
+        // after the first, so its answer is no older than it.
+        daemon.deliver(ask)
+        scheduler.runDue()
+        assertEquals(1, reads.size)
+
+        memory.running = listOf(ProcessPss(500, "system", 200_000))
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(1, memoryReports().size)
+        assertEquals(1, reads.size)
+        reads.removeAt(0)()
+        scheduler.runDue()
+        assertEquals(2, memoryReports().size)
+        assertEquals(200_000L, memoryReports().last().guestMemory.totalPssKb)
+        assertTrue(reads.isEmpty())
+    }
+
+    @Test
     fun nfr1_the_agent_reports_memory_periodically_while_connected() {
         started()
         assertEquals(0, memoryReports().size)

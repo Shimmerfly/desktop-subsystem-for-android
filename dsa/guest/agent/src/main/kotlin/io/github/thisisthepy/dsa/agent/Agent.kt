@@ -257,6 +257,13 @@ class Agent(
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
     /** Android's Bluetooth adapter, which is on only while an app that uses it is open. */
     bluetooth: BluetoothPort = BluetoothPort.NONE,
+    /**
+     * Runs a slow read off the scheduler's thread: the guest's memory and the launcher's apps
+     * with their icons and shortcuts. Each took most of a second on a test runner with two
+     * processors, and every window size and request from the host waits for that thread.
+     * The fakes' default runs the read at once.
+     */
+    reads: (() -> Unit) -> Unit = { work -> work() },
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -365,7 +372,14 @@ class Agent(
     )
     private val lifecycle = Lifecycle(power, { frame -> channel.send(frame) }, log, { reporter.reported.isNotEmpty() })
     private val memoryReporter = memory?.let {
-        MemoryReporter(it, scheduler, log, isConnected = { channel.connected }, send = { frame -> channel.send(frame) })
+        MemoryReporter(
+            it,
+            scheduler,
+            log,
+            isConnected = { channel.connected },
+            send = { frame -> channel.send(frame) },
+            background = reads,
+        )
     }
     private val clipboardSync = ClipboardSync(clipboard, { frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val settingsSync = SystemSettingsSync(systemSettings, log)
