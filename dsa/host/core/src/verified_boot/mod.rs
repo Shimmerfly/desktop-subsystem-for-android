@@ -543,7 +543,10 @@ struct Chain {
 /// Reads the vbmeta images of `disk` and checks each one's signature, the keys of the chain and,
 /// with `hashes`, the hash of every partition a hash descriptor covers.
 fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, String> {
-    let top = disk.vbmeta("vbmeta", true, true)?;
+    // libavb reads the top-level vbmeta with the suffix of the slot it boots, and so does the
+    // guest's first-stage init (its fstab marks vbmeta `slotselect`): on DSA's disks that is
+    // `vbmeta_a`. Only a chain descriptor can name a partition that takes no suffix.
+    let top = disk.vbmeta("vbmeta", true, false)?;
     let mut images = vec![top.clone()];
     let mut checks: Vec<Descriptor> = Vec::new();
     for descriptor in top.descriptors().map_err(|why| format!("vbmeta: {why}"))? {
@@ -686,15 +689,21 @@ impl Verifier {
             Ok(key) => key,
             Err(why) => {
                 // Nothing to check against: the vbmeta digest is still given when it can be
-                // read, so the guest's own check of its vbmeta images passes.
-                let vbmeta = Disk::open(attached)
-                    .and_then(|mut disk| read_chain(&mut disk, None))
-                    .map(|chain| chain.facts)
-                    .ok();
+                // read, so the guest's own check of its vbmeta images passes. When it cannot,
+                // the boot still goes ahead unlocked, and its account says why no digest is
+                // given instead of leaving it out silently.
+                let (vbmeta, because) =
+                    match Disk::open(attached).and_then(|mut disk| read_chain(&mut disk, None)) {
+                        Ok(chain) => (Some(chain.facts), why.clone()),
+                        Err(unread) => (
+                            None,
+                            format!("{why}, and no vbmeta digest is given: {unread}"),
+                        ),
+                    };
                 return Ok(VerifiedBoot {
                     state: BootState::Unverified,
                     vbmeta,
-                    unverified_because: Some(why.clone()),
+                    unverified_because: Some(because),
                 });
             }
         };
