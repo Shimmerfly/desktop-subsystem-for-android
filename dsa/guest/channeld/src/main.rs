@@ -53,6 +53,7 @@ mod daemon {
     use std::thread;
 
     use dsa_guest_channeld::arm_translation::{self, ArmTranslation, BootFacts};
+    use dsa_guest_channeld::data_disk::DataDisk;
     use dsa_guest_channeld::gamepad::{uinput::Uinput, GamepadDevices};
     use dsa_guest_channeld::gapps::{self, Gapps, GuestFacts};
     use dsa_guest_channeld::logbridge::{
@@ -1461,6 +1462,7 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
+        let data_disk_to_host = to_host.clone();
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .on_developer_mode(switch_adb)
@@ -1489,6 +1491,12 @@ mod daemon {
                     Some(dsa_guest_channeld::smaps::process_shares(&mappings, &mounts).dax_kib)
                 })
                 .on_gamepads(gamepads)
+                // /data as large as the host's volume, its free space the volume's.
+                .on_data_disk(Arc::new(DataDisk::new(
+                    Box::new(dsa_guest_channeld::data_disk::system::SystemVolume::of_system()),
+                    data_disk_to_host,
+                    |line| say!("{line}"),
+                )))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),

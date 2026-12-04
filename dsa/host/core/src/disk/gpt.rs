@@ -272,3 +272,147 @@ pub fn keep_only(disk: &mut (impl Read + Write + Seek), names: &[&str]) -> io::R
     disk.flush()?;
     Ok(dropped)
 }
+
+/// The sectors a partition is sized in when it grows: 1 MiB, so a file system's blocks stay
+/// aligned.
+const GROWTH_ALIGN: u64 = (1 << 20) / SECTOR;
+
+/// Fits the partition table of `disk`, now `disk_bytes` long, to that size: the backup table
+/// moves to the new end, the protective MBR covers the whole disk, and the partition `name`,
+/// which must be the last on the disk, grows to fill what follows it (in whole mebibytes).
+/// Returns the partition's size in bytes afterwards.
+///
+/// A disk only grows: a partition table that already ends at the disk's end, or a disk
+/// smaller than the table says, is left as it is. Nothing a partition holds moves, so the
+/// file system on `name` keeps its data and grows into the space afterwards.
+pub fn grow_last_partition(
+    disk: &mut (impl Read + Write + Seek),
+    disk_bytes: u64,
+    name: &str,
+) -> io::Result<u64> {
+    let mut header = [0u8; SECTOR as usize];
+    disk.seek(SeekFrom::Start(SECTOR))?;
+    disk.read_exact(&mut header)?;
+    if &header[0..8] != b"EFI PART" {
+        return Err(invalid("the disk has no GUID partition table"));
+    }
+    let found = partitions(disk)?;
+    let part = found
+        .iter()
+        .find(|p| p.name == name)
+        .cloned()
+        .ok_or_else(|| invalid(format!("the disk has no {name} partition")))?;
+    if found.iter().any(|p| p.name != name && p.start > part.start) {
+        return Err(invalid(format!(
+            "the {name} partition is not the last on the disk, so it cannot grow"
+        )));
+    }
+    let u64_at = |h: &[u8], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
+    let entries_lba = u64_at(&header, 72);
+    let count = u32::from_le_bytes(header[80..84].try_into().unwrap()) as usize;
+    let entry_size = u32::from_le_bytes(header[84..88].try_into().unwrap()) as usize;
+    let entry_sectors = ((count * entry_size) as u64).div_ceil(SECTOR);
+    let old_backup_lba = u64_at(&header, 32);
+    let old_last_usable = u64_at(&header, 48);
+
+    let disk_sectors = disk_bytes / SECTOR;
+    let backup_lba = disk_sectors
+        .checked_sub(1)
+        .ok_or_else(|| invalid("the disk is empty"))?;
+    let backup_entries_lba = backup_lba
+        .checked_sub(entry_sectors)
+        .ok_or_else(|| invalid("the disk is too small for its partition table"))?;
+    let last_usable = backup_entries_lba - 1;
+    let first = part.start / SECTOR;
+    let old_last = first + part.len / SECTOR - 1;
+    if last_usable <= old_last_usable || backup_lba <= old_backup_lba {
+        // Already fitted, or the disk is not larger than the table: nothing grows.
+        return Ok(part.len);
+    }
+    let sectors = (last_usable + 1 - first) / GROWTH_ALIGN * GROWTH_ALIGN;
+    let last = (first + sectors - 1).max(old_last);
+
+    let table_bytes = entry_sectors as usize * SECTOR as usize;
+    let mut table = vec![0u8; table_bytes];
+    disk.seek(SeekFrom::Start(entries_lba * SECTOR))?;
+    disk.read_exact(&mut table)?;
+    let mut grown = false;
+    for entry in table.chunks_mut(entry_size).take(count) {
+        if entry[0..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let units: Vec<u16> = entry[56..128]
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        if String::from_utf16_lossy(&units) == name
+            && u64::from_le_bytes(entry[32..40].try_into().unwrap()) == first
+        {
+            entry[40..48].copy_from_slice(&last.to_le_bytes());
+            grown = true;
+        }
+    }
+    if !grown {
+        return Err(invalid(format!(
+            "the {name} partition's entry was not found"
+        )));
+    }
+    let entries_crc = crc32(&table[..count * entry_size]);
+    let header_size = match u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize {
+        0 => 92,
+        n => n.min(SECTOR as usize),
+    };
+    let seal = |mut h: [u8; SECTOR as usize]| {
+        h[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+        h[16..20].fill(0);
+        let crc = crc32(&h[..header_size]);
+        h[16..20].copy_from_slice(&crc.to_le_bytes());
+        h
+    };
+    let mut primary = header;
+    primary[32..40].copy_from_slice(&backup_lba.to_le_bytes());
+    primary[48..56].copy_from_slice(&last_usable.to_le_bytes());
+    let mut backup = primary;
+    backup[24..32].copy_from_slice(&backup_lba.to_le_bytes());
+    backup[32..40].copy_from_slice(&1u64.to_le_bytes());
+    backup[72..80].copy_from_slice(&backup_entries_lba.to_le_bytes());
+    let (primary, backup) = (seal(primary), seal(backup));
+
+    // The backup first: until the primary names it, the old backup still stands for it.
+    disk.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
+    disk.write_all(&table)?;
+    disk.seek(SeekFrom::Start(backup_lba * SECTOR))?;
+    disk.write_all(&backup)?;
+    disk.seek(SeekFrom::Start(entries_lba * SECTOR))?;
+    disk.write_all(&table)?;
+    disk.seek(SeekFrom::Start(SECTOR))?;
+    disk.write_all(&primary)?;
+    // The old backup header now lies inside the grown partition, past its file system's end;
+    // it is cleared, so no tool mistakes it for this disk's table.
+    if old_backup_lba > 1 && old_backup_lba < backup_lba {
+        disk.seek(SeekFrom::Start(old_backup_lba * SECTOR))?;
+        disk.write_all(&[0u8; SECTOR as usize])?;
+    }
+    // The protective MBR's partition covers the whole disk, up to what 32 bits can say.
+    let mut mbr = [0u8; SECTOR as usize];
+    disk.seek(SeekFrom::Start(0))?;
+    disk.read_exact(&mut mbr)?;
+    if mbr[510..512] == [0x55, 0xAA] {
+        let mut changed = false;
+        for slot in 0..4 {
+            let at = 446 + slot * 16;
+            if mbr[at + 4] == 0xEE {
+                let size = u32::try_from(disk_sectors - 1).unwrap_or(u32::MAX);
+                mbr[at + 12..at + 16].copy_from_slice(&size.to_le_bytes());
+                changed = true;
+            }
+        }
+        if changed {
+            disk.seek(SeekFrom::Start(0))?;
+            disk.write_all(&mbr)?;
+        }
+    }
+    disk.flush()?;
+    Ok((last + 1 - first) * SECTOR)
+}

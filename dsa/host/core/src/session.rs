@@ -46,6 +46,11 @@
 //! - Whether the host is short of memory ([`Session::host_memory_low`]) goes to the guest
 //!   whenever it changes, and when the agent connects while the host is short. The guest
 //!   then ends its cached app processes and drops its caches, so the host gets memory back.
+//! - Once Android has booted, the session looks at the host volume that holds the guest's disk
+//!   every few seconds ([`GuestLauncher::disk_facts`]). When its free space has moved, the
+//!   guest's daemon is asked how `/data` stands, and given the reserve that makes the space
+//!   apps see free the volume's own, and the partition `/data` grows to (see
+//!   [`crate::disk::space`]).
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -144,6 +149,7 @@ use crate::background::{
 use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
+use crate::disk::space::{self as disk_space, GuestSpace, SpaceFollower};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::{self, ShareHost, Sharing, SharingNow};
 use crate::files::{self, FileAction, FileTransfer};
@@ -520,6 +526,20 @@ pub trait GuestLauncher: Send + 'static {
     /// next guest at a fixed size instead.
     fn memory_growth_failed(&mut self, why: &str) {
         let _ = why;
+    }
+
+    /// The host volume that holds the running guest's disk file, and `/data`'s partition size
+    /// this boot (see [`crate::disk::space`]). The session asks every few seconds while the
+    /// guest runs, so it must not take long. `None`, the default, for a launcher that cannot
+    /// tell: the guest's free space is then left as its disk has it.
+    fn disk_facts(&mut self) -> Option<crate::disk::space::DiskFacts> {
+        None
+    }
+
+    /// How `/data` stood at the guest's last report, for the launcher to decide whether the
+    /// disk file is worth compacting once the guest stops.
+    fn guest_disk_space(&mut self, space: &crate::disk::space::GuestSpace) {
+        let _ = space;
     }
 }
 
@@ -1734,6 +1754,9 @@ impl Session {
             host_asleep: None,
             sleep_waiters: Vec::new(),
             clock_pending: None,
+            disk_follow: SpaceFollower::new(),
+            next_disk_look: Instant::now(),
+            disk_error_logged: false,
         };
         let worker = thread::Builder::new()
             .name("dsa-session".into())
@@ -4656,6 +4679,11 @@ fn hand_to_first<T: Clone>(watchers: &Mutex<Vec<Sender<T>>>, item: T) -> bool {
 /// How often an active session checks for requests while it waits on the channel.
 const POLL: Duration = Duration::from_millis(20);
 
+/// How often a running session looks at the free space of the host volume that holds the
+/// guest's disk. A look is one call to the platform, so it is cheap; the guest is asked only
+/// when the free space moved.
+const DISK_LOOK: Duration = Duration::from_secs(5);
+
 /// How long a question about ARM translation waits for the guest's control daemon.
 const ARM_TRANSLATION_WAIT: Duration = Duration::from_secs(5);
 
@@ -4862,6 +4890,12 @@ struct Worker {
     /// The host's wall clock when it woke, and when that was, while the guest has yet to be
     /// told: it was frozen or its agent was not connected.
     clock_pending: Option<(SystemTime, Instant)>,
+    /// When the guest is asked how `/data` stands (see [`crate::disk::space`]).
+    disk_follow: SpaceFollower,
+    /// When the session next looks at the host volume that holds the guest's disk.
+    next_disk_look: Instant,
+    /// Whether the guest's last disk report was an error already logged, so it is logged once.
+    disk_error_logged: bool,
 }
 
 impl Worker {
@@ -6841,6 +6875,8 @@ impl Worker {
         eprintln!("session: starting Android, asked by: {reason}");
         self.shared.set(SessionState::Starting, None);
         self.boot_completed_at = None;
+        self.disk_follow.reset();
+        self.disk_error_logged = false;
         self.agent_connected = false;
         self.agent_lost_at = None;
         self.prerequisite_missing = None;
@@ -7128,6 +7164,7 @@ impl Worker {
             self.tick_lifecycle();
             self.tick_refresh();
             self.tick_clock();
+            self.tick_disk_space();
             self.offer_host_clipboard();
             self.tick_notifications();
             let Some(connection) = self.connection.as_mut() else {
@@ -7164,6 +7201,75 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Looks at the host volume that holds the guest's disk every few seconds once Android has
+    /// booted, and asks the guest's daemon how `/data` stands when the volume's free space has
+    /// moved (see [`crate::disk::space`]). A frozen guest cannot answer, so it is not asked.
+    fn tick_disk_space(&mut self) {
+        let now = Instant::now();
+        if now < self.next_disk_look
+            || self.boot_completed_at.is_none()
+            || self.state() == SessionState::Frozen
+        {
+            return;
+        }
+        self.next_disk_look = now + DISK_LOOK;
+        let Some(facts) = self.launcher.disk_facts() else {
+            return;
+        };
+        if self.disk_follow.should_ask(facts.volume.free_bytes, now) {
+            self.send_body(Body::GuestDiskSpaceQuery(control::GuestDiskSpaceQuery {}));
+        }
+    }
+
+    /// The guest's daemon says how `/data` stands: it is given the reserve that makes its free
+    /// space the host volume's, and `/data`'s partition to grow to, when either changed.
+    fn guest_disk_space(&mut self, report: control::GuestDiskSpace) {
+        let now = Instant::now();
+        let facts = self.launcher.disk_facts();
+        if let Some(facts) = facts {
+            self.disk_follow.answered(facts.volume.free_bytes, now);
+        }
+        if !report.error.is_empty() {
+            if !std::mem::replace(&mut self.disk_error_logged, true) {
+                eprintln!(
+                    "disk: the guest could not say how /data stands, so its free space is not \
+                     matched to the host's: {}",
+                    report.error
+                );
+            }
+            return;
+        }
+        self.disk_error_logged = false;
+        let space = GuestSpace {
+            total_bytes: report.total_bytes,
+            free_bytes: report.free_bytes,
+            reserve_bytes: report.reserve_bytes,
+            unwritten_bytes: report.unwritten_bytes,
+        };
+        self.launcher.guest_disk_space(&space);
+        let Some(facts) = facts else {
+            return;
+        };
+        let reserve = disk_space::reserve_bytes(&space, facts.volume.free_bytes);
+        // /data grows to its partition once, early in the boot; a partition no larger than
+        // the file system (give or take a step) needs nothing.
+        let grow = facts.data_partition_bytes > space.total_bytes + disk_space::RESERVE_STEP;
+        if !grow && !disk_space::reserve_changed(space.reserve_bytes, reserve) {
+            return;
+        }
+        if grow {
+            eprintln!(
+                "disk: /data is {} MiB on a partition of {} MiB; the guest grows it",
+                space.total_bytes >> 20,
+                facts.data_partition_bytes >> 20
+            );
+        }
+        self.send_body(Body::GuestDiskReserve(control::GuestDiskReserve {
+            reserve_bytes: reserve,
+            data_partition_bytes: facts.data_partition_bytes,
+        }));
     }
 
     /// Sends the guest's daemon a clock probe when one is due and the input trace is on. A
@@ -7403,6 +7509,7 @@ impl Worker {
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
+            Some(Body::GuestDiskSpace(space)) => self.guest_disk_space(space),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),
             Some(Body::ClipboardText(clip)) => {
@@ -7641,6 +7748,8 @@ impl Worker {
             | Some(Body::DisplayRefresh(_))
             | Some(Body::DisplaySize(_))
             | Some(Body::HostMemory(_))
+            | Some(Body::GuestDiskSpaceQuery(_))
+            | Some(Body::GuestDiskReserve(_))
             | Some(Body::HostSleep(_))
             | Some(Body::CloseTask(_))
             | Some(Body::LaunchApp(_))

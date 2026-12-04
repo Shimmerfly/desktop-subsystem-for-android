@@ -16,7 +16,9 @@
 //!
 //! [`gpt`] reads and edits the partition tables, [`pstore`] makes the small disk the guest
 //! kernel keeps its last log on, and [`zram_backing`] the disk the guest's zram writes its
-//! coldest pages to.
+//! coldest pages to. [`space`] holds the rules that keep the user's disk as large as the host
+//! volume and its file as small as what Android uses; [`fit_data_disk`] grows the disk's
+//! partition table to a grown disk.
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 pub mod gpt;
 pub mod pstore;
 pub mod raw_copy;
+pub mod space;
 pub mod zram_backing;
 
 /// The partitions of a single-disk image that hold Android itself. They come from the image;
@@ -294,4 +297,50 @@ fn fit_to_data_template<B: DiskBackend>(
             disk.display()
         ),
     )
+}
+
+/// The partition `/data` is on, which grows with the user's disk.
+pub const DATA_PARTITION: &str = "userdata";
+
+/// The record beside `disk` of the size its partition table was last fitted to, and the size of
+/// `/data`'s partition then: two numbers in bytes on one line.
+pub fn fitted_file(disk: &Path) -> PathBuf {
+    disk.with_extension("fitted-size")
+}
+
+/// The disk size the partition table of `disk` was last fitted to, and `/data`'s partition
+/// size then, if recorded.
+pub fn fitted_sizes(disk: &Path) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string(fitted_file(disk)).ok()?;
+    let mut numbers = text.split_whitespace().map(str::parse::<u64>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(disk)), Some(Ok(partition))) => Some((disk, partition)),
+        _ => None,
+    }
+}
+
+/// Fits the partition table of the user's `disk`, which is now `disk_bytes` long, to its size:
+/// `/data`'s partition grows to the disk's end (see [`gpt::grow_last_partition`]), and the sizes
+/// are recorded beside the disk. Returns `/data`'s partition size in bytes.
+pub fn fit_data_disk<B: DiskBackend>(
+    backend: &B,
+    disk: &Path,
+    disk_bytes: u64,
+) -> Result<u64, String> {
+    let partition = {
+        let mut device = backend.open(disk, true)?;
+        gpt::grow_last_partition(&mut device, disk_bytes, DATA_PARTITION).map_err(|e| {
+            format!(
+                "growing the {DATA_PARTITION} partition of {} to the disk's {disk_bytes} bytes: {e}",
+                disk.display()
+            )
+        })?
+    };
+    backend
+        .write_beside(
+            &fitted_file(disk),
+            format!("{disk_bytes} {partition}\n").as_bytes(),
+        )
+        .map_err(|e| format!("recording the size of {}: {e}", disk.display()))?;
+    Ok(partition)
 }

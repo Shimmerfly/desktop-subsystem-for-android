@@ -1,0 +1,370 @@
+//! The user's Android disk on Windows, kept as large as its volume and as small as what Android
+//! uses: the Windows calls behind the host core's rules (`dsa_host_core::disk::space`).
+//!
+//! What gives the host its disk back, and when:
+//! - **While Android runs.** On Windows builds whose HCS knows `AlwaysAllowSparseFiles` (Windows
+//!   11 and Server 2022 builds from 22000), the disk file is made an NTFS sparse file before each
+//!   boot ([`make_sparse`]), as WSL does for its sparse disks. The guest mounts `/data` with
+//!   `discard`, so each block it frees is unmapped on the virtual disk, and the VHDX driver
+//!   punches the same range out of the sparse file: the space returns to the volume at once.
+//! - **After Android stops.** What the discards could not give back (a range smaller than the
+//!   file's blocks, a host without sparse disk files) is given back by compacting the file
+//!   ([`compact`], `CompactVirtualDisk`), which moves the blocks still used to the front and
+//!   cuts the file's end off. It runs on a thread of its own once the VM has let go of the disk,
+//!   when the host core says it is worth it, and the next start waits for it
+//!   ([`Compactions`]).
+//!
+//! Before each boot the disk is grown to its volume's size ([`resize`], `ResizeVirtualDisk`),
+//! which writes nothing, and its partition table is fitted to the new size by the host core.
+
+use std::collections::HashSet;
+use std::io;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+use dsa_host_core::disk::space::{self, GuestSpace, HostVolume};
+use dsa_host_core::disk::{fit_data_disk, fitted_sizes};
+
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::Vhd::{
+    CompactVirtualDisk, GetVirtualDiskInformation, OpenVirtualDisk, ResizeVirtualDisk,
+    COMPACT_VIRTUAL_DISK_FLAG_NONE, COMPACT_VIRTUAL_DISK_PARAMETERS,
+    COMPACT_VIRTUAL_DISK_VERSION_1, GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_SIZE,
+    OPEN_VIRTUAL_DISK_FLAG_NONE, OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1,
+    OPEN_VIRTUAL_DISK_VERSION_2, RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS,
+    RESIZE_VIRTUAL_DISK_VERSION_1, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_DISK_ACCESS_MASK,
+    VIRTUAL_DISK_ACCESS_METAOPS, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+
+use crate::user_disk::VhdxBackend;
+
+/// `FSCTL_SET_SPARSE`: marks a file sparse (no input buffer means "sparse").
+const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn win32(code: u32, what: &str) -> Result<(), String> {
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: {}",
+            io::Error::from_raw_os_error(code as i32)
+        ))
+    }
+}
+
+/// The size and free space of the volume that holds `file`.
+pub fn volume(file: &Path) -> Result<HostVolume, String> {
+    let folder = file.parent().unwrap_or(file);
+    let path = wide(folder);
+    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a NUL-terminated path and three out pointers to u64.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok == 0 {
+        return Err(format!(
+            "reading the free space of the volume that holds {}: {}",
+            file.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    // What the service may still write there: below a quota, less than the volume's free space.
+    Ok(HostVolume {
+        total_bytes: total,
+        free_bytes: available.min(free),
+    })
+}
+
+/// Makes `file` an NTFS sparse file, so the ranges the VHDX driver unmaps for the guest's
+/// discards leave the volume. Space the file already holds stays until the guest discards it or
+/// the file is compacted. Only for a host whose HCS attaches sparse disk files: Hyper-V on older
+/// builds refuses them.
+pub fn make_sparse(file: &Path) -> Result<(), String> {
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
+        .map_err(|e| format!("opening {} to make it sparse: {e}", file.display()))?;
+    let mut returned = 0u32;
+    // SAFETY: an open file handle; no input buffer (which means sparse) and no output buffer.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle() as HANDLE,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "making {} a sparse file: {}",
+            file.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// A virtual disk opened through `virtdisk.dll`, closed on drop.
+struct OpenDisk(HANDLE);
+
+impl Drop for OpenDisk {
+    fn drop(&mut self) {
+        // SAFETY: a handle OpenVirtualDisk returned, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Opens the virtual disk `path` (VHD or VHDX, by its extension) with `access`, with the
+/// version 1 parameters, or with version 2 ones (which take no access mask) when `version_2`.
+fn open_disk(
+    path: &Path,
+    access: VIRTUAL_DISK_ACCESS_MASK,
+    version_2: bool,
+) -> Result<OpenDisk, String> {
+    // Zeroed: the device and vendor are found from the file.
+    let storage = VIRTUAL_STORAGE_TYPE::default();
+    let mut parameters = OPEN_VIRTUAL_DISK_PARAMETERS::default();
+    if version_2 {
+        parameters.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    } else {
+        parameters.Version = OPEN_VIRTUAL_DISK_VERSION_1;
+        parameters.Anonymous.Version1.RWDepth = 1;
+    }
+    let path_wide = wide(path);
+    let mut handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: valid parameters and out pointer; the handle is closed on drop.
+    let code = unsafe {
+        OpenVirtualDisk(
+            &storage,
+            path_wide.as_ptr(),
+            access,
+            OPEN_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            &mut handle,
+        )
+    };
+    win32(
+        code,
+        &format!("opening the virtual disk {}", path.display()),
+    )?;
+    Ok(OpenDisk(handle))
+}
+
+/// The virtual disk's size: what the guest sees, not what the file takes.
+pub fn virtual_size(path: &Path) -> Result<u64, String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_GET_INFO, false)?;
+    let mut info = GET_VIRTUAL_DISK_INFO {
+        Version: GET_VIRTUAL_DISK_INFO_SIZE,
+        ..Default::default()
+    };
+    let mut size = std::mem::size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
+    // SAFETY: an open disk and a buffer of `size` bytes.
+    let code =
+        unsafe { GetVirtualDiskInformation(disk.0, &mut size, &mut info, std::ptr::null_mut()) };
+    win32(code, &format!("reading the size of {}", path.display()))?;
+    // SAFETY: the version asked for is the size, so the union holds it.
+    Ok(unsafe { info.Anonymous.Size.VirtualSize })
+}
+
+/// Grows the virtual disk `path`, which no VM may have attached, to `bytes`. A dynamic disk
+/// writes nothing for it: the new space is unallocated until the guest writes there.
+pub fn resize(path: &Path, bytes: u64) -> Result<(), String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_NONE, true)?;
+    let mut parameters = RESIZE_VIRTUAL_DISK_PARAMETERS {
+        Version: RESIZE_VIRTUAL_DISK_VERSION_1,
+        ..Default::default()
+    };
+    parameters.Anonymous.Version1.NewSize = bytes;
+    // SAFETY: an open disk and valid parameters; synchronous (no overlapped).
+    let code = unsafe {
+        ResizeVirtualDisk(
+            disk.0,
+            RESIZE_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            std::ptr::null(),
+        )
+    };
+    win32(
+        code,
+        &format!(
+            "growing the virtual disk {} to {bytes} bytes",
+            path.display()
+        ),
+    )
+}
+
+/// Compacts the virtual disk `path`, which no VM may have attached: the blocks the guest
+/// unmapped or left zero are given back, and the file is cut to what is left.
+pub fn compact(path: &Path) -> Result<(), String> {
+    let disk = open_disk(path, VIRTUAL_DISK_ACCESS_METAOPS, false)?;
+    let parameters = COMPACT_VIRTUAL_DISK_PARAMETERS {
+        Version: COMPACT_VIRTUAL_DISK_VERSION_1,
+        ..Default::default()
+    };
+    // SAFETY: an open disk and valid parameters; synchronous (no overlapped).
+    let code = unsafe {
+        CompactVirtualDisk(
+            disk.0,
+            COMPACT_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            std::ptr::null(),
+        )
+    };
+    win32(code, &format!("compacting {}", path.display()))
+}
+
+/// The length of `file`, which compaction cuts. NTFS never holds more than this for it; a
+/// sparse file holds less, the ranges the guest discarded left out.
+pub fn file_bytes(file: &Path) -> Result<u64, String> {
+    std::fs::metadata(file)
+        .map(|m| m.len())
+        .map_err(|e| format!("reading the size of {}: {e}", file.display()))
+}
+
+/// Gets the user's disk `disk` ready for a boot, before the VM opens it: sparse where the host
+/// attaches sparse disk files (`sparse`), grown to its volume, and its partition table fitted
+/// to its size. Returns the size of `/data`'s partition, zero when it is not known. Waits for a
+/// compaction of the disk that is still running.
+pub fn prepare_data_disk(disk: &Path, sparse: bool) -> Result<u64, String> {
+    Compactions::global().wait(disk);
+    if sparse {
+        make_sparse(disk)?;
+    }
+    let volume = volume(disk)?;
+    let size = virtual_size(disk)?;
+    let fitted = fitted_sizes(disk);
+    let plan = space::plan_data_disk(size, fitted.map(|(d, _)| d), volume.total_bytes);
+    let mut size = size;
+    if let Some(to) = plan.grow_to {
+        resize(disk, to)?;
+        eprintln!(
+            "disk: {} grew from {} to {} MiB, the size of its volume, so Android sees the \
+             volume's space; it takes no more of the volume than before",
+            disk.display(),
+            size >> 20,
+            to >> 20
+        );
+        size = to;
+    }
+    if plan.fit_partitions {
+        let partition = fit_data_disk(&VhdxBackend, disk, size)?;
+        eprintln!(
+            "disk: /data's partition on {} is {} MiB",
+            disk.display(),
+            partition >> 20
+        );
+        return Ok(partition);
+    }
+    Ok(fitted.map_or(0, |(_, partition)| partition))
+}
+
+/// The disks being compacted, which a start waits for: the VM cannot open a disk being
+/// compacted.
+pub struct Compactions {
+    busy: Mutex<HashSet<PathBuf>>,
+    done: Condvar,
+}
+
+impl Compactions {
+    /// The service's one list.
+    pub fn global() -> Arc<Compactions> {
+        static ONE: OnceLock<Arc<Compactions>> = OnceLock::new();
+        Arc::clone(ONE.get_or_init(|| {
+            Arc::new(Compactions {
+                busy: Mutex::new(HashSet::new()),
+                done: Condvar::new(),
+            })
+        }))
+    }
+
+    /// Waits until `disk` is not being compacted.
+    pub fn wait(&self, disk: &Path) {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.contains(disk) {
+            busy = self.done.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Compacts `disk`, which the VM has let go of, on a thread of its own when the host core
+    /// says it is worth it for a guest that last reported `guest` (see
+    /// `dsa_host_core::disk::space::should_compact`). `root` is the user's own folder the disk
+    /// is in, when it is in one: its folders are held while the disk is compacted.
+    pub fn after_stop(
+        self: &Arc<Self>,
+        disk: &Path,
+        root: Option<&Path>,
+        guest: Option<GuestSpace>,
+    ) {
+        let bytes = match file_bytes(disk) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                eprintln!("disk: {why}; it is not compacted");
+                return;
+            }
+        };
+        if !space::should_compact(bytes, guest.as_ref()) {
+            return;
+        }
+        {
+            let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+            if !busy.insert(disk.to_path_buf()) {
+                return;
+            }
+        }
+        let this = Arc::clone(self);
+        let disk = disk.to_path_buf();
+        let root = root.map(Path::to_path_buf);
+        let spawned = std::thread::Builder::new()
+            .name("dsa-disk-compact".into())
+            .spawn({
+                let disk = disk.clone();
+                let this = Arc::clone(&this);
+                move || {
+                    let started = std::time::Instant::now();
+                    let compacted = crate::service::guard_android_disk(root.as_deref(), &disk)
+                        .and_then(|_guard| compact(&disk))
+                        .and_then(|()| file_bytes(&disk));
+                    match compacted {
+                        Ok(after) => eprintln!(
+                            "disk: compacted {} from {} to {} MiB in {:.1} s",
+                            disk.display(),
+                            bytes >> 20,
+                            after >> 20,
+                            started.elapsed().as_secs_f64()
+                        ),
+                        Err(why) => eprintln!("disk: {why}; it keeps its size until the next stop"),
+                    }
+                    this.finish(&disk);
+                }
+            });
+        if let Err(why) = spawned {
+            eprintln!(
+                "disk: {} is not compacted: no thread could be started ({why})",
+                disk.display()
+            );
+            this.finish(&disk);
+        }
+    }
+
+    fn finish(&self, disk: &Path) {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(disk);
+        self.done.notify_all();
+    }
+}

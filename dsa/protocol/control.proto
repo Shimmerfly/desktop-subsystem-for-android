@@ -1007,6 +1007,40 @@ message HostSleep {
 // once the guest's pending file data is on its disk.
 message GuestSleepReady {}
 
+// Host to guest, to the control daemon: asks how full /data is now, answered with
+// GuestDiskSpace. /data is as large as the host volume that holds the guest's disk file, and the
+// guest may write only what that volume still has free; the host asks when its volume's free
+// space has moved since the last answer, and once after the daemon connects.
+message GuestDiskSpaceQuery {}
+
+// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+message GuestDiskSpace {
+  // The file system's size (statfs f_blocks times f_bsize).
+  uint64 total_bytes = 1;
+  // Its free space no write has claimed yet (statfs f_bfree times f_bsize). What the reserve
+  // file holds is not free.
+  uint64 free_bytes = 2;
+  // What the reserve file holds now: free space on /data the guest may not use, because the
+  // host volume does not have it.
+  uint64 reserve_bytes = 3;
+  // Data the guest has written that is not on its disk yet (Dirty and Writeback in
+  // /proc/meminfo). Once it lands it takes room on the host volume.
+  uint64 unwritten_bytes = 4;
+  // Why /data could not be read, when it could not; the other fields are zero then.
+  string error = 5;
+}
+
+// Host to guest, to the control daemon: how large /data may be and how much of its free space
+// the guest must hold back. The daemon grows the file system to `data_partition_bytes` when it is
+// smaller (online, and never shrinks it), and sizes the reserve file on /data to `reserve_bytes`,
+// so the space apps see free is what the host volume still has.
+message GuestDiskReserve {
+  // Bytes the reserve file must hold.
+  uint64 reserve_bytes = 1;
+  // The size of the partition /data is on. Zero leaves the file system's size alone.
+  uint64 data_partition_bytes = 2;
+}
+
 // What a PowerHint is about.
 enum PowerHintKind {
   POWER_HINT_KIND_UNSPECIFIED = 0;
@@ -4086,5 +4120,8 @@ message Envelope {
     BluetoothPaired bluetooth_paired = 818;
     BluetoothNameRequest bluetooth_name_request = 819;
     BluetoothName bluetooth_name = 820;
+    GuestDiskSpaceQuery guest_disk_space_query = 830;
+    GuestDiskSpace guest_disk_space = 831;
+    GuestDiskReserve guest_disk_reserve = 832;
   }
 }

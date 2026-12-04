@@ -2994,8 +2994,10 @@ pub struct Gapps {
     #[prost(bool, tag = "9")]
     pub restart_needed: bool,
     /// The installed package's image was made by an older DSA, which this one no longer lays
-    /// over the system, and the downloaded package is not kept to make it again: Android starts
-    /// without Google's apps until the user installs Google Play again.
+    /// over the system, or is lost, so Android starts without Google's apps, and the service
+    /// could not make it again: no downloaded package is kept, and it could not download the
+    /// packages again (it tries again later) or make the image of them. Installing Google Play
+    /// makes it at once.
     #[prost(bool, tag = "10")]
     pub reinstall_needed: bool,
     /// The running Android still has a Google apps image a DSA from before the add-on disk sent
@@ -3006,7 +3008,9 @@ pub struct Gapps {
     /// The installed package's image holds its own Google Play services on an Android where they
     /// do not work (Android 16), as an install from before they came from the Android 17 build
     /// does: Google sign-in fails until the image is made again, which the service does at
-    /// Android's next start when it kept the package, and an install does at once.
+    /// Android's next start by downloading the packages again (none is kept), and an install
+    /// does at once. Until then the image stays in use, and a download that fails is tried again
+    /// later.
     #[prost(bool, tag = "12")]
     pub services_update_needed: bool,
 }

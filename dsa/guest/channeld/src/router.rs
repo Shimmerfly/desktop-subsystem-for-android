@@ -71,11 +71,12 @@ use std::time::Duration;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, BluetoothUse,
-    Envelope, FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
-    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    Envelope, FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
+    GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
 use crate::arm_translation::ArmTranslation;
+use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
 
@@ -336,6 +337,8 @@ pub struct Router {
     dax_share: Option<DaxShareSource>,
     /// The gamepad devices of the host's controllers.
     gamepads: Option<Arc<GamepadDevices>>,
+    /// Sizes /data and its reserve as the host says, and says how /data stands.
+    data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
@@ -397,6 +400,7 @@ impl Router {
             google_device_id: None,
             dax_share: None,
             gamepads: None,
+            data_disk: None,
             root_elevation: None,
             su_relay: None,
             diagnostics: Mutex::new(None),
@@ -543,6 +547,34 @@ impl Router {
     pub fn on_gamepads(mut self, devices: Arc<GamepadDevices>) -> Router {
         self.gamepads = Some(devices);
         self
+    }
+
+    /// Hands the host's messages about /data's space to `disk`, which answers the host itself.
+    pub fn on_data_disk(mut self, disk: Arc<DataDisk>) -> Router {
+        self.data_disk = Some(disk);
+        self
+    }
+
+    /// Takes the host's message about /data's space `body`, and says whether it was one. A
+    /// guest without the handler answers the host's question with why, so the host leaves its
+    /// free space as it is.
+    fn data_disk_message(&self, body: &Body) -> bool {
+        if let Some(disk) = &self.data_disk {
+            return disk.handle(body);
+        }
+        match body {
+            Body::GuestDiskSpaceQuery(_) => {
+                let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
+                    body: Some(Body::GuestDiskSpace(GuestDiskSpace {
+                        error: "this guest does not size /data to the host's volume".into(),
+                        ..GuestDiskSpace::default()
+                    })),
+                }));
+                true
+            }
+            Body::GuestDiskReserve(_) => true,
+            _ => false,
+        }
     }
 
     /// Acts on the host's game controller message `body`, and says whether it was one. A guest
@@ -846,6 +878,10 @@ impl Router {
                 return;
             }
             if self.gamepad_message(body) {
+                return;
+            }
+            // For the daemon alone: it sizes /data and its reserve.
+            if self.data_disk_message(body) {
                 return;
             }
         }

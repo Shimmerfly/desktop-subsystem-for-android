@@ -38,6 +38,8 @@
 //! - [`scm`]: running under the Service Control Manager (Windows only).
 //! - [`uninstall`]: what uninstalling needs from `dsa-hostd`.
 //! - [`user_disk`]: each user's Android disk (Windows only).
+//! - [`disk_return`]: that disk grown to its volume, made sparse and compacted, so Android sees
+//!   the volume's space and the file holds only what Android uses (Windows only).
 //! - [`user_registry`]: removing the keys DSA wrote in each user's classes (Windows only).
 //! - [`account`]: the Windows account the host runs as (Windows only).
 //! - [`render_gpu`]: which GPU the host renderer runs on, and the setting that chooses it.
@@ -96,6 +98,8 @@ pub mod credential_store;
 pub mod data_reset;
 #[cfg(windows)]
 pub mod desktop_shortcuts;
+#[cfg(windows)]
+pub mod disk_return;
 #[cfg(windows)]
 pub mod dns_resolver;
 #[cfg(windows)]
