@@ -790,6 +790,13 @@ mod daemon {
                     "{}",
                     reclaim_outcome_line(&what, &before, &after, asked.elapsed())
                 );
+                // The memory is back with the guest's free memory: the host hears it now, and
+                // may take back what it added.
+                report_memory_now(&router);
+            } else if app_closed {
+                // A closed app's processes have exited and nothing more is reclaimed: what
+                // they held is free now.
+                report_memory_now(&router);
             }
         }
     }
@@ -1212,8 +1219,58 @@ mod daemon {
     fn name_host_memory_apps() {}
 
     /// Tells the host how much memory the guest has, so it can add memory before the guest
-    /// runs out and take it back once the guest no longer needs it.
+    /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
+    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. The
+    /// reclaim reports what it returned itself (`report_memory_now`).
     fn report_memory_pressure(router: Arc<Router>) {
+        use dsa_guest_channeld::app_cgroups::system::AppCgroups;
+        use dsa_guest_channeld::pressure::system::{arm_stall_trigger, KernelEvents};
+        use dsa_guest_channeld::pressure::watch;
+        match arm_stall_trigger() {
+            Ok((trigger, armed)) => {
+                let exits = match AppCgroups::open(false) {
+                    Ok(mut cgroups) => {
+                        for why in cgroups.take_failures() {
+                            say!("{why}: memory freed when that app's processes exit is reported at the next stall or reclaim");
+                        }
+                        Some(cgroups)
+                    }
+                    Err(error) => {
+                        say!(
+                            "cannot watch the apps' cgroups ({error}): memory freed when an app's \
+                             processes exit is reported at the next stall or reclaim"
+                        );
+                        None
+                    }
+                };
+                say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
+                let mut events = KernelEvents::new(trigger, exits);
+                watch(&mut events, |sample| router.to_host(sample.frame()));
+                say!("memory pressure: the kernel took the stall trigger away; sampling every {} s instead", dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs());
+            }
+            Err(error) => say!(
+                "memory pressure: cannot arm a stall trigger on /proc/pressure/memory ({error}); \
+                 sampling every {} s instead",
+                dsa_guest_channeld::pressure::SAMPLE_INTERVAL.as_secs()
+            ),
+        }
+        sample_memory_pressure(&router);
+    }
+
+    /// Reads the guest's memory now and reports it to the host: the reclaim calls it once it
+    /// has returned memory, the moment the host may take it back.
+    #[cfg(target_os = "android")]
+    fn report_memory_now(router: &Router) {
+        let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+            return;
+        };
+        let psi = std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
+        router.to_host(dsa_guest_channeld::pressure::Sample::parse(&meminfo, &psi).frame());
+    }
+
+    /// The pressure reports where the kernel offers no stall trigger: a sample every
+    /// [`SAMPLE_INTERVAL`](dsa_guest_channeld::pressure::SAMPLE_INTERVAL), as before the trigger.
+    fn sample_memory_pressure(router: &Router) {
         use dsa_guest_channeld::pressure::{PressureReporter, Sample, SAMPLE_INTERVAL};
         let mut reporter = PressureReporter::default();
         loop {

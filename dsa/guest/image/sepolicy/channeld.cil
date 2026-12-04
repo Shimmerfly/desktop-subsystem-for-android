@@ -145,6 +145,20 @@
 ; kernel's pressure stall information.
 (allow dsa_channeld proc_pressure_mem (file (read open getattr)))
 ;
+; The pressure reports to the host wait on the kernel instead of sampling: the daemon writes a
+; stall trigger ("some 50000 1000000") to /proc/pressure/memory and polls it for POLLPRI, as
+; lmkd does. init makes the file system's and writable by its group (init.rc), and the daemon
+; runs as system.
+(allow dsa_channeld proc_pressure_mem (file (write)))
+;
+; The pageout after a wake and the pressure reports learn that an app's process started,
+; exited, froze or thawed from the cgroup v2 groups Android makes for each
+; (/sys/fs/cgroup[/apps|/system]/uid_<uid>/pid_<pid>): the daemon lists the uid folders and
+; watches them, and each process group's cgroup.events, with inotify. Reads and watches only;
+; it writes nothing there.
+(allow dsa_channeld cgroup_v2 (dir (search read open getattr watch)))
+(allow dsa_channeld cgroup_v2 (file (getattr watch)))
+;
 ; Evicted page cache read back (workingset_refault_file in /proc/vmstat) tells the trim the
 ; working set is larger than it assumed. Without this the read was refused every check and the
 ; trim never learned it, so idle memory stayed in the guest.
