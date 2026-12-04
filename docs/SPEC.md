@@ -857,6 +857,7 @@ USB로 연결한 안드로이드 폰 안의 VM에서 DSA 안드로이드를 돌�
 - 백업: 백업 전송(`BackupTransport`)이 앱 데이터 백업을 사용자 프로필 아래 DSA 백업 폴더에 암호화해 저장하고, 데이터 초기화(FR-31)나 다른 PC로 옮긴 뒤 복원한다. 암호화 키는 호스트의 자격 증명 저장소(Windows DPAPI, macOS 키체인, Linux Secret Service)에 둔다. 백업은 사용자가 설정 앱이나 `dsa backup`으로 켤 때만 한다. 기본은 끔이다. 백업은 앱의 사용자 데이터를 PC 디스크에 한 벌 더 두는 것이라, 쓸지는 사용자가 정할 일이기 때문이다.
 - 패스키: 자격 증명 제공자(`CredentialProviderService`)가 호스트 패스키(Windows Hello WebAuthn, macOS 패스키)로 패스키를 만들고 쓴다. 앱이 요청한 신뢰 당사자(rpId)가 그 앱의 서명과 Digital Asset Links로 확인될 때만 호스트에 넘긴다. 확인 없이 넘기면 아무 앱이나 다른 사이트의 패스키를 얻기 때문이다.
 - 키 보호: 게스트 KeyMint의 루트 키를 호스트 TPM으로 봉인한다. TPM이 없거나 쓸 수 없는 호스트에서만 자격 증명 저장소로 봉인하고, 그 사실을 설정 앱에 알린다. 게스트 디스크를 복사하는 것만으로는 키를 꺼낼 수 없게 하기 위해서다.
+- 키 증명: 앱이 증명을 붙여 키를 만들면(`setAttestationChallenge`) 게스트 KeyMint 자신의 배치 키로 증명한 키를 돌려준다. Android 16과 17 이미지 모두 `remote_provisioning.tee.rkp_only=0`으로 둔다. 원격 키 프로비저닝(RKP) 서버는 공장에서 등록한 기기에만 키를 주므로 DSA는 받을 수 없고, RKP 전용이면 증명을 요청한 모든 앱의 키 생성이 예외로 끝나기 때문이다. 증명 내용(소프트웨어 증명 루트, 잠금 해제, 검증되지 않은 부팅)은 사실대로 둔다. 이것으로 Play Integrity 판정이 생기지는 않는다(RESEARCH R66).
 - 호스트에 그 기능이 없거나 사용자가 호스트 개인 정보 설정에서 껐으면, 서비스는 사용할 수 없다고 알리고 앱은 안드로이드의 정상 실패 경로를 탄다. 호스트 프로세스는 죽지 않는다.
 - 수용 기준: 가짜 호스트 위치가 `network` 제공자의 위치로 나오고, Google Play가 없을 때 알려진 좌표가 `Geocoder`의 `Address`로 그 행정 구역(시, 구, 동)으로 나오고, Google Play가 있으면 DSA는 주소 변환 제공자로 나서지 않는다. (`fr36_network_location_and_geocoder_come_from_the_host`)
 - 수용 기준: 가짜 호스트 음성의 목록이 TTS 엔진의 음성으로 보이고, 합성 요청이 호스트에 같은 글과 음성으로 가며 돌아온 소리가 `SynthesisCallback`으로 나온다. (`fr36_tts_speaks_through_the_host`)
@@ -866,6 +867,8 @@ USB로 연결한 안드로이드 폰 안의 VM에서 DSA 안드로이드를 돌�
 - 수용 기준: 앱 데이터를 백업하고 데이터를 초기화한 뒤 복원하면 같은 데이터가 돌아오고, 백업 파일은 키 없이 읽을 수 없다. 백업을 켜지 않은 사용자에게는 백업 파일이 생기지 않는다. (`fr36_backup_survives_a_data_reset`)
 - 수용 기준: 서명과 Digital Asset Links가 맞는 앱의 패스키 요청만 호스트에 가고, 맞지 않는 rpId는 거절된다. (`fr36_passkeys_only_for_verified_relying_parties`)
 - 수용 기준: 봉인된 루트 키는 같은 호스트 사용자에서만 열리고, 디스크를 다른 사용자나 PC로 옮기면 열리지 않는다. (`fr36_keymint_root_key_is_sealed_by_the_host`)
+- 수용 기준: Android 16과 17 이미지의 속성에 `remote_provisioning.tee.rkp_only=0`이 있다. (`fr36_attested_keys_fall_back_to_the_keymint_batch_key`)
+- 수용 기준: 실제 PC에서 증명을 붙인 키 생성이 성공하고 그 증명서 사슬이 소프트웨어 증명 루트로 끝나며, Play 스토어의 로그에 "Integrity key attestation record generation failed"가 없다. (수동 확인)
 - 수용 기준: 실제 PC에서 지도 앱의 주소 검색, 읽어 주기 앱, 메모 앱의 맞춤법 표시, 공유에서 근처 공유, 음성 검색이 동작한다. (수동 확인)
 
 ### FR-37 보호된 콘텐츠 재생 (`Agreed`)
