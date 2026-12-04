@@ -599,10 +599,12 @@ In `dsa/target/image/<version>/`:
   image. `make-image.py` refuses a kernel built for the other architecture.
 - `image.json`: the version, the architecture (`arch`), the source build, the kernel command
   line, and the files' SHA-256. An arm64 image's version ends in `-arm64`, so both images of
-  one build are published side by side. The command line claims no verified boot state: the
-  host is the guest's bootloader, verifies the image with DSA's AVB public key before every
-  boot, and passes `androidboot.verifiedbootstate`, `androidboot.vbmeta.device_state` and the
-  vbmeta digest in the boot's bootconfig.
+  one build are published side by side. The host is the guest's bootloader: it verifies the
+  image with DSA's AVB public key before every boot, removes the command line's verified boot
+  words, and passes `androidboot.verifiedbootstate`, `androidboot.vbmeta.device_state` and the
+  vbmeta digest in the boot's bootconfig. The command line still says `orange` and `unlocked`
+  for a host from before it verified the boot, which passes the line as it is; without them
+  that host could not start the image.
 - `image.json.sig`: image.json's signature by the verified boot key (PKCS #1 v1.5, SHA-256),
   made by `sign-image.sh`. The host checks it before every boot, so the kernel, initrd and
   system disk hashes image.json records are as trusted as the vbmeta images. Whatever changes

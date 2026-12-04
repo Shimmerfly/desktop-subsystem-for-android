@@ -5111,16 +5111,19 @@ class BootLogTests(unittest.TestCase):
         # syscall records, and overflow its queue for auditd before logd started.
         self.assertNotIn("audit=1", make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)").split())
 
-    def test_fr36_the_image_claims_no_verified_boot_state_the_host_gives_it(self):
-        # The host verifies the image at each boot and passes the state and the vbmeta digest in
-        # the bootconfig; Android keeps the first value it reads, and reads the command line
-        # first, so a word here would win over the host's.
+    def test_fr36_the_image_says_only_the_unlocked_state_a_host_from_before_needs(self):
+        # A verifying host removes every verified boot word and passes the state and the vbmeta
+        # digest in the bootconfig. A host from before passes the command line as it is, and
+        # Android without these two words takes the boot as locked and cannot mount.
+        self.assertEqual(make_image.OLD_HOST_BOOT_STATE,
+                         ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked"))
+        prefixes = ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode=")
         for arch in sorted(make_image.ARCHES):
             for hwcomposer in (False, True):
                 cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
                                                     hwcomposer=hwcomposer, arch=arch)
-                for word in ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="):
-                    self.assertNotIn(word, cmdline)
+                words = [word for word in cmdline.split() if word.startswith(prefixes)]
+                self.assertEqual(sorted(words), sorted(make_image.OLD_HOST_BOOT_STATE))
 
     def test_fr36_image_json_is_signed_with_the_verified_boot_key_after_it_is_written(self):
         source = Path(make_image.__file__).read_text()
