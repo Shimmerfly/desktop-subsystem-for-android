@@ -500,6 +500,28 @@ pub struct Sources {
     /// The page cache walk's records ([`crate::page_cache_files::encode`]), or why it could not
     /// run. `None` when it was not asked for.
     pub page_cache_walk: Option<Result<String, String>>,
+    /// The guest's persistent memory disks (`pmem0`, `pmem1`, ...), each with what its `ro`
+    /// flag in [`BLOCK_SYSFS`] read, or why it could not be read. The host maps those disks
+    /// read only, and the guest's kernel marks them so; the shell may not read the flag.
+    pub persistent_memory_disks: Vec<(String, Result<String, String>)>,
+}
+
+/// Where the kernel lists its block devices, one link for each.
+pub const BLOCK_SYSFS: &str = "/sys/block";
+
+/// How many persistent memory disks the report looks for: `pmem0` up to this, less one. The
+/// host attaches the system disk and the add-on disk, and each add-on image in its
+/// direct-mapped mode.
+pub const PERSISTENT_MEMORY_DISKS: usize = 16;
+
+/// The report's line for one persistent memory disk: `block-read-only <name> 0|1`, or
+/// `missing block-read-only <name> <why>` when its flag could not be read or is neither.
+pub fn persistent_memory_line(name: &str, flag: &Result<String, String>) -> String {
+    match flag.as_deref().map(str::trim) {
+        Ok(value @ ("0" | "1")) => format!("block-read-only {name} {value}"),
+        Ok(other) => format!("missing block-read-only {name} its ro flag reads {other:?}"),
+        Err(why) => format!("missing block-read-only {name} {why}"),
+    }
 }
 
 /// Where the kernel lists its slab caches, one directory (or, for a merged cache, a link to
@@ -541,6 +563,8 @@ pub fn slab_reclaim_path(cache: &str) -> Option<String> {
 ///   spaces.
 /// - the page cache file by file, mapped or not, grouped by mount and owner, and the loop
 ///   devices, when the walk ran ([`crate::page_cache_files::report_lines`])
+/// - `block-read-only <disk> 0|1` for each persistent memory disk, 1 when the guest's kernel
+///   keeps it read only
 /// - `missing <what> <why>` for a part that could not be read
 pub fn report(sources: &Sources) -> Vec<String> {
     let mut lines = vec!["begin".to_string()];
@@ -717,6 +741,9 @@ pub fn report(sources: &Sources) -> Vec<String> {
         Some(Err(why)) => lines.push(format!("missing page-cache-walk {why}")),
         None => {}
     }
+    for (name, flag) in &sources.persistent_memory_disks {
+        lines.push(persistent_memory_line(name, flag));
+    }
     lines.push("end".into());
     lines
 }
@@ -840,7 +867,23 @@ pub fn read_sources() -> Sources {
         file_mappings,
         mounts: read("/proc/self/mountinfo"),
         page_cache_walk: Some(run_page_cache_walk()),
+        persistent_memory_disks: read_persistent_memory_disks(),
     }
+}
+
+/// Each persistent memory disk the guest has and its read-only flag. A disk whose link is
+/// missing is not there; one whose flag cannot be read is reported with why.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_persistent_memory_disks() -> Vec<(String, Result<String, String>)> {
+    (0..PERSISTENT_MEMORY_DISKS)
+        .map(|n| format!("pmem{n}"))
+        .filter(|name| std::fs::symlink_metadata(format!("{BLOCK_SYSFS}/{name}")).is_ok())
+        .map(|name| {
+            let flag = std::fs::read_to_string(format!("{BLOCK_SYSFS}/{name}/ro"))
+                .map_err(|e| format!("its ro flag could not be read: {e}"));
+            (name, flag)
+        })
+        .collect()
 }
 
 /// Runs the page cache walk (`dsa-channeld --page-cache-files`, this same program, which the

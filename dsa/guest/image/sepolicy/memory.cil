@@ -306,6 +306,14 @@
 (allow dsa_zram_backing sysfs_block (lnk_file (read getattr)))
 (allow dsa_zram_backing sysfs (dir (search)))
 (allow dsa_zram_backing sysfs (file (read open getattr)))
+; On a Linux or macOS host the disks are virtio-blk devices on PCI, and the vendor's
+; file_contexts labels their folders sysfs_devices_block
+; ("/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)?"
+; on x86_64, the same under /sys/devices/platform/10000.pci on arm64), which ueventd applies as
+; each device appears. With rules for plain sysfs alone the helper could read no disk's uevent
+; there, found no partition, and zram had no backing device on every Linux boot.
+(allow dsa_zram_backing sysfs_devices_block (dir (search)))
+(allow dsa_zram_backing sysfs_devices_block (file (read open getattr)))
 (allow dsa_zram_backing sysfs_zram (dir (search getattr)))
 (allow dsa_zram_backing sysfs_zram (file (read write open getattr)))
 (allow dsa_zram_backing block_device (dir (search)))

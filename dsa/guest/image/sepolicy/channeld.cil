@@ -332,6 +332,11 @@
 ; Each slab cache's reclaim_account under /sys/kernel/slab, so the report can say which caches
 ; make up SUnreclaim. A merged cache's name there is a link to the directory its group shares.
 (allow dsa_memory_report sysfs (lnk_file (read getattr)))
+; Each persistent memory disk's read-only flag (/sys/block/pmem<n>/ro). On a Hyper-V host the
+; disks are on the NFIT bus, plain sysfs; on a Linux or macOS host they are virtio-pmem, whose
+; folders the vendor's file_contexts may label sysfs_devices_block ("virtio[0-9]+/ndbus[0-9]+").
+(allow dsa_memory_report sysfs_devices_block (dir (search)))
+(allow dsa_memory_report sysfs_devices_block (file (read open getattr)))
 ; /proc/<pid>/io of every process, for what the processes that read and wrote the most did. The
 ; file is its owner's alone (0400), so root reads another user's with dac_read_search, and the
 ; kernel checks the read as a ptrace read of the process (sys_ptrace, then the file read on the

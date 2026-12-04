@@ -503,7 +503,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
                                        "/data/vendor/dsa/arm-translation/system.img",
                                        "/system/etc/dsa/arm-translation/default.img"],
             # Widevine mounts the add-on disk itself, at a point of its own, before apexd-bootstrap.
-            "dsa-widevine-early.rc": ["/mnt/dsa-widevine-disk/widevine.img"],
+            "dsa-widevine-early.rc": ["/mnt/vendor/dsa-widevine-disk/widevine.img"],
         }
         # In the host's direct-mapped mode each add-on image is mounted from its own partition on
         # the persistent memory the add-on disk is then, with DAX, so it is not read into a cache.

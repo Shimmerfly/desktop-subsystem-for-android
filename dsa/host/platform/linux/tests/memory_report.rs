@@ -545,3 +545,29 @@ fn nfr1_system_servers_threads_services_and_heap_settings_are_reported() {
     assert_eq!(json["threads"], 3);
     assert_eq!(json["services"].as_array().map(Vec::len), Some(3));
 }
+
+#[test]
+fn nfr1_the_persistent_memory_disks_are_checked_read_only_from_the_guests_report() {
+    use memory_check::persistent_memory_problems;
+    let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(persistent_memory_problems(&lines(&[
+        "block-read-only pmem0 1",
+        "block-read-only pmem1 1"
+    ]))
+    .is_empty());
+    let writable = persistent_memory_problems(&lines(&[
+        "block-read-only pmem0 1",
+        "block-read-only pmem1 0",
+    ]));
+    assert_eq!(writable.len(), 1, "{writable:?}");
+    assert!(writable[0].contains("pmem1"), "{writable:?}");
+    // What run 47263986256 had: the shell read nothing, as SELinux refused it the flags. A
+    // report that names no disk, or could not read one, is a failure too, not a pass.
+    assert_eq!(persistent_memory_problems(&[]).len(), 1);
+    let unread = persistent_memory_problems(&lines(&[
+        "block-read-only pmem0 1",
+        "missing block-read-only pmem1 its ro flag could not be read: Permission denied",
+    ]));
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].contains("pmem1"), "{unread:?}");
+}

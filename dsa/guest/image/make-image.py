@@ -5098,11 +5098,19 @@ INIT_RC = "SYSTEM/etc/init/hw/init.rc"
 WIDEVINE_EARLY_RC = HERE / "dsa-widevine-early.rc"
 APEXD_BOOTSTRAP = "exec_start apexd-bootstrap"
 WIDEVINE_TRIGGER = "on early-init && property:ro.boot.dsa.widevine=on"
-WIDEVINE_OVERLAY = "mount overlay overlay /vendor/apex ro nodev noexec lowerdir=/mnt/dsa-widevine:/vendor/apex"
+# Where the module's image and the add-on disk it comes from are mounted. Both are mounted at
+# early-init, before vold starts at early-fs, and vold starts by force-unmounting every mount
+# under /mnt except those under the prefixes it keeps (VolumeManager::unmountAll, the same in
+# Android 16 and 17). The mounts are under one of those, so vold leaves them alone; at
+# /mnt/dsa-widevine SELinux refused vold the unmount, and vold spent about 20 seconds retrying.
+WIDEVINE_POINT = "/mnt/vendor/dsa-widevine"
+WIDEVINE_DISK_POINT = "/mnt/vendor/dsa-widevine-disk"
+VOLD_KEEPS_MOUNTS_UNDER = ("/mnt/vendor", "/mnt/product", "/mnt/installer", "/mnt/androidwritable")
+WIDEVINE_OVERLAY = f"mount overlay overlay /vendor/apex ro nodev noexec lowerdir={WIDEVINE_POINT}:/vendor/apex"
 # Where the module's image is mounted from: its file on the add-on disk, or its own partition in
 # the host's direct-mapped mode.
 WIDEVINE_IMAGES = {
-    "disk": "/mnt/dsa-widevine-disk/widevine.img",
+    "disk": f"{WIDEVINE_DISK_POINT}/widevine.img",
     "dax": "/dev/block/by-name/dsa_widevine",
 }
 WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
@@ -5188,6 +5196,24 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+def early_mounts_vold_unmounts(sections):
+    """The mounts that the init script sections `sections` (as rc_sections gives them, all run
+    before vold starts) make under /mnt where vold, when it starts, force-unmounts them: it is
+    refused the unmount by SELinux and retries for about 20 seconds, or, where it is allowed,
+    takes the mount away from whatever was laid over it."""
+    problems = []
+    for trigger, commands in sections:
+        for command in commands:
+            words = command.split()
+            if words[:1] != ["mount"] or len(words) < 4:
+                continue
+            point = words[3]
+            if point.startswith("/mnt/") and not point.startswith(VOLD_KEEPS_MOUNTS_UNDER):
+                problems.append(f"{trigger}: {point} is mounted before vold starts, under /mnt but not under "
+                                f"{', '.join(VOLD_KEEPS_MOUNTS_UNDER)}, so vold force-unmounts it when it starts")
+    return problems
+
+
 def widevine_problems(names, read):
     """The problems with how an image takes the Widevine module a user installs, given the names in
     its target files and a function that reads one: init.rc mounts the module's image and lays it
@@ -5213,10 +5239,11 @@ def widevine_problems(names, read):
                         "never activates it and its HAL never registers")
     for kind, image in WIDEVINE_IMAGES.items():
         trigger = f"{WIDEVINE_TRIGGER} && property:ro.boot.dsa.widevine_image={kind}"
-        if not any(c.startswith(f"mount erofs {image} /mnt/dsa-widevine ")
+        if not any(c.startswith(f"mount erofs {image} {WIDEVINE_POINT} ")
                    for t, commands in early if t == trigger for c in commands):
             problems.append(f"init.rc does not mount the module's image ({image}) before apexd-bootstrap "
                             f"when the host says it is there ({kind})")
+    problems += early_mounts_vold_unmounts(early)
     for trigger, commands in early:
         if "widevine=on" not in trigger and any("dsa-widevine" in c for c in commands if c.startswith("mount ")):
             problems.append(f"init.rc mounts Widevine's image without the host's word: {trigger}")
@@ -5536,6 +5563,22 @@ ZRAM_BACKING_LABELS = {
     ("proc", "/diskstats"): "proc_diskstats",
 }
 
+# What the vendor's file_contexts gives the disks' folders in sysfs, which ueventd applies over
+# the genfscon label as each device appears. Cuttlefish, which the image is made from, labels a
+# virtio-blk disk's folder sysfs_devices_block on both architectures and on Android 16 and 17
+# ("/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)?"
+# on x86_64, the same under /sys/devices/platform/10000.pci on arm64), and leaves Hyper-V's
+# vmbus disks alone. The paths are the zram disk's on crosvm (PCI slot 14, Linux and macOS
+# hosts) and on Hyper-V. The helper read the virtio ones as plain sysfs until the Image test on
+# Linux found zram without a backing device at every boot.
+ZRAM_BACKING_FILE_LABELS = {
+    "/sys/devices/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent": "sysfs_devices_block",
+    "/sys/devices/platform/10000.pci/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent":
+        "sysfs_devices_block",
+    "/sys/devices/platform/vmbus/fd1d2cbd-ce7c-535c-966b-eb5f811c95f0/host0/target0:0:0/"
+    "0:0:0:1/block/sdb/sdb1/uevent": "sysfs",
+}
+
 # Every access zram's backing device and its writeback runs make, in order, as (domain, type,
 # class, permissions, what): the image check refuses a policy that lacks one, so a rule that is
 # missing fails the build instead of a boot on the owner's PC. Rules Android's own policy gives
@@ -5551,6 +5594,12 @@ ZRAM_BACKING_ACCESS = [
     ("dsa_zram_backing", "sysfs_block", "lnk_file", "read", "/sys/class/block/<name>, a link into /sys/devices"),
     ("dsa_zram_backing", "sysfs", "dir", "search", "/sys/devices/platform/vmbus/... on the way to each disk"),
     ("dsa_zram_backing", "sysfs", "file", "read open getattr", "each block device's uevent and size"),
+    # On a Linux or macOS host the disks are virtio-blk on PCI, whose folders the vendor's
+    # file_contexts labels sysfs_devices_block (ZRAM_BACKING_FILE_LABELS).
+    ("dsa_zram_backing", "sysfs_devices_block", "dir", "search",
+     "/sys/devices/pci0000:00/.../virtio<n>/block/... on the way to each virtio disk"),
+    ("dsa_zram_backing", "sysfs_devices_block", "file", "read open getattr",
+     "each virtio block device's uevent and size"),
     # It reads zram's state and makes the dm-crypt mapping: DM_DEV_CREATE, DM_TABLE_LOAD and
     # DM_DEV_SUSPEND (and DM_DEV_REMOVE on a failure) on the control device, which the kernel
     # allows only with CAP_SYS_ADMIN. The key comes from getrandom(), which opens nothing.
@@ -5670,10 +5719,39 @@ def zram_backing_policy_problems(policy):
     return problems
 
 
-def zram_backing_label_problems(policy):
+def file_context_label(file_contexts, path):
+    """The type the file_contexts text `file_contexts` gives `path`, or None when no line
+    matches it. As libselinux does, the line whose expression has the longest fixed start wins,
+    and of equally specific lines the last."""
+    found, best = None, -1
+    for line in file_contexts.splitlines():
+        words = line.split()
+        if len(words) < 2 or words[0].startswith("#") or words[-1].count(":") < 3:
+            continue
+        try:
+            matched = re.fullmatch(words[0], path)
+        except re.error:
+            continue
+        if matched:
+            stem = len(re.split(r"[\.^$?*+|\[({]", words[0], maxsplit=1)[0])
+            if stem >= best:
+                found, best = words[-1].split(":")[2], stem
+    return found
+
+
+def zram_backing_label_problems(policy, file_contexts=""):
     """Where the image's policy labels a file of zram's backing path otherwise than
-    ZRAM_BACKING_LABELS says, so the rules in ZRAM_BACKING_ACCESS would name the wrong type."""
+    ZRAM_BACKING_LABELS says, or its file_contexts (`file_contexts`, the system's and the
+    vendor's) label a disk's folder otherwise than ZRAM_BACKING_FILE_LABELS says, so the rules in
+    ZRAM_BACKING_ACCESS would name the wrong type."""
     problems = []
+    if file_contexts:
+        for path, expected in ZRAM_BACKING_FILE_LABELS.items():
+            # A folder no line names keeps its genfscon label, plain sysfs for these.
+            found = file_context_label(file_contexts, path) or "sysfs"
+            if found != expected:
+                problems.append(f"the file contexts label {path} {found}, where the zram backing "
+                                f"rules expect {expected}: give the helper's rules the type it has")
     block = class_block_type(policy)
     for (fs, path), expected in ZRAM_BACKING_LABELS.items():
         if expected == CLASS_BLOCK_TYPE:
