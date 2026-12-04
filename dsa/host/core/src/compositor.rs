@@ -13,7 +13,8 @@
 //! [`shown_windows`] says whether any window is shown, which lets the guest sleep, and
 //! [`visible_change`] when a press first visibly changes a window, and [`frame_stall`] when
 //! the guest has drawn nothing since a GPU reset, so Android is restarted;
-//! [`caption`] lays out and draws the title bar a window draws over its app;
+//! [`caption`] lays out and draws the title bar a window draws over its app, and
+//! [`caption_pieces`] splits it so its buttons move with the window's content in a resize;
 //! [`early_frames`] keeps a task's first frames until its window host connects, and
 //! [`splash`] draws what a window shows before its first frame, [`boot_splash`] how the
 //! window shown while Android starts is sized and fades, and [`boot_animation`] what it shows;
@@ -25,6 +26,7 @@ pub mod boot_animation;
 pub mod boot_splash;
 pub mod caption;
 pub mod caption_icon;
+pub mod caption_pieces;
 pub mod early_frames;
 pub mod frame_buffers;
 pub mod frame_follow;
