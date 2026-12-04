@@ -5,10 +5,15 @@
 //! sensor has no public interface. So the sensor port is served, and the guest is told the
 //! truth: this computer lends it no sensors. Its apps see a device without them, as on a
 //! desktop without a sensor hub, rather than a port that refuses the connection.
+//!
+//! With no reading to turn, the screen's orientation changes nothing, and a Mac's built-in
+//! screen does not turn with the device anyway: it says the screen is not turned.
 
 use std::time::Duration;
 
-use dsa_host_core::sensors::{HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind};
+use dsa_host_core::sensors::{
+    HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation, SensorKind,
+};
 
 /// The Mac's sensors: none that macOS lets a program read.
 #[derive(Debug, Default)]
@@ -29,6 +34,10 @@ impl HostSensors for MacSensors {
             "this Mac has no {kind:?} sensor that macOS lets a program read"
         ))
     }
+
+    fn screen_orientation(&self) -> ScreenOrientation {
+        ScreenOrientation::Deg0
+    }
 }
 
 #[cfg(test)]
@@ -44,5 +53,6 @@ mod tests {
         assert!(sensors
             .start(SensorKind::Accelerometer, Duration::from_millis(20), sink)
             .is_err());
+        assert_eq!(sensors.screen_orientation(), ScreenOrientation::Deg0);
     }
 }
