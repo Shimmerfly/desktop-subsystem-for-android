@@ -155,8 +155,33 @@ class ImageLayoutTests(unittest.TestCase):
         "/proc/bootconfig": [("proc_bootconfig", "file")],
         "/sys/fs/pstore": [("pstorefs", "dir"), ("pstorefs", "file")],
         "/proc/meminfo": [("proc_meminfo", "file")],
-        "/proc/pressure/memory": [("proc_pressure_mem", "file")],
+        # Read, and written with the stall trigger the pressure reports wait on.
+        "/proc/pressure/memory": [("proc_pressure_mem", "file"), ("proc_pressure_mem", "file", "write")],
         "/proc/vmstat": [("proc_vmstat", "file")],
+        # The apps' cgroup v2 groups, whose folders are listed and watched, and each process
+        # group's cgroup.events, which is watched (app_cgroups.rs). /sys and /sys/fs are sysfs.
+        "/sys/fs/cgroup": [
+            ("sysfs", "dir"),
+            ("cgroup_v2", "dir"),
+            ("cgroup_v2", "dir", "read"),
+            ("cgroup_v2", "dir", "open"),
+            ("cgroup_v2", "dir", "watch"),
+            ("cgroup_v2", "file", "watch"),
+        ],
+        "/sys/fs/cgroup/apps": [
+            ("cgroup_v2", "dir"),
+            ("cgroup_v2", "dir", "read"),
+            ("cgroup_v2", "dir", "open"),
+            ("cgroup_v2", "dir", "watch"),
+            ("cgroup_v2", "file", "watch"),
+        ],
+        "/sys/fs/cgroup/system": [
+            ("cgroup_v2", "dir"),
+            ("cgroup_v2", "dir", "read"),
+            ("cgroup_v2", "dir", "open"),
+            ("cgroup_v2", "dir", "watch"),
+            ("cgroup_v2", "file", "watch"),
+        ],
         # The process listing, the owner of each process's entry (an app's or not), and each
         # app process's /proc/<pid>/cmdline.
         "/proc": [("proc", "dir"), ("appdomain", "dir"), ("appdomain", "dir", "getattr"), ("appdomain", "file")],

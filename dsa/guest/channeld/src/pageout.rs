@@ -33,14 +33,30 @@
 //! [`QUIET_AFTER_WAKE`] either, checked again right before the pageout, so a process that
 //! woke (or began to exit) after the look is left alone.
 //!
+//! When: there is no kernel event for "this process used the CPU", so the daemon looks only
+//! when something that matters has happened, and sleeps without a limit otherwise. It looks
+//! when Android has booted, when an app's process starts, exits, freezes or thaws (its cgroup
+//! appears, goes, or its `cgroup.events` changes, [`crate::app_cgroups`]), and at the moment a
+//! decision it is waiting for falls due ([`Pageout::next_look`]): a process that woke has been
+//! quiet for [`QUIET_AFTER_WAKE`], or its wait between two pageouts is over. A look compares each
+//! process's CPU time with the last look's, so a process that ran in between counts as woken
+//! however it was woken. Once every process that woke has been decided, nothing is due and the
+//! daemon reads nothing until the next event: in Doze it does not wake at all on its own.
+//!
 //! The decision runs and is tested on any platform; [`system`] reads `/proc` and asks the
 //! kernel on Linux and Android.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
-/// How often the daemon looks at the app processes.
+/// How often the daemon looks at the app processes when the kernel cannot tell it of their
+/// cgroups (no cgroup v2, or inotify refused), as it did before it had those events.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The least time between two looks that page out: one process at most per look and per this,
+/// so the daemon never competes with the apps for the CPU when several fall due together.
+pub const PAGEOUT_GAP: Duration = Duration::from_secs(2);
 
 /// The activity manager's `oom_score_adj` for a process the user can see (a visible activity,
 /// or something a visible app is bound to). Below it is the foreground app and the system.
@@ -61,7 +77,7 @@ pub const PER_USER_RANGE: u32 = 100_000;
 /// that has just run may be in the middle of something (a binder call, an exit, the runtime's
 /// collector) whose pages it is about to touch again; paging them out then only brings them
 /// back at once, and paging out a process that is exiting raced with the kernel tearing its
-/// memory down. Six seconds is three looks: a process quiet that long has gone back to sleep.
+/// memory down. A process quiet for six seconds has gone back to sleep.
 pub const QUIET_AFTER_WAKE: Duration = Duration::from_secs(6);
 
 /// What the daemon reads of one process at a look.
@@ -218,6 +234,9 @@ struct Tracked {
     took_kb: u64,
     /// Nearly all the last pageout took has come back, and its wait has doubled for it.
     came_back: bool,
+    /// At the last look it could be paged out once quiet and past its wait: a decision on it
+    /// falls due without any event ([`Pageout::next_look`]).
+    candidate: bool,
     /// Its wait between two pageouts now, once it has grown past the policy's
     /// ([`PageoutPolicy::max_interval`]).
     interval: Option<Duration>,
@@ -277,8 +296,10 @@ impl Pageout {
                 rss_before_kb: 0,
                 took_kb: 0,
                 came_back: false,
+                candidate: false,
                 interval: None,
             });
+            tracked.candidate = false;
             if sample.cpu_ticks != tracked.cpu_ticks {
                 tracked.cpu_ticks = sample.cpu_ticks;
                 tracked.last_active = now;
@@ -312,6 +333,7 @@ impl Pageout {
             if resident && self.residents_stopped {
                 continue;
             }
+            tracked.candidate = true;
             if now.saturating_sub(tracked.last_active) < self.policy.quiet {
                 continue;
             }
@@ -325,6 +347,7 @@ impl Pageout {
             if grown_kb < self.policy.min_growth_kb {
                 // The wake brought little back: nothing to do until the next one.
                 tracked.woke = false;
+                tracked.candidate = false;
                 continue;
             }
             due.push(Target {
@@ -346,6 +369,7 @@ impl Pageout {
                     tracked.interval = None;
                 }
                 tracked.woke = false;
+                tracked.candidate = false;
                 tracked.last_pageout = Some(now);
                 tracked.rss_before_kb = tracked.rss_after_kb.saturating_add(target.grown_kb);
                 tracked.took_kb = 0;
@@ -365,6 +389,35 @@ impl Pageout {
         }
     }
 
+    /// How long after `now` (the last look's clock) the next look should be, for a decision that
+    /// falls due without any event: a process that woke and could be paged out becomes quiet
+    /// for long enough, or its wait between two pageouts ends. At least [`PAGEOUT_GAP`] after a
+    /// look that paged out, so one that was due but left for the next look waits its turn.
+    /// `None` when nothing is due: every process that woke has been decided, or can only be
+    /// paged out after something else changes (it becomes less important, its window closes),
+    /// which comes with an event of its own.
+    pub fn next_look(&self, now: Duration) -> Option<Duration> {
+        let due = self
+            .tracked
+            .values()
+            .filter(|t| t.woke && t.candidate)
+            .map(|t| {
+                let base = if is_resident_service(&t.name) {
+                    self.policy.resident_min_interval
+                } else {
+                    self.policy.min_interval
+                };
+                let quiet_at = t.last_active.saturating_add(self.policy.quiet);
+                let free_at = t.last_pageout.map_or(Duration::ZERO, |at| {
+                    at.saturating_add(t.interval.unwrap_or(base))
+                });
+                quiet_at.max(free_at).saturating_sub(now)
+            })
+            .min()?;
+        let paged_now = self.tracked.values().any(|t| t.last_pageout == Some(now));
+        Some(if paged_now { due.max(PAGEOUT_GAP) } else { due })
+    }
+
     /// How long `pid` now waits between two pageouts, for the log: longer than the policy's
     /// while it keeps reading back all a pageout takes. `None` for a process not tracked.
     pub fn interval(&self, pid: i32) -> Option<Duration> {
@@ -378,6 +431,29 @@ impl Pageout {
                     self.policy.min_interval
                 }),
         )
+    }
+}
+
+/// Where the daemon's wakes come from: the kernel's cgroup events, or a test's fake.
+pub trait Wakes {
+    /// Waits for an event, at most `timeout` (`None`: no limit). `false` when the source is
+    /// gone and the watch ends.
+    fn wait(&mut self, timeout: Option<Duration>) -> bool;
+}
+
+/// Looks once, then again at each wake of `wakes`, each time waiting as long as `look` says
+/// (its [`Pageout::next_look`]). `look` reads the processes and pages out what is due; it
+/// breaks to end the watch (the kernel refused pageouts altogether).
+pub fn watch(wakes: &mut impl Wakes, mut look: impl FnMut() -> ControlFlow<(), Option<Duration>>) {
+    let mut next = match look() {
+        ControlFlow::Continue(next) => next,
+        ControlFlow::Break(()) => return,
+    };
+    while wakes.wait(next) {
+        next = match look() {
+            ControlFlow::Continue(next) => next,
+            ControlFlow::Break(()) => return,
+        };
     }
 }
 
@@ -576,6 +652,108 @@ pub mod system {
             });
         }
         Ok(samples)
+    }
+
+    /// The kernel's wakes for the pageouts: the apps' cgroups appearing, going, freezing and
+    /// thawing ([`crate::app_cgroups`]). Without them (no cgroup v2, inotify refused, or a
+    /// group that could not be watched) it falls back to a look every
+    /// [`super::SAMPLE_INTERVAL`] at most, so no wake is missed, and says so once.
+    pub struct KernelWakes {
+        cgroups: Option<crate::app_cgroups::system::AppCgroups>,
+        /// A process's start, exit or thaw may go unheard: looks are capped at
+        /// [`super::SAMPLE_INTERVAL`].
+        degraded: bool,
+        /// Lines for the log since the last call.
+        notes: Vec<String>,
+    }
+
+    impl KernelWakes {
+        pub fn open() -> KernelWakes {
+            match crate::app_cgroups::system::AppCgroups::open(true) {
+                Ok(mut cgroups) => {
+                    let failures = cgroups.take_failures();
+                    let degraded = !failures.is_empty();
+                    let notes = failures
+                        .into_iter()
+                        .map(|why| {
+                            format!(
+                                "{why}: an app is looked at every {} s for wakes, not only \
+                                 when one starts, exits or thaws",
+                                super::SAMPLE_INTERVAL.as_secs()
+                            )
+                        })
+                        .collect();
+                    KernelWakes {
+                        cgroups: Some(cgroups),
+                        degraded,
+                        notes,
+                    }
+                }
+                Err(error) => KernelWakes {
+                    cgroups: None,
+                    degraded: true,
+                    notes: vec![format!(
+                        "cannot watch the apps' cgroups ({error}): apps are looked at every {} \
+                         s for wakes, as without the kernel's events",
+                        super::SAMPLE_INTERVAL.as_secs()
+                    )],
+                },
+            }
+        }
+
+        /// What to log since the last call.
+        pub fn take_notes(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.notes)
+        }
+    }
+
+    impl super::Wakes for KernelWakes {
+        fn wait(&mut self, timeout: Option<Duration>) -> bool {
+            let timeout = if self.degraded {
+                Some(timeout.map_or(super::SAMPLE_INTERVAL, |t| t.min(super::SAMPLE_INTERVAL)))
+            } else {
+                timeout
+            };
+            let Some(cgroups) = &mut self.cgroups else {
+                if let Some(t) = timeout {
+                    std::thread::sleep(t);
+                }
+                return true;
+            };
+            let deadline = timeout.map(|t| Instant::now() + t);
+            loop {
+                let mut fds = [libc::pollfd {
+                    fd: cgroups.fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                }];
+                let millis = deadline.map_or(-1, |at| {
+                    at.saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(i32::MAX as u128) as i32
+                });
+                // SAFETY: the array lives through the call and its length is passed with it.
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), 1, millis) };
+                if n < 0 {
+                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return false;
+                }
+                if n == 0 {
+                    return true;
+                }
+                let change = cgroups.read();
+                let failures = cgroups.take_failures();
+                if !failures.is_empty() {
+                    self.degraded = true;
+                    self.notes.extend(failures);
+                }
+                if change.any() {
+                    return true;
+                }
+            }
+        }
     }
 
     /// What one pageout did.

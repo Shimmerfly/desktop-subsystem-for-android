@@ -39,6 +39,7 @@
 
 pub mod aidl;
 pub mod android_files;
+pub mod app_cgroups;
 pub mod arm_translation;
 #[cfg(target_os = "android")]
 pub mod binder;

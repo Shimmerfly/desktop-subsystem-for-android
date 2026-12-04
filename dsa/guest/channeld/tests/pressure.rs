@@ -2,7 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use dsa_guest_channeld::pressure::{PressureReporter, Sample, CALM_INTERVAL};
+use dsa_guest_channeld::pressure::{
+    watch, PressureEvents, PressureReporter, PressureWake, PressureWatch, Sample, CALM_INTERVAL,
+    CALM_STALL_PERCENT, SAMPLE_INTERVAL, STALL_TRIGGER, STALL_TRIGGER_UNPRIVILEGED,
+};
 use dsa_protocol::control::envelope::Body;
 
 const MEMINFO: &str = "MemTotal:        2969600 kB\nMemFree:          102400 kB\n\
@@ -72,4 +75,132 @@ fn nfr2_memory_the_guest_frees_is_reported_at_once_so_the_host_takes_it_back() {
     };
     assert!(reporter.due(&freed, start + Duration::from_secs(4)));
     assert!(!reporter.due(&freed, start + Duration::from_secs(6)));
+}
+
+/// The kernel and `/proc`, faked: the wakes come from a script, and every read is counted.
+struct FakeKernel {
+    wakes: std::collections::VecDeque<PressureWake>,
+    samples: std::collections::VecDeque<Sample>,
+    /// The timeout of each wait, in order.
+    waited: Vec<Option<Duration>>,
+    reads: usize,
+}
+
+impl FakeKernel {
+    fn new(wakes: &[PressureWake], samples: &[Sample]) -> FakeKernel {
+        FakeKernel {
+            wakes: wakes.iter().copied().collect(),
+            samples: samples.iter().copied().collect(),
+            waited: Vec::new(),
+            reads: 0,
+        }
+    }
+}
+
+impl PressureEvents for FakeKernel {
+    fn wait(&mut self, timeout: Option<Duration>) -> Option<PressureWake> {
+        self.waited.push(timeout);
+        self.wakes.pop_front()
+    }
+
+    fn read(&mut self) -> Option<Sample> {
+        self.reads += 1;
+        self.samples.pop_front()
+    }
+}
+
+fn sample(available_mib: u64, stall_percent: f64) -> Sample {
+    Sample {
+        mem_total_kb: 4 * 1024 * 1024,
+        mem_available_kb: available_mib * 1024,
+        stall_percent,
+    }
+}
+
+#[test]
+fn nfr3_a_calm_guest_reads_nothing_and_waits_without_a_limit() {
+    // One report at the start, then nothing: the first wait has no limit and the watch reads
+    // no file until the kernel wakes it.
+    let mut kernel = FakeKernel::new(&[], &[sample(3000, 0.0)]);
+    let mut sent = Vec::new();
+    watch(&mut kernel, |s| sent.push(*s));
+    assert_eq!(kernel.reads, 1);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(kernel.waited, vec![None]);
+}
+
+#[test]
+fn nfr2_a_stall_trigger_starts_reports_until_the_stall_has_died_down() {
+    let mut kernel = FakeKernel::new(
+        &[
+            PressureWake::Stall,
+            PressureWake::Timeout,
+            PressureWake::Timeout,
+        ],
+        &[
+            sample(3000, 0.0),
+            sample(300, 12.0),
+            sample(300, 6.0),
+            sample(1500, 0.5),
+        ],
+    );
+    let mut sent = Vec::new();
+    watch(&mut kernel, |s| sent.push(*s));
+    // The start, the stall, the stall still going, and the calm that lets the host shrink.
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[1].stall_percent, 12.0);
+    assert!(sent[3].stall_percent < CALM_STALL_PERCENT);
+    assert_eq!(kernel.reads, 4);
+    // Calm: no limit. During the stall: every two seconds. Calm again: no limit.
+    assert_eq!(
+        kernel.waited,
+        vec![None, Some(SAMPLE_INTERVAL), Some(SAMPLE_INTERVAL), None]
+    );
+}
+
+#[test]
+fn nfr2_an_exit_that_frees_memory_is_reported_and_a_small_one_is_not() {
+    let mut kernel = FakeKernel::new(
+        &[PressureWake::Exited, PressureWake::Exited],
+        &[sample(2000, 0.0), sample(2050, 0.0), sample(2600, 0.0)],
+    );
+    let mut sent = Vec::new();
+    watch(&mut kernel, |s| sent.push(*s));
+    // Each exit reads once; only the one that freed FREED_KB or more is news for the host.
+    assert_eq!(kernel.reads, 3);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].mem_available_kb, 2600 * 1024);
+    assert_eq!(kernel.waited, vec![None, None, None]);
+}
+
+#[test]
+fn nfr3_a_timeout_while_calm_reads_nothing() {
+    let mut watch = PressureWatch::default();
+    let mut reads = 0;
+    let report = watch.wake(PressureWake::Timeout, || {
+        reads += 1;
+        Some(sample(3000, 0.0))
+    });
+    assert_eq!(report, None);
+    assert_eq!(reads, 0);
+    assert_eq!(watch.timeout(), None);
+}
+
+#[test]
+fn nfr2_the_stall_trigger_asks_for_five_percent_of_a_window() {
+    // "some <stall us> <window us>": 5% of a second, or of two seconds where only those may
+    // be asked for.
+    let parse = |t: &str| {
+        let fields: Vec<&str> = t.split_whitespace().collect();
+        assert_eq!(fields[0], "some");
+        let stall: u64 = fields[1].parse().unwrap();
+        let window: u64 = fields[2].parse().unwrap();
+        (stall, window)
+    };
+    let (stall, window) = parse(STALL_TRIGGER);
+    assert_eq!(stall * 20, window);
+    assert!((500_000..=10_000_000).contains(&window));
+    let (stall, window) = parse(STALL_TRIGGER_UNPRIVILEGED);
+    assert_eq!(stall * 20, window);
+    assert_eq!(window % 2_000_000, 0);
 }
