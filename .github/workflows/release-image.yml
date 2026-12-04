@@ -178,6 +178,7 @@ jobs:
       image_channel: ${{ steps.channel.outputs.image_channel }}
       programs_exclude: ${{ steps.matrix.outputs.programs_exclude }}
       images_exclude: ${{ steps.matrix.outputs.images_exclude }}
+      avb_key: ${{ steps.avb_key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
       # The channel also decides the images' revision: stable -<n>, pre-release -<n>.<m>,
@@ -247,6 +248,40 @@ jobs:
         run: >
           .github/scripts/release/check-signing-secrets.sh
           "${{ inputs.rebuild_images }}" "${{ inputs.installer_version != '' }}"
+
+      # DSA's AVB public key, which the installers build into the host (DSA_AVB_PUBLIC_KEY) so it
+      # verifies every boot as a bootloader does, and refuses an image the key did not sign. Only
+      # the public modulus of the key set's avb.pem leaves this step; the unpacked set is removed.
+      # A release must have it. A Development build without the key set (a fork's) builds a host
+      # that boots every image unverified, and says so.
+      - name: Read the verified boot key
+        id: avb_key
+        if: inputs.installer_version != ''
+        env:
+          DSA_ANDROID_KEYS_1: ${{ secrets.DSA_ANDROID_KEYS_1 }}
+          DSA_ANDROID_KEYS_2: ${{ secrets.DSA_ANDROID_KEYS_2 }}
+          DSA_ANDROID_KEYS_3: ${{ secrets.DSA_ANDROID_KEYS_3 }}
+          DEV_BUILD: ${{ inputs.dev_build }}
+        run: |
+          if [[ -z "$DSA_ANDROID_KEYS_1" ]]; then
+            if [[ "$DEV_BUILD" == true ]]; then
+              echo "::warning::no Android key set, so this Development build's host boots every image unverified"
+              exit 0
+            fi
+            echo "::error::a release builds DSA's AVB public key into the host, and the Android key set is not set" >&2
+            exit 1
+          fi
+          keys="$RUNNER_TEMP/android-keys"
+          trap 'rm -rf "$keys"' EXIT
+          dsa/guest/image/unpack-keys.sh "$keys" > /dev/null
+          modulus="$(openssl rsa -in "$keys/avb.pem" -noout -modulus)"
+          modulus="${modulus#Modulus=}"
+          if [[ ! "$modulus" =~ ^[0-9A-F]{512,}$ ]]; then
+            echo "::error::the key set's avb.pem is not an RSA key of 2048 bits or more" >&2
+            exit 1
+          fi
+          echo "key=$modulus" >> "$GITHUB_OUTPUT"
+          echo "the host verifies boots with the AVB key whose modulus starts ${modulus:0:16}"
 
       # A release builds every architecture and every supported Android. A development build
       # is for one computer: one architecture (x86_64 for the Development build, arm64 for the
@@ -1624,6 +1659,8 @@ jobs:
           program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-stable.json
           prerelease-program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-prerelease.json
           channel: ${{ needs.channel.outputs.channel }}
+          avb-key: ${{ needs.channel.outputs.avb_key }}
+          require-avb-key: "true"
 
       - name: Publish the installer
         env:
@@ -1767,6 +1804,7 @@ jobs:
           prerelease-program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-prerelease.json
           channel: ${{ needs.channel.outputs.channel }}
           windows-renderer-only: "true"
+          avb-key: ${{ needs.channel.outputs.avb_key }}
 
       # Named as a release names its setup file, with the kernel's source beside it, since
       # setup.exe carries the kernel.
@@ -1931,8 +1969,10 @@ jobs:
       - name: Build the ARM64 package and setup.exe
         env:
           PRESET_MAJORS: ${{ needs.list.outputs.preset_majors || needs.published.outputs.preset_majors }}
+          AVB_KEY: ${{ needs.channel.outputs.avb_key }}
         run: >
           dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
+          -AvbKey $env:AVB_KEY -RequireAvbKey
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_DLL
           -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
           -TrustedKey $env:PUBLIC_KEY
