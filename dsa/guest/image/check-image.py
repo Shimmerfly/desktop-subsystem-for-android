@@ -860,6 +860,14 @@ for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
                     "which changes when the host attaches another disk")
 if "androidboot.selinux=permissive" in manifest["kernel_cmdline"]:
     problems.append("the kernel command line sets SELinux to permissive")
+# The host is the guest's bootloader: it verifies the image at each boot and says how it was
+# booted, so the image claims no verified boot state of its own, and signs image.json so the host
+# can trust what it records.
+for word in ["androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="]:
+    if word in manifest["kernel_cmdline"]:
+        problems.append(f"the kernel command line sets {word}, which the host gives each boot once it "
+                        "has verified the image")
+problems += make_image.manifest_signature_problems(image, keys)
 for boot_arg in [
     "androidboot.hardware.gltransport=hvsocket",
     "androidboot.hardware.egl=angle",

@@ -115,6 +115,21 @@ fn fr14_an_image_folder_becomes_a_list_entry_from_its_image_json() {
     );
     assert_eq!(entry.files[2].size, 9);
 
+    // image.json's signature, which the host checks before every boot, goes with the image.
+    std::fs::write(dir.join("image.json.sig"), b"a signature").unwrap();
+    let (ok, entry, err) = tool(&[
+        "image-entry",
+        "https://example.invalid",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let entry: ImageEntry = serde_json::from_str(&entry).unwrap();
+    let names: Vec<_> = entry.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["disk.vhdx", "image.json", "image.json.sig", "initrd.img"]
+    );
+
     std::fs::remove_file(dir.join("initrd.img")).unwrap();
     let (ok, _, err) = tool(&[
         "image-entry",

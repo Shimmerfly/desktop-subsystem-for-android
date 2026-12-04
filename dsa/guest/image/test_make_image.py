@@ -5111,6 +5111,25 @@ class BootLogTests(unittest.TestCase):
         # syscall records, and overflow its queue for auditd before logd started.
         self.assertNotIn("audit=1", make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)").split())
 
+    def test_fr36_the_image_claims_no_verified_boot_state_the_host_gives_it(self):
+        # The host verifies the image at each boot and passes the state and the vbmeta digest in
+        # the bootconfig; Android keeps the first value it reads, and reads the command line
+        # first, so a word here would win over the host's.
+        for arch in sorted(make_image.ARCHES):
+            for hwcomposer in (False, True):
+                cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
+                                                    hwcomposer=hwcomposer, arch=arch)
+                for word in ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="):
+                    self.assertNotIn(word, cmdline)
+
+    def test_fr36_image_json_is_signed_with_the_verified_boot_key_after_it_is_written(self):
+        source = Path(make_image.__file__).read_text()
+        written = source.index('(out / "image.json").write_text(')
+        self.assertLess(written, source.index("    sign_manifest(out, keys)\n"))
+        script = make_image.SIGN_IMAGE.read_text()
+        self.assertIn('openssl dgst -sha256 -sign "$key" -out "$dir/image.json.sig" "$dir/image.json"', script)
+        self.assertEqual(make_image.MANIFEST_SIGNATURE, "image.json.sig")
+
     def test_fr1_unused_devtmpfs_nodes_are_not_logged_as_denials(self):
         policy = make_image.KERNEL_POLICY.read_text()
         self.assertIn("(dontaudit kernel device (dir (write add_name create search)))", policy)

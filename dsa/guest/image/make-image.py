@@ -38,6 +38,8 @@ The results go to dsa/target/image/<version>/:
   partitions, which Android writes and formats on first boot;
 - initrd.img: the vendor and generic ramdisks, which the VM boots with DSA's kernel;
 - image.json: the version, the kernel command line the VM needs, and the files' SHA-256;
+- image.json.sig: image.json's signature by the verified boot key, which the host checks with
+  DSA's AVB public key before every boot (sign-image.sh);
 - arm-translation.zip, with --arm-translation (x86_64 only): the default ARM translation
   package released beside the image, which image.json describes under "arm_translation". The
   system partition carries the same package's system image, which Android uses from its first
@@ -854,8 +856,10 @@ LOG_PROPS = {
 # never gives any to DSA, and with rkp_only=1 every key generation that asks for attestation
 # failed (KeyStoreException 26, out of keys). With 0, keystore2 hands the request to KeyMint
 # without a provisioned key and KeyMint signs with its batch key. The remotely provisioned
-# component stays declared, and the attestation still says what is true: a software root, an
-# unlocked device and an unverified boot. init keeps the last value it reads for a property,
+# component stays declared, and the attestation still says what is true: a software root, and the
+# boot as the host reports it, a locked device and a verified boot when the host checked the image
+# with DSA's key (unlocked and unverified from a host built without it, or for an image from before
+# image.json was signed). init keeps the last value it reads for a property,
 # read-only or not, and reads the product build.prop after every other partition's, so the
 # product one decides. The system, system_ext and vendor ramdisk files say 0 too. The vendor
 # and odm files carry no line for it (VENDOR_FORBIDDEN_PROPS): init reads them as vendor_init,
@@ -8108,6 +8112,36 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                          + ", which the patched framework replaces")
 
 
+# image.json's signature, beside it: PKCS #1 v1.5 with SHA-256 by the verified boot key, the AVB
+# key that signs the vbmeta images. The host is the guest's bootloader and checks it with DSA's AVB
+# public key before every boot, so the kernel, initrd and system disk hashes and the kernel command
+# line image.json records are as trusted as the vbmeta images. sign-image.sh makes it; whatever
+# changes image.json afterwards (dsa-release direct-mapped records the system disk's hashes in it)
+# runs it again.
+MANIFEST_SIGNATURE = "image.json.sig"
+SIGN_IMAGE = HERE / "sign-image.sh"
+
+
+def sign_manifest(folder, keys):
+    """Signs the image.json in `folder` with the verified boot key in the key set `keys`."""
+    run("bash", SIGN_IMAGE, folder, keys)
+
+
+def manifest_signature_problems(folder, keys):
+    """The problems with the signature of the image.json in `folder`: it must be there, and be the
+    signature of the verified boot key in the key set `keys`."""
+    signature = Path(folder) / MANIFEST_SIGNATURE
+    if not signature.exists():
+        return [f"the image has no {MANIFEST_SIGNATURE}, so the host would boot it unverified"]
+    result = subprocess.run(["openssl", "dgst", "-sha256", "-prverify", str(Path(keys) / "avb.pem"),
+                             "-signature", str(signature), str(Path(folder) / "image.json")],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return [f"{MANIFEST_SIGNATURE} is not the verified boot key's signature of image.json, so the "
+                f"host would refuse to boot the image ({(result.stdout + result.stderr).strip()})"]
+    return []
+
+
 def key_arguments(target_files, keys):
     """The sign_target_files_apks options that put every certificate and key on ours."""
     args = ["-d", keys]
@@ -9940,8 +9974,9 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
         "firmware_class.path=/vendor/etc/", "loop.max_part=7", "init=/init", partition_cmdline,
         "androidboot.boot_devices=vmbus", "androidboot.fstab_suffix=dsa",
         "androidboot.slot_suffix=_a", "androidboot.force_normal_boot=1",
-        "androidboot.hardware=cutf_cvm", "androidboot.verifiedbootstate=orange",
-        "androidboot.vbmeta.device_state=unlocked",
+        # No verified boot state: the host is the guest's bootloader, so it checks the image at
+        # each boot and passes the state and the vbmeta digest in the boot's bootconfig.
+        "androidboot.hardware=cutf_cvm",
         "androidboot.hardware.gltransport=hvsocket",
         "androidboot.hardware.egl=angle",
         "androidboot.hardware.vulkan=ranchu",
@@ -10223,6 +10258,7 @@ def main():
         # What each default app was built from, which check-image.py compares with dsa/apps.
         manifest["default_apps"] = default_apps_records
     (out / "image.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    sign_manifest(out, keys)
     shutil.copy(signed, out / "signed-target_files.zip")
     shutil.rmtree(work)
     print(json.dumps(manifest, indent=2))

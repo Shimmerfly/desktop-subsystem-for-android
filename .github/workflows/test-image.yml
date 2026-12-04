@@ -1103,6 +1103,13 @@ jobs:
             exit 1
           fi
 
+      # The step above changed image.json, so it is signed again with the verified boot key: the
+      # host checks the signature before every boot, and a boot whose image.json does not verify
+      # is refused.
+      - name: Sign image.json with the verified boot key
+        if: env.BOOT_IMAGE == 'true'
+        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+
       # The copies the host makes of the image's erofs partitions, beside the originals: each
       # copy passes erofs-utils' own check, and the two extract to the same files, modes and
       # owners, so the copy the direct-mapped mode maps holds what the image does.

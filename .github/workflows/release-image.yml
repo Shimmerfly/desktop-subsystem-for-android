@@ -1162,6 +1162,12 @@ jobs:
             exit 1
           fi
 
+      # The step above changed image.json, so it is signed again with the verified boot key: the
+      # host checks the signature with DSA's AVB public key before every boot, and refuses a boot
+      # whose image.json does not verify. The release list then covers the signature too.
+      - name: Sign image.json with the verified boot key
+        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+
       - name: Check the image
         run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
