@@ -420,7 +420,7 @@ jobs:
           readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
           needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
           echo "$target needs: $needed"
-          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
+          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so"
 
       - name: Keep the Bluetooth HAL
         if: ${{ !cancelled() && steps.bluetooth-verify.outcome == 'success' }}
