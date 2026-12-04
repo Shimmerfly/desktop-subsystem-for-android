@@ -300,7 +300,9 @@ pub(crate) fn guard_android_disk(
     };
     let version = disk.with_extension("image-version");
     let partial = disk.with_extension("vhdx.new");
-    crate::safe_fs::guard_files(root, &[disk, &version, &partial])
+    // The record of the size the disk's partition table was fitted to.
+    let fitted = dsa_host_core::disk::fitted_file(disk);
+    crate::safe_fs::guard_files(root, &[disk, &version, &partial, &fitted])
 }
 
 /// The user's Android: their data disk, VM and session, created on their first request.

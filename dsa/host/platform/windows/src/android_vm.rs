@@ -20,6 +20,7 @@ use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_age
 use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
+use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
 use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{GuestLauncher, GuestStall, MemoryResizer};
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
@@ -98,6 +99,15 @@ pub struct AndroidVmLauncher {
     /// Where that memory is in the running VM, as HCS said once it started, for the guest's
     /// control daemon.
     shared_memory: Vec<dsa_protocol::control::GuestSharedMemory>,
+    /// The size of `/data`'s partition on the running VM's disk, zero when not known.
+    data_partition_bytes: u64,
+    /// How `/data` stood at the guest's last report this boot, for compacting the disk file
+    /// after the VM stops.
+    guest_disk: Option<GuestSpace>,
+    /// Whether reading the disk's volume failed, already said in the log this boot.
+    volume_error_logged: bool,
+    /// The running boot's zram backing disk, made new at each start and removed at each stop.
+    zram_disk: Option<PathBuf>,
 }
 
 /// How the boot `config` describes maps its read-only disks in the host's direct-mapped mode:
@@ -320,6 +330,74 @@ impl AndroidVmLauncher {
             picture_section: None,
             graphics_sections: None,
             shared_memory: Vec::new(),
+            data_partition_bytes: 0,
+            guest_disk: None,
+            volume_error_logged: false,
+            zram_disk: None,
+        }
+    }
+
+    /// Gets the user's disk ready for this boot (see `crate::disk_return`): sparse where this
+    /// Windows build's HCS attaches sparse disk files, grown to its volume and its partition
+    /// table fitted. A disk that cannot be is started as it is; the reason goes to the log.
+    fn prepare_data_disk(&mut self, disk: &Path) -> Result<(), String> {
+        self.guest_disk = None;
+        self.volume_error_logged = false;
+        let sparse = windows_build()
+            .is_some_and(|(build, _)| crate::vm::sparse_files_setting_supported(build));
+        // A compaction from the last stop finishes first; it holds the disk's folders too.
+        crate::disk_return::Compactions::global().wait(disk);
+        let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
+        self.data_partition_bytes = match crate::disk_return::prepare_data_disk(disk, sparse) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                eprintln!(
+                    "{}: {why}; Android starts with its disk as it is, and its free space is \
+                     still matched to the volume's",
+                    self.id
+                );
+                dsa_host_core::disk::fitted_sizes(disk).map_or(0, |(_, partition)| partition)
+            }
+        };
+        Ok(())
+    }
+
+    /// After the VM has stopped: compacts the user's disk when `compact` and that gives space
+    /// back, and removes the boot's zram backing disk, which the next start makes new.
+    fn give_disk_back(&mut self, compact: bool) {
+        let guest = self.guest_disk.take();
+        if let Some(disk) = self.data_disk.clone().filter(|_| compact) {
+            crate::disk_return::Compactions::global().after_stop(
+                &disk,
+                self.user_root.as_deref(),
+                guest,
+            );
+        }
+        if let Some(zram) = self.zram_disk.take() {
+            let guard = match self
+                .user_root
+                .as_deref()
+                .filter(|root| crate::safe_fs::is_below(&zram, root))
+            {
+                Some(root) => crate::safe_fs::guard_files(root, &[&zram]).map(Some),
+                None => Ok(None),
+            };
+            match guard {
+                Ok(_guard) => match std::fs::remove_file(&zram) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => eprintln!(
+                        "{}: zram's backing disk {} stays until the next start: {e}",
+                        self.id,
+                        zram.display()
+                    ),
+                },
+                Err(why) => eprintln!(
+                    "{}: zram's backing disk {} stays until the next start: {why}",
+                    self.id,
+                    zram.display()
+                ),
+            }
         }
     }
 
@@ -704,6 +782,8 @@ impl GuestLauncher for AndroidVmLauncher {
         let mut config = (self.config)()?;
         config.check_settings().map_err(|e| e.to_string())?;
         self.data_disk = Some(config.data_disk.clone());
+        let disk = config.data_disk.clone();
+        self.prepare_data_disk(&disk)?;
         // The add-on disk this start attaches: a change the user made while Android ran takes
         // the place of the disk before now, and a disk without add-ons is not attached.
         if let Some(path) = config.addon_disk.clone() {
@@ -757,6 +837,7 @@ impl GuestLauncher for AndroidVmLauncher {
         if config.zram_disk.is_some() {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
+        self.zram_disk = config.zram_disk.clone();
         let properties = self
             .boot_properties
             .as_mut()
@@ -868,6 +949,8 @@ impl GuestLauncher for AndroidVmLauncher {
                 networking.detach();
             }
             self.boot_files.stopped();
+            // A start that failed made zram's disk; the user's disk was never written.
+            self.give_disk_back(false);
             return Ok(());
         };
         // A VM that has already exited (it died during boot, or crashed) only needs its handle
@@ -902,6 +985,8 @@ impl GuestLauncher for AndroidVmLauncher {
         if let Some(networking) = &mut self.networking {
             networking.detach();
         }
+        // The disks are the host's again.
+        self.give_disk_back(true);
         Ok(())
     }
 
@@ -1022,6 +1107,33 @@ impl GuestLauncher for AndroidVmLauncher {
         // The guest keeps the memory it started with. Whether to start it larger instead is
         // a decision about idle memory, so it is reported rather than made here.
         eprintln!("{}", growth_failed_line(why, self.memory_base));
+    }
+
+    fn disk_facts(&mut self) -> Option<DiskFacts> {
+        self.system.as_ref()?;
+        let disk = self.data_disk.as_ref()?;
+        match crate::disk_return::volume(disk) {
+            Ok(volume) => {
+                self.volume_error_logged = false;
+                Some(DiskFacts {
+                    volume,
+                    data_partition_bytes: self.data_partition_bytes,
+                })
+            }
+            Err(why) => {
+                if !std::mem::replace(&mut self.volume_error_logged, true) {
+                    eprintln!(
+                        "{}: {why}; Android's free space is not matched to the volume's",
+                        self.id
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    fn guest_disk_space(&mut self, space: &GuestSpace) {
+        self.guest_disk = Some(*space);
     }
 }
 

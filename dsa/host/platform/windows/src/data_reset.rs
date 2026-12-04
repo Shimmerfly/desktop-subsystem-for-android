@@ -64,6 +64,8 @@ fn template_reset(config: HostConfig, images: Option<Arc<ImageStore>>) -> Templa
             finder
                 .user_vm(sid)
                 .map(|user| user.config.data_disk)
+                // A compaction from the last stop has the disk open; the reset waits for it.
+                .inspect(|disk| crate::disk_return::Compactions::global().wait(disk))
                 .map_err(|e| e.to_string())
         }),
         Box::new(move |disk: &Path| make_fresh_disk(&config, images.as_deref(), disk)),

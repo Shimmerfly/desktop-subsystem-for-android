@@ -171,6 +171,8 @@ impl DiskBackend for VhdxBackend {
     type Device = AttachedDevice;
 
     fn open(&self, disk: &Path, write: bool) -> Result<AttachedDevice, String> {
+        // A compaction from the last stop has the disk open; attaching waits for it.
+        crate::disk_return::Compactions::global().wait(disk);
         let attached = AttachedDisk::attach(disk, !write)?;
         let file = attached.open(write)?;
         Ok(AttachedDevice {
