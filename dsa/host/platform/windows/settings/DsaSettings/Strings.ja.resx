@@ -114,6 +114,9 @@
   <data name="LastReason_Host" xml:space="preserve">
     <value>このコンピューターで Android を実行できませんでした。Android ではなくコンピューター側の問題で、使用中の Android のバージョンはそのまま保たれます。理由は詳細を確認してください。</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android のイメージが確認付きブートに合格しなかったため、DSA は起動しませんでした。理由は詳細を確認してください。</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>詳細</value>
   </data>

@@ -114,6 +114,9 @@ Le finestre delle sue app si chiudono. Riapri le app quando si è avviato.</valu
   <data name="LastReason_Host" xml:space="preserve">
     <value>Questo computer non è riuscito a eseguire Android. Il problema è del computer, non di Android; la versione di Android in uso viene mantenuta. Il motivo è nei dettagli.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>L'immagine di Android non ha superato l'avvio verificato, quindi DSA non l'ha avviata. Vedi i dettagli.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Dettagli</value>
   </data>

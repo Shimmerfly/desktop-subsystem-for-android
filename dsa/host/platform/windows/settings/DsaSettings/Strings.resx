@@ -114,6 +114,9 @@ Its app windows close. Open the apps again once it has started.</value>
   <data name="LastReason_Host" xml:space="preserve">
     <value>This computer could not run Android. This is a problem with the computer, not with Android; the Android version in use is kept. See the details for the reason.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>Android's image did not pass verified boot, so DSA did not start it. See the details for the reason.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Details</value>
   </data>

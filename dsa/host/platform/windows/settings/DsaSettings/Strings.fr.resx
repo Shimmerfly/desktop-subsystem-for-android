@@ -114,6 +114,9 @@ Ses fenêtres d&apos;applications se ferment. Rouvrez les applications une fois 
   <data name="LastReason_Host" xml:space="preserve">
     <value>Cet ordinateur n'a pas pu exécuter Android. Le problème vient de l'ordinateur, pas d'Android ; la version d'Android utilisée est conservée. Consultez les détails pour la raison.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>L'image d'Android n'a pas passé le démarrage validé, DSA ne l'a donc pas lancée. Consultez les détails.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Détails</value>
   </data>

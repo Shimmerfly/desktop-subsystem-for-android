@@ -114,6 +114,9 @@ As janelas dos apps são fechadas. Abra os apps novamente quando ele tiver inici
   <data name="LastReason_Host" xml:space="preserve">
     <value>Este computador não conseguiu executar o Android. O problema é do computador, não do Android; a versão do Android em uso é mantida. Veja o motivo nos detalhes.</value>
   </data>
+  <data name="LastReason_NotVerified" xml:space="preserve">
+    <value>A imagem do Android não passou na inicialização verificada, então o DSA não a iniciou. Veja os detalhes.</value>
+  </data>
   <data name="LastReasonDetails.Header" xml:space="preserve">
     <value>Detalhes</value>
   </data>
