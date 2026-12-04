@@ -20,8 +20,8 @@
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
 //!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
-//!                                    new at each start, encrypted by the guest with a key
-//!                                    that lasts one boot
+//!                                    new at each start and removed at each stop, encrypted by
+//!                                    the guest with a key that lasts one boot
 //!
 //! %LOCALAPPDATA%\DSA                 each user's (the user, SYSTEM and Administrators)
 //!   android.vhdx                     the user's Android disk, which uninstalling keeps
