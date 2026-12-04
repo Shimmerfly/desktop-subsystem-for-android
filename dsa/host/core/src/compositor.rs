@@ -14,7 +14,8 @@
 //! [`visible_change`] when a press first visibly changes a window, and [`frame_stall`] when
 //! the guest has drawn nothing since a GPU reset, so Android is restarted;
 //! [`caption`] lays out and draws the title bar a window draws over its app, and
-//! [`caption_pieces`] splits it so its buttons move with the window's content in a resize;
+//! [`caption_pieces`] splits it so its buttons, and the right middle button, move with the
+//! window's content in a resize, and its band's colour reaches them;
 //! [`early_frames`] keeps a task's first frames until its window host connects, and
 //! [`splash`] draws what a window shows before its first frame, [`boot_splash`] how the
 //! window shown while Android starts is sized and fades, and [`boot_animation`] what it shows;

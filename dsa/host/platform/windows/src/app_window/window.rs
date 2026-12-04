@@ -872,9 +872,9 @@ unsafe extern "system" fn task_window_proc(
                     // A maximise or a restore changes whether the window keeps its size.
                     report_held(hwnd, data);
                     // The buttons reached the new right end above, in the commit that showed the
-                    // content at this size; nothing ahead of it draws or waits. The band is drawn
-                    // again here for its new width, and a maximized window's middle button
-                    // becomes Restore. A window taking the rectangle of a new monitor scale
+                    // content at this size, with Restore in the middle once the window is
+                    // maximized; nothing ahead of it draws or waits. The band is drawn again
+                    // here for its new width. A window taking the rectangle of a new monitor scale
                     // has its title bar drawn once its SetWindowPos returns (WM_DPICHANGED):
                     // drawn here as well, the title at the new scale and the call to the window
                     // manager held up the desktop's move of the window.
