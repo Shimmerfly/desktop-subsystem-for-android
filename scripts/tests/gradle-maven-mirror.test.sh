@@ -11,9 +11,10 @@
 #
 # The Kotlin CLI takes one address for Maven Central, so the mirror alone would stand behind
 # the guest agent's build. The jobs run the CLI through kotlin-cli.sh, which runs it again
-# with Maven Central's address when a download from the mirror fails; this test runs that
-# script against a stand-in CLI to check it does so, and that it does not repeat a build that
-# failed for any other reason.
+# with Maven Central's address when a run through the mirror fails without a compile error or
+# a failing test; this test runs that script against a stand-in CLI to check it does so for
+# every download path (including a connection error that names nothing it could match), and
+# that it never repeats a compile error or a failing test.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -127,12 +128,12 @@ if [[ "$(grep -cF "$cli_step" .github/workflows/*.yml | awk -F: '{ n += $2 } END
   failed=1
 fi
 
-# kotlin-cli.sh recognises a failed download by the messages of the CLI version it was
-# written against. An update of the agent's CLI has to read those messages again.
+# kotlin-cli.sh recognises a compile error and a failing test by the lines of the CLI version it
+# was written against. An update of the agent's CLI has to read those lines again.
 pinned=$(sed -n 's/^kotlin_cli_version=//p' dsa/guest/agent/kotlin)
 checked=$(sed -n 's/^checked_cli_version=//p' "$cli")
 if [[ -z "$pinned" || "$pinned" != "$checked" ]]; then
-  echo "dsa/guest/agent/kotlin pins Kotlin CLI '$pinned', but $cli reads the download failures of '$checked'; check the CLI's messages and update checked_cli_version" >&2
+  echo "dsa/guest/agent/kotlin pins Kotlin CLI '$pinned', but $cli reads the compile and test failure lines of '$checked'; check the CLI's lines and update checked_cli_version" >&2
   failed=1
 fi
 
@@ -179,26 +180,48 @@ expect() { # expect <name> <status> <actual status> <expected calls>
 
 through_mirror="$mirror do assembleRelease"
 through_central="https://repo1.maven.org/maven2 do assembleRelease"
+twice="$through_mirror"$'\n'"$through_central"
 
-status=$(run_cli "Unable to download file protobuf-javalite-3.21.12.pom for dependency com.google.protobuf:protobuf-javalite:3.21.12" 1)
-expect "a library the mirror did not serve" 0 "$status" "$through_mirror"$'
-'"$through_central"
+# The download failures the CLI names. Any failure without a compile error or a failing test
+# runs again, so these pass through Maven Central.
+status=$(run_cli "Unable to download file protobuf-javalite-3.21.12.pom for dependency com.google.protobuf:protobuf-javalite:3.21.12"$'\n'"ERROR: Unable to resolve dependencies for module 'agent', see the errors above." 1)
+expect "a library the mirror did not serve" 0 "$status" "$twice"
 
 status=$(run_cli "Unable to reach URL ${mirror}org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.20/kotlin-compiler-embeddable-2.2.20.pom" 1)
-expect "an unreachable mirror" 0 "$status" "$through_mirror"$'
-'"$through_central"
+expect "an unreachable mirror" 0 "$status" "$twice"
 
 status=$(run_cli "HttpStatusException(status=429, url=${mirror}org/junit/platform/junit-platform-console-standalone/1.10.1/junit-platform-console-standalone-1.10.1.jar, message=Cannot download)" 1)
-expect "the test launcher's download refused by the mirror" 0 "$status" "$through_mirror"$'
-'"$through_central"
+expect "the test launcher's download refused by the mirror" 0 "$status" "$twice"
 
-status=$(run_cli "Downloaded protobuf-javalite-3.21.12.jar from $mirror"$'
-'"e: Agent.kt:890:13 Unresolved reference 'reads'" 1)
+# A connection error on each of the three download paths, printed as the CLI prints an
+# exception it did not expect: a stack trace that names neither the mirror nor a resolution
+# message.
+status=$(run_cli "Internal error:"$'\n'"java.net.SocketTimeoutException: Connect timed out"$'\n'"	at org.jetbrains.amper.dependency.resolution.FileCacheEntry.download(files.kt:412)"$'\n'"ERROR: Unable to resolve dependencies for module 'agent', see the errors above." 1)
+expect "a connection timeout while resolving a library" 0 "$status" "$twice"
+
+status=$(run_cli "Internal error:"$'\n'"java.net.SocketException: Connection reset"$'\n'"	at org.jetbrains.amper.compilation.KotlinArtifactsDownloader.downloadMavenArtifact(KotlinArtifactsDownloader.kt:88)" 1)
+expect "a connection reset while fetching the Kotlin compiler" 0 "$status" "$twice"
+
+status=$(run_cli "Internal error:"$'\n'"javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake"$'\n'"	at org.jetbrains.amper.core.downloader.Downloader.downloadFileToCacheLocation(Downloader.kt:120)"$'\n'"	at org.jetbrains.amper.tasks.jvm.JvmTestTask.run(JvmTestTask.kt:110)" 1)
+expect "a TLS failure while fetching the test launcher" 0 "$status" "$twice"
+
+# Errors in the sources and failing tests, reported by the CLI's own lines, run once and keep
+# their exit status, also after downloads from the mirror and also when another task's
+# failure ended the run first.
+status=$(run_cli "Downloaded protobuf-javalite-3.21.12.jar from $mirror"$'\n'"e: Agent.kt:890:13 Unresolved reference 'reads'"$'\n'"ERROR: Kotlin compilation failed with 1 errors (see above)" 1)
 expect "a compile error after downloads from the mirror" 1 "$status" "$through_mirror"
 
-status=$(run_cli "Downloading ${mirror}org/junit/platform/junit-platform-console-standalone/1.10.1/junit-platform-console-standalone-1.10.1.jar to cache"$'
-'"AgentTest > reportsTasks FAILED" 2)
+status=$(run_cli "error: cannot find symbol"$'\n'"ERROR: Java compilation failed (see errors above)" 1)
+expect "a Java compile error" 1 "$status" "$through_mirror"
+
+status=$(run_cli "build-plugin/src/Plugin.kt:12:5: Unexpected type"$'\n'"ERROR: Local plugins pre-processing failed, see the errors above." 1)
+expect "an error in the local plugin's sources" 1 "$status" "$through_mirror"
+
+status=$(run_cli "Downloading ${mirror}org/junit/platform/junit-platform-console-standalone/1.10.1/junit-platform-console-standalone-1.10.1.jar to cache"$'\n'"AgentTest > reportsTasks FAILED"$'\n'"ERROR: JVM tests failed for module 'agent' with exit code 1 (see errors above)" 2)
 expect "a failing test after downloads from the mirror" 2 "$status" "$through_mirror"
+
+status=$(run_cli "Internal error:"$'\n'"java.net.SocketException: Connection reset"$'\n'"	Suppressed: org.jetbrains.amper.cli.UserReadableError: Kotlin compilation failed with 2 errors (see above)" 1)
+expect "a compile error behind another task's failure" 1 "$status" "$through_mirror"
 
 status=$(run_cli "BUILD SUCCESSFUL" 0)
 expect "a build that succeeds through the mirror" 0 "$status" "$through_mirror"

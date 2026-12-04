@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the Kotlin CLI (./kotlin in the current directory) with the given arguments, through
-# Maven Central's mirror first and through Maven Central itself when the mirror fails. Every
-# job step that runs the guest agent's build calls it in place of ./kotlin:
+# Maven Central's mirror first and through Maven Central itself when that run fails for any
+# reason but a compile error or a failing test. Every job step that runs the guest agent's
+# build calls it in place of ./kotlin:
 #
 #   run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 #
@@ -17,18 +18,31 @@
 #   - The JUnit console launcher of `./kotlin test` is a single download from that address.
 #
 # So a second repository in module.yaml would cover the libraries and leave the compiler and
-# the launcher on the mirror alone. Instead, when a run through the mirror fails because of a
-# download, this script runs the same command once more with Maven Central's address. The
-# files the first run fetched stay in the CLI's cache, so the second run fetches only the rest.
+# the launcher on the mirror alone. Instead this script runs the same command once more with
+# Maven Central's address. The files the first run fetched stay in the CLI's cache, so the
+# second run fetches only the rest.
 #
-# A download failure is told apart by what the CLI 0.13.0 prints for one: its dependency
-# resolution reports "Unable to download ...", "Unable to reach URL ...", "Unable to resolve
-# ..." or "Unexpected error occurred on the attempt to download ...", and its file downloader
-# fails with an error that names the URL it asked for. A compile error or a failing test prints
-# none of these and names no download address, so such a run fails at once and is not repeated:
-# a flaky test is never run again until it passes. The CLI version these messages were read
-# from is checked_cli_version below; scripts/tests/gradle-maven-mirror.test.sh fails when the
-# agent's ./kotlin pins another one, so the messages are read again before an update lands.
+# The script does not try to recognise a download failure: a connection that times out, is
+# reset or fails its TLS handshake can surface as an exception that names neither the mirror
+# nor a resolution message. It recognises the failures that must not run again (errors in the
+# sources and failing tests), by the lines the CLI 0.13.0 prints for them, and runs again after
+# every other failure:
+#
+#   - "Kotlin compilation failed with N errors (see above)" and "Java compilation failed (see
+#     errors above)", after the compiler has run on the sources and reported errors;
+#   - "Local plugins pre-processing failed, see the errors above.", after the CLI has read the
+#     sources of a local plugin (build-plugin) and found errors in them;
+#   - "JVM tests failed for module '<module>' with exit code ...", after the JUnit launcher
+#     has run the tests and some failed.
+#
+# The CLI prints each as its final ERROR line, or inside the stack trace of another failure
+# that ended the run first (as a suppressed UserReadableError). None of them can follow a
+# failed download in the same task: a task whose libraries, compiler or launcher could not be
+# fetched stops before it compiles or runs anything, and the tasks that need it are skipped.
+# So a compile error or a failing test is never run again, and a flaky test never gets a
+# second chance to pass. The CLI version these lines were read from is checked_cli_version
+# below; scripts/tests/gradle-maven-mirror.test.sh fails when the agent's ./kotlin pins
+# another one, so the lines are read again before an update lands.
 #
 # Without KOTLIN_DEFAULT_MAVEN_CENTRAL_URL (a developer's machine), or when it already is
 # Maven Central, the CLI runs once as it would on its own.
@@ -42,10 +56,6 @@ if [[ -z "$mirror" || "${mirror%/}" == "$central" ]]; then
   exec ./kotlin "$@"
 fi
 
-# The mirror's host, as the CLI prints it inside a URL.
-mirror_host="${mirror#*://}"
-mirror_host="${mirror_host%%/*}"
-
 log="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kotlin-cli.XXXXXX")"
 trap 'rm -f "$log"' EXIT
 
@@ -57,17 +67,9 @@ if [[ "$status" -eq 0 ]]; then
   exit 0
 fi
 
-# A line that reports a failed resolution, or that names the mirror without being one of the
-# CLI's progress lines for a file it is fetching or has fetched.
-download_failed=0
-if grep -qE 'Unable to (download|reach|resolve) |Unexpected error occurred on the attempt to download ' "$log"; then
-  download_failed=1
-elif grep -vE 'Download(ing|ed) ' "$log" | grep -qF "$mirror_host"; then
-  download_failed=1
-fi
-if [[ "$download_failed" -eq 0 ]]; then
+if grep -qE "Kotlin compilation failed with |Java compilation failed \(see errors above\)|Local plugins pre-processing failed, see the errors above\.|JVM tests failed for module '" "$log"; then
   exit "$status"
 fi
 
-echo "The Kotlin CLI could not download from $mirror; running it again through $central." >&2
+echo "The Kotlin CLI failed through $mirror without a compile error or a failing test; running it again through $central." >&2
 KOTLIN_DEFAULT_MAVEN_CENTRAL_URL="$central" ./kotlin "$@"
