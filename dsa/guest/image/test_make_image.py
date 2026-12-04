@@ -3080,6 +3080,46 @@ class GuestMemoryTests(unittest.TestCase):
         problems = make_image.zram_backing_policy_problems(without)
         self.assertTrue(any("sysfs (dir) for listing /sys/class/block" in p for p in problems), problems)
 
+    # Cuttlefish's labels for the folders of virtio disks, as its vendor_file_contexts has them on
+    # Android 16 and 17 (device/google/cuttlefish, shared/sepolicy/vendor/file_contexts), and
+    # Android's catch-all for the rest of /sys.
+    CUTTLEFISH_FILE_CONTEXTS = "\n".join([
+        "/sys(/.*)?  u:object_r:sysfs:s0",
+        r"/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)? "
+        "u:object_r:sysfs_devices_block:s0",
+        r"/sys/devices/platform/10000.pci/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/"
+        "(block|ndbus[0-9]+)(/.*)? u:object_r:sysfs_devices_block:s0",
+    ])
+
+    def test_nfr1_the_zram_backing_helper_reads_virtio_disks_on_a_linux_host(self):
+        # Image test run 47263986256 (Android 17, x86_64, crosvm on Linux): "the guest's zram has
+        # no backing file, so no writeback can run", at every boot since the disk came. The disk
+        # is virtio-blk there, and ueventd labels its folder sysfs_devices_block from the vendor's
+        # file_contexts, where the helper read only plain sysfs: it found no partition. On
+        # Hyper-V the same image found its disk (sde1 over vmbus, plain sysfs).
+        for android, genfs in self.GENFS_BY_ANDROID.items():
+            with self.subTest(android=android):
+                policy = self._zram_backing_policy(genfs)
+                self.assertEqual(make_image.zram_backing_policy_problems(policy), [])
+                self.assertEqual(make_image.zram_backing_label_problems(policy, self.CUTTLEFISH_FILE_CONTEXTS),
+                                 [])
+                # The rules as they were before: the check names what the helper lacks.
+                without = re.sub(r"\(allow dsa_zram_backing sysfs_devices_block [^\n]*\n", "", policy)
+                self.assertNotEqual(without, policy)
+                problems = make_image.zram_backing_policy_problems(without)
+                self.assertEqual(len(problems), 2, problems)
+                self.assertTrue(all("sysfs_devices_block" in p for p in problems), problems)
+        # Each architecture's virtio path is labelled, the Hyper-V one is not.
+        for path, expected in make_image.ZRAM_BACKING_FILE_LABELS.items():
+            self.assertEqual(make_image.file_context_label(self.CUTTLEFISH_FILE_CONTEXTS, path), expected, path)
+        # A vendor that labelled the folders otherwise is named.
+        other = self.CUTTLEFISH_FILE_CONTEXTS.replace("sysfs_devices_block", "sysfs_virtio_block")
+        problems = make_image.zram_backing_label_problems(self._zram_backing_policy(), other)
+        self.assertEqual(len(problems), 2, problems)
+        check = Path(__file__).with_name("check-image.py").read_text()
+        self.assertIn("vendor_file_contexts", check)
+        self.assertIn("make_image.zram_backing_label_problems(loaded, contexts)", check)
+
     def test_nfr1_the_zram_backing_helper_can_read_google_play_services_pagemap(self):
         # pagemap is mode 0400 and the app's own user's: with sys_ptrace alone the guest denied
         # the root helper dac_read_search, and writeback wrote nothing because it could not keep

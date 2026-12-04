@@ -5532,6 +5532,22 @@ ZRAM_BACKING_LABELS = {
     ("proc", "/diskstats"): "proc_diskstats",
 }
 
+# What the vendor's file_contexts gives the disks' folders in sysfs, which ueventd applies over
+# the genfscon label as each device appears. Cuttlefish, which the image is made from, labels a
+# virtio-blk disk's folder sysfs_devices_block on both architectures and on Android 16 and 17
+# ("/sys/devices/pci0000:00/0000:00:[0-9a-fA-F]{2}\.[0-7]/virtio[0-9]+/(block|ndbus[0-9]+)(/.*)?"
+# on x86_64, the same under /sys/devices/platform/10000.pci on arm64), and leaves Hyper-V's
+# vmbus disks alone. The paths are the zram disk's on crosvm (PCI slot 14, Linux and macOS
+# hosts) and on Hyper-V. The helper read the virtio ones as plain sysfs until the Image test on
+# Linux found zram without a backing device at every boot.
+ZRAM_BACKING_FILE_LABELS = {
+    "/sys/devices/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent": "sysfs_devices_block",
+    "/sys/devices/platform/10000.pci/pci0000:00/0000:00:14.0/virtio6/block/vdf/vdf1/uevent":
+        "sysfs_devices_block",
+    "/sys/devices/platform/vmbus/fd1d2cbd-ce7c-535c-966b-eb5f811c95f0/host0/target0:0:0/"
+    "0:0:0:1/block/sdb/sdb1/uevent": "sysfs",
+}
+
 # Every access zram's backing device and its writeback runs make, in order, as (domain, type,
 # class, permissions, what): the image check refuses a policy that lacks one, so a rule that is
 # missing fails the build instead of a boot on the owner's PC. Rules Android's own policy gives
@@ -5547,6 +5563,12 @@ ZRAM_BACKING_ACCESS = [
     ("dsa_zram_backing", "sysfs_block", "lnk_file", "read", "/sys/class/block/<name>, a link into /sys/devices"),
     ("dsa_zram_backing", "sysfs", "dir", "search", "/sys/devices/platform/vmbus/... on the way to each disk"),
     ("dsa_zram_backing", "sysfs", "file", "read open getattr", "each block device's uevent and size"),
+    # On a Linux or macOS host the disks are virtio-blk on PCI, whose folders the vendor's
+    # file_contexts labels sysfs_devices_block (ZRAM_BACKING_FILE_LABELS).
+    ("dsa_zram_backing", "sysfs_devices_block", "dir", "search",
+     "/sys/devices/pci0000:00/.../virtio<n>/block/... on the way to each virtio disk"),
+    ("dsa_zram_backing", "sysfs_devices_block", "file", "read open getattr",
+     "each virtio block device's uevent and size"),
     # It reads zram's state and makes the dm-crypt mapping: DM_DEV_CREATE, DM_TABLE_LOAD and
     # DM_DEV_SUSPEND (and DM_DEV_REMOVE on a failure) on the control device, which the kernel
     # allows only with CAP_SYS_ADMIN. The key comes from getrandom(), which opens nothing.
@@ -5666,10 +5688,39 @@ def zram_backing_policy_problems(policy):
     return problems
 
 
-def zram_backing_label_problems(policy):
+def file_context_label(file_contexts, path):
+    """The type the file_contexts text `file_contexts` gives `path`, or None when no line
+    matches it. As libselinux does, the line whose expression has the longest fixed start wins,
+    and of equally specific lines the last."""
+    found, best = None, -1
+    for line in file_contexts.splitlines():
+        words = line.split()
+        if len(words) < 2 or words[0].startswith("#") or words[-1].count(":") < 3:
+            continue
+        try:
+            matched = re.fullmatch(words[0], path)
+        except re.error:
+            continue
+        if matched:
+            stem = len(re.split(r"[\.^$?*+|\[({]", words[0], maxsplit=1)[0])
+            if stem >= best:
+                found, best = words[-1].split(":")[2], stem
+    return found
+
+
+def zram_backing_label_problems(policy, file_contexts=""):
     """Where the image's policy labels a file of zram's backing path otherwise than
-    ZRAM_BACKING_LABELS says, so the rules in ZRAM_BACKING_ACCESS would name the wrong type."""
+    ZRAM_BACKING_LABELS says, or its file_contexts (`file_contexts`, the system's and the
+    vendor's) label a disk's folder otherwise than ZRAM_BACKING_FILE_LABELS says, so the rules in
+    ZRAM_BACKING_ACCESS would name the wrong type."""
     problems = []
+    if file_contexts:
+        for path, expected in ZRAM_BACKING_FILE_LABELS.items():
+            # A folder no line names keeps its genfscon label, plain sysfs for these.
+            found = file_context_label(file_contexts, path) or "sysfs"
+            if found != expected:
+                problems.append(f"the file contexts label {path} {found}, where the zram backing "
+                                f"rules expect {expected}: give the helper's rules the type it has")
     block = class_block_type(policy)
     for (fs, path), expected in ZRAM_BACKING_LABELS.items():
         if expected == CLASS_BLOCK_TYPE:

@@ -322,7 +322,14 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if "VENDOR/etc/selinux/vendor_sepolicy.cil" in names:
             loaded += "\n" + z.read("VENDOR/etc/selinux/vendor_sepolicy.cil").decode()
         problems += make_image.zram_backing_policy_problems(loaded)
-        problems += make_image.zram_backing_label_problems(loaded)
+        # The disks' folders on a virtio host take the vendor's file_contexts label, which
+        # ueventd applies over the genfscon one (the Image test on Linux: zram had no backing
+        # device at any boot while the helper read them as plain sysfs).
+        contexts = "\n".join(z.read(name).decode(errors="replace")
+                             for name in ("SYSTEM/etc/selinux/plat_file_contexts",
+                                          "VENDOR/etc/selinux/vendor_file_contexts")
+                             if name in names)
+        problems += make_image.zram_backing_label_problems(loaded, contexts)
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
