@@ -164,6 +164,9 @@ pub struct HostSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the windows that are open are listed, for tests.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called once, on the windows' thread, when the app's first window has opened: the
+    /// window shown while Android started is closed from here. It must not block.
+    pub first_window: Option<window::FirstWindow>,
     /// Dials the service's local API to watch a task's accessibility tree while a UI Automation
     /// client reads its window (see [`accessibility`]). `None` answers clients with an empty
     /// tree.
@@ -232,6 +235,7 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         presenters: Arc::clone(&presenters),
         logger: log.clone(),
         listing: Arc::clone(&setup.listing),
+        first_window: setup.first_window.take(),
         accessibility: setup.accessibility.clone(),
         tasks: tasks.clone(),
         drops: setup.accessibility.clone().map(|api| {
