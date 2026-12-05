@@ -91,18 +91,66 @@ pub enum SpeakError {
     Failed(String),
 }
 
+/// The stop of one text being spoken: set once, by the guest's stop, a newer text under the
+/// same number or the end of the connection. A synthesizer that waits for its speech registers
+/// a wake with [`SpeechStop::on_stop`], so the wait ends the moment the stop is set rather
+/// than when it next looks at a flag on a timer.
+#[derive(Default)]
+pub struct SpeechStop {
+    set: std::sync::atomic::AtomicBool,
+    wakes: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+}
+
+impl SpeechStop {
+    pub fn new() -> SpeechStop {
+        SpeechStop::default()
+    }
+
+    /// Whether the stop is set.
+    pub fn is_set(&self) -> bool {
+        self.set.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Sets the stop, and runs every wake registered, once.
+    pub fn set(&self) {
+        let wakes = {
+            let mut wakes = self.wakes.lock().unwrap_or_else(|e| e.into_inner());
+            if self.set.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            std::mem::take(&mut *wakes)
+        };
+        for wake in wakes {
+            wake();
+        }
+    }
+
+    /// Runs `wake` when the stop is set, or now when it already is.
+    pub fn on_stop(&self, wake: impl FnOnce() + Send + 'static) {
+        {
+            let mut wakes = self.wakes.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.is_set() {
+                wakes.push(Box::new(wake));
+                return;
+            }
+        }
+        wake();
+    }
+}
+
 /// The host's speech synthesis, as the platform runs it. It is made and used on one thread.
 pub trait SpeechSynthesizer {
     /// The host's voices. An error says it has no speech synthesis.
     fn voices(&mut self) -> Result<Voices, String>;
     /// Speaks `speech`, handing its sound to `sound` as it comes, and returns once all of it
-    /// was handed on. It looks at `stop` as often as it can and returns early once it is set.
+    /// was handed on. It returns early once `stop` is set: a synthesizer that waits for its
+    /// sound has [`SpeechStop::on_stop`] end the wait, and never looks at it on a timer.
     /// A host whose speech service plays the sound itself and gives programs none plays it,
     /// hands nothing on, and returns once it has played.
     fn speak(
         &mut self,
         speech: &Speech,
-        stop: &std::sync::atomic::AtomicBool,
+        stop: &SpeechStop,
         sound: &mut dyn FnMut(Pcm),
     ) -> Result<(), SpeakError>;
 }
@@ -223,7 +271,7 @@ impl SpeechSynthesizer for Unavailable {
     fn speak(
         &mut self,
         _: &Speech,
-        _: &std::sync::atomic::AtomicBool,
+        _: &SpeechStop,
         _: &mut dyn FnMut(Pcm),
     ) -> Result<(), SpeakError> {
         Err(SpeakError::Unavailable(self.0.clone()))
