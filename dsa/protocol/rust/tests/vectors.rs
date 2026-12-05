@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use dsa_protocol::control::DisplaySize;
-use dsa_protocol::control::{GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery};
 use dsa_protocol::control::{
     envelope::Body, AccessibilityAction, AccessibilityActionResult, AccessibilityAnnouncement,
     AccessibilityListening, AccessibilityNode, AccessibilityTree, AccessibilityWatch,
@@ -39,6 +38,9 @@ use dsa_protocol::control::{
     LocationRequest, LocationStatus, LogBuffer, LogDump, LogRecord, LogRecords, LogStream,
     VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush, VideoFrame,
     VideoPacket,
+};
+use dsa_protocol::control::{
+    DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
 };
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
@@ -712,6 +714,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "device_idle",
             wrap(Body::DeviceIdle(DeviceIdle { idle: true })),
+        ),
+        (
+            "device_port_listening",
+            wrap(Body::DevicePortListening(DevicePortListening {
+                port: 5572,
+            })),
         ),
         (
             "clipboard_text",
