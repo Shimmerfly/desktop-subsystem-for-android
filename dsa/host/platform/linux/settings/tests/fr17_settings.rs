@@ -1410,3 +1410,39 @@ fn fr17_the_command_line_group_offers_one_copy_button_per_command() {
     assert!(common.contains(".tooltip_text(tr(\"Copy\"))"));
     assert!(common.contains("button.set_icon_name(\"object-select-symbolic\");"));
 }
+
+#[test]
+fn fr17_the_about_page_plays_the_boot_animation_through_the_compositor() {
+    // The compositor the packages install, run with the argument its waiting window takes for
+    // the preview, which starts nothing and asks the service nothing.
+    let command = view::boot_animation_command();
+    assert_eq!(command[0], view::COMPOSITOR_PROGRAM);
+    assert_eq!(
+        command[1],
+        dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT
+    );
+    let unit = std::fs::read_to_string(
+        repo().join("dsa/host/platform/linux/packaging/systemd/dsa-compositor.service"),
+    )
+    .unwrap();
+    assert!(
+        unit.contains(&format!("ExecStart={}", view::COMPOSITOR_PROGRAM)),
+        "the compositor is installed elsewhere than the About page runs it"
+    );
+    // The row is on the About page, named in every interface language.
+    let shown = shown_strings();
+    for english in [
+        "Show boot animation",
+        "Plays the animation shown while Android starts, until you close it. Android does not start.",
+    ] {
+        assert!(shown.iter().any(|text| text == english), "{english:?} is not shown");
+        for (language, catalogue) in catalogues() {
+            let text = catalogue
+                .get(english)
+                .unwrap_or_else(|| panic!("po/{language}.po has no translation of {english:?}"));
+            assert!(!text.trim().is_empty() && text != english, "{language}: {text:?}");
+        }
+    }
+    let status = std::fs::read_to_string(crate_dir().join("src/ui/status.rs")).unwrap();
+    assert!(status.contains("play_boot_animation(&ctx)"));
+}

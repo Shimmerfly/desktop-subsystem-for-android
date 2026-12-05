@@ -903,6 +903,12 @@ msgstr "DSA được cấp phép theo Apache License 2.0. Mở giấy phép củ
 msgid "Source code"
 msgstr "Mã nguồn"
 
+msgid "Show boot animation"
+msgstr "Xem hoạt ảnh khởi động"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Phát hoạt ảnh hiện khi Android khởi động, cho đến khi bạn đóng nó. Android không khởi động."
+
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android là một dự án mã nguồn mở độc lập.\nDự án không liên kết với Microsoft hay Google, và không được hai công ty này xác nhận hoặc tài trợ."
 

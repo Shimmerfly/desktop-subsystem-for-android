@@ -903,6 +903,12 @@ msgstr "DSA は Apache License 2.0 でライセンスされています。同梱
 msgid "Source code"
 msgstr "ソースコード"
 
+msgid "Show boot animation"
+msgstr "起動アニメーションを表示"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Android の起動中に表示されるアニメーションを、閉じるまで再生します。Android は起動しません。"
+
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android は独立したオープンソースプロジェクトです。\nMicrosoft や Google とは提携しておらず、承認や後援も受けていません。"
 
