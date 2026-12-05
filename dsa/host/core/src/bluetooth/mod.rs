@@ -756,11 +756,82 @@ impl Advertisement {
     }
 }
 
+/// How a connection is protected: not known to be encrypted, encrypted with a key from a
+/// pairing without protection from a man in the middle, or with a key from a pairing with it.
+/// Each protects at least as much as the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum LinkSecurity {
+    #[default]
+    None,
+    Encrypted,
+    Authenticated,
+}
+
+impl LinkSecurity {
+    pub fn to_control(self) -> control::BluetoothLinkSecurity {
+        match self {
+            LinkSecurity::None => control::BluetoothLinkSecurity::None,
+            LinkSecurity::Encrypted => control::BluetoothLinkSecurity::Encrypted,
+            LinkSecurity::Authenticated => control::BluetoothLinkSecurity::Authenticated,
+        }
+    }
+}
+
+/// The permissions Android's stack gives a served attribute, as BluetoothGattCharacteristic
+/// and BluetoothGattDescriptor number them.
+const PERMISSION_READ_ENCRYPTED: u16 = 0x0002;
+const PERMISSION_READ_ENCRYPTED_MITM: u16 = 0x0004;
+const PERMISSION_WRITE_ENCRYPTED: u16 = 0x0020;
+const PERMISSION_WRITE_ENCRYPTED_MITM: u16 = 0x0040;
+const PERMISSION_WRITE_SIGNED: u16 = 0x0080;
+const PERMISSION_WRITE_SIGNED_MITM: u16 = 0x0100;
+
+/// The protection Android's stack asks of a central's connection before it lets the central
+/// read an attribute with `permissions`. The host's GATT server asks the central for the same,
+/// so a request it passes on comes over a connection the stack would grant.
+pub fn read_protection(permissions: u16) -> LinkSecurity {
+    if permissions & PERMISSION_READ_ENCRYPTED_MITM != 0 {
+        LinkSecurity::Authenticated
+    } else if permissions & PERMISSION_READ_ENCRYPTED != 0 {
+        LinkSecurity::Encrypted
+    } else {
+        LinkSecurity::None
+    }
+}
+
+/// The protection the stack asks of a central's connection before it lets the central write
+/// an attribute with `permissions`. A signed write is one the stack takes over a connection
+/// encrypted with a key it keeps for the central, which is what the host can ask for: the
+/// host passes every write on as a plain write.
+pub fn write_protection(permissions: u16) -> LinkSecurity {
+    if permissions & (PERMISSION_WRITE_ENCRYPTED_MITM | PERMISSION_WRITE_SIGNED_MITM) != 0 {
+        LinkSecurity::Authenticated
+    } else if permissions & (PERMISSION_WRITE_ENCRYPTED | PERMISSION_WRITE_SIGNED) != 0 {
+        LinkSecurity::Encrypted
+    } else {
+        LinkSecurity::None
+    }
+}
+
+/// What a central's connection has when the host's GATT server let one of its requests
+/// through only over a connection with `required` protection, and the host keeps a key of
+/// `bond` for that central (None when it keeps none). A connection that had to be encrypted
+/// is encrypted with the only key the host keeps for the central, so it has that key's
+/// protection; one that did not have to be is not known to be encrypted, and is reported so.
+pub fn central_link_security(required: LinkSecurity, bond: Option<LinkSecurity>) -> LinkSecurity {
+    if required == LinkSecurity::None {
+        return LinkSecurity::None;
+    }
+    required.max(bond.unwrap_or(LinkSecurity::None))
+}
+
 /// A descriptor the guest serves, with the stack's handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServedDescriptor {
     pub uuid: Uuid,
     pub handle: u16,
+    /// The stack's permissions of it ([`read_protection`], [`write_protection`]).
+    pub permissions: u16,
 }
 
 /// A characteristic the guest serves, with the stack's handles.
@@ -769,6 +840,8 @@ pub struct ServedCharacteristic {
     pub uuid: Uuid,
     pub properties: u8,
     pub value_handle: u16,
+    /// The stack's permissions of its value ([`read_protection`], [`write_protection`]).
+    pub permissions: u16,
     /// Its client configuration descriptor's handle, when it has one. The host keeps the
     /// configuration itself and tells the guest of each central's subscription.
     pub configuration: Option<u16>,
@@ -849,6 +922,7 @@ pub fn served_database(
                     uuid,
                     properties: (attribute.properties & 0xff) as u8,
                     value_handle: value as u16,
+                    permissions: (attribute.permissions & 0xffff) as u16,
                     configuration: None,
                     descriptors: Vec::new(),
                 });
@@ -865,9 +939,11 @@ pub fn served_database(
                 if uuid == CCCD {
                     characteristic.configuration = Some(handle);
                 } else {
-                    characteristic
-                        .descriptors
-                        .push(ServedDescriptor { uuid, handle });
+                    characteristic.descriptors.push(ServedDescriptor {
+                        uuid,
+                        handle,
+                        permissions: (attribute.permissions & 0xffff) as u16,
+                    });
                 }
             }
             _ => return Err(format!("handle {handle} is of no kind")),
@@ -907,6 +983,9 @@ pub struct CentralRequest {
     pub ask: CentralAsk,
     /// The central's ATT MTU, as the host agreed it.
     pub mtu: u16,
+    /// How the central's connection to the host is protected, as far as the host knows
+    /// ([`central_link_security`]). The guest gives the stack's link the same protection.
+    pub security: LinkSecurity,
     pub respond: Respond,
 }
 

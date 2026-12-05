@@ -24,7 +24,10 @@
 //!   service, every central's read, write and subscription passed to the stack and answered
 //!   from it, notifications with `NotifyValueForSubscribedClientAsync`, and each advertising
 //!   set as the providers' own advertising (connectable, with the services the set lists) and
-//!   a `BluetoothLEAdvertisementPublisher` for the rest of its data.
+//!   a `BluetoothLEAdvertisementPublisher` for the rest of its data. Each characteristic and
+//!   descriptor asks a central for the protection the stack gives it (its read and write
+//!   `GattProtectionLevel`), and each request tells the stack how the central's connection is
+//!   protected, from that level and the central's `DeviceInformationPairing.ProtectionLevel`.
 //!
 //! Nothing of it runs while the Android does not use Bluetooth: the core makes this object when
 //! use starts and drops it when use ends, which stops every watcher, scan and connection.
@@ -35,10 +38,11 @@ use std::sync::{Arc, Mutex};
 
 use dsa_host_core::bluetooth::server::{self, Log, Make};
 use dsa_host_core::bluetooth::{
-    advertised_services, sdp_rfcomm_channel, AdapterState, Address, AddressType, Advertisement,
-    Advertiser, CentralAsk, CentralRequest, ClassicDevice, EventSink, Failure, GattCharacteristic,
-    GattLink, GattServer, GattService, GattTarget, HostBluetooth, HostDevice, HostEvent, LinkEvent,
-    LinkPreference, LinkSink, Outcome, Radio, RfcommService, RfcommStream, ServedService,
+    advertised_services, central_link_security, read_protection, sdp_rfcomm_channel,
+    write_protection, AdapterState, Address, AddressType, Advertisement, Advertiser, CentralAsk,
+    CentralRequest, ClassicDevice, EventSink, Failure, GattCharacteristic, GattLink, GattServer,
+    GattService, GattTarget, HostBluetooth, HostDevice, HostEvent, LinkEvent, LinkPreference,
+    LinkSecurity, LinkSink, Outcome, Radio, RfcommService, RfcommStream, ServedService,
     ServerEvent, ServerSink, StreamEvent, StreamSink, Subscription, Transport, Uuid, Wait,
     ATT_UNLIKELY_ERROR, PROPERTY_INDICATE, PROPERTY_NOTIFY,
 };
@@ -1250,10 +1254,11 @@ impl Drop for Centrals {
 }
 
 /// Hands a read of the attribute at the stack's `handle` to the guest, and answers it from
-/// what the guest answers.
+/// what the guest answers. `permissions` are the stack's of the attribute.
 fn read_requested(
     centrals: &Arc<Centrals>,
     handle: u16,
+    permissions: u16,
     args: &GattReadRequestedEventArgs,
 ) -> windows::core::Result<()> {
     let deferral = args.GetDeferral()?;
@@ -1270,6 +1275,7 @@ fn read_requested(
         handle,
         ask: CentralAsk::Read { offset },
         mtu,
+        security: link_security(&session, read_protection(permissions)),
         respond: Box::new(move |answer| {
             let _ = match answer {
                 Ok(value) => buffer_of(&value).and_then(|b| request.RespondWithValue(&b)),
@@ -1282,10 +1288,12 @@ fn read_requested(
 }
 
 /// Hands a write of the attribute at the stack's `handle` to the guest, and answers it from
-/// what the guest answers (a write without response is answered by nobody).
+/// what the guest answers (a write without response is answered by nobody). `permissions`
+/// are the stack's of the attribute.
 fn write_requested(
     centrals: &Arc<Centrals>,
     handle: u16,
+    permissions: u16,
     args: &GattWriteRequestedEventArgs,
 ) -> windows::core::Result<()> {
     let deferral = args.GetDeferral()?;
@@ -1310,6 +1318,7 @@ fn write_requested(
             with_response,
         },
         mtu,
+        security: link_security(&session, write_protection(permissions)),
         respond: Box::new(move |answer| {
             if with_response {
                 let _ = match answer {
@@ -1321,6 +1330,51 @@ fn write_requested(
         }),
     }));
     Ok(())
+}
+
+/// The level at which Windows asks a central for `security` before it raises a read or write
+/// request: a central that does not meet it is refused by Windows, and pairs (or encrypts with
+/// the key it has) before it asks again.
+fn protection_level(security: LinkSecurity) -> GattProtectionLevel {
+    match security {
+        LinkSecurity::None => GattProtectionLevel::Plain,
+        LinkSecurity::Encrypted => GattProtectionLevel::EncryptionRequired,
+        LinkSecurity::Authenticated => GattProtectionLevel::EncryptionAndAuthenticationRequired,
+    }
+}
+
+/// How the connection of `session`'s central is protected, for a request Windows let through
+/// only with `required` protection. Windows says nothing of a link's encryption itself; what
+/// is known is the level it asked for, and the key it keeps for the central, whose
+/// `DeviceInformationPairing.ProtectionLevel` says whether its pairing protected from a man in
+/// the middle. The key is looked up only for a request that had to be encrypted.
+fn link_security(session: &GattSession, required: LinkSecurity) -> LinkSecurity {
+    if required == LinkSecurity::None {
+        return LinkSecurity::None;
+    }
+    central_link_security(required, session_bond(session))
+}
+
+/// The protection of the key Windows keeps for `session`'s central, or None when it is not
+/// paired.
+fn session_bond(session: &GattSession) -> Option<LinkSecurity> {
+    let id = session_id(session)?;
+    let device = BluetoothLEDevice::FromIdAsync(&windows::core::HSTRING::from(id.as_str()))
+        .and_then(|op| op.join())
+        .ok()?;
+    let pairing = device.DeviceInformation().and_then(|d| d.Pairing());
+    let _ = device.Close();
+    let pairing = pairing.ok()?;
+    if !pairing.IsPaired().unwrap_or(false) {
+        return None;
+    }
+    let authenticated = pairing.ProtectionLevel().ok()
+        == Some(DevicePairingProtectionLevel::EncryptionAndAuthentication);
+    Some(if authenticated {
+        LinkSecurity::Authenticated
+    } else {
+        LinkSecurity::Encrypted
+    })
 }
 
 /// A characteristic of the published database.
@@ -1437,8 +1491,16 @@ impl Published {
                     .map_err(|e| format!("a characteristic: {e}"))?;
                 parameters
                     .SetCharacteristicProperties(GattCharacteristicProperties(properties))
-                    .and_then(|()| parameters.SetReadProtectionLevel(GattProtectionLevel::Plain))
-                    .and_then(|()| parameters.SetWriteProtectionLevel(GattProtectionLevel::Plain))
+                    .and_then(|()| {
+                        parameters.SetReadProtectionLevel(protection_level(read_protection(
+                            characteristic.permissions,
+                        )))
+                    })
+                    .and_then(|()| {
+                        parameters.SetWriteProtectionLevel(protection_level(write_protection(
+                            characteristic.permissions,
+                        )))
+                    })
                     .map_err(|e| format!("a characteristic: {e}"))?;
                 let made = local
                     .CreateCharacteristicAsync(guid_of(characteristic.uuid), &parameters)
@@ -1448,6 +1510,7 @@ impl Published {
                         format!("the characteristic {}: {e}", characteristic.uuid.text())
                     })?;
                 let value_handle = characteristic.value_handle;
+                let permissions = characteristic.permissions;
                 let mut tokens = Vec::new();
                 let on_read = Arc::clone(&centrals);
                 tokens.push(
@@ -1456,7 +1519,7 @@ impl Published {
                         GattReadRequestedEventArgs,
                     >::new(move |_, args| {
                         match args.as_ref() {
-                            Some(args) => read_requested(&on_read, value_handle, args),
+                            Some(args) => read_requested(&on_read, value_handle, permissions, args),
                             None => Ok(()),
                         }
                     }))
@@ -1469,7 +1532,9 @@ impl Published {
                         GattWriteRequestedEventArgs,
                     >::new(move |_, args| {
                         match args.as_ref() {
-                            Some(args) => write_requested(&on_write, value_handle, args),
+                            Some(args) => {
+                                write_requested(&on_write, value_handle, permissions, args)
+                            }
                             None => Ok(()),
                         }
                     }))
@@ -1506,8 +1571,12 @@ impl Published {
                 for descriptor in &characteristic.descriptors {
                     let parameters = GattLocalDescriptorParameters::new()
                         .map_err(|e| format!("a descriptor: {e}"))?;
-                    let _ = parameters.SetReadProtectionLevel(GattProtectionLevel::Plain);
-                    let _ = parameters.SetWriteProtectionLevel(GattProtectionLevel::Plain);
+                    let _ = parameters.SetReadProtectionLevel(protection_level(read_protection(
+                        descriptor.permissions,
+                    )));
+                    let _ = parameters.SetWriteProtectionLevel(protection_level(write_protection(
+                        descriptor.permissions,
+                    )));
                     let Ok(made) = made
                         .CreateDescriptorAsync(guid_of(descriptor.uuid), &parameters)
                         .and_then(|op| op.join())
@@ -1518,6 +1587,7 @@ impl Published {
                         continue;
                     };
                     let handle = descriptor.handle;
+                    let permissions = descriptor.permissions;
                     let on_read = Arc::clone(&centrals);
                     let read = made
                         .ReadRequested(&TypedEventHandler::<
@@ -1525,7 +1595,7 @@ impl Published {
                             GattReadRequestedEventArgs,
                         >::new(move |_, args| {
                             match args.as_ref() {
-                                Some(args) => read_requested(&on_read, handle, args),
+                                Some(args) => read_requested(&on_read, handle, permissions, args),
                                 None => Ok(()),
                             }
                         }))
@@ -1538,7 +1608,7 @@ impl Published {
                         >::new(move |_, args| match args
                             .as_ref()
                         {
-                            Some(args) => write_requested(&on_write, handle, args),
+                            Some(args) => write_requested(&on_write, handle, permissions, args),
                             None => Ok(()),
                         }))
                         .map_err(|e| format!("a descriptor's writes: {e}"))?;
@@ -1636,6 +1706,9 @@ fn subscriptions_changed(
             handle: value_handle,
             ask: CentralAsk::Subscribe(subscription),
             mtu,
+            // Windows answers the client configuration itself and says nothing of what it
+            // asked of the central for it, so nothing is known of its connection.
+            security: LinkSecurity::None,
             // Windows already answered the central.
             respond: Box::new(|_| {}),
         }));

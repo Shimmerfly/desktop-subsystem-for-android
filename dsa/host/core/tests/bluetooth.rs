@@ -19,6 +19,9 @@ use dsa_host_core::bluetooth::{
     RfcommService, RfcommStream, ServedService, ServerEvent, ServerSink, StreamEvent, StreamSink,
     Subscription, Transport, Uuid, Wait, CCCD,
 };
+use dsa_host_core::bluetooth::{
+    central_link_security, read_protection, write_protection, LinkSecurity,
+};
 use dsa_protocol::control::{self, envelope::Body};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -1208,6 +1211,7 @@ fn attribute(
         properties,
         end_handle,
         value_handle,
+        permissions: 0,
     }
 }
 
@@ -1249,6 +1253,7 @@ fn central_asks(
         handle,
         ask,
         mtu: 185,
+        security: LinkSecurity::None,
         respond: Box::new(move |answer| {
             let _ = tx.send(answer);
         }),
@@ -1680,4 +1685,115 @@ fn fr26_bluetooth_an_apps_connection_priority_reaches_the_host() {
         vec![LinkPreference::Throughput, LinkPreference::Power]
     );
     assert_eq!(LinkPreference::of_interval(40), LinkPreference::Balanced);
+}
+
+#[test]
+fn fr26_a_served_attribute_asks_a_central_for_the_protection_the_stack_asks() {
+    use control::BluetoothGattKind as Kind;
+    // Android's permissions: read, read encrypted, read encrypted with protection from a man
+    // in the middle; write, write encrypted (and with that protection); signed writes.
+    assert_eq!(read_protection(0x0001), LinkSecurity::None);
+    assert_eq!(read_protection(0x0002), LinkSecurity::Encrypted);
+    assert_eq!(read_protection(0x0004), LinkSecurity::Authenticated);
+    assert_eq!(read_protection(0x0006), LinkSecurity::Authenticated);
+    assert_eq!(read_protection(0x0020), LinkSecurity::None);
+    assert_eq!(write_protection(0x0010), LinkSecurity::None);
+    assert_eq!(write_protection(0x0020), LinkSecurity::Encrypted);
+    assert_eq!(write_protection(0x0040), LinkSecurity::Authenticated);
+    assert_eq!(write_protection(0x0080), LinkSecurity::Encrypted);
+    assert_eq!(write_protection(0x0100), LinkSecurity::Authenticated);
+    assert_eq!(write_protection(0x0002), LinkSecurity::None);
+
+    // The database the stack serves keeps each value's and descriptor's permissions.
+    let mut measurement = attribute(41, Kind::Characteristic, 0x2a37, 0x10, 0, 42);
+    measurement.permissions = 0x0022;
+    let mut description = attribute(46, Kind::Descriptor, 0x2901, 0, 0, 0);
+    description.permissions = 0x0004;
+    let database = vec![
+        attribute(40, Kind::PrimaryService, 0x180d, 0, 47, 0),
+        measurement,
+        attribute(43, Kind::Descriptor, 0x2902, 0, 0, 0),
+        attribute(44, Kind::Characteristic, 0x2a39, 0x08, 0, 45),
+        description,
+    ];
+    let services = served_database(&database).unwrap();
+    let measurement = &services[0].characteristics[0];
+    assert_eq!(measurement.permissions, 0x0022);
+    assert_eq!(
+        read_protection(measurement.permissions),
+        LinkSecurity::Encrypted
+    );
+    assert_eq!(
+        write_protection(measurement.permissions),
+        LinkSecurity::Encrypted
+    );
+    let described = &services[0].characteristics[1].descriptors[0];
+    assert_eq!((described.handle, described.permissions), (46, 0x0004));
+
+    // What a central's connection has once the host let a request through: nothing known
+    // when the attribute asked for nothing, and otherwise the protection the attribute asked
+    // for, or the stronger one of the key the host keeps for that central.
+    assert_eq!(
+        central_link_security(LinkSecurity::None, Some(LinkSecurity::Authenticated)),
+        LinkSecurity::None
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Encrypted, None),
+        LinkSecurity::Encrypted
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Encrypted, Some(LinkSecurity::Authenticated)),
+        LinkSecurity::Authenticated
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Authenticated, Some(LinkSecurity::Encrypted)),
+        LinkSecurity::Authenticated
+    );
+}
+
+#[test]
+fn fr26_a_remote_centrals_link_protection_reaches_the_stack() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: heart_rate_database(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.len() == 1
+    });
+    // A central paired with protection from a man in the middle reads over its encrypted
+    // connection: the guest hears how the connection is protected, with the request.
+    let sink = fake
+        .world()
+        .server_sink
+        .clone()
+        .expect("the database is served");
+    sink(ServerEvent::Request(CentralRequest {
+        central: PHONE,
+        central_type: AddressType::Public,
+        handle: 42,
+        ask: CentralAsk::Read { offset: 0 },
+        mtu: 185,
+        security: LinkSecurity::Authenticated,
+        respond: Box::new(|_| {}),
+    }));
+    let request = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothCentralRequest(request) => Some(request.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        request.security,
+        control::BluetoothLinkSecurity::Authenticated as i32
+    );
+    // One whose connection is not known to be encrypted says so.
+    let (plain, _answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    assert_eq!(plain.security, control::BluetoothLinkSecurity::None as i32);
 }

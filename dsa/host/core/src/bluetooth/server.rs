@@ -596,6 +596,7 @@ impl BluetoothBridge {
             handle,
             ask,
             mtu,
+            security,
             respond,
         } = request;
         let mut message = control::BluetoothCentralRequest {
@@ -603,6 +604,7 @@ impl BluetoothBridge {
             central_type: central_type.to_control() as i32,
             handle: u32::from(handle),
             mtu: u32::from(mtu.max(23)),
+            security: security.to_control() as i32,
             ..Default::default()
         };
         let mut answered_now = false;
