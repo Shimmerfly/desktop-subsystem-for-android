@@ -14,6 +14,7 @@
 
 mod data;
 mod gpu;
+mod key_map;
 mod menu;
 pub mod pip;
 mod seat;
@@ -191,6 +192,8 @@ pub struct State {
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
         HashMap<String, dsa_host_core::compositor::overlay_windows::OverlayPlane>,
+    /// The keyboard to touch maps of the task windows.
+    pub(crate) key_maps: key_map::KeyMaps,
 }
 
 /// The connection to the desktop and everything shown on it.
@@ -300,6 +303,7 @@ impl Desktop {
             widgets,
             language,
             overlay_planes: HashMap::new(),
+            key_maps: key_map::KeyMaps::new(language),
         };
         if let Some(seat) = seat {
             state.seat_ready(seat);
@@ -362,6 +366,13 @@ impl Desktop {
     pub fn tick(&mut self, now: Instant) {
         self.state.repeat_due(now);
         self.state.widget_tick(now);
+        self.state.key_map_tick(now);
+    }
+
+    /// When the loop must run next for the key maps (a tap's lift, a swipe's step, a
+    /// repeat's tap, a note's end), if before its own tick.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.state.key_map_due()
     }
 
     /// Sends the requests made since the last flush.

@@ -172,7 +172,7 @@ pub struct Scene {
 }
 
 /// What a command of the editor's menu does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EditorCommand {
     Add(ControlKind),
     Delete,

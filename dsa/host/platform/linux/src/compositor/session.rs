@@ -190,6 +190,8 @@ enum Message {
         dark: bool,
         accent: u32,
     },
+    /// The user's key maps, as the watch brings them.
+    KeyMaps(Vec<dsa_host_core::key_map::KeyMap>),
 }
 
 /// What the widget windows' watch calls itself to the service.
@@ -707,6 +709,30 @@ fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
 /// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
 /// core's carrier, which waits on them and on the service, and runs the motors through
 /// `motors`.
+/// What the windows call themselves to the service when they watch and keep the key maps.
+const KEY_MAP_BUILD: &str = "dsa-compositor key map";
+
+/// Watches the user's key maps for the windows, which take each change at once, and returns
+/// what keeps the maps the user makes on a game.
+fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSaver {
+    use dsa_host_core::key_map_follow::{self, Connect, KeyMapSaver, Log};
+    let connect: Connect = Arc::new(|| -> Box<dyn Connector> { Box::new(connector()) });
+    let lines: Log = Arc::new(|line: &str| log(line));
+    let on_maps = Box::new(move |maps: Vec<dsa_host_core::key_map::KeyMap>| {
+        to_main.send(Message::KeyMaps(maps));
+    });
+    if let Err(why) = key_map_follow::follow(
+        Arc::clone(&connect),
+        KEY_MAP_BUILD,
+        "dsa-key-maps",
+        on_maps,
+        Arc::clone(&lines),
+    ) {
+        log(&format!("key map: cannot watch the maps: {why}"));
+    }
+    KeyMapSaver::new(connect, KEY_MAP_BUILD, lines)
+}
+
 fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
     let spawned = std::thread::Builder::new()
         .name("dsa-gamepads".into())
@@ -1026,6 +1052,7 @@ impl Main {
                 .title_bar_action(command.task_id, command.action),
             Message::Widget(command) => self.desktop.state.widget_command(command),
             Message::WidgetLook { dark, accent } => self.desktop.state.widget_look(dark, accent),
+            Message::KeyMaps(maps) => self.desktop.state.key_map_set_maps(&maps),
         }
     }
 
@@ -1409,6 +1436,7 @@ pub fn run() -> Result<(), String> {
     let (widget_reports, widget_report_receiver) = mpsc::channel();
     show_widgets(to_main.clone(), widget_report_receiver);
 
+    let key_map_saver = follow_key_maps(to_main.clone());
     let mut main = Main {
         desktop,
         windows: TaskWindows::new(),
@@ -1438,6 +1466,7 @@ pub fn run() -> Result<(), String> {
         frames_shown: 0,
         drawn,
     };
+    main.desktop.state.set_key_map_saver(key_map_saver);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     main.windows.watch_frames(main.drawn.clone());
     // The user's window settings for apps, and the full screen choices every app follows, are
@@ -1467,10 +1496,14 @@ pub fn run() -> Result<(), String> {
                 }
             }
         }
+        // The loop wakes at its own tick, or sooner when a key map's touch or note is due.
+        let wait = main.desktop.next_due().map_or(TICK, |due| {
+            due.saturating_duration_since(Instant::now()).min(TICK)
+        });
         let gamepad_fd = main.gamepads.as_ref().map(Gamepads::fd);
         let ready = match gamepad_fd {
-            Some(fd) => main.desktop.wait(&[wake_read.as_raw_fd(), fd], TICK)?,
-            None => main.desktop.wait(&[wake_read.as_raw_fd()], TICK)?,
+            Some(fd) => main.desktop.wait(&[wake_read.as_raw_fd(), fd], wait)?,
+            None => main.desktop.wait(&[wake_read.as_raw_fd()], wait)?,
         };
         drain(&wake_read);
         if ready.get(1).copied().unwrap_or(false) {

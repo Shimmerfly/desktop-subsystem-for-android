@@ -207,6 +207,7 @@ impl State {
                 band: None,
             },
         );
+        self.key_map_opened(task_id, package);
     }
 
     /// The guest told of `app`: its windows draw its title bar icon and offer New window as it
@@ -296,6 +297,9 @@ impl State {
                 if let Some(window) = self.windows.get_mut(task_id) {
                     window.ime.describe(editor.clone());
                 }
+                // Typing into a text field of the game turns its key map off until the field
+                // loses the focus.
+                self.key_map_text_field(*task_id, editor.kind.takes_text());
                 self.describe_editor(*task_id);
             }
             WindowChange::ImeCursor { task_id, cursor } => {
@@ -421,6 +425,7 @@ impl State {
             self.close_menu();
         }
         self.leave_pip(task_id);
+        self.key_map_closed(task_id);
         if let Some(window) = self.windows.remove(&task_id) {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
@@ -464,6 +469,8 @@ impl State {
             window.waiting = Some(frame);
             window.draw(&shm, &qh, self.text.as_ref());
         }
+        // The key map's overlay follows the window's size and scale.
+        self.key_map_follow_window(task_id);
     }
 
     /// Draws the window again with its last frame: its title bar changed.

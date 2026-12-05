@@ -408,6 +408,8 @@ impl State {
                 .set_window_geometry(0, 0, logical_width, logical_height);
         }
         target.commit();
+        // The key map's overlay follows the window's size and scale.
+        self.key_map_follow_window(task_id);
     }
 }
 
