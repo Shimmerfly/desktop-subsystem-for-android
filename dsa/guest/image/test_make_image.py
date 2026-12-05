@@ -10451,7 +10451,9 @@ class KeyMintKeyImageTests(unittest.TestCase):
     def test_fr36_keymint_root_key_is_fetched_once_before_keymint_starts(self):
         rc = (self.HERE / "dsa-channeld.rc").read_text()
         service = self._block(rc, make_image.KEYMINT_KEY_SERVICE)
-        for option in ["user nobody", "group nobody", "seclabel u:r:dsa_keymint_key:s0", "oneshot", "disabled"]:
+        # The system group: init.rc gives /proc/bootconfig, where the boot's secret is, to root
+        # and the system group alone, and nobody without it cannot read the secret.
+        for option in ["user nobody", "group nobody system", "seclabel u:r:dsa_keymint_key:s0", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-keymint-key.rc").read_text()
         # On init: before late-fs, where init starts KeyMint with class early_hal.
@@ -10485,13 +10487,15 @@ class KeyMintKeyImageTests(unittest.TestCase):
         del files[make_image.KEYMINT_KEY_RC]
         rc = files[make_image.CHANNELD_RC].decode()
         files[make_image.CHANNELD_RC] = "\n".join(
-            line for line in rc.splitlines() if line != "    seclabel u:r:dsa_keymint_key:s0").encode()
+            line for line in rc.splitlines()
+            if line not in ("    seclabel u:r:dsa_keymint_key:s0", "    group nobody system")).encode()
         files["SYSTEM/etc/selinux/plat_sepolicy.cil"] += (
             b"\n(allow untrusted_app dsa_keymint_key_file (file (read open)))\n")
         files["VENDOR/etc/selinux/vendor_file_contexts"] = b"/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n"
         problems = make_image.keymint_key_problems(list(files), files.__getitem__)
         expected = [
             'lacks "seclabel u:r:dsa_keymint_key:s0"',
+            'lacks "group nobody system"',
             "dsa-keymint-key.rc is missing",
             "vendor_file_contexts lacks",
             "lets untrusted_app read KeyMint's root key",
