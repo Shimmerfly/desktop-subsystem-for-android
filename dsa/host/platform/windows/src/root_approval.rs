@@ -644,9 +644,7 @@ mod os {
     use dsa_host_core::owner_proof::{
         CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
     };
-    use dsa_host_core::root_approval::{
-        Account, ApprovalPrompt, ApprovalRequest, PromptAnswer,
-    };
+    use dsa_host_core::root_approval::{Account, ApprovalPrompt, ApprovalRequest, PromptAnswer};
     use dsa_transport::{Closer, Connector};
     use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{

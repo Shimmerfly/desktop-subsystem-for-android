@@ -20,6 +20,8 @@ pub fn consent_key(capability: &str) -> String {
 
 #[cfg(windows)]
 pub use system::ConsentWatch;
+#[cfg(windows)]
+pub(crate) use system::follow;
 
 #[cfg(windows)]
 mod system {
@@ -71,7 +73,7 @@ mod system {
     }
 
     /// One key followed: its handles and the thread pool's wait on its event.
-    struct Followed {
+    pub(crate) struct Followed {
         wait: HANDLE,
         armed: *mut Armed,
     }
@@ -93,7 +95,11 @@ mod system {
 
     /// Opens `path` under `root` and has the thread pool call `changed` after each write
     /// under it. `None` when the key is not there or cannot be followed.
-    fn follow(root: HKEY, path: &str, changed: &Arc<dyn Fn() + Send + Sync>) -> Option<Followed> {
+    pub(crate) fn follow(
+        root: HKEY,
+        path: &str,
+        changed: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Followed> {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: a null-terminated path and a key handle to fill.

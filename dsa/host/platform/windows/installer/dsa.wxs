@@ -105,6 +105,26 @@
                 <Directory Id="SETTINGSFOLDER" Name="settings" />
             </Directory>
         </StandardDirectory>
+        <!-- Group Policy's own folder, where the Local Group Policy Editor reads templates from,
+             and where an administrator copies them to a domain's central store from. -->
+        <StandardDirectory Id="WindowsFolder">
+            <Directory Id="POLICYDEFINITIONS" Name="PolicyDefinitions">
+                <Directory Id="POLICY_EN_US" Name="en-US" />
+                <Directory Id="POLICY_KO_KR" Name="ko-KR" />
+                <Directory Id="POLICY_JA_JP" Name="ja-JP" />
+                <Directory Id="POLICY_ZH_CN" Name="zh-CN" />
+                <Directory Id="POLICY_ZH_TW" Name="zh-TW" />
+                <Directory Id="POLICY_ES_ES" Name="es-ES" />
+                <Directory Id="POLICY_FR_FR" Name="fr-FR" />
+                <Directory Id="POLICY_DE_DE" Name="de-DE" />
+                <Directory Id="POLICY_PT_BR" Name="pt-BR" />
+                <Directory Id="POLICY_RU_RU" Name="ru-RU" />
+                <Directory Id="POLICY_IT_IT" Name="it-IT" />
+                <Directory Id="POLICY_VI_VN" Name="vi-VN" />
+                <Directory Id="POLICY_ID_ID" Name="id-ID" />
+                <Directory Id="POLICY_TR_TR" Name="tr-TR" />
+            </Directory>
+        </StandardDirectory>
         <StandardDirectory Id="CommonAppDataFolder">
             <Directory Id="DATAFOLDER" Name="DSA">
                 <Directory Id="IMAGESFOLDER" Name="images">
@@ -553,6 +573,57 @@
             </Component>
         </ComponentGroup>
 
+        <!-- The Group Policy templates: the organization's policy for DSA (which installs are
+             allowed, root elevation, developer mode, the alternative stores, Google Play), in
+             every language DSA's interface is shown in. -->
+        <ComponentGroup Id="PolicyTemplates" Directory="POLICYDEFINITIONS">
+            <Component Id="PolicyAdmx" Guid="*">
+                <File Id="PolicyAdmx" Source="policy\dsa.admx" Name="dsa.admx" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_en_US" Directory="POLICY_EN_US" Guid="*">
+                <File Id="PolicyAdml_en_US" Source="policy\en-US\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ko_KR" Directory="POLICY_KO_KR" Guid="*">
+                <File Id="PolicyAdml_ko_KR" Source="policy\ko-KR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ja_JP" Directory="POLICY_JA_JP" Guid="*">
+                <File Id="PolicyAdml_ja_JP" Source="policy\ja-JP\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_zh_CN" Directory="POLICY_ZH_CN" Guid="*">
+                <File Id="PolicyAdml_zh_CN" Source="policy\zh-CN\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_zh_TW" Directory="POLICY_ZH_TW" Guid="*">
+                <File Id="PolicyAdml_zh_TW" Source="policy\zh-TW\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_es_ES" Directory="POLICY_ES_ES" Guid="*">
+                <File Id="PolicyAdml_es_ES" Source="policy\es-ES\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_fr_FR" Directory="POLICY_FR_FR" Guid="*">
+                <File Id="PolicyAdml_fr_FR" Source="policy\fr-FR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_de_DE" Directory="POLICY_DE_DE" Guid="*">
+                <File Id="PolicyAdml_de_DE" Source="policy\de-DE\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_pt_BR" Directory="POLICY_PT_BR" Guid="*">
+                <File Id="PolicyAdml_pt_BR" Source="policy\pt-BR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_ru_RU" Directory="POLICY_RU_RU" Guid="*">
+                <File Id="PolicyAdml_ru_RU" Source="policy\ru-RU\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_it_IT" Directory="POLICY_IT_IT" Guid="*">
+                <File Id="PolicyAdml_it_IT" Source="policy\it-IT\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_vi_VN" Directory="POLICY_VI_VN" Guid="*">
+                <File Id="PolicyAdml_vi_VN" Source="policy\vi-VN\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_id_ID" Directory="POLICY_ID_ID" Guid="*">
+                <File Id="PolicyAdml_id_ID" Source="policy\id-ID\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+            <Component Id="PolicyAdml_tr_TR" Directory="POLICY_TR_TR" Guid="*">
+                <File Id="PolicyAdml_tr_TR" Source="policy\tr-TR\dsa.adml" Name="dsa.adml" KeyPath="yes" />
+            </Component>
+        </ComponentGroup>
+
         <!-- The kernel: readable by everyone and by the VMs. -->
         <ComponentGroup Id="Kernel" Directory="VMFOLDER">
             <Component Id="Kernel" Guid="*">
@@ -744,6 +815,7 @@
             <ComponentGroupRef Id="SettingsApp" />
             <ComponentGroupRef Id="Licenses" />
             <ComponentGroupRef Id="AddressData" />
+            <ComponentGroupRef Id="PolicyTemplates" />
             <ComponentGroupRef Id="Data" />
             <ComponentGroupRef Id="Kernel" />
             <?ifdef ImageVersion ?>
