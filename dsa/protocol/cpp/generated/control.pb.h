@@ -624,6 +624,9 @@ extern PowerHintDefaultTypeInternal _PowerHint_default_instance_;
 class PowerState;
 struct PowerStateDefaultTypeInternal;
 extern PowerStateDefaultTypeInternal _PowerState_default_instance_;
+class PrintDocument;
+struct PrintDocumentDefaultTypeInternal;
+extern PrintDocumentDefaultTypeInternal _PrintDocument_default_instance_;
 class PrintJob;
 struct PrintJobDefaultTypeInternal;
 extern PrintJobDefaultTypeInternal _PrintJob_default_instance_;
@@ -636,6 +639,15 @@ extern PrintJobChunkDefaultTypeInternal _PrintJobChunk_default_instance_;
 class PrintJobResult;
 struct PrintJobResultDefaultTypeInternal;
 extern PrintJobResultDefaultTypeInternal _PrintJobResult_default_instance_;
+class PrintLayout;
+struct PrintLayoutDefaultTypeInternal;
+extern PrintLayoutDefaultTypeInternal _PrintLayout_default_instance_;
+class PrintLayoutFailed;
+struct PrintLayoutFailedDefaultTypeInternal;
+extern PrintLayoutFailedDefaultTypeInternal _PrintLayoutFailed_default_instance_;
+class PrintPageRange;
+struct PrintPageRangeDefaultTypeInternal;
+extern PrintPageRangeDefaultTypeInternal _PrintPageRange_default_instance_;
 class ProcessMemory;
 struct ProcessMemoryDefaultTypeInternal;
 extern ProcessMemoryDefaultTypeInternal _ProcessMemory_default_instance_;
@@ -1043,10 +1055,14 @@ template<> ::dsa::control::v1::PinShortcutRequest* Arena::CreateMaybeMessage<::d
 template<> ::dsa::control::v1::PointerEvent* Arena::CreateMaybeMessage<::dsa::control::v1::PointerEvent>(Arena*);
 template<> ::dsa::control::v1::PowerHint* Arena::CreateMaybeMessage<::dsa::control::v1::PowerHint>(Arena*);
 template<> ::dsa::control::v1::PowerState* Arena::CreateMaybeMessage<::dsa::control::v1::PowerState>(Arena*);
+template<> ::dsa::control::v1::PrintDocument* Arena::CreateMaybeMessage<::dsa::control::v1::PrintDocument>(Arena*);
 template<> ::dsa::control::v1::PrintJob* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJob>(Arena*);
 template<> ::dsa::control::v1::PrintJobCancel* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobCancel>(Arena*);
 template<> ::dsa::control::v1::PrintJobChunk* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobChunk>(Arena*);
 template<> ::dsa::control::v1::PrintJobResult* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobResult>(Arena*);
+template<> ::dsa::control::v1::PrintLayout* Arena::CreateMaybeMessage<::dsa::control::v1::PrintLayout>(Arena*);
+template<> ::dsa::control::v1::PrintLayoutFailed* Arena::CreateMaybeMessage<::dsa::control::v1::PrintLayoutFailed>(Arena*);
+template<> ::dsa::control::v1::PrintPageRange* Arena::CreateMaybeMessage<::dsa::control::v1::PrintPageRange>(Arena*);
 template<> ::dsa::control::v1::ProcessMemory* Arena::CreateMaybeMessage<::dsa::control::v1::ProcessMemory>(Arena*);
 template<> ::dsa::control::v1::QueryPackage* Arena::CreateMaybeMessage<::dsa::control::v1::QueryPackage>(Arena*);
 template<> ::dsa::control::v1::RecognitionEvent* Arena::CreateMaybeMessage<::dsa::control::v1::RecognitionEvent>(Arena*);
@@ -2019,6 +2035,28 @@ inline const std::string& PrintOutcome_Name(T enum_t_value) {
 }
 bool PrintOutcome_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PrintOutcome* value);
+enum PrintDuplex : int {
+  PRINT_DUPLEX_NONE = 0,
+  PRINT_DUPLEX_LONG_EDGE = 1,
+  PRINT_DUPLEX_SHORT_EDGE = 2,
+  PrintDuplex_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  PrintDuplex_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool PrintDuplex_IsValid(int value);
+constexpr PrintDuplex PrintDuplex_MIN = PRINT_DUPLEX_NONE;
+constexpr PrintDuplex PrintDuplex_MAX = PRINT_DUPLEX_SHORT_EDGE;
+constexpr int PrintDuplex_ARRAYSIZE = PrintDuplex_MAX + 1;
+
+const std::string& PrintDuplex_Name(PrintDuplex value);
+template<typename T>
+inline const std::string& PrintDuplex_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, PrintDuplex>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function PrintDuplex_Name.");
+  return PrintDuplex_Name(static_cast<PrintDuplex>(enum_t_value));
+}
+bool PrintDuplex_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PrintDuplex* value);
 enum CameraFacing : int {
   CAMERA_FACING_UNSPECIFIED = 0,
   CAMERA_FACING_FRONT = 1,
@@ -37410,6 +37448,147 @@ class DiagnosticsDone final :
 };
 // -------------------------------------------------------------------
 
+class PrintPageRange final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintPageRange) */ {
+ public:
+  inline PrintPageRange() : PrintPageRange(nullptr) {}
+  ~PrintPageRange() override;
+  explicit PROTOBUF_CONSTEXPR PrintPageRange(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintPageRange(const PrintPageRange& from);
+  PrintPageRange(PrintPageRange&& from) noexcept
+    : PrintPageRange() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintPageRange& operator=(const PrintPageRange& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintPageRange& operator=(PrintPageRange&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintPageRange& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintPageRange* internal_default_instance() {
+    return reinterpret_cast<const PrintPageRange*>(
+               &_PrintPageRange_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    210;
+
+  friend void swap(PrintPageRange& a, PrintPageRange& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintPageRange* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintPageRange* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintPageRange* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintPageRange>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintPageRange& from);
+  void MergeFrom(const PrintPageRange& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintPageRange* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintPageRange";
+  }
+  protected:
+  explicit PrintPageRange(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kFirstFieldNumber = 1,
+    kLastFieldNumber = 2,
+  };
+  // uint32 first = 1;
+  void clear_first();
+  uint32_t first() const;
+  void set_first(uint32_t value);
+  private:
+  uint32_t _internal_first() const;
+  void _internal_set_first(uint32_t value);
+  public:
+
+  // uint32 last = 2;
+  void clear_last();
+  uint32_t last() const;
+  void set_last(uint32_t value);
+  private:
+  uint32_t _internal_last() const;
+  void _internal_set_last(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintPageRange)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t first_;
+    uint32_t last_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
 class PrintJob final :
     public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintJob) */ {
  public:
@@ -37449,7 +37628,7 @@ class PrintJob final :
                &_PrintJob_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    210;
+    211;
 
   friend void swap(PrintJob& a, PrintJob& b) {
     a.Swap(&b);
@@ -37517,14 +37696,6 @@ class PrintJob final :
     kAppLabelFieldNumber = 3,
     kDocumentNameFieldNumber = 4,
     kJobIdFieldNumber = 1,
-    kPageCountFieldNumber = 6,
-    kSizeFieldNumber = 5,
-    kCopiesFieldNumber = 7,
-    kColorFieldNumber = 8,
-    kDuplexFieldNumber = 9,
-    kLandscapeFieldNumber = 10,
-    kMediaWidthMilsFieldNumber = 11,
-    kMediaHeightMilsFieldNumber = 12,
   };
   // string package_name = 2;
   void clear_package_name();
@@ -37577,78 +37748,6 @@ class PrintJob final :
   void _internal_set_job_id(uint32_t value);
   public:
 
-  // uint32 page_count = 6;
-  void clear_page_count();
-  uint32_t page_count() const;
-  void set_page_count(uint32_t value);
-  private:
-  uint32_t _internal_page_count() const;
-  void _internal_set_page_count(uint32_t value);
-  public:
-
-  // uint64 size = 5;
-  void clear_size();
-  uint64_t size() const;
-  void set_size(uint64_t value);
-  private:
-  uint64_t _internal_size() const;
-  void _internal_set_size(uint64_t value);
-  public:
-
-  // uint32 copies = 7;
-  void clear_copies();
-  uint32_t copies() const;
-  void set_copies(uint32_t value);
-  private:
-  uint32_t _internal_copies() const;
-  void _internal_set_copies(uint32_t value);
-  public:
-
-  // bool color = 8;
-  void clear_color();
-  bool color() const;
-  void set_color(bool value);
-  private:
-  bool _internal_color() const;
-  void _internal_set_color(bool value);
-  public:
-
-  // bool duplex = 9;
-  void clear_duplex();
-  bool duplex() const;
-  void set_duplex(bool value);
-  private:
-  bool _internal_duplex() const;
-  void _internal_set_duplex(bool value);
-  public:
-
-  // bool landscape = 10;
-  void clear_landscape();
-  bool landscape() const;
-  void set_landscape(bool value);
-  private:
-  bool _internal_landscape() const;
-  void _internal_set_landscape(bool value);
-  public:
-
-  // uint32 media_width_mils = 11;
-  void clear_media_width_mils();
-  uint32_t media_width_mils() const;
-  void set_media_width_mils(uint32_t value);
-  private:
-  uint32_t _internal_media_width_mils() const;
-  void _internal_set_media_width_mils(uint32_t value);
-  public:
-
-  // uint32 media_height_mils = 12;
-  void clear_media_height_mils();
-  uint32_t media_height_mils() const;
-  void set_media_height_mils(uint32_t value);
-  private:
-  uint32_t _internal_media_height_mils() const;
-  void _internal_set_media_height_mils(uint32_t value);
-  public:
-
   // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintJob)
  private:
   class _Internal;
@@ -37661,14 +37760,471 @@ class PrintJob final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_label_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr document_name_;
     uint32_t job_id_;
-    uint32_t page_count_;
-    uint64_t size_;
-    uint32_t copies_;
-    bool color_;
-    bool duplex_;
-    bool landscape_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintLayout final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintLayout) */ {
+ public:
+  inline PrintLayout() : PrintLayout(nullptr) {}
+  ~PrintLayout() override;
+  explicit PROTOBUF_CONSTEXPR PrintLayout(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintLayout(const PrintLayout& from);
+  PrintLayout(PrintLayout&& from) noexcept
+    : PrintLayout() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintLayout& operator=(const PrintLayout& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintLayout& operator=(PrintLayout&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintLayout& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintLayout* internal_default_instance() {
+    return reinterpret_cast<const PrintLayout*>(
+               &_PrintLayout_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    212;
+
+  friend void swap(PrintLayout& a, PrintLayout& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintLayout* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintLayout* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintLayout* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintLayout>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintLayout& from);
+  void MergeFrom(const PrintLayout& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintLayout* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintLayout";
+  }
+  protected:
+  explicit PrintLayout(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kPagesFieldNumber = 10,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+    kMediaWidthMilsFieldNumber = 3,
+    kMediaHeightMilsFieldNumber = 4,
+    kLandscapeFieldNumber = 5,
+    kColorFieldNumber = 6,
+    kPreviewFieldNumber = 9,
+    kDuplexFieldNumber = 7,
+    kRegionIdFieldNumber = 11,
+    kSlotOffsetFieldNumber = 12,
+    kSlotLengthFieldNumber = 13,
+    kDpiFieldNumber = 8,
+  };
+  // repeated .dsa.control.v1.PrintPageRange pages = 10;
+  int pages_size() const;
+  private:
+  int _internal_pages_size() const;
+  public:
+  void clear_pages();
+  ::dsa::control::v1::PrintPageRange* mutable_pages(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+      mutable_pages();
+  private:
+  const ::dsa::control::v1::PrintPageRange& _internal_pages(int index) const;
+  ::dsa::control::v1::PrintPageRange* _internal_add_pages();
+  public:
+  const ::dsa::control::v1::PrintPageRange& pages(int index) const;
+  ::dsa::control::v1::PrintPageRange* add_pages();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+      pages() const;
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // uint32 media_width_mils = 3;
+  void clear_media_width_mils();
+  uint32_t media_width_mils() const;
+  void set_media_width_mils(uint32_t value);
+  private:
+  uint32_t _internal_media_width_mils() const;
+  void _internal_set_media_width_mils(uint32_t value);
+  public:
+
+  // uint32 media_height_mils = 4;
+  void clear_media_height_mils();
+  uint32_t media_height_mils() const;
+  void set_media_height_mils(uint32_t value);
+  private:
+  uint32_t _internal_media_height_mils() const;
+  void _internal_set_media_height_mils(uint32_t value);
+  public:
+
+  // bool landscape = 5;
+  void clear_landscape();
+  bool landscape() const;
+  void set_landscape(bool value);
+  private:
+  bool _internal_landscape() const;
+  void _internal_set_landscape(bool value);
+  public:
+
+  // bool color = 6;
+  void clear_color();
+  bool color() const;
+  void set_color(bool value);
+  private:
+  bool _internal_color() const;
+  void _internal_set_color(bool value);
+  public:
+
+  // bool preview = 9;
+  void clear_preview();
+  bool preview() const;
+  void set_preview(bool value);
+  private:
+  bool _internal_preview() const;
+  void _internal_set_preview(bool value);
+  public:
+
+  // .dsa.control.v1.PrintDuplex duplex = 7;
+  void clear_duplex();
+  ::dsa::control::v1::PrintDuplex duplex() const;
+  void set_duplex(::dsa::control::v1::PrintDuplex value);
+  private:
+  ::dsa::control::v1::PrintDuplex _internal_duplex() const;
+  void _internal_set_duplex(::dsa::control::v1::PrintDuplex value);
+  public:
+
+  // uint64 region_id = 11;
+  void clear_region_id();
+  uint64_t region_id() const;
+  void set_region_id(uint64_t value);
+  private:
+  uint64_t _internal_region_id() const;
+  void _internal_set_region_id(uint64_t value);
+  public:
+
+  // uint64 slot_offset = 12;
+  void clear_slot_offset();
+  uint64_t slot_offset() const;
+  void set_slot_offset(uint64_t value);
+  private:
+  uint64_t _internal_slot_offset() const;
+  void _internal_set_slot_offset(uint64_t value);
+  public:
+
+  // uint64 slot_length = 13;
+  void clear_slot_length();
+  uint64_t slot_length() const;
+  void set_slot_length(uint64_t value);
+  private:
+  uint64_t _internal_slot_length() const;
+  void _internal_set_slot_length(uint64_t value);
+  public:
+
+  // uint32 dpi = 8;
+  void clear_dpi();
+  uint32_t dpi() const;
+  void set_dpi(uint32_t value);
+  private:
+  uint32_t _internal_dpi() const;
+  void _internal_set_dpi(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintLayout)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange > pages_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
     uint32_t media_width_mils_;
     uint32_t media_height_mils_;
+    bool landscape_;
+    bool color_;
+    bool preview_;
+    int duplex_;
+    uint64_t region_id_;
+    uint64_t slot_offset_;
+    uint64_t slot_length_;
+    uint32_t dpi_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintDocument final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintDocument) */ {
+ public:
+  inline PrintDocument() : PrintDocument(nullptr) {}
+  ~PrintDocument() override;
+  explicit PROTOBUF_CONSTEXPR PrintDocument(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintDocument(const PrintDocument& from);
+  PrintDocument(PrintDocument&& from) noexcept
+    : PrintDocument() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintDocument& operator=(const PrintDocument& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintDocument& operator=(PrintDocument&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintDocument& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintDocument* internal_default_instance() {
+    return reinterpret_cast<const PrintDocument*>(
+               &_PrintDocument_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    213;
+
+  friend void swap(PrintDocument& a, PrintDocument& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintDocument* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintDocument* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintDocument* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintDocument>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintDocument& from);
+  void MergeFrom(const PrintDocument& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintDocument* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintDocument";
+  }
+  protected:
+  explicit PrintDocument(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kWrittenFieldNumber = 5,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+    kSizeFieldNumber = 3,
+    kPageCountFieldNumber = 4,
+    kInSlotFieldNumber = 6,
+  };
+  // repeated .dsa.control.v1.PrintPageRange written = 5;
+  int written_size() const;
+  private:
+  int _internal_written_size() const;
+  public:
+  void clear_written();
+  ::dsa::control::v1::PrintPageRange* mutable_written(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+      mutable_written();
+  private:
+  const ::dsa::control::v1::PrintPageRange& _internal_written(int index) const;
+  ::dsa::control::v1::PrintPageRange* _internal_add_written();
+  public:
+  const ::dsa::control::v1::PrintPageRange& written(int index) const;
+  ::dsa::control::v1::PrintPageRange* add_written();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+      written() const;
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // uint64 size = 3;
+  void clear_size();
+  uint64_t size() const;
+  void set_size(uint64_t value);
+  private:
+  uint64_t _internal_size() const;
+  void _internal_set_size(uint64_t value);
+  public:
+
+  // uint32 page_count = 4;
+  void clear_page_count();
+  uint32_t page_count() const;
+  void set_page_count(uint32_t value);
+  private:
+  uint32_t _internal_page_count() const;
+  void _internal_set_page_count(uint32_t value);
+  public:
+
+  // bool in_slot = 6;
+  void clear_in_slot();
+  bool in_slot() const;
+  void set_in_slot(bool value);
+  private:
+  bool _internal_in_slot() const;
+  void _internal_set_in_slot(bool value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintDocument)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange > written_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
+    uint64_t size_;
+    uint32_t page_count_;
+    bool in_slot_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -37715,7 +38271,7 @@ class PrintJobChunk final :
                &_PrintJobChunk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    211;
+    214;
 
   friend void swap(PrintJobChunk& a, PrintJobChunk& b) {
     a.Swap(&b);
@@ -37782,6 +38338,7 @@ class PrintJobChunk final :
     kDataFieldNumber = 3,
     kOffsetFieldNumber = 2,
     kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 4,
   };
   // bytes data = 3;
   void clear_data();
@@ -37815,6 +38372,15 @@ class PrintJobChunk final :
   void _internal_set_job_id(uint32_t value);
   public:
 
+  // uint32 layout_id = 4;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintJobChunk)
  private:
   class _Internal;
@@ -37826,6 +38392,164 @@ class PrintJobChunk final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr data_;
     uint64_t offset_;
     uint32_t job_id_;
+    uint32_t layout_id_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintLayoutFailed final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintLayoutFailed) */ {
+ public:
+  inline PrintLayoutFailed() : PrintLayoutFailed(nullptr) {}
+  ~PrintLayoutFailed() override;
+  explicit PROTOBUF_CONSTEXPR PrintLayoutFailed(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintLayoutFailed(const PrintLayoutFailed& from);
+  PrintLayoutFailed(PrintLayoutFailed&& from) noexcept
+    : PrintLayoutFailed() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintLayoutFailed& operator=(const PrintLayoutFailed& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintLayoutFailed& operator=(PrintLayoutFailed&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintLayoutFailed& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintLayoutFailed* internal_default_instance() {
+    return reinterpret_cast<const PrintLayoutFailed*>(
+               &_PrintLayoutFailed_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    215;
+
+  friend void swap(PrintLayoutFailed& a, PrintLayoutFailed& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintLayoutFailed* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintLayoutFailed* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintLayoutFailed* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintLayoutFailed>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintLayoutFailed& from);
+  void MergeFrom(const PrintLayoutFailed& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintLayoutFailed* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintLayoutFailed";
+  }
+  protected:
+  explicit PrintLayoutFailed(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kMessageFieldNumber = 3,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+  };
+  // string message = 3;
+  void clear_message();
+  const std::string& message() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_message(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_message();
+  PROTOBUF_NODISCARD std::string* release_message();
+  void set_allocated_message(std::string* message);
+  private:
+  const std::string& _internal_message() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_message(const std::string& value);
+  std::string* _internal_mutable_message();
+  public:
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintLayoutFailed)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr message_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -37872,7 +38596,7 @@ class PrintJobCancel final :
                &_PrintJobCancel_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    212;
+    216;
 
   friend void swap(PrintJobCancel& a, PrintJobCancel& b) {
     a.Swap(&b);
@@ -38002,7 +38726,7 @@ class PrintJobResult final :
                &_PrintJobResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    213;
+    217;
 
   friend void swap(PrintJobResult& a, PrintJobResult& b) {
     a.Swap(&b);
@@ -38159,7 +38883,7 @@ class CameraMode final :
                &_CameraMode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    214;
+    218;
 
   friend void swap(CameraMode& a, CameraMode& b) {
     a.Swap(&b);
@@ -38322,7 +39046,7 @@ class CameraDevice final :
                &_CameraDevice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    215;
+    219;
 
   friend void swap(CameraDevice& a, CameraDevice& b) {
     a.Swap(&b);
@@ -38515,7 +39239,7 @@ class CameraList final :
                &_CameraList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    216;
+    220;
 
   friend void swap(CameraList& a, CameraList& b) {
     a.Swap(&b);
@@ -38654,7 +39378,7 @@ class CameraOpen final :
                &_CameraOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    217;
+    221;
 
   friend void swap(CameraOpen& a, CameraOpen& b) {
     a.Swap(&b);
@@ -38822,7 +39546,7 @@ class CameraOpened final :
                &_CameraOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    218;
+    222;
 
   friend void swap(CameraOpened& a, CameraOpened& b) {
     a.Swap(&b);
@@ -39001,7 +39725,7 @@ class CameraFrame final :
                &_CameraFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    219;
+    223;
 
   friend void swap(CameraFrame& a, CameraFrame& b) {
     a.Swap(&b);
@@ -39191,7 +39915,7 @@ class CameraStop final :
                &_CameraStop_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    220;
+    224;
 
   friend void swap(CameraStop& a, CameraStop& b) {
     a.Swap(&b);
@@ -39308,7 +40032,7 @@ class CameraStill final :
                &_CameraStill_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    221;
+    225;
 
   friend void swap(CameraStill& a, CameraStill& b) {
     a.Swap(&b);
@@ -39471,7 +40195,7 @@ class CameraStillTaken final :
                &_CameraStillTaken_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    222;
+    226;
 
   friend void swap(CameraStillTaken& a, CameraStillTaken& b) {
     a.Swap(&b);
@@ -39633,7 +40357,7 @@ class CameraError final :
                &_CameraError_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    223;
+    227;
 
   friend void swap(CameraError& a, CameraError& b) {
     a.Swap(&b);
@@ -39768,7 +40492,7 @@ class SystemSettings final :
                &_SystemSettings_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    224;
+    228;
 
   friend void swap(SystemSettings& a, SystemSettings& b) {
     a.Swap(&b);
@@ -40000,7 +40724,7 @@ class DeviceName final :
                &_DeviceName_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    225;
+    229;
 
   friend void swap(DeviceName& a, DeviceName& b) {
     a.Swap(&b);
@@ -40135,7 +40859,7 @@ class GamepadConnected final :
                &_GamepadConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    226;
+    230;
 
   friend void swap(GamepadConnected& a, GamepadConnected& b) {
     a.Swap(&b);
@@ -40314,7 +41038,7 @@ class GamepadDisconnected final :
                &_GamepadDisconnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    227;
+    231;
 
   friend void swap(GamepadDisconnected& a, GamepadDisconnected& b) {
     a.Swap(&b);
@@ -40444,7 +41168,7 @@ class GamepadState final :
                &_GamepadState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    228;
+    232;
 
   friend void swap(GamepadState& a, GamepadState& b) {
     a.Swap(&b);
@@ -40651,7 +41375,7 @@ class GamepadRumble final :
                &_GamepadRumble_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    229;
+    233;
 
   friend void swap(GamepadRumble& a, GamepadRumble& b) {
     a.Swap(&b);
@@ -40814,7 +41538,7 @@ class BackupUpload final :
                &_BackupUpload_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    230;
+    234;
 
   friend void swap(BackupUpload& a, BackupUpload& b) {
     a.Swap(&b);
@@ -40971,7 +41695,7 @@ class BackupCommit final :
                &_BackupCommit_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    231;
+    235;
 
   friend void swap(BackupCommit& a, BackupCommit& b) {
     a.Swap(&b);
@@ -41203,7 +41927,7 @@ class BackupDiscard final :
                &_BackupDiscard_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    232;
+    236;
 
   friend void swap(BackupDiscard& a, BackupDiscard& b) {
     a.Swap(&b);
@@ -41333,7 +42057,7 @@ class BackupClear final :
                &_BackupClear_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    233;
+    237;
 
   friend void swap(BackupClear& a, BackupClear& b) {
     a.Swap(&b);
@@ -41479,7 +42203,7 @@ class BackupAnswer final :
                &_BackupAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    234;
+    238;
 
   friend void swap(BackupAnswer& a, BackupAnswer& b) {
     a.Swap(&b);
@@ -41647,7 +42371,7 @@ class BackupQuery final :
                &_BackupQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    235;
+    239;
 
   friend void swap(BackupQuery& a, BackupQuery& b) {
     a.Swap(&b);
@@ -41777,7 +42501,7 @@ class BackupPackage final :
                &_BackupPackage_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    236;
+    240;
 
   friend void swap(BackupPackage& a, BackupPackage& b) {
     a.Swap(&b);
@@ -41993,7 +42717,7 @@ class BackupContents final :
                &_BackupContents_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    237;
+    241;
 
   friend void swap(BackupContents& a, BackupContents& b) {
     a.Swap(&b);
@@ -42197,7 +42921,7 @@ class BackupFetch final :
                &_BackupFetch_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    238;
+    242;
 
   friend void swap(BackupFetch& a, BackupFetch& b) {
     a.Swap(&b);
@@ -42392,7 +43116,7 @@ class BackupFetchData final :
                &_BackupFetchData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    239;
+    243;
 
   friend void swap(BackupFetchData& a, BackupFetchData& b) {
     a.Swap(&b);
@@ -42598,7 +43322,7 @@ class BackupRun final :
                &_BackupRun_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    240;
+    244;
 
   friend void swap(BackupRun& a, BackupRun& b) {
     a.Swap(&b);
@@ -42728,7 +43452,7 @@ class BackupRestore final :
                &_BackupRestore_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    241;
+    245;
 
   friend void swap(BackupRestore& a, BackupRestore& b) {
     a.Swap(&b);
@@ -42895,7 +43619,7 @@ class BackupRunResult final :
                &_BackupRunResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    242;
+    246;
 
   friend void swap(BackupRunResult& a, BackupRunResult& b) {
     a.Swap(&b);
@@ -43074,7 +43798,7 @@ class BackupSetting final :
                &_BackupSetting_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    243;
+    247;
 
   friend void swap(BackupSetting& a, BackupSetting& b) {
     a.Swap(&b);
@@ -43204,7 +43928,7 @@ class HostCertificates final :
                &_HostCertificates_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    244;
+    248;
 
   friend void swap(HostCertificates& a, HostCertificates& b) {
     a.Swap(&b);
@@ -43360,7 +44084,7 @@ class PasskeyRequest final :
                &_PasskeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    245;
+    249;
 
   friend void swap(PasskeyRequest& a, PasskeyRequest& b) {
     a.Swap(&b);
@@ -43607,7 +44331,7 @@ class PasskeyResponse final :
                &_PasskeyResponse_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    246;
+    250;
 
   friend void swap(PasskeyResponse& a, PasskeyResponse& b) {
     a.Swap(&b);
@@ -43780,7 +44504,7 @@ class KeyMintRootKeyRequest final :
                &_KeyMintRootKeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    247;
+    251;
 
   friend void swap(KeyMintRootKeyRequest& a, KeyMintRootKeyRequest& b) {
     a.Swap(&b);
@@ -43897,7 +44621,7 @@ class KeyMintRootKey final :
                &_KeyMintRootKey_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    248;
+    252;
 
   friend void swap(KeyMintRootKey& a, KeyMintRootKey& b) {
     a.Swap(&b);
@@ -44048,7 +44772,7 @@ class DnsQuery final :
                &_DnsQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    249;
+    253;
 
   friend void swap(DnsQuery& a, DnsQuery& b) {
     a.Swap(&b);
@@ -44205,7 +44929,7 @@ class DnsAnswer final :
                &_DnsAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    250;
+    254;
 
   friend void swap(DnsAnswer& a, DnsAnswer& b) {
     a.Swap(&b);
@@ -44351,7 +45075,7 @@ class ListSpeechVoices final :
                &_ListSpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    251;
+    255;
 
   friend void swap(ListSpeechVoices& a, ListSpeechVoices& b) {
     a.Swap(&b);
@@ -44468,7 +45192,7 @@ class SpeechVoice final :
                &_SpeechVoice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    252;
+    256;
 
   friend void swap(SpeechVoice& a, SpeechVoice& b) {
     a.Swap(&b);
@@ -44657,7 +45381,7 @@ class SpeechVoices final :
                &_SpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    253;
+    257;
 
   friend void swap(SpeechVoices& a, SpeechVoices& b) {
     a.Swap(&b);
@@ -44823,7 +45547,7 @@ class SpeakText final :
                &_SpeakText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    254;
+    258;
 
   friend void swap(SpeakText& a, SpeakText& b) {
     a.Swap(&b);
@@ -45023,7 +45747,7 @@ class SpeechAudio final :
                &_SpeechAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    255;
+    259;
 
   friend void swap(SpeechAudio& a, SpeechAudio& b) {
     a.Swap(&b);
@@ -45191,7 +45915,7 @@ class SpeechDone final :
                &_SpeechDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    256;
+    260;
 
   friend void swap(SpeechDone& a, SpeechDone& b) {
     a.Swap(&b);
@@ -45348,7 +46072,7 @@ class StopSpeaking final :
                &_StopSpeaking_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    257;
+    261;
 
   friend void swap(StopSpeaking& a, StopSpeaking& b) {
     a.Swap(&b);
@@ -45478,7 +46202,7 @@ class StartRecognition final :
                &_StartRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    258;
+    262;
 
   friend void swap(StartRecognition& a, StartRecognition& b) {
     a.Swap(&b);
@@ -45657,7 +46381,7 @@ class StopRecognition final :
                &_StopRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    259;
+    263;
 
   friend void swap(StopRecognition& a, StopRecognition& b) {
     a.Swap(&b);
@@ -45787,7 +46511,7 @@ class CancelRecognition final :
                &_CancelRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    260;
+    264;
 
   friend void swap(CancelRecognition& a, CancelRecognition& b) {
     a.Swap(&b);
@@ -45917,7 +46641,7 @@ class RecognitionEvent final :
                &_RecognitionEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    261;
+    265;
 
   friend void swap(RecognitionEvent& a, RecognitionEvent& b) {
     a.Swap(&b);
@@ -46135,7 +46859,7 @@ class CheckSpelling final :
                &_CheckSpelling_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    262;
+    266;
 
   friend void swap(CheckSpelling& a, CheckSpelling& b) {
     a.Swap(&b);
@@ -46318,7 +47042,7 @@ class SpellingMistake final :
                &_SpellingMistake_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    263;
+    267;
 
   friend void swap(SpellingMistake& a, SpellingMistake& b) {
     a.Swap(&b);
@@ -46496,7 +47220,7 @@ class SpellingText final :
                &_SpellingText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    264;
+    268;
 
   friend void swap(SpellingText& a, SpellingText& b) {
     a.Swap(&b);
@@ -46635,7 +47359,7 @@ class SpellingResult final :
                &_SpellingResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    265;
+    269;
 
   friend void swap(SpellingResult& a, SpellingResult& b) {
     a.Swap(&b);
@@ -46923,6 +47647,9 @@ class Envelope final :
     kPrintJobChunk = 221,
     kPrintJobCancel = 222,
     kPrintJobResult = 223,
+    kPrintLayout = 224,
+    kPrintDocument = 225,
+    kPrintLayoutFailed = 226,
     kGuestMemoryPressure = 141,
     kLocationRequest = 200,
     kLocationStatus = 201,
@@ -47034,7 +47761,7 @@ class Envelope final :
                &_Envelope_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    266;
+    270;
 
   friend void swap(Envelope& a, Envelope& b) {
     a.Swap(&b);
@@ -47229,6 +47956,9 @@ class Envelope final :
     kPrintJobChunkFieldNumber = 221,
     kPrintJobCancelFieldNumber = 222,
     kPrintJobResultFieldNumber = 223,
+    kPrintLayoutFieldNumber = 224,
+    kPrintDocumentFieldNumber = 225,
+    kPrintLayoutFailedFieldNumber = 226,
     kGuestMemoryPressureFieldNumber = 141,
     kLocationRequestFieldNumber = 200,
     kLocationStatusFieldNumber = 201,
@@ -49691,6 +50421,60 @@ class Envelope final :
       ::dsa::control::v1::PrintJobResult* print_job_result);
   ::dsa::control::v1::PrintJobResult* unsafe_arena_release_print_job_result();
 
+  // .dsa.control.v1.PrintLayout print_layout = 224;
+  bool has_print_layout() const;
+  private:
+  bool _internal_has_print_layout() const;
+  public:
+  void clear_print_layout();
+  const ::dsa::control::v1::PrintLayout& print_layout() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintLayout* release_print_layout();
+  ::dsa::control::v1::PrintLayout* mutable_print_layout();
+  void set_allocated_print_layout(::dsa::control::v1::PrintLayout* print_layout);
+  private:
+  const ::dsa::control::v1::PrintLayout& _internal_print_layout() const;
+  ::dsa::control::v1::PrintLayout* _internal_mutable_print_layout();
+  public:
+  void unsafe_arena_set_allocated_print_layout(
+      ::dsa::control::v1::PrintLayout* print_layout);
+  ::dsa::control::v1::PrintLayout* unsafe_arena_release_print_layout();
+
+  // .dsa.control.v1.PrintDocument print_document = 225;
+  bool has_print_document() const;
+  private:
+  bool _internal_has_print_document() const;
+  public:
+  void clear_print_document();
+  const ::dsa::control::v1::PrintDocument& print_document() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintDocument* release_print_document();
+  ::dsa::control::v1::PrintDocument* mutable_print_document();
+  void set_allocated_print_document(::dsa::control::v1::PrintDocument* print_document);
+  private:
+  const ::dsa::control::v1::PrintDocument& _internal_print_document() const;
+  ::dsa::control::v1::PrintDocument* _internal_mutable_print_document();
+  public:
+  void unsafe_arena_set_allocated_print_document(
+      ::dsa::control::v1::PrintDocument* print_document);
+  ::dsa::control::v1::PrintDocument* unsafe_arena_release_print_document();
+
+  // .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+  bool has_print_layout_failed() const;
+  private:
+  bool _internal_has_print_layout_failed() const;
+  public:
+  void clear_print_layout_failed();
+  const ::dsa::control::v1::PrintLayoutFailed& print_layout_failed() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintLayoutFailed* release_print_layout_failed();
+  ::dsa::control::v1::PrintLayoutFailed* mutable_print_layout_failed();
+  void set_allocated_print_layout_failed(::dsa::control::v1::PrintLayoutFailed* print_layout_failed);
+  private:
+  const ::dsa::control::v1::PrintLayoutFailed& _internal_print_layout_failed() const;
+  ::dsa::control::v1::PrintLayoutFailed* _internal_mutable_print_layout_failed();
+  public:
+  void unsafe_arena_set_allocated_print_layout_failed(
+      ::dsa::control::v1::PrintLayoutFailed* print_layout_failed);
+  ::dsa::control::v1::PrintLayoutFailed* unsafe_arena_release_print_layout_failed();
+
   // .dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;
   bool has_guest_memory_pressure() const;
   private:
@@ -51681,6 +52465,9 @@ class Envelope final :
   void set_has_print_job_chunk();
   void set_has_print_job_cancel();
   void set_has_print_job_result();
+  void set_has_print_layout();
+  void set_has_print_document();
+  void set_has_print_layout_failed();
   void set_has_guest_memory_pressure();
   void set_has_location_request();
   void set_has_location_status();
@@ -51926,6 +52713,9 @@ class Envelope final :
       ::dsa::control::v1::PrintJobChunk* print_job_chunk_;
       ::dsa::control::v1::PrintJobCancel* print_job_cancel_;
       ::dsa::control::v1::PrintJobResult* print_job_result_;
+      ::dsa::control::v1::PrintLayout* print_layout_;
+      ::dsa::control::v1::PrintDocument* print_document_;
+      ::dsa::control::v1::PrintLayoutFailed* print_layout_failed_;
       ::dsa::control::v1::GuestMemoryPressure* guest_memory_pressure_;
       ::dsa::control::v1::LocationRequest* location_request_;
       ::dsa::control::v1::LocationStatus* location_status_;
@@ -76486,6 +77276,50 @@ inline void DiagnosticsDone::set_allocated_error(std::string* error) {
 
 // -------------------------------------------------------------------
 
+// PrintPageRange
+
+// uint32 first = 1;
+inline void PrintPageRange::clear_first() {
+  _impl_.first_ = 0u;
+}
+inline uint32_t PrintPageRange::_internal_first() const {
+  return _impl_.first_;
+}
+inline uint32_t PrintPageRange::first() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintPageRange.first)
+  return _internal_first();
+}
+inline void PrintPageRange::_internal_set_first(uint32_t value) {
+  
+  _impl_.first_ = value;
+}
+inline void PrintPageRange::set_first(uint32_t value) {
+  _internal_set_first(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintPageRange.first)
+}
+
+// uint32 last = 2;
+inline void PrintPageRange::clear_last() {
+  _impl_.last_ = 0u;
+}
+inline uint32_t PrintPageRange::_internal_last() const {
+  return _impl_.last_;
+}
+inline uint32_t PrintPageRange::last() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintPageRange.last)
+  return _internal_last();
+}
+inline void PrintPageRange::_internal_set_last(uint32_t value) {
+  
+  _impl_.last_ = value;
+}
+inline void PrintPageRange::set_last(uint32_t value) {
+  _internal_set_last(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintPageRange.last)
+}
+
+// -------------------------------------------------------------------
+
 // PrintJob
 
 // uint32 job_id = 1;
@@ -76658,164 +77492,432 @@ inline void PrintJob::set_allocated_document_name(std::string* document_name) {
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintJob.document_name)
 }
 
-// uint64 size = 5;
-inline void PrintJob::clear_size() {
-  _impl_.size_ = uint64_t{0u};
+// -------------------------------------------------------------------
+
+// PrintLayout
+
+// uint32 job_id = 1;
+inline void PrintLayout::clear_job_id() {
+  _impl_.job_id_ = 0u;
 }
-inline uint64_t PrintJob::_internal_size() const {
-  return _impl_.size_;
+inline uint32_t PrintLayout::_internal_job_id() const {
+  return _impl_.job_id_;
 }
-inline uint64_t PrintJob::size() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.size)
-  return _internal_size();
+inline uint32_t PrintLayout::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.job_id)
+  return _internal_job_id();
 }
-inline void PrintJob::_internal_set_size(uint64_t value) {
+inline void PrintLayout::_internal_set_job_id(uint32_t value) {
   
-  _impl_.size_ = value;
+  _impl_.job_id_ = value;
 }
-inline void PrintJob::set_size(uint64_t value) {
-  _internal_set_size(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.size)
+inline void PrintLayout::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.job_id)
 }
 
-// uint32 page_count = 6;
-inline void PrintJob::clear_page_count() {
-  _impl_.page_count_ = 0u;
+// uint32 layout_id = 2;
+inline void PrintLayout::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
 }
-inline uint32_t PrintJob::_internal_page_count() const {
-  return _impl_.page_count_;
+inline uint32_t PrintLayout::_internal_layout_id() const {
+  return _impl_.layout_id_;
 }
-inline uint32_t PrintJob::page_count() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.page_count)
-  return _internal_page_count();
+inline uint32_t PrintLayout::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.layout_id)
+  return _internal_layout_id();
 }
-inline void PrintJob::_internal_set_page_count(uint32_t value) {
+inline void PrintLayout::_internal_set_layout_id(uint32_t value) {
   
-  _impl_.page_count_ = value;
+  _impl_.layout_id_ = value;
 }
-inline void PrintJob::set_page_count(uint32_t value) {
-  _internal_set_page_count(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.page_count)
+inline void PrintLayout::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.layout_id)
 }
 
-// uint32 copies = 7;
-inline void PrintJob::clear_copies() {
-  _impl_.copies_ = 0u;
-}
-inline uint32_t PrintJob::_internal_copies() const {
-  return _impl_.copies_;
-}
-inline uint32_t PrintJob::copies() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.copies)
-  return _internal_copies();
-}
-inline void PrintJob::_internal_set_copies(uint32_t value) {
-  
-  _impl_.copies_ = value;
-}
-inline void PrintJob::set_copies(uint32_t value) {
-  _internal_set_copies(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.copies)
-}
-
-// bool color = 8;
-inline void PrintJob::clear_color() {
-  _impl_.color_ = false;
-}
-inline bool PrintJob::_internal_color() const {
-  return _impl_.color_;
-}
-inline bool PrintJob::color() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.color)
-  return _internal_color();
-}
-inline void PrintJob::_internal_set_color(bool value) {
-  
-  _impl_.color_ = value;
-}
-inline void PrintJob::set_color(bool value) {
-  _internal_set_color(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.color)
-}
-
-// bool duplex = 9;
-inline void PrintJob::clear_duplex() {
-  _impl_.duplex_ = false;
-}
-inline bool PrintJob::_internal_duplex() const {
-  return _impl_.duplex_;
-}
-inline bool PrintJob::duplex() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.duplex)
-  return _internal_duplex();
-}
-inline void PrintJob::_internal_set_duplex(bool value) {
-  
-  _impl_.duplex_ = value;
-}
-inline void PrintJob::set_duplex(bool value) {
-  _internal_set_duplex(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.duplex)
-}
-
-// bool landscape = 10;
-inline void PrintJob::clear_landscape() {
-  _impl_.landscape_ = false;
-}
-inline bool PrintJob::_internal_landscape() const {
-  return _impl_.landscape_;
-}
-inline bool PrintJob::landscape() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.landscape)
-  return _internal_landscape();
-}
-inline void PrintJob::_internal_set_landscape(bool value) {
-  
-  _impl_.landscape_ = value;
-}
-inline void PrintJob::set_landscape(bool value) {
-  _internal_set_landscape(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.landscape)
-}
-
-// uint32 media_width_mils = 11;
-inline void PrintJob::clear_media_width_mils() {
+// uint32 media_width_mils = 3;
+inline void PrintLayout::clear_media_width_mils() {
   _impl_.media_width_mils_ = 0u;
 }
-inline uint32_t PrintJob::_internal_media_width_mils() const {
+inline uint32_t PrintLayout::_internal_media_width_mils() const {
   return _impl_.media_width_mils_;
 }
-inline uint32_t PrintJob::media_width_mils() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.media_width_mils)
+inline uint32_t PrintLayout::media_width_mils() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.media_width_mils)
   return _internal_media_width_mils();
 }
-inline void PrintJob::_internal_set_media_width_mils(uint32_t value) {
+inline void PrintLayout::_internal_set_media_width_mils(uint32_t value) {
   
   _impl_.media_width_mils_ = value;
 }
-inline void PrintJob::set_media_width_mils(uint32_t value) {
+inline void PrintLayout::set_media_width_mils(uint32_t value) {
   _internal_set_media_width_mils(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.media_width_mils)
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.media_width_mils)
 }
 
-// uint32 media_height_mils = 12;
-inline void PrintJob::clear_media_height_mils() {
+// uint32 media_height_mils = 4;
+inline void PrintLayout::clear_media_height_mils() {
   _impl_.media_height_mils_ = 0u;
 }
-inline uint32_t PrintJob::_internal_media_height_mils() const {
+inline uint32_t PrintLayout::_internal_media_height_mils() const {
   return _impl_.media_height_mils_;
 }
-inline uint32_t PrintJob::media_height_mils() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.media_height_mils)
+inline uint32_t PrintLayout::media_height_mils() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.media_height_mils)
   return _internal_media_height_mils();
 }
-inline void PrintJob::_internal_set_media_height_mils(uint32_t value) {
+inline void PrintLayout::_internal_set_media_height_mils(uint32_t value) {
   
   _impl_.media_height_mils_ = value;
 }
-inline void PrintJob::set_media_height_mils(uint32_t value) {
+inline void PrintLayout::set_media_height_mils(uint32_t value) {
   _internal_set_media_height_mils(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.media_height_mils)
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.media_height_mils)
+}
+
+// bool landscape = 5;
+inline void PrintLayout::clear_landscape() {
+  _impl_.landscape_ = false;
+}
+inline bool PrintLayout::_internal_landscape() const {
+  return _impl_.landscape_;
+}
+inline bool PrintLayout::landscape() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.landscape)
+  return _internal_landscape();
+}
+inline void PrintLayout::_internal_set_landscape(bool value) {
+  
+  _impl_.landscape_ = value;
+}
+inline void PrintLayout::set_landscape(bool value) {
+  _internal_set_landscape(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.landscape)
+}
+
+// bool color = 6;
+inline void PrintLayout::clear_color() {
+  _impl_.color_ = false;
+}
+inline bool PrintLayout::_internal_color() const {
+  return _impl_.color_;
+}
+inline bool PrintLayout::color() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.color)
+  return _internal_color();
+}
+inline void PrintLayout::_internal_set_color(bool value) {
+  
+  _impl_.color_ = value;
+}
+inline void PrintLayout::set_color(bool value) {
+  _internal_set_color(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.color)
+}
+
+// .dsa.control.v1.PrintDuplex duplex = 7;
+inline void PrintLayout::clear_duplex() {
+  _impl_.duplex_ = 0;
+}
+inline ::dsa::control::v1::PrintDuplex PrintLayout::_internal_duplex() const {
+  return static_cast< ::dsa::control::v1::PrintDuplex >(_impl_.duplex_);
+}
+inline ::dsa::control::v1::PrintDuplex PrintLayout::duplex() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.duplex)
+  return _internal_duplex();
+}
+inline void PrintLayout::_internal_set_duplex(::dsa::control::v1::PrintDuplex value) {
+  
+  _impl_.duplex_ = value;
+}
+inline void PrintLayout::set_duplex(::dsa::control::v1::PrintDuplex value) {
+  _internal_set_duplex(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.duplex)
+}
+
+// uint32 dpi = 8;
+inline void PrintLayout::clear_dpi() {
+  _impl_.dpi_ = 0u;
+}
+inline uint32_t PrintLayout::_internal_dpi() const {
+  return _impl_.dpi_;
+}
+inline uint32_t PrintLayout::dpi() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.dpi)
+  return _internal_dpi();
+}
+inline void PrintLayout::_internal_set_dpi(uint32_t value) {
+  
+  _impl_.dpi_ = value;
+}
+inline void PrintLayout::set_dpi(uint32_t value) {
+  _internal_set_dpi(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.dpi)
+}
+
+// bool preview = 9;
+inline void PrintLayout::clear_preview() {
+  _impl_.preview_ = false;
+}
+inline bool PrintLayout::_internal_preview() const {
+  return _impl_.preview_;
+}
+inline bool PrintLayout::preview() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.preview)
+  return _internal_preview();
+}
+inline void PrintLayout::_internal_set_preview(bool value) {
+  
+  _impl_.preview_ = value;
+}
+inline void PrintLayout::set_preview(bool value) {
+  _internal_set_preview(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.preview)
+}
+
+// repeated .dsa.control.v1.PrintPageRange pages = 10;
+inline int PrintLayout::_internal_pages_size() const {
+  return _impl_.pages_.size();
+}
+inline int PrintLayout::pages_size() const {
+  return _internal_pages_size();
+}
+inline void PrintLayout::clear_pages() {
+  _impl_.pages_.Clear();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::mutable_pages(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintLayout.pages)
+  return _impl_.pages_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+PrintLayout::mutable_pages() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.PrintLayout.pages)
+  return &_impl_.pages_;
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintLayout::_internal_pages(int index) const {
+  return _impl_.pages_.Get(index);
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintLayout::pages(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.pages)
+  return _internal_pages(index);
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::_internal_add_pages() {
+  return _impl_.pages_.Add();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::add_pages() {
+  ::dsa::control::v1::PrintPageRange* _add = _internal_add_pages();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.PrintLayout.pages)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+PrintLayout::pages() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.PrintLayout.pages)
+  return _impl_.pages_;
+}
+
+// uint64 region_id = 11;
+inline void PrintLayout::clear_region_id() {
+  _impl_.region_id_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_region_id() const {
+  return _impl_.region_id_;
+}
+inline uint64_t PrintLayout::region_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.region_id)
+  return _internal_region_id();
+}
+inline void PrintLayout::_internal_set_region_id(uint64_t value) {
+  
+  _impl_.region_id_ = value;
+}
+inline void PrintLayout::set_region_id(uint64_t value) {
+  _internal_set_region_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.region_id)
+}
+
+// uint64 slot_offset = 12;
+inline void PrintLayout::clear_slot_offset() {
+  _impl_.slot_offset_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_slot_offset() const {
+  return _impl_.slot_offset_;
+}
+inline uint64_t PrintLayout::slot_offset() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.slot_offset)
+  return _internal_slot_offset();
+}
+inline void PrintLayout::_internal_set_slot_offset(uint64_t value) {
+  
+  _impl_.slot_offset_ = value;
+}
+inline void PrintLayout::set_slot_offset(uint64_t value) {
+  _internal_set_slot_offset(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.slot_offset)
+}
+
+// uint64 slot_length = 13;
+inline void PrintLayout::clear_slot_length() {
+  _impl_.slot_length_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_slot_length() const {
+  return _impl_.slot_length_;
+}
+inline uint64_t PrintLayout::slot_length() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.slot_length)
+  return _internal_slot_length();
+}
+inline void PrintLayout::_internal_set_slot_length(uint64_t value) {
+  
+  _impl_.slot_length_ = value;
+}
+inline void PrintLayout::set_slot_length(uint64_t value) {
+  _internal_set_slot_length(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.slot_length)
+}
+
+// -------------------------------------------------------------------
+
+// PrintDocument
+
+// uint32 job_id = 1;
+inline void PrintDocument::clear_job_id() {
+  _impl_.job_id_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_job_id() const {
+  return _impl_.job_id_;
+}
+inline uint32_t PrintDocument::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.job_id)
+  return _internal_job_id();
+}
+inline void PrintDocument::_internal_set_job_id(uint32_t value) {
+  
+  _impl_.job_id_ = value;
+}
+inline void PrintDocument::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.job_id)
+}
+
+// uint32 layout_id = 2;
+inline void PrintDocument::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintDocument::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintDocument::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintDocument::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.layout_id)
+}
+
+// uint64 size = 3;
+inline void PrintDocument::clear_size() {
+  _impl_.size_ = uint64_t{0u};
+}
+inline uint64_t PrintDocument::_internal_size() const {
+  return _impl_.size_;
+}
+inline uint64_t PrintDocument::size() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.size)
+  return _internal_size();
+}
+inline void PrintDocument::_internal_set_size(uint64_t value) {
+  
+  _impl_.size_ = value;
+}
+inline void PrintDocument::set_size(uint64_t value) {
+  _internal_set_size(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.size)
+}
+
+// uint32 page_count = 4;
+inline void PrintDocument::clear_page_count() {
+  _impl_.page_count_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_page_count() const {
+  return _impl_.page_count_;
+}
+inline uint32_t PrintDocument::page_count() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.page_count)
+  return _internal_page_count();
+}
+inline void PrintDocument::_internal_set_page_count(uint32_t value) {
+  
+  _impl_.page_count_ = value;
+}
+inline void PrintDocument::set_page_count(uint32_t value) {
+  _internal_set_page_count(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.page_count)
+}
+
+// repeated .dsa.control.v1.PrintPageRange written = 5;
+inline int PrintDocument::_internal_written_size() const {
+  return _impl_.written_.size();
+}
+inline int PrintDocument::written_size() const {
+  return _internal_written_size();
+}
+inline void PrintDocument::clear_written() {
+  _impl_.written_.Clear();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::mutable_written(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintDocument.written)
+  return _impl_.written_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+PrintDocument::mutable_written() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.PrintDocument.written)
+  return &_impl_.written_;
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintDocument::_internal_written(int index) const {
+  return _impl_.written_.Get(index);
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintDocument::written(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.written)
+  return _internal_written(index);
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::_internal_add_written() {
+  return _impl_.written_.Add();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::add_written() {
+  ::dsa::control::v1::PrintPageRange* _add = _internal_add_written();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.PrintDocument.written)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+PrintDocument::written() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.PrintDocument.written)
+  return _impl_.written_;
+}
+
+// bool in_slot = 6;
+inline void PrintDocument::clear_in_slot() {
+  _impl_.in_slot_ = false;
+}
+inline bool PrintDocument::_internal_in_slot() const {
+  return _impl_.in_slot_;
+}
+inline bool PrintDocument::in_slot() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.in_slot)
+  return _internal_in_slot();
+}
+inline void PrintDocument::_internal_set_in_slot(bool value) {
+  
+  _impl_.in_slot_ = value;
+}
+inline void PrintDocument::set_in_slot(bool value) {
+  _internal_set_in_slot(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.in_slot)
 }
 
 // -------------------------------------------------------------------
@@ -76910,6 +78012,120 @@ inline void PrintJobChunk::set_allocated_data(std::string* data) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintJobChunk.data)
+}
+
+// uint32 layout_id = 4;
+inline void PrintJobChunk::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintJobChunk::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintJobChunk::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJobChunk.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintJobChunk::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintJobChunk::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJobChunk.layout_id)
+}
+
+// -------------------------------------------------------------------
+
+// PrintLayoutFailed
+
+// uint32 job_id = 1;
+inline void PrintLayoutFailed::clear_job_id() {
+  _impl_.job_id_ = 0u;
+}
+inline uint32_t PrintLayoutFailed::_internal_job_id() const {
+  return _impl_.job_id_;
+}
+inline uint32_t PrintLayoutFailed::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.job_id)
+  return _internal_job_id();
+}
+inline void PrintLayoutFailed::_internal_set_job_id(uint32_t value) {
+  
+  _impl_.job_id_ = value;
+}
+inline void PrintLayoutFailed::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.job_id)
+}
+
+// uint32 layout_id = 2;
+inline void PrintLayoutFailed::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintLayoutFailed::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintLayoutFailed::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintLayoutFailed::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintLayoutFailed::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.layout_id)
+}
+
+// string message = 3;
+inline void PrintLayoutFailed::clear_message() {
+  _impl_.message_.ClearToEmpty();
+}
+inline const std::string& PrintLayoutFailed::message() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.message)
+  return _internal_message();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void PrintLayoutFailed::set_message(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.message_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.message)
+}
+inline std::string* PrintLayoutFailed::mutable_message() {
+  std::string* _s = _internal_mutable_message();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintLayoutFailed.message)
+  return _s;
+}
+inline const std::string& PrintLayoutFailed::_internal_message() const {
+  return _impl_.message_.Get();
+}
+inline void PrintLayoutFailed::_internal_set_message(const std::string& value) {
+  
+  _impl_.message_.Set(value, GetArenaForAllocation());
+}
+inline std::string* PrintLayoutFailed::_internal_mutable_message() {
+  
+  return _impl_.message_.Mutable(GetArenaForAllocation());
+}
+inline std::string* PrintLayoutFailed::release_message() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.PrintLayoutFailed.message)
+  return _impl_.message_.Release();
+}
+inline void PrintLayoutFailed::set_allocated_message(std::string* message) {
+  if (message != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.message_.SetAllocated(message, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.message_.IsDefault()) {
+    _impl_.message_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintLayoutFailed.message)
 }
 
 // -------------------------------------------------------------------
@@ -92678,6 +93894,228 @@ inline ::dsa::control::v1::PrintJobResult* Envelope::mutable_print_job_result() 
   return _msg;
 }
 
+// .dsa.control.v1.PrintLayout print_layout = 224;
+inline bool Envelope::_internal_has_print_layout() const {
+  return body_case() == kPrintLayout;
+}
+inline bool Envelope::has_print_layout() const {
+  return _internal_has_print_layout();
+}
+inline void Envelope::set_has_print_layout() {
+  _impl_._oneof_case_[0] = kPrintLayout;
+}
+inline void Envelope::clear_print_layout() {
+  if (_internal_has_print_layout()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_layout_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::release_print_layout() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_layout)
+  if (_internal_has_print_layout()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayout* temp = _impl_.body_.print_layout_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_layout_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintLayout& Envelope::_internal_print_layout() const {
+  return _internal_has_print_layout()
+      ? *_impl_.body_.print_layout_
+      : reinterpret_cast< ::dsa::control::v1::PrintLayout&>(::dsa::control::v1::_PrintLayout_default_instance_);
+}
+inline const ::dsa::control::v1::PrintLayout& Envelope::print_layout() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_layout)
+  return _internal_print_layout();
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::unsafe_arena_release_print_layout() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_layout)
+  if (_internal_has_print_layout()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayout* temp = _impl_.body_.print_layout_;
+    _impl_.body_.print_layout_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_layout(::dsa::control::v1::PrintLayout* print_layout) {
+  clear_body();
+  if (print_layout) {
+    set_has_print_layout();
+    _impl_.body_.print_layout_ = print_layout;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_layout)
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::_internal_mutable_print_layout() {
+  if (!_internal_has_print_layout()) {
+    clear_body();
+    set_has_print_layout();
+    _impl_.body_.print_layout_ = CreateMaybeMessage< ::dsa::control::v1::PrintLayout >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_layout_;
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::mutable_print_layout() {
+  ::dsa::control::v1::PrintLayout* _msg = _internal_mutable_print_layout();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_layout)
+  return _msg;
+}
+
+// .dsa.control.v1.PrintDocument print_document = 225;
+inline bool Envelope::_internal_has_print_document() const {
+  return body_case() == kPrintDocument;
+}
+inline bool Envelope::has_print_document() const {
+  return _internal_has_print_document();
+}
+inline void Envelope::set_has_print_document() {
+  _impl_._oneof_case_[0] = kPrintDocument;
+}
+inline void Envelope::clear_print_document() {
+  if (_internal_has_print_document()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_document_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::release_print_document() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_document)
+  if (_internal_has_print_document()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintDocument* temp = _impl_.body_.print_document_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_document_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintDocument& Envelope::_internal_print_document() const {
+  return _internal_has_print_document()
+      ? *_impl_.body_.print_document_
+      : reinterpret_cast< ::dsa::control::v1::PrintDocument&>(::dsa::control::v1::_PrintDocument_default_instance_);
+}
+inline const ::dsa::control::v1::PrintDocument& Envelope::print_document() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_document)
+  return _internal_print_document();
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::unsafe_arena_release_print_document() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_document)
+  if (_internal_has_print_document()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintDocument* temp = _impl_.body_.print_document_;
+    _impl_.body_.print_document_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_document(::dsa::control::v1::PrintDocument* print_document) {
+  clear_body();
+  if (print_document) {
+    set_has_print_document();
+    _impl_.body_.print_document_ = print_document;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_document)
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::_internal_mutable_print_document() {
+  if (!_internal_has_print_document()) {
+    clear_body();
+    set_has_print_document();
+    _impl_.body_.print_document_ = CreateMaybeMessage< ::dsa::control::v1::PrintDocument >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_document_;
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::mutable_print_document() {
+  ::dsa::control::v1::PrintDocument* _msg = _internal_mutable_print_document();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_document)
+  return _msg;
+}
+
+// .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+inline bool Envelope::_internal_has_print_layout_failed() const {
+  return body_case() == kPrintLayoutFailed;
+}
+inline bool Envelope::has_print_layout_failed() const {
+  return _internal_has_print_layout_failed();
+}
+inline void Envelope::set_has_print_layout_failed() {
+  _impl_._oneof_case_[0] = kPrintLayoutFailed;
+}
+inline void Envelope::clear_print_layout_failed() {
+  if (_internal_has_print_layout_failed()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_layout_failed_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::release_print_layout_failed() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_layout_failed)
+  if (_internal_has_print_layout_failed()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayoutFailed* temp = _impl_.body_.print_layout_failed_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_layout_failed_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintLayoutFailed& Envelope::_internal_print_layout_failed() const {
+  return _internal_has_print_layout_failed()
+      ? *_impl_.body_.print_layout_failed_
+      : reinterpret_cast< ::dsa::control::v1::PrintLayoutFailed&>(::dsa::control::v1::_PrintLayoutFailed_default_instance_);
+}
+inline const ::dsa::control::v1::PrintLayoutFailed& Envelope::print_layout_failed() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_layout_failed)
+  return _internal_print_layout_failed();
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::unsafe_arena_release_print_layout_failed() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_layout_failed)
+  if (_internal_has_print_layout_failed()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayoutFailed* temp = _impl_.body_.print_layout_failed_;
+    _impl_.body_.print_layout_failed_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_layout_failed(::dsa::control::v1::PrintLayoutFailed* print_layout_failed) {
+  clear_body();
+  if (print_layout_failed) {
+    set_has_print_layout_failed();
+    _impl_.body_.print_layout_failed_ = print_layout_failed;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_layout_failed)
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::_internal_mutable_print_layout_failed() {
+  if (!_internal_has_print_layout_failed()) {
+    clear_body();
+    set_has_print_layout_failed();
+    _impl_.body_.print_layout_failed_ = CreateMaybeMessage< ::dsa::control::v1::PrintLayoutFailed >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_layout_failed_;
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::mutable_print_layout_failed() {
+  ::dsa::control::v1::PrintLayoutFailed* _msg = _internal_mutable_print_layout_failed();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_layout_failed)
+  return _msg;
+}
+
 // .dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;
 inline bool Envelope::_internal_has_guest_memory_pressure() const {
   return body_case() == kGuestMemoryPressure;
@@ -100844,6 +102282,14 @@ inline Envelope::BodyCase Envelope::body_case() const {
 
 // -------------------------------------------------------------------
 
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
 
 // @@protoc_insertion_point(namespace_scope)
 
@@ -100890,6 +102336,7 @@ template <> struct is_proto_enum< ::dsa::control::v1::AudioSampleFormat> : ::std
 template <> struct is_proto_enum< ::dsa::control::v1::AudioOutputCommand> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::LogBuffer> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::PrintOutcome> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::PrintDuplex> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::CameraFacing> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::GamepadButton> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::BackupStatus> : ::std::true_type {};

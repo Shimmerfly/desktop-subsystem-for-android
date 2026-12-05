@@ -24,4 +24,10 @@ public interface PrintJobChunkOrBuilder extends
    * @return The data.
    */
   com.google.protobuf.ByteString getData();
+
+  /**
+   * <code>uint32 layout_id = 4;</code>
+   * @return The layoutId.
+   */
+  int getLayoutId();
 }
