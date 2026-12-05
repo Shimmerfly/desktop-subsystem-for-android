@@ -39,6 +39,7 @@ pub mod audio;
 pub mod camera;
 pub mod dbus;
 pub mod file_share;
+pub mod iio_buffer;
 pub mod language;
 pub mod links;
 pub mod location;
