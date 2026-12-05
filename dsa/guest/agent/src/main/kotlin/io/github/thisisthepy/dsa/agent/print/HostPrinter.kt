@@ -3,56 +3,88 @@ package io.github.thisisthepy.dsa.agent.print
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.control.v1.PrintDocument
+import io.github.thisisthepy.dsa.control.v1.PrintDuplex
 import io.github.thisisthepy.dsa.control.v1.PrintJob
 import io.github.thisisthepy.dsa.control.v1.PrintJobCancel
 import io.github.thisisthepy.dsa.control.v1.PrintJobChunk
+import io.github.thisisthepy.dsa.control.v1.PrintLayout
+import io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed
 import io.github.thisisthepy.dsa.control.v1.PrintOutcome
+import io.github.thisisthepy.dsa.control.v1.PrintPageRange
 
-/** What the user chose for a job in Android's print dialog, and what the app said of it. */
-data class PrintDetails(
-    val packageName: String,
-    val appLabel: String,
-    val documentName: String,
-    /** 0 when the app did not say. */
-    val pageCount: Int,
-    val copies: Int,
-    val color: Boolean,
-    val duplex: Boolean,
-    val landscape: Boolean,
-    /** The paper's size, in thousandths of an inch; 0 when unknown. */
-    val mediaWidthMils: Int,
-    val mediaHeightMils: Int,
-)
+/** How the printer prints on both sides of the paper. */
+enum class Duplex { NONE, LONG_EDGE, SHORT_EDGE }
 
 /**
- * One job Android's print spooler gave the agent's print service. The platform's ends the
- * job in the spooler on the main thread, as Android requires; a test's records it.
+ * What the host's print dialog asks the app to lay out: the paper the user picked, as it stands
+ * upright in thousandths of an inch, and how it is turned; colour, duplex, the printer's
+ * resolution (0 when unknown); whether the document is for the preview or for the printer; and
+ * the pages to write, numbered from 0 (none for every page).
  */
-interface QueuedPrintJob {
-    val details: PrintDetails
+data class PrintLayoutRequest(
+    val mediaWidthMils: Int,
+    val mediaHeightMils: Int,
+    val landscape: Boolean,
+    val color: Boolean,
+    val duplex: Duplex,
+    val dpi: Int,
+    val preview: Boolean,
+    val pages: List<IntRange>,
+)
 
-    /** The job's document, a PDF; null when it cannot be read. Called on the agent's thread. */
-    fun readDocument(limit: Long): ByteArray?
+/** What came of laying the document out and writing it. */
+sealed interface WriteResult {
+    /**
+     * The app wrote [pdf]. [pageCount] is how many pages the whole document has (0 when the app
+     * did not say); [written] are the pages of the whole document the PDF holds, in order, and
+     * none when it holds every page.
+     */
+    class Written(val pdf: ByteArray, val pageCount: Int, val written: List<IntRange>) : WriteResult
 
-    /** The job is being printed. */
-    fun started()
+    /** The app could not lay the document out or write it, for [reason]. */
+    class Failed(val reason: String) : WriteResult
 
-    fun completed()
-
-    fun canceled()
-
-    fun failed(reason: String)
+    /** A newer layout replaced this one before the app finished it. */
+    object Canceled : WriteResult
 }
 
 /**
- * Prints the guest's documents on the host's printers. Android's print dialog lays the
- * document out as a PDF; the agent's print service hands it here, and it goes to the host in
- * pieces. The host shows its own print dialog, prints, and says what became of the job, which
- * ends it in the spooler the same way: completed, canceled or failed with the host's reason.
+ * One app's document, as its print document adapter lays it out and writes it: the platform's
+ * drives the app over binder, a test's records the calls.
+ */
+interface AppPrintDocument {
+    val packageName: String
+    val appLabel: String
+    val documentName: String
+
+    /**
+     * Starts the app's adapter. [gone] runs, on any thread and at most once, when the app's
+     * activity or its process goes away, or the user leaves the job in Android.
+     */
+    fun start(gone: () -> Unit)
+
+    /**
+     * Lays the document out for [layout] and writes its pages. [done] runs once, on any thread.
+     * A newer call cancels this one in the app, and this one's [done] then gets
+     * [WriteResult.Canceled].
+     */
+    fun layOut(layout: PrintLayoutRequest, done: (WriteResult) -> Unit)
+
+    /** Printing is over: the app is told, and the job's screen in Android closes. */
+    fun finish()
+}
+
+/**
+ * Prints the guest's documents as a desktop app prints. When an app starts printing, the job
+ * comes here instead of Android's print screen, and the host is told at once: it opens its own
+ * print dialog. Each time the user's choices in it change what the app lays out, the host asks
+ * for a layout, which the app's adapter makes and writes; the PDF goes to the host in pieces.
+ * The host says what became of the job, and the app is told printing is over.
  *
- * A job the host cannot be told of fails at once, so the app never waits for nothing. A job
- * canceled in Android before the host answered is withdrawn there. When the agent connects
- * again, the jobs the last connection carried are failed: the host that had them is gone.
+ * A job the host cannot be told of ends at once, so the app never waits for nothing. A job the
+ * app or the user ends in Android is withdrawn on the host. When the agent connects again, the
+ * jobs the last connection carried end: the host that had them is gone.
  *
  * Every method runs on the agent's one thread.
  */
@@ -62,104 +94,169 @@ class HostPrinter(
     private val isConnected: () -> Boolean,
     private val post: (() -> Unit) -> Unit,
 ) {
-    /** The jobs the host has, or is being sent, by the agent's number for them. */
-    private val sent = linkedMapOf<Int, QueuedPrintJob>()
+    /** One open job: its document, and the newest layout the host asked for. */
+    private class Job(val document: AppPrintDocument) {
+        var latestLayout = 0
+    }
+
+    /** The open jobs, by the agent's number for them. */
+    private val jobs = linkedMapOf<Int, Job>()
     private var lastId = 0
 
-    /** Sends a job the print service was given to the host. */
-    fun queued(job: QueuedPrintJob) {
+    /** An app started printing [document]: the host opens its print dialog for it. */
+    fun started(document: AppPrintDocument) {
         if (!isConnected()) {
-            job.failed("DSA's host is not connected")
-            return
-        }
-        val document = try {
-            job.readDocument(MAX_DOCUMENT_BYTES)
-        } catch (e: Exception) {
-            log.warn("reading a document to print failed", e)
-            null
-        }
-        if (document == null || document.isEmpty()) {
-            job.failed("the document could not be read, or it is larger than ${MAX_DOCUMENT_BYTES / MIB} MiB")
+            log.info("an app printed while DSA's host is not connected; the job ends")
+            document.finish()
             return
         }
         lastId = if (lastId == Int.MAX_VALUE) 1 else lastId + 1
         val id = lastId
-        val d = job.details
+        jobs[id] = Job(document)
+        document.start { post { ended(id) } }
         val message = PrintJob.newBuilder()
             .setJobId(id)
-            .setPackageName(d.packageName)
-            .setAppLabel(d.appLabel)
-            .setDocumentName(d.documentName.take(MAX_NAME_CHARS))
-            .setSize(document.size.toLong())
-            .setPageCount(d.pageCount.coerceAtLeast(0))
-            .setCopies(d.copies.coerceAtLeast(1))
-            .setColor(d.color)
-            .setDuplex(d.duplex)
-            .setLandscape(d.landscape)
-            .setMediaWidthMils(d.mediaWidthMils.coerceAtLeast(0))
-            .setMediaHeightMils(d.mediaHeightMils.coerceAtLeast(0))
-        job.started()
+            .setPackageName(document.packageName.take(MAX_NAME_CHARS))
+            .setAppLabel(document.appLabel.take(MAX_NAME_CHARS))
+            .setDocumentName(document.documentName.take(MAX_NAME_CHARS))
         if (!send(Envelope.newBuilder().setPrintJob(message).build().toByteArray())) {
-            job.failed("the document could not be sent to DSA's host")
-            return
+            log.info("the print job could not reach DSA's host; it ends")
+            jobs.remove(id)
+            document.finish()
         }
-        sent[id] = job
-        sendPiece(id, document, 0)
     }
 
-    /** Sends one piece, and the next one after other work on the agent's thread. */
-    private fun sendPiece(id: Int, document: ByteArray, offset: Int) {
-        val job = sent[id] ?: return
-        val end = minOf(document.size, offset + PIECE_BYTES)
-        val piece = PrintJobChunk.newBuilder()
-            .setJobId(id)
-            .setOffset(offset.toLong())
-            .setData(ByteString.copyFrom(document, offset, end - offset))
-        if (!send(Envelope.newBuilder().setPrintJobChunk(piece).build().toByteArray())) {
-            sent.remove(id)
-            job.failed("the document could not be sent to DSA's host")
-            return
-        }
-        if (end < document.size) post { sendPiece(id, document, end) }
-    }
-
-    /** Android canceled the job: the host drops it. */
-    fun cancelRequested(job: QueuedPrintJob) {
-        val id = sent.entries.firstOrNull { it.value === job }?.key
-        if (id != null) {
-            sent.remove(id)
-            send(Envelope.newBuilder().setPrintJobCancel(PrintJobCancel.newBuilder().setJobId(id)).build().toByteArray())
-        }
-        job.canceled()
+    /** The app or the user ended the job in Android: the host closes its dialog. */
+    private fun ended(id: Int) {
+        val job = jobs.remove(id) ?: return
+        send(Envelope.newBuilder().setPrintJobCancel(PrintJobCancel.newBuilder().setJobId(id)).build().toByteArray())
+        job.document.finish()
     }
 
     /** A new connection: the host that had the last connection's jobs is gone. */
     fun connected() {
-        val lost = sent.values.toList()
-        sent.clear()
-        for (job in lost) job.failed("DSA's host restarted before it printed the document")
+        val lost = jobs.values.toList()
+        jobs.clear()
+        for (job in lost) job.document.finish()
     }
 
-    /** Ends the job in the spooler as the host says, if the frame is a print job's result. */
-    fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.PRINT_JOB_RESULT) return false
-        val result = envelope.printJobResult
-        val job = sent.remove(result.jobId)
+    /** Acts on a print dialog's layout or a job's outcome, if the frame is one. */
+    fun handle(envelope: Envelope): Boolean = when (envelope.bodyCase) {
+        Envelope.BodyCase.PRINT_LAYOUT -> {
+            layOut(envelope.printLayout)
+            true
+        }
+        Envelope.BodyCase.PRINT_JOB_RESULT -> {
+            result(envelope.printJobResult.jobId, envelope.printJobResult.outcome, envelope.printJobResult.message)
+            true
+        }
+        else -> false
+    }
+
+    private fun layOut(message: PrintLayout) {
+        val id = message.jobId
+        val job = jobs[id]
         if (job == null) {
-            log.info("the host answered print job ${result.jobId}, which Android no longer has")
-            return true
+            log.info("the host asked for a layout of print job $id, which Android no longer has")
+            return
+        }
+        val layoutId = message.layoutId
+        job.latestLayout = layoutId
+        val request = PrintLayoutRequest(
+            mediaWidthMils = message.mediaWidthMils,
+            mediaHeightMils = message.mediaHeightMils,
+            landscape = message.landscape,
+            color = message.color,
+            duplex = when (message.duplex) {
+                PrintDuplex.PRINT_DUPLEX_LONG_EDGE -> Duplex.LONG_EDGE
+                PrintDuplex.PRINT_DUPLEX_SHORT_EDGE -> Duplex.SHORT_EDGE
+                else -> Duplex.NONE
+            },
+            dpi = message.dpi,
+            preview = message.preview,
+            pages = message.pagesList.take(MAX_RANGES).map { minOf(it.first, it.last)..maxOf(it.first, it.last) },
+        )
+        job.document.layOut(request) { result -> post { written(id, layoutId, result) } }
+    }
+
+    /** The app answered a layout: the document goes to the host, or why it could not be made. */
+    private fun written(id: Int, layoutId: Int, result: WriteResult) {
+        val job = jobs[id] ?: return
+        if (job.latestLayout != layoutId) return
+        when (result) {
+            is WriteResult.Canceled -> Unit
+            is WriteResult.Failed -> layoutFailed(id, layoutId, result.reason.ifBlank { "the app could not lay out the document" })
+            is WriteResult.Written -> {
+                val pdf = result.pdf
+                if (pdf.isEmpty() || pdf.size > MAX_DOCUMENT_BYTES) {
+                    layoutFailed(id, layoutId, "the app wrote a document of ${pdf.size} bytes; the host prints documents of 1 byte to ${MAX_DOCUMENT_BYTES / MIB} MiB")
+                    return
+                }
+                val header = PrintDocument.newBuilder()
+                    .setJobId(id)
+                    .setLayoutId(layoutId)
+                    .setSize(pdf.size.toLong())
+                    .setPageCount(result.pageCount.coerceAtLeast(0))
+                    .addAllWritten(result.written.take(MAX_RANGES).map { range(it) })
+                if (!send(Envelope.newBuilder().setPrintDocument(header).build().toByteArray())) {
+                    fail(id, "the document could not reach DSA's host")
+                    return
+                }
+                sendPiece(id, layoutId, pdf, 0)
+            }
+        }
+    }
+
+    private fun layoutFailed(id: Int, layoutId: Int, reason: String) {
+        val failed = PrintLayoutFailed.newBuilder().setJobId(id).setLayoutId(layoutId).setMessage(reason.take(1024))
+        send(Envelope.newBuilder().setPrintLayoutFailed(failed).build().toByteArray())
+    }
+
+    /** Sends one piece, and the next one after other work on the agent's thread. */
+    private fun sendPiece(id: Int, layoutId: Int, pdf: ByteArray, offset: Int) {
+        val job = jobs[id] ?: return
+        // A newer layout's document replaces this one; the host drops the rest of it.
+        if (job.latestLayout != layoutId) return
+        val end = minOf(pdf.size, offset + PIECE_BYTES)
+        val piece = PrintJobChunk.newBuilder()
+            .setJobId(id)
+            .setLayoutId(layoutId)
+            .setOffset(offset.toLong())
+            .setData(ByteString.copyFrom(pdf, offset, end - offset))
+        if (!send(Envelope.newBuilder().setPrintJobChunk(piece).build().toByteArray())) {
+            fail(id, "the document could not reach DSA's host")
+            return
+        }
+        if (end < pdf.size) post { sendPiece(id, layoutId, pdf, end) }
+    }
+
+    /** The job cannot go on: the host closes its dialog, and the app is told printing is over. */
+    private fun fail(id: Int, reason: String) {
+        log.info("print job $id ends: $reason")
+        ended(id)
+    }
+
+    /** The host's answer: the job is over. */
+    private fun result(id: Int, outcome: PrintOutcome, message: String) {
+        val job = jobs.remove(id)
+        if (job == null) {
+            log.info("the host answered print job $id, which Android no longer has")
+            return
+        }
+        when (outcome) {
+            PrintOutcome.PRINT_OUTCOME_PRINTED -> log.info("print job $id was printed on the host")
+            PrintOutcome.PRINT_OUTCOME_CANCELED -> log.info("print job $id was canceled on the host")
+            else -> log.info("print job $id failed on the host: ${message.ifEmpty { "no reason given" }}")
         }
         try {
-            when (result.outcome) {
-                PrintOutcome.PRINT_OUTCOME_PRINTED -> job.completed()
-                PrintOutcome.PRINT_OUTCOME_CANCELED -> job.canceled()
-                else -> job.failed(result.message.ifEmpty { "DSA's host could not print the document" })
-            }
+            job.document.finish()
         } catch (e: Exception) {
             log.warn("ending a print job failed", e)
         }
-        return true
     }
+
+    private fun range(pages: IntRange): PrintPageRange =
+        PrintPageRange.newBuilder().setFirst(pages.first).setLast(pages.last).build()
 
     companion object {
         private const val MIB = 1024L * 1024L
@@ -171,5 +268,8 @@ class HostPrinter(
         const val PIECE_BYTES = 256 * 1024
 
         const val MAX_NAME_CHARS = 256
+
+        /** The most page ranges a layout carries. */
+        const val MAX_RANGES = 64
     }
 }
