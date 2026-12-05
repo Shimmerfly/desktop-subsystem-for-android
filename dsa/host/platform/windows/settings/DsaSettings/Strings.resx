@@ -239,7 +239,7 @@ To try again, choose a version or select Check now (or run dsa android use {1}).
     <value>In use on this PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>The RAM the virtual machine, the window manager and the app windows hold now.</value>
+    <value>The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android is not running, so it takes no memory on this PC.</value>
@@ -274,8 +274,17 @@ To try again, choose a version or select Check now (or run dsa android use {1}).
   <data name="Role_AppWindow" xml:space="preserve">
     <value>App window</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Service</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Other process</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Process {0}, {1} private</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Process {0}, {1} private. Shared by every user of this PC.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Reported {0} seconds ago</value>
@@ -1010,6 +1019,12 @@ They apply to every user of this PC, so only an administrator can change them.</
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA is licensed under the Apache License 2.0. Open the licences of every component it ships.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Show boot animation</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Plays the animation shown while Android starts, until you close it. Android does not start.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Source code</value>
@@ -2775,17 +2790,45 @@ Get the app's x86_64 or arm64-v8a build.</value>
     <value>Keep game focus</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Apps turned on below keep running when you click another window, so a game that pauses without focus plays on.
+    <value>The list shows your games and the apps you add with Add app.
+Apps turned on below keep running when you click another window, so a game that pauses without focus plays on.
 Keys and typing still go only to the window you are using.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Select all</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>No app is installed in Android yet.</value>
+    <value>No game is installed in Android. Use Add app to put other apps on the list.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Add app</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Choose the apps to add</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Search apps</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Every installed app is on the list already.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>No app matches the search.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Added · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Game controllers</value>

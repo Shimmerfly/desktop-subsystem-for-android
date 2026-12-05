@@ -22,5 +22,13 @@ public partial class AboutPage : Page
         Loaded += async (_, _) => await App.Settings.LoadAsync();
     }
 
+    private async void OnPlayBootAnimation(object sender, RoutedEventArgs e)
+    {
+        if (Shell.PlayBootAnimation() is { } why)
+        {
+            await Shell.Tell(App.Text.Get("AboutBootAnimationCard.Header"), why);
+        }
+    }
+
     private void OnOpenLicenses(object sender, RoutedEventArgs e) => Shell.OpenFolder(Shell.LicenseFolder);
 }

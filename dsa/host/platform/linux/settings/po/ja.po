@@ -63,8 +63,17 @@ msgstr "グラフィックスレンダラー"
 msgid "App window"
 msgstr "アプリウィンドウ"
 
+msgid "Service"
+msgstr "サービス"
+
+msgid "Other process"
+msgstr "その他のプロセス"
+
 msgid "Process {0}, {1} private"
 msgstr "プロセス {0}、プライベート {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "プロセス {0}、プライベート {1}。このコンピューターのすべてのユーザーが共有します。"
 
 msgid "Apps and system"
 msgstr "アプリとシステム"
@@ -666,8 +675,8 @@ msgstr "このコンピューター上"
 msgid "In use on this computer"
 msgstr "このコンピューターで使用中"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "仮想マシン、ウィンドウマネージャー、アプリウィンドウが現在使用している RAM です。"
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "仮想マシン、ウィンドウマネージャー、グラフィックスレンダラー、アプリウィンドウ、サービスが現在使用している RAM です。"
 
 msgid "Android's VM now"
 msgstr "現在の Android の VM"
@@ -902,6 +911,12 @@ msgstr "DSA は Apache License 2.0 でライセンスされています。同梱
 
 msgid "Source code"
 msgstr "ソースコード"
+
+msgid "Show boot animation"
+msgstr "起動アニメーションを表示"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Android の起動中に表示されるアニメーションを、閉じるまで再生します。Android は起動しません。"
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android は独立したオープンソースプロジェクトです。\nMicrosoft や Google とは提携しておらず、承認や後援も受けていません。"
@@ -1892,3 +1907,45 @@ msgstr "カーネルとドライバーが確保する大きなバッファです
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "カーネルがプロセッサーのコアごとに 1 つずつ持つデータです。サイズは Android の起動時に決まります。"
+
+msgid "Games"
+msgstr "ゲーム"
+
+msgid "Game convenience"
+msgstr "ゲームの快適さ"
+
+msgid "Keep game focus"
+msgstr "ゲームのフォーカスを維持"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "リストにはゲームと「アプリを追加」で入れたアプリが表示されます。\n下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。\nキー入力と文字入力は、今までどおり使っているウィンドウにだけ送られます。"
+
+msgid "Add app"
+msgstr "アプリを追加"
+
+msgid "Select all"
+msgstr "すべて選択"
+
+msgid "Add"
+msgstr "追加"
+
+msgid "Choose the apps to add"
+msgstr "追加するアプリを選択"
+
+msgid "Every installed app is on the list already."
+msgstr "インストール済みのアプリはすべてリストにあります。"
+
+msgid "No app matches the search."
+msgstr "検索に一致するアプリはありません。"
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android にゲームがインストールされていません。ほかのアプリは「アプリを追加」でリストに入れられます。"
+
+msgid "Game · {0}"
+msgstr "ゲーム · {0}"
+
+msgid "Added · {0}"
+msgstr "追加済み · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "ゲームの設定を読み取れないか、変更できませんでした"

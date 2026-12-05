@@ -2231,6 +2231,11 @@ fn nfr1_dsa_memory_json_has_private_working_sets_sections_and_the_balloon() {
     assert_eq!(json["host_mapped_kb"], 115 * 1024);
     // The sections and the disk file pages are left out of what the processes hold.
     assert_eq!(json["host_own_kb"], (2278 - 315 + 324 + 31) * 1024);
+    // The settings apps' Memory page shows the VM and the service, not the settings app, and
+    // its total is those rows: each working set without the mapped disk pages.
+    assert_eq!(json["host"][1]["on_memory_page"], false);
+    assert_eq!(json["host"][2]["on_memory_page"], true);
+    assert_eq!(json["memory_page_total_kb"], (2278 - 115 + 31) * 1024);
 }
 
 #[test]
@@ -4152,6 +4157,87 @@ fn fr44_app_window_and_games_parse_the_keep_focus_switch() {
 }
 
 #[test]
+fn fr44_games_parses_add_remove_addable_and_watch() {
+    use dsa_cli::GamesAction;
+    assert_eq!(
+        parse(&args(
+            "games add com.example.notes com.example.chess --json"
+        ))
+        .unwrap()
+        .games,
+        Some(GamesAction::Add(vec![
+            "com.example.notes".to_string(),
+            "com.example.chess".to_string()
+        ]))
+    );
+    assert_eq!(
+        parse(&args("games remove com.example.notes"))
+            .unwrap()
+            .games,
+        Some(GamesAction::Remove(vec!["com.example.notes".to_string()]))
+    );
+    assert_eq!(
+        parse(&args("games addable --json")).unwrap().games,
+        Some(GamesAction::Addable)
+    );
+    assert_eq!(
+        parse(&args("games watch --json")).unwrap().games,
+        Some(GamesAction::Watch)
+    );
+    assert!(parse(&args("games add")).is_err());
+    assert!(parse(&args("games remove")).is_err());
+    assert!(parse(&args("games add not/a/package")).is_err());
+}
+
+#[test]
+fn fr44_dsa_games_lists_only_games_and_the_apps_added_until_removed() {
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    // No installed app of the fake Android is a game, so the list starts empty, and Add app
+    // offers every installed app.
+    let list = json_of(&dsa(&endpoint, "games --json"));
+    assert_eq!(list["apps"], serde_json::json!([]));
+    let addable = json_of(&dsa(&endpoint, "games addable --json"));
+    let offered: Vec<&str> = addable["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| app["package"].as_str().unwrap())
+        .collect();
+    assert!(offered.contains(&"com.example.notes"), "{offered:?}");
+    // Added, the app is listed, kept by the service with the window settings, and no longer
+    // offered.
+    let added = dsa(&endpoint, "games add com.example.notes --json");
+    assert!(added.status.success(), "{}", stderr(&added));
+    let added = json_of(&added);
+    assert_eq!(added["apps"][0]["package"], "com.example.notes");
+    assert_eq!(added["apps"][0]["added"], true);
+    assert_eq!(added["apps"][0]["removable"], true);
+    assert_eq!(added["apps"][0]["keep_focus"], false);
+    let again = json_of(&dsa(&endpoint, "games --json"));
+    assert_eq!(again["apps"][0]["package"], "com.example.notes");
+    let addable = json_of(&dsa(&endpoint, "games addable --json"));
+    assert!(!addable["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|app| app["package"] == "com.example.notes"));
+    // Select all covers the list.
+    let all = json_of(&dsa(&endpoint, "games select-all --json"));
+    assert_eq!(all["apps"][0]["keep_focus"], true);
+    // Removed, it leaves the list and its switch is off.
+    let removed = dsa(&endpoint, "games remove com.example.notes --json");
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(json_of(&removed)["apps"], serde_json::json!([]));
+    let windows = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(windows["apps"], serde_json::json!([]));
+    // An app that is not installed cannot be added.
+    let gone = dsa(&endpoint, "games add com.example.gone --json");
+    assert!(!gone.status.success());
+    assert!(stderr(&gone).contains("not installed"), "{}", stderr(&gone));
+}
+
+#[test]
 fn fr44_keep_game_focus_is_off_by_default_and_stored_with_the_window_settings() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
@@ -4177,10 +4263,17 @@ fn fr44_keep_game_focus_is_off_by_default_and_stored_with_the_window_settings() 
         "{}",
         stdout(&output)
     );
-    // dsa games turns it off and on for the apps named.
+    // dsa games turns it off and on for the apps named. Turned off, an app that is not a game
+    // stays on the Games page's list, as an app the user added, until it is removed.
     let games = dsa(&endpoint, "games keep-focus off com.example.chess --json");
     assert!(games.status.success(), "{}", stdout(&games));
     assert!(json_of(&games)["apps"].is_array());
+    let off = json_of(&dsa(&endpoint, "app-window --json"));
+    assert_eq!(off["apps"][0]["package"], "com.example.chess");
+    assert_eq!(off["apps"][0]["keep_focus"], false);
+    assert_eq!(off["apps"][0]["in_games_list"], true);
+    let removed = dsa(&endpoint, "games remove com.example.chess --json");
+    assert!(removed.status.success(), "{}", stderr(&removed));
     let off = json_of(&dsa(&endpoint, "app-window --json"));
     assert_eq!(off["apps"], serde_json::json!([]));
     let games = dsa(

@@ -18,6 +18,7 @@ final class AppModel: ObservableObject {
     let install: InstallViewModel
     let apps: AppsViewModel
     let widgets: WidgetsViewModel
+    let games: GamesViewModel
     let background: BackgroundViewModel
     let identity: DeviceIdentityViewModel
     let android: AndroidVersionViewModel
@@ -41,6 +42,7 @@ final class AppModel: ObservableObject {
         install = InstallViewModel(service: service, text: appText)
         apps = AppsViewModel(service: AppsService(cli: cli), text: appText)
         widgets = WidgetsViewModel(service: service, text: appText, stream: cli)
+        games = GamesViewModel(service: service, text: appText, stream: cli)
         background = BackgroundViewModel(service: service, text: appText)
         identity = DeviceIdentityViewModel(service: service, text: appText)
         android = AndroidVersionViewModel(cli: cli, text: appText)

@@ -239,7 +239,7 @@ Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da ds
     <value>Bu bilgisayarda kullanımda</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>Sanal makinenin, pencere yöneticisinin ve uygulama pencerelerinin şu anda tuttuğu RAM.</value>
+    <value>Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android çalışmıyor, bu nedenle bu bilgisayarda bellek kullanmıyor.</value>
@@ -274,8 +274,17 @@ Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da ds
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Uygulama penceresi</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Hizmet</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Diğer işlem</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>İşlem {0}, {1} özel</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>İşlem {0}, {1} özel. Bu bilgisayarın tüm kullanıcıları tarafından paylaşılır.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} saniye önce bildirildi</value>
@@ -1010,6 +1019,12 @@ Bu bilgisayarın tüm kullanıcılarına uygulanır, bu nedenle yalnızca bir y�
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA, Apache License 2.0 ile lisanslanmıştır. Birlikte dağıttığı her bileşenin lisanslarını açın.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Açılış animasyonunu göster</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android başlarken görünen animasyonu siz kapatana kadar oynatır. Android başlatılmaz.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Kaynak kodu</value>
@@ -2774,17 +2789,45 @@ Uygulamanın x86_64 veya arm64-v8a derlemesini alın.</value>
     <value>Oyun odağını koru</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Aşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.
+    <value>Liste oyunlarınızı ve Uygulama ekle ile eklediğiniz uygulamaları gösterir.
+Aşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.
 Tuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Tümünü seç</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android'de henüz yüklü uygulama yok.</value>
+    <value>Android'de yüklü oyun yok. Başka uygulamaları listeye koymak için Uygulama ekle'yi kullanın.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Oyun · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Uygulama ekle</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Eklenecek uygulamaları seçin</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Uygulama ara</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Ekle</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>İptal</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Yüklü uygulamaların hepsi zaten listede.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Aramayla eşleşen uygulama yok.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Kaldır</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Eklendi · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Oyun kumandaları</value>

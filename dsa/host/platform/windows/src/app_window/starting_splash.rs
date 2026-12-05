@@ -23,14 +23,23 @@
 //! answers the band as Windows' caption (`HTCAPTION`, so dragging it moves the window), the
 //! icon as `HTSYSMENU` and the buttons with their codes; the buttons are pressed here, on the
 //! non-client mouse messages, which Windows also sends for a touch.
+//!
+//! The same window plays the animation on its own for the settings app's About page
+//! ([`run_preview`], `dsa-app-window.exe --boot-animation`): titled and named as core's
+//! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button,
+//! Alt+F4 or Esc), goes at once without the fade, and the program ends with it. Its size, its
+//! frames, its frame timer and its theme are the waiting window's.
+//!
+//! Other threads reach the window only through its [`SplashControl`]: asking it to close, or
+//! to close after a while if nothing closes it sooner, posts one message to the window's
+//! thread, and nothing else wakes that thread but Windows' own messages for the window.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
-use dsa_host_core::compositor::boot_splash::{self, SplashLayout};
+use dsa_host_core::compositor::boot_splash::{self, SplashLayout, SplashPurpose};
 use dsa_host_core::compositor::caption::{
     paint_title_bar, title_bar_hit, BandSample, CaptionButton, CaptionHit, CaptionLayout,
     CaptionPalette, CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
@@ -49,7 +58,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
@@ -59,11 +68,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCAPTION, HTCLIENT, HTCLOSE, HTMINBUTTON, HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING,
     LWA_ALPHA, MSG, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED,
     SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETTITLEBARINFOEX, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETTITLEBARINFOEX, WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
 use super::caption::{
@@ -85,6 +94,91 @@ const FRAME_TIMER: usize = 1;
 
 /// The timer that steps the fade out.
 const FADE_TIMER: usize = 2;
+
+/// The timer that closes the window when nothing else has closed it in the time it was given
+/// ([`SplashControl::close_after`]). It fires once.
+const GIVE_UP_TIMER: usize = 3;
+
+/// The message that tells the window's thread that its [`SplashControl`] was asked something.
+const ASKED: u32 = WM_APP + 1;
+
+/// What other threads have asked of the waiting window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// Close now (fading out over the app's window).
+    pub close: bool,
+    /// Close once this long has passed since the window opened or since this was asked,
+    /// whichever is later, unless something closes it sooner. Only the first such ask counts.
+    pub close_after: Option<Duration>,
+}
+
+/// How other threads ask the waiting window to close. What is asked before the window is
+/// open is done as it opens; what is asked after it is gone does nothing. Each new ask posts
+/// one message to the window's thread, and nothing is ever looked at again on a schedule.
+#[derive(Debug, Default)]
+pub struct SplashControl {
+    inner: Mutex<Control>,
+}
+
+#[derive(Debug, Default)]
+struct Control {
+    /// The window while it is open; 0 before it opens and after it is gone.
+    window: isize,
+    asked: Asked,
+}
+
+impl SplashControl {
+    /// Asks the window to close: it fades out over the app's window that has just opened.
+    pub fn close(&self) {
+        self.ask(|asked| asked.close = true, post_asked);
+    }
+
+    /// Asks the window to close after `wait`, when nothing closes it sooner: an app that never
+    /// opens a window must not leave it on the screen.
+    pub fn close_after(&self, wait: Duration) {
+        self.ask(
+            |asked| {
+                asked.close_after.get_or_insert(wait);
+            },
+            post_asked,
+        );
+    }
+
+    /// Changes what is asked with `change`, and wakes the window's thread through `wake` when
+    /// that changed anything and the window is open. The lock is held while waking it, so the
+    /// window cannot be gone (and its handle given to another window) in between.
+    fn ask(&self, change: impl FnOnce(&mut Asked), wake: impl FnOnce(isize)) {
+        let mut control = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let before = control.asked;
+        change(&mut control.asked);
+        if control.asked != before && control.window != 0 {
+            wake(control.window);
+        }
+    }
+
+    /// The window is open: from now on asks wake its thread. Returns what was asked before.
+    fn opened(&self, window: isize) -> Asked {
+        let mut control = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        control.window = window;
+        control.asked
+    }
+
+    /// What is asked now.
+    fn asked(&self) -> Asked {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).asked
+    }
+
+    /// The window is being destroyed: no ask reaches it any more.
+    fn gone(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).window = 0;
+    }
+}
+
+/// Tells the window `window` that its control was asked something.
+fn post_asked(window: isize) {
+    // SAFETY: a window of this process, open while the control's lock is held.
+    unsafe { PostMessageW(window as HWND, ASKED, 0, 0) };
+}
 
 /// The window's style: a captioned window that can be minimized but not maximized or
 /// resized. The caption is Windows' only in its behaviour (the taskbar button, the system
@@ -111,6 +205,8 @@ type TitleText = ((u32, u32), u32, Option<Vec<u8>>);
 
 /// What the window's thread keeps while it is open.
 struct State {
+    /// Why the window is open: an app waiting for Android, or the preview.
+    purpose: SplashPurpose,
     started: Instant,
     fade: Option<Instant>,
     reduce_motion: bool,
@@ -138,6 +234,10 @@ struct State {
     /// The name as last laid out, with the box and DPI it was laid out for.
     text: Option<TitleText>,
     band: Option<Band>,
+    /// How other threads ask the window to close.
+    control: Arc<SplashControl>,
+    /// What of the control's asks the window has done.
+    done: Asked,
 }
 
 impl State {
@@ -265,15 +365,29 @@ unsafe fn style_frame(hwnd: HWND, dark: bool) {
     }
 }
 
-/// Runs the window, titled `title`, on the calling thread until it is closed; `hwnd` gets
-/// the window once it is open. What it shows and how long its frames took is written to
-/// `logger`.
-pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>>) {
+/// Runs the preview of the boot animation on the calling thread until the user closes it:
+/// the waiting window, titled with the animation's name in the user's language, which starts
+/// nothing. What it showed goes to `logger`.
+pub fn run_preview(logger: Option<Arc<CompositorLogger>>) {
+    let purpose = SplashPurpose::Preview;
+    let title = purpose.title("", crate::ui_language::user_language());
+    run(&title, purpose, Arc::default(), logger);
+}
+
+/// Runs the window, titled `title`, for `purpose` on the calling thread until it is closed;
+/// other threads close it through `control`. What it shows and how long its frames took is
+/// written to `logger`.
+pub fn run(
+    title: &str,
+    purpose: SplashPurpose,
+    control: Arc<SplashControl>,
+    logger: Option<Arc<CompositorLogger>>,
+) {
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
     let app_name = title.to_string();
     let title = wide(title);
-    let name = wide(super::launch::starting_text());
+    let name = wide(purpose.accessible_name(crate::ui_language::user_language()));
     let animation = match boot_animation::embedded() {
         Ok(animation) => Some(animation),
         Err(why) => {
@@ -321,6 +435,7 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
         let dark = dark();
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
+                purpose,
                 started: Instant::now(),
                 fade: None,
                 reduce_motion: reduce_motion(),
@@ -341,6 +456,8 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
                 icon_look: None,
                 text: None,
                 band: None,
+                control: Arc::clone(&control),
+                done: Asked::default(),
             })
         });
         let window = CreateWindowExW(
@@ -409,7 +526,9 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
                 ),
             );
         });
-        hwnd.store(window as isize, Ordering::SeqCst);
+        // What was asked while the window opened is done now; what is asked later comes as a
+        // message.
+        do_asked(window, control.opened(window as isize));
         ShowWindow(window, SW_SHOW);
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
@@ -703,11 +822,42 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_TIMER if wparam == GIVE_UP_TIMER => {
+            // The app's window did not open in the time the window was given: it goes anyway.
+            // SAFETY: this thread's window and its timer.
+            unsafe {
+                KillTimer(hwnd, GIVE_UP_TIMER);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            with_state(|state| {
+                note(
+                    state.logger.as_deref(),
+                    "the app's window did not open in time; the starting window goes",
+                )
+            });
+            0
+        }
+        ASKED => {
+            if let Some(asked) = with_state(|state| state.control.asked()) {
+                do_asked(hwnd, asked);
+            }
+            0
+        }
+        WM_KEYDOWN
+            if wparam == VK_ESCAPE as WPARAM
+                && with_state(|state| state.purpose.closes_on_escape()) == Some(true) =>
+        {
+            // The preview closes on Esc, as the close button closes it.
+            // SAFETY: this thread's window.
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            0
+        }
         WM_CLOSE => {
             // Fades out over the app's window, then goes. Asked again meanwhile, it only
-            // goes on fading. With animations off it goes at once.
+            // goes on fading. With animations off it goes at once, and so does the preview,
+            // which has no app's window to fade into.
             let fade = with_state(|state| {
-                if state.reduce_motion {
+                if state.reduce_motion || !state.purpose.fades_on_close() {
                     Some(false)
                 } else if state.fade.is_some() {
                     None
@@ -736,12 +886,31 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_DESTROY => {
+            // No ask reaches the window from here on, so its handle is never posted to again.
+            with_state(|state| state.control.gone());
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
             0
         }
         // SAFETY: the default handling of every other message.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Does what the window's control asks that the window has not done yet: closes it, or sets
+/// the timer that closes it when nothing else has.
+fn do_asked(hwnd: HWND, asked: Asked) {
+    let Some(done) = with_state(|state| std::mem::replace(&mut state.done, asked)) else {
+        return;
+    };
+    if let (Some(wait), None) = (asked.close_after, done.close_after) {
+        let period = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+        // SAFETY: a timer of this thread's window.
+        unsafe { SetTimer(hwnd, GIVE_UP_TIMER, period, None) };
+    }
+    if asked.close && !done.close {
+        // SAFETY: this thread's window.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
     }
 }
 
@@ -1169,5 +1338,61 @@ impl Painter {
             }
             target.EndDraw(None, None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks `control` through `ask` and counts how often the window's thread is woken.
+    fn wakes(control: &SplashControl, ask: impl FnOnce(&mut Asked)) -> usize {
+        let mut woken = 0;
+        control.ask(ask, |_| woken += 1);
+        woken
+    }
+
+    #[test]
+    fn fr7_waiting_window_is_woken_only_by_what_is_asked_of_it() {
+        // Asked before it opens: nothing is woken, and the window does it as it opens.
+        let control = SplashControl::default();
+        assert_eq!(
+            wakes(&control, |asked| {
+                asked.close_after.get_or_insert(Duration::from_secs(60));
+            }),
+            0
+        );
+        assert_eq!(
+            control.opened(7),
+            Asked {
+                close: false,
+                close_after: Some(Duration::from_secs(60)),
+            }
+        );
+        // Open: one wake for each new ask, none for one that changes nothing.
+        assert_eq!(wakes(&control, |asked| asked.close = true), 1);
+        assert_eq!(wakes(&control, |asked| asked.close = true), 0);
+        assert_eq!(
+            wakes(&control, |asked| {
+                asked.close_after.get_or_insert(Duration::from_secs(5));
+            }),
+            0
+        );
+        assert_eq!(control.asked().close_after, Some(Duration::from_secs(60)));
+        // Gone: nothing reaches it.
+        let control = SplashControl::default();
+        control.opened(7);
+        control.gone();
+        assert_eq!(wakes(&control, |asked| asked.close = true), 0);
+    }
+
+    #[test]
+    fn fr7_waiting_window_closes_on_the_ask_that_reaches_its_window() {
+        let control = SplashControl::default();
+        control.opened(42);
+        let mut posted = Vec::new();
+        control.ask(|asked| asked.close = true, |window| posted.push(window));
+        assert_eq!(posted, vec![42]);
+        assert!(control.asked().close);
     }
 }

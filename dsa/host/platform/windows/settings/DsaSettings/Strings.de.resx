@@ -239,7 +239,7 @@ Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetz
     <value>Auf diesem PC belegt</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>Der RAM, den die VM, der Fenstermanager und die App-Fenster gerade belegen.</value>
+    <value>Der RAM, den die VM, der Fenstermanager, der Grafikrenderer, die App-Fenster und der Dienst gerade belegen.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android wird nicht ausgeführt und belegt daher keinen Arbeitsspeicher auf diesem PC.</value>
@@ -274,8 +274,17 @@ Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetz
   <data name="Role_AppWindow" xml:space="preserve">
     <value>App-Fenster</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Dienst</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Anderer Prozess</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Prozess {0}, {1} privat</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Prozess {0}, {1} privat. Alle Benutzer dieses PCs teilen ihn.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Vor {0} Sekunden gemeldet</value>
@@ -1010,6 +1019,12 @@ Sie gelten für alle Benutzer dieses PCs, daher kann nur ein Administrator sie �
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA steht unter der Apache License 2.0. Öffnen Sie die Lizenzen aller mitgelieferten Komponenten.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Startanimation ansehen</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Spielt die Animation ab, die beim Start von Android erscheint, bis Sie sie schließen. Android wird nicht gestartet.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Quellcode</value>
@@ -2774,17 +2789,45 @@ Laden Sie den x86_64- oder arm64-v8a-Build der App herunter.</value>
     <value>Spielfokus behalten</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Unten eingeschaltete Apps laufen weiter, wenn Sie ein anderes Fenster anklicken, auch Spiele, die ohne Fokus pausieren.
+    <value>Die Liste zeigt Ihre Spiele und die Apps, die Sie mit „App hinzufügen“ aufnehmen.
+Unten eingeschaltete Apps laufen weiter, wenn Sie ein anderes Fenster anklicken, auch Spiele, die ohne Fokus pausieren.
 Tasten und Texteingaben gehen weiterhin nur an das Fenster, das Sie gerade benutzen.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Alle auswählen</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>In Android ist noch keine App installiert.</value>
+    <value>In Android ist kein Spiel installiert. Mit „App hinzufügen“ kommen andere Apps in die Liste.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Spiel · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>App hinzufügen</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Apps zum Hinzufügen auswählen</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Apps suchen</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Hinzufügen</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Abbrechen</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Alle installierten Apps sind bereits in der Liste.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Keine App passt zur Suche.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Entfernen</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Hinzugefügt · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Gamecontroller</value>

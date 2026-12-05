@@ -239,7 +239,7 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
     <value>この PC での使用量</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>仮想マシン、ウィンドウ マネージャー、アプリ ウィンドウが現在使用している RAM です。</value>
+    <value>仮想マシン、ウィンドウ マネージャー、グラフィックス レンダラー、アプリ ウィンドウ、サービスが現在使用している RAM です。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android は実行されていないため、この PC のメモリを使用していません。</value>
@@ -274,8 +274,17 @@ Android {2} はまだ起動を完了していません ({3})。Android を再び
   <data name="Role_AppWindow" xml:space="preserve">
     <value>アプリ ウィンドウ</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>サービス</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>その他のプロセス</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>プロセス {0}、専用 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>プロセス {0}、専用 {1}。この PC のすべてのユーザーが共有します。</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} 秒前に報告</value>
@@ -1010,6 +1019,12 @@ adb disconnect の後は、adb サーバーが再起動するまで接続しま�
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA は Apache License 2.0 でライセンスされています。同梱するすべてのコンポーネントのライセンスを開きます。</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>起動アニメーションを表示</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android の起動中に表示されるアニメーションを、閉じるまで再生します。Android は起動しません。</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>ソース コード</value>
@@ -2774,17 +2789,45 @@ Android はこれを拒否します。</value>
     <value>ゲームのフォーカスを維持</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
+    <value>リストにはゲームと「アプリを追加」で入れたアプリが表示されます。
+下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
 キー入力と文字入力は、今までどおり使っているウィンドウにだけ送られます。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>すべて選択</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android にはまだアプリがインストールされていません。</value>
+    <value>Android にゲームがインストールされていません。ほかのアプリは「アプリを追加」でリストに入れられます。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>ゲーム · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>アプリを追加</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>追加するアプリを選択</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>アプリを検索</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>インストール済みのアプリはすべてリストにあります。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>検索に一致するアプリはありません。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>追加済み · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>ゲーム コントローラー</value>

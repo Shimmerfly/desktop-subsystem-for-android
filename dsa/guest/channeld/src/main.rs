@@ -56,6 +56,7 @@ mod daemon {
     use dsa_guest_channeld::data_disk::DataDisk;
     use dsa_guest_channeld::gamepad::{uinput::Uinput, GamepadDevices};
     use dsa_guest_channeld::gapps::{self, Gapps, GuestFacts};
+    use dsa_guest_channeld::key_map_touch::KeyMapTouchscreen;
     use dsa_guest_channeld::logbridge::{
         files_in, DiagnosticFiles, LogBridge, LogPackets, LogSource, PortConnector,
     };
@@ -1565,6 +1566,15 @@ mod daemon {
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
         let data_disk_to_host = to_host.clone();
+        // The host's key map touches on a touchscreen of their own, made now, before Android's
+        // framework starts: one that came later would change every app's configuration.
+        let key_map_touches = match dsa_guest_channeld::key_map_touch::uinput::make() {
+            Ok(device) => Some(Arc::new(KeyMapTouchscreen::new(device))),
+            Err(why) => {
+                say!("could not make the key map's touchscreen ({why}); the key map touches as fingers");
+                None
+            }
+        };
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .on_developer_mode(switch_adb)
@@ -1593,6 +1603,7 @@ mod daemon {
                     Some(dsa_guest_channeld::smaps::process_shares(&mappings, &mounts).dax_kib)
                 })
                 .on_gamepads(gamepads)
+                .on_key_map_touches(key_map_touches)
                 // /data as large as the host's volume, its free space the volume's.
                 .on_data_disk(Arc::new(DataDisk::new(
                     Box::new(dsa_guest_channeld::data_disk::system::SystemVolume::of_system()),
@@ -1678,6 +1689,8 @@ mod daemon {
                     ChannelEvent::Lost(why) => {
                         // Nobody reads the log until a host asks again.
                         bridge.host_lost();
+                        // No window of that host lifts a key map touch any more.
+                        router.host_lost();
                         say!("lost the host ({why}); connecting again")
                     }
                 }

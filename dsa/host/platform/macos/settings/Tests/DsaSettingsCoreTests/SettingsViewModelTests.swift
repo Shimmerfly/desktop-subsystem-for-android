@@ -250,10 +250,10 @@ final class SettingsViewModelTests: XCTestCase {
     func test_fr17_memory_page_shows_the_vm_and_the_guest_breakdown() async {
         let (cli, service) = make()
         cli.answer("memory --json", """
-        {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":2048},
-                 {"role":"window manager","pid":11,"working_set_kb":10240,"private_kb":1024},
-                 {"role":"graphics renderer","pid":12,"working_set_kb":20480,"private_kb":2048}],
-         "host_total_kb":1058816,"vm_beyond_guest_kb":204800,
+        {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":2048,"on_memory_page":true},
+                 {"role":"window manager","pid":11,"working_set_kb":10240,"private_kb":1024,"on_memory_page":true},
+                 {"role":"graphics renderer","pid":12,"working_set_kb":20480,"private_kb":2048,"on_memory_page":true}],
+         "host_total_kb":1058816,"memory_page_total_kb":1079296,"vm_beyond_guest_kb":204800,
          "guest":{"mem_total_kb":2097152,"mem_available_kb":1048576,"mem_free_kb":524288,"cached_kb":102400,
                   "buffers_kb":0,"total_pss_kb":409600,"age_seconds":30,
                   "top_processes":[{"pid":400,"name":"system_server","pss_kb":102400}],
@@ -273,12 +273,42 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(memory.guestAge, "Memory_ReportAge")
     }
 
+    func test_fr17_memory_page_rows_add_up_to_its_total_without_the_settings_app() async {
+        let (cli, service) = make()
+        // As dsa memory prints it with the settings app open, and with a role this app does not
+        // know: dsa puts that one on the page, so it needs a row too.
+        cli.answer("memory --json", """
+        {"host":[{"role":"vm","pid":10,"working_set_kb":409600,"private_kb":400000,"mapped_kb":102400,"on_memory_page":true},
+                 {"role":"window manager","pid":11,"working_set_kb":28979,"private_kb":20000,"on_memory_page":true},
+                 {"role":"settings app","pid":40,"working_set_kb":214016,"private_kb":200000,"on_memory_page":false},
+                 {"role":"service","pid":2,"working_set_kb":31744,"private_kb":30000,"on_memory_page":true},
+                 {"role":"a role added later","pid":50,"working_set_kb":10240,"private_kb":5000,"on_memory_page":true}],
+         "host_total_kb":694579,"memory_page_total_kb":378163,"guest":null}
+        """)
+        let memory = MemoryViewModel(service: service, text: KeyText())
+        await memory.refresh()
+        XCTAssertEqual(memory.hostRows.map(\.label), ["Role_Vm", "Role_WindowManager", "Role_Service", "Role_Other"])
+        XCTAssertEqual(memory.hostRows[2].detail, "Memory_ServiceDetail")
+        let shown = (memory.report?.host ?? []).reduce(UInt64(0)) { $0 + $1.ownKb }
+        XCTAssertEqual(shown, memory.report?.pageTotalKb)
+        XCTAssertEqual(memory.hostTotal, Format.size(378163))
+        XCTAssertTrue(memory.hostRunning)
+
+        cli.answer("memory --json", """
+        {"host":[{"role":"service","pid":2,"working_set_kb":31744,"private_kb":30000,"on_memory_page":true}],
+         "host_total_kb":31744,"memory_page_total_kb":31744,"guest":null}
+        """)
+        await memory.refresh()
+        XCTAssertEqual(memory.hostRows.map(\.label), ["Role_Service"])
+        XCTAssertTrue(memory.hostNotRunning, "the service runs for the whole Mac, Android does not")
+    }
+
     func test_fr17_every_memory_row_has_a_description_in_every_language() async throws {
         for language in InterfaceLanguage.all {
             let (cli, service) = make()
             cli.answer("memory --json", """
-            {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":1000},
-                     {"role":"window manager","pid":11,"working_set_kb":2048,"private_kb":1024}],
+            {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":1000,"on_memory_page":true},
+                     {"role":"window manager","pid":11,"working_set_kb":2048,"private_kb":1024,"on_memory_page":true}],
              "host_total_kb":1050624,"vm_beyond_guest_kb":262144,
              "guest":{"mem_total_kb":2097152,"mem_available_kb":1310720,"mem_free_kb":1000000,
                       "total_pss_kb":409600,"cached_kb":1024,"buffers_kb":0,"shmem_kb":2048,

@@ -63,8 +63,17 @@ msgstr "Perender grafis"
 msgid "App window"
 msgstr "Jendela aplikasi"
 
+msgid "Service"
+msgstr "Layanan"
+
+msgid "Other process"
+msgstr "Proses lain"
+
 msgid "Process {0}, {1} private"
 msgstr "Proses {0}, {1} privat"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna komputer ini."
 
 msgid "Apps and system"
 msgstr "Aplikasi dan sistem"
@@ -666,8 +675,8 @@ msgstr "Di komputer ini"
 msgid "In use on this computer"
 msgstr "Digunakan di komputer ini"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan."
 
 msgid "Android's VM now"
 msgstr "VM Android saat ini"
@@ -902,6 +911,12 @@ msgstr "DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap kompon
 
 msgid "Source code"
 msgstr "Kode sumber"
+
+msgid "Show boot animation"
+msgstr "Lihat animasi booting"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android adalah proyek sumber terbuka yang independen.\nDSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Microsoft maupun Google."
@@ -1892,3 +1907,45 @@ msgstr "Buffer besar yang disisihkan kernel dan drivernya, antara lain untuk gra
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Data yang disimpan kernel satu untuk setiap inti prosesor. Ukurannya ditetapkan saat Android mulai."
+
+msgid "Games"
+msgstr "Game"
+
+msgid "Game convenience"
+msgstr "Kenyamanan game"
+
+msgid "Keep game focus"
+msgstr "Pertahankan fokus game"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.\nAplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.\nTombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan."
+
+msgid "Add app"
+msgstr "Tambah aplikasi"
+
+msgid "Select all"
+msgstr "Pilih semua"
+
+msgid "Add"
+msgstr "Tambah"
+
+msgid "Choose the apps to add"
+msgstr "Pilih aplikasi yang akan ditambahkan"
+
+msgid "Every installed app is on the list already."
+msgstr "Semua aplikasi yang terpasang sudah ada di daftar."
+
+msgid "No app matches the search."
+msgstr "Tidak ada aplikasi yang cocok dengan pencarian."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar."
+
+msgid "Game · {0}"
+msgstr "Game · {0}"
+
+msgid "Added · {0}"
+msgstr "Ditambahkan · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Pengaturan game tidak dapat dibaca atau diubah"

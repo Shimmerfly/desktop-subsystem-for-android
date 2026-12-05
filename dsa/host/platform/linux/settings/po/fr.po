@@ -63,8 +63,17 @@ msgstr "Moteur de rendu graphique"
 msgid "App window"
 msgstr "Fenêtre d'application"
 
+msgid "Service"
+msgstr "Service"
+
+msgid "Other process"
+msgstr "Autre processus"
+
 msgid "Process {0}, {1} private"
 msgstr "Processus {0}, {1} en mémoire privée"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Processus {0}, {1} en mémoire privée. Partagé par tous les utilisateurs de cet ordinateur."
 
 msgid "Apps and system"
 msgstr "Applications et système"
@@ -666,8 +675,8 @@ msgstr "Sur cet ordinateur"
 msgid "In use on this computer"
 msgstr "Utilisé sur cet ordinateur"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "La RAM qu'occupent actuellement la machine virtuelle, le gestionnaire de fenêtres et les fenêtres d'application."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "La RAM qu'occupent maintenant la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'application et le service."
 
 msgid "Android's VM now"
 msgstr "VM d'Android actuellement"
@@ -902,6 +911,12 @@ msgstr "DSA est distribué sous la licence Apache License 2.0. Ouvrez les licenc
 
 msgid "Source code"
 msgstr "Code source"
+
+msgid "Show boot animation"
+msgstr "Voir l'animation de démarrage"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Lit l'animation affichée pendant le démarrage d'Android, jusqu'à ce que vous la fermiez. Android ne démarre pas."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android est un projet open source indépendant.\nIl n'est ni affilié à Microsoft ou à Google, ni approuvé ou parrainé par eux."
@@ -1892,3 +1907,45 @@ msgstr "Grands tampons que le noyau et ses pilotes mettent de côté, entre autr
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Données que le noyau garde une fois par cœur de processeur. Leur taille est fixée au démarrage d'Android."
+
+msgid "Games"
+msgstr "Jeux"
+
+msgid "Game convenience"
+msgstr "Confort de jeu"
+
+msgid "Keep game focus"
+msgstr "Garder le focus du jeu"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "La liste affiche vos jeux et les apps que vous ajoutez avec Ajouter une app.\nLes apps activées ci-dessous continuent quand vous cliquez ailleurs, même un jeu qui se met en pause sans focus.\nLes touches et la saisie vont toujours seulement à la fenêtre que vous utilisez."
+
+msgid "Add app"
+msgstr "Ajouter une app"
+
+msgid "Select all"
+msgstr "Tout sélectionner"
+
+msgid "Add"
+msgstr "Ajouter"
+
+msgid "Choose the apps to add"
+msgstr "Choisissez les apps à ajouter"
+
+msgid "Every installed app is on the list already."
+msgstr "Toutes les apps installées sont déjà dans la liste."
+
+msgid "No app matches the search."
+msgstr "Aucune app ne correspond à la recherche."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Aucun jeu n'est installé dans Android. Utilisez Ajouter une app pour mettre d'autres apps dans la liste."
+
+msgid "Game · {0}"
+msgstr "Jeu · {0}"
+
+msgid "Added · {0}"
+msgstr "Ajoutée · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Impossible de lire ou de modifier les réglages des jeux"

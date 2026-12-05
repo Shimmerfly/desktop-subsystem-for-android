@@ -94,6 +94,9 @@ class RecordingLog : Log {
 /** The control daemon's side of one connection. */
 class FakeEndpoint : ChannelEndpoint {
     val sent = mutableListOf<ByteArray>()
+
+    /** The key map's touches given to the daemon's touchscreen: pointer, action, x and y. */
+    val touches = mutableListOf<List<Number>>()
     var subscriber: ((ByteArray) -> Unit)? = null
     private var gone: (() -> Unit)? = null
     var dead = false
@@ -106,6 +109,11 @@ class FakeEndpoint : ChannelEndpoint {
     override fun subscribe(onFrame: (ByteArray) -> Unit) {
         if (dead) throw IllegalStateException("dead object")
         subscriber = onFrame
+    }
+
+    override fun touch(pointerId: Int, action: Int, x: Float, y: Float) {
+        if (dead) throw IllegalStateException("dead object")
+        touches += listOf(pointerId, action, x, y)
     }
 
     override fun onGone(onGone: () -> Unit) {
@@ -472,19 +480,28 @@ class FakeInjector : InputInjector {
         return true
     }
 
-    /** Applies [motion] to the device's state; the reason it is refused, or null. */
+    /**
+     * Applies [motion] to the device's state; the reason it is refused, or null. As the
+     * framework's input dispatcher does, every injected event is one device's, the virtual
+     * keyboard's (-1), whatever device ID the event names: the guest's log shows a touch the
+     * agent named 0x44534102 refused for "pointers: {0, 2, 1} for device DeviceId(-1)".
+     */
     private fun verify(motion: InjectedMotion): String? {
-        val device = motion.deviceId
+        val device = INJECTED_DEVICE
         val ids = motion.pointers.map { it.id }.toSet()
         val down = touching[device].orEmpty()
         val index = (motion.action and android.view.MotionEvent.ACTION_POINTER_INDEX_MASK) shr
             android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT
         when (motion.action and android.view.MotionEvent.ACTION_MASK) {
             android.view.MotionEvent.ACTION_HOVER_ENTER -> {
+                if (touching.containsKey(device)) return "Invalid HOVER_ENTER event - pointers are down for device $device"
                 if (hovering.containsKey(device)) return "Invalid HOVER_ENTER event - pointers already hovering for device $device"
                 hovering[device] = ids.toMutableSet()
             }
-            android.view.MotionEvent.ACTION_HOVER_MOVE -> hovering[device] = ids.toMutableSet()
+            android.view.MotionEvent.ACTION_HOVER_MOVE -> {
+                if (touching.containsKey(device)) return "Invalid HOVER_MOVE event - pointers are down for device $device"
+                hovering[device] = ids.toMutableSet()
+            }
             android.view.MotionEvent.ACTION_HOVER_EXIT -> {
                 if (hovering.remove(device) == null) return "Invalid HOVER_EXIT event - no pointers hovering for device $device"
             }
@@ -524,7 +541,13 @@ class FakeInjector : InputInjector {
     private companion object {
         /** MotionEvent.FLAG_CANCELED. */
         const val CANCELED = 0x20
+
+        /** The device the framework counts every injected event as (the virtual keyboard's). */
+        const val INJECTED_DEVICE = -1
     }
+
+    /** Whether the framework holds a pointer down or hovering for the injected events. */
+    val holdsAnything: Boolean get() = touching.isNotEmpty() || hovering.isNotEmpty()
 
     val keys = mutableListOf<InjectedKey>()
 
