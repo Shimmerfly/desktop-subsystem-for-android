@@ -541,8 +541,8 @@ mod system {
                 unsafe { DiscardVirtualMemory(self.view.base.add(offset).cast(), end - offset) };
             if code != 0 {
                 eprintln!(
-                    "video: the shared picture memory was not given back ({code}); it goes with \
-                     the view"
+                    "shared memory: pages of a shared section were not given back ({code}); they \
+                     go with the view"
                 );
             }
         }
