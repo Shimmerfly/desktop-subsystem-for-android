@@ -121,7 +121,7 @@ pub fn erase_if_newer(disk: &Path, version_file: &Path, image_major: u32) -> Res
             })?;
             let _ = std::fs::remove_file(version_file);
             eprintln!(
-                "{} held Android {major} data, which Android {image_major} cannot read; it was                  erased as the user agreed when they chose Android {image_major}",
+                "{} held Android {major} data, which Android {image_major} cannot read; it was erased as the user agreed when they chose Android {image_major}",
                 disk.display()
             );
             Ok(true)

@@ -153,7 +153,7 @@ pub fn with_added(
 ) -> Result<AppWindowSettings, String> {
     let Some(app) = apps.iter().find(|app| app.package_name == package) else {
         return Err(format!(
-            "{package} is not installed in Android; dsa games addable lists the apps that can              be added"
+            "{package} is not installed in Android; dsa games addable lists the apps that can be added"
         ));
     };
     let current = current_settings(windows, package);

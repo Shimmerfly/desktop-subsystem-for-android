@@ -352,7 +352,7 @@ fn relay_port(mut listener: VsockListener, socket: PathBuf, stop: Stop) {
                 // Said once until it works again: a HAL that retries must not fill the log.
                 if !warned {
                     eprintln!(
-                        "relay: the guest's connection is dropped, nothing of this user's                          listens on {} ({why})",
+                        "relay: the guest's connection is dropped, nothing of this user's listens on {} ({why})",
                         socket.display()
                     );
                     warned = true;
