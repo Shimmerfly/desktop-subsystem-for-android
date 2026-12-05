@@ -319,6 +319,21 @@ Setiap permintaan disimpan di log layanan beserta aplikasinya, waktunya, perinta
 apakah permintaan itu disetujui. Mematikan fitur ini menyembunyikan `su` dari semua aplikasi
 sekaligus, tanpa memulai ulang.
 
+### Di Linux (belum dirilis)
+
+Di Linux, polkit meminta kata sandi administrator. polkit tidak memberi tahu DSA administrator
+mana yang menyetujui, jadi hanya baris polkit sendiri di log sistem yang menyebutnya. Versi polkit
+setelah 126 menulis baris itu pada tingkat INFO, yang secara bawaan dihilangkan polkit, sehingga
+tidak ada catatan tentang administrator yang menyetujui. Saat DSA menemukan polkit seperti itu,
+item **Root access** di DSA Settings dan `dsa settings` memberitahukannya. Untuk menyimpan catatan
+itu, turunkan tingkat log polkit ke INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Ini berlaku hingga polkit dimulai ulang. Baris-barisnya lalu ada di `journalctl -t polkitd`.
+
 ---
 
 Android adalah merek dagang Google LLC. Windows adalah merek dagang grup perusahaan Microsoft.

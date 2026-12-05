@@ -301,6 +301,20 @@ Every request is kept in the service log with the app, the time, the command and
 it was approved. Turning the feature off hides `su` from every app at once, without a
 restart.
 
+### On Linux (not released yet)
+
+On Linux, polkit asks for the administrator's password. polkit does not tell DSA which
+administrator approved, so only polkit's own line in the system log names them. polkit versions
+after 126 write that line at the INFO level, which polkit leaves out by default, so no record of
+the approving administrator remains. When DSA finds such a polkit, the **Root access** item in
+DSA Settings and `dsa settings` say so. To keep the record, lower polkit's log level to INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+This holds until polkit restarts. The lines are then in `journalctl -t polkitd`.
+
 ---
 
 Android is a trademark of Google LLC. Windows is a trademark of the Microsoft group of

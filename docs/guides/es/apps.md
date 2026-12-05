@@ -347,6 +347,21 @@ Cada solicitud se guarda en el registro del servicio con la aplicación, la hora
 y si se aprobó. Al desactivar la función, `su` se oculta a todas las aplicaciones a la vez,
 sin reiniciar.
 
+### En Linux (aún sin publicar)
+
+En Linux, polkit pide la contraseña de un administrador. polkit no le dice a DSA qué
+administrador aprobó, así que solo la línea propia de polkit en el registro del sistema lo nombra.
+Las versiones de polkit posteriores a la 126 escriben esa línea en el nivel INFO, que polkit omite
+de forma predeterminada, así que no queda registro del administrador que aprobó. Cuando DSA
+encuentra un polkit así, el elemento **Root access** de DSA Settings y `dsa settings` lo indican.
+Para conservar el registro, baje el nivel de registro de polkit a INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Esto dura hasta que polkit se reinicie. Las líneas quedan entonces en `journalctl -t polkitd`.
+
 ---
 
 Android es una marca comercial de Google LLC. Windows es una marca comercial del grupo de

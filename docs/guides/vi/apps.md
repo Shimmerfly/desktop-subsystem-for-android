@@ -302,6 +302,20 @@ Mọi yêu cầu đều được lưu trong nhật ký dịch vụ cùng với �
 được chấp thuận hay không. Tắt tính năng này sẽ ẩn `su` khỏi mọi ứng dụng ngay lập tức, không cần
 khởi động lại.
 
+### Trên Linux (chưa phát hành)
+
+Trên Linux, polkit hỏi mật khẩu của quản trị viên. polkit không cho DSA biết quản trị viên nào đã
+phê duyệt, nên chỉ có dòng của chính polkit trong nhật ký hệ thống nêu tên người đó. Các phiên bản
+polkit sau 126 ghi dòng này ở mức INFO, mức mà polkit bỏ qua theo mặc định, nên không còn bản ghi
+nào về quản trị viên đã phê duyệt. Khi DSA thấy polkit như vậy, mục **Root access** trong DSA
+Settings và `dsa settings` sẽ cho biết. Để giữ bản ghi, hãy hạ mức nhật ký của polkit xuống INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Thiết lập này có hiệu lực cho đến khi polkit khởi động lại. Khi đó các dòng nằm trong `journalctl -t polkitd`.
+
 ---
 
 Android là nhãn hiệu của Google LLC. Windows là nhãn hiệu của nhóm công ty Microsoft. DSA không

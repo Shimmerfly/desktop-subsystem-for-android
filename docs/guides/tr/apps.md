@@ -312,6 +312,21 @@ kullanıcı kimliğini paylaşan uygulamalar tek bir grup olarak onaylanır ve i
 Her istek; uygulama, zaman, komut ve onaylanıp onaylanmadığıyla birlikte hizmet günlüğünde tutulur.
 Özelliği kapatmak, yeniden başlatma gerektirmeden `su`'yu tüm uygulamalardan aynı anda gizler.
 
+### Linux'ta (henüz yayımlanmadı)
+
+Linux'ta polkit bir yöneticinin parolasını sorar. polkit hangi yöneticinin onayladığını DSA'ya
+söylemez; onu yalnızca polkit'in sistem günlüğündeki kendi satırı adlandırır. 126'dan sonraki polkit
+sürümleri bu satırı INFO düzeyinde yazar ve polkit bu düzeyi varsayılan olarak dışarıda bırakır;
+böylece onaylayan yöneticinin kaydı kalmaz. DSA böyle bir polkit bulduğunda DSA Settings'teki
+**Root access** öğesi ve `dsa settings` bunu söyler. Kaydı tutmak için polkit'in günlük düzeyini
+INFO'ya düşürün:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Bu, polkit yeniden başlayana kadar geçerlidir. Satırlar o zaman `journalctl -t polkitd` içindedir.
+
 ---
 
 Android, Google LLC'nin ticari markasıdır. Windows, Microsoft şirketler grubunun ticari markasıdır.

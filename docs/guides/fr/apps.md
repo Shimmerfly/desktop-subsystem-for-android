@@ -348,6 +348,21 @@ Chaque demande est conservée dans le journal du service avec l'application, l'h
 commande et le fait qu'elle a été approuvée ou non. Désactiver la fonctionnalité masque `su`
 pour toutes les applications à la fois, sans redémarrage.
 
+### Sous Linux (pas encore publié)
+
+Sous Linux, polkit demande le mot de passe d'un administrateur. polkit ne dit pas à DSA quel
+administrateur a approuvé : seule la ligne de polkit dans le journal système le nomme. Les versions
+de polkit après la 126 écrivent cette ligne au niveau INFO, que polkit omet par défaut, si bien
+qu'aucune trace de l'administrateur qui a approuvé ne reste. Quand DSA trouve un tel polkit,
+l'élément **Root access** de DSA Settings et `dsa settings` le signalent. Pour garder la trace,
+abaissez le niveau de journalisation de polkit à INFO :
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Cela dure jusqu'au redémarrage de polkit. Les lignes sont alors dans `journalctl -t polkitd`.
+
 ---
 
 Android est une marque de Google LLC. Windows est une marque du groupe de sociétés Microsoft.
