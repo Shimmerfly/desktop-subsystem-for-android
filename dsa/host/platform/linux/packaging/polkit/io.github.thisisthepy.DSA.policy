@@ -57,4 +57,53 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <!--
+    The owner check: the account Android belongs to confirms it is them with its own
+    authentication (auth_self). Asked after an administrator of another account approved, as
+    the one check when the session's user is itself an administrator, and alone in the
+    owner-only mode. Not retained: DSA keeps its own grace.
+  -->
+  <action id="io.github.thisisthepy.DSA.root-owner">
+    <description>Confirm that you are the account's owner for an Android app's root request</description>
+    <description xml:lang="ko">Android 앱의 루트 권한 요청에 대해 계정 주인인지 확인</description>
+    <description xml:lang="ja">Android アプリの root 要求について、アカウントの所有者であることを確認</description>
+    <description xml:lang="zh_CN">确认你是 Android 应用 root 请求所属帐户的所有者</description>
+    <description xml:lang="zh_SG">确认你是 Android 应用 root 请求所属帐户的所有者</description>
+    <description xml:lang="zh_TW">確認您是 Android 應用程式 root 要求所屬帳戶的擁有者</description>
+    <description xml:lang="zh_HK">確認您是 Android 應用程式 root 要求所屬帳戶的擁有者</description>
+    <description xml:lang="zh_MO">確認您是 Android 應用程式 root 要求所屬帳戶的擁有者</description>
+    <description xml:lang="es">Confirmar que usted es el propietario de la cuenta para una solicitud de root de una aplicación de Android</description>
+    <description xml:lang="fr">Confirmer que vous êtes le propriétaire du compte pour une demande root d'une application Android</description>
+    <description xml:lang="de">Bestätigen, dass Sie der Besitzer des Kontos sind, für eine Root-Anfrage einer Android-App</description>
+    <description xml:lang="pt_BR">Confirmar que você é o proprietário da conta para uma solicitação de root de um app Android</description>
+    <description xml:lang="pt">Confirmar que você é o proprietário da conta para uma solicitação de root de um app Android</description>
+    <description xml:lang="ru">Подтвердить, что вы владелец учётной записи, для запроса root от приложения Android</description>
+    <description xml:lang="it">Confermare di essere il proprietario dell'account per una richiesta root di un'app Android</description>
+    <description xml:lang="vi">Xác nhận bạn là chủ tài khoản cho yêu cầu root của ứng dụng Android</description>
+    <description xml:lang="id">Konfirmasi bahwa Anda pemilik akun untuk permintaan root aplikasi Android</description>
+    <description xml:lang="tr">Bir Android uygulamasının root isteği için hesabın sahibi olduğunuzu doğrulayın</description>
+    <message>An Android app is asking to run a command as root. Confirm that it is you.</message>
+    <message xml:lang="ko">Android 앱이 명령을 루트 권한으로 실행하려고 합니다. 본인인지 확인하세요.</message>
+    <message xml:lang="ja">Android アプリがコマンドを root として実行しようとしています。本人であることを確認してください。</message>
+    <message xml:lang="zh_CN">一个 Android 应用请求以 root 身份运行命令。请验证是你本人。</message>
+    <message xml:lang="zh_SG">一个 Android 应用请求以 root 身份运行命令。请验证是你本人。</message>
+    <message xml:lang="zh_TW">有 Android 應用程式要求以 root 身分執行指令。請驗證是您本人。</message>
+    <message xml:lang="zh_HK">有 Android 應用程式要求以 root 身分執行指令。請驗證是您本人。</message>
+    <message xml:lang="zh_MO">有 Android 應用程式要求以 root 身分執行指令。請驗證是您本人。</message>
+    <message xml:lang="es">Una aplicación de Android solicita ejecutar un comando como root. Confirme que es usted.</message>
+    <message xml:lang="fr">Une application Android demande à exécuter une commande en tant que root. Confirmez qu'il s'agit bien de vous.</message>
+    <message xml:lang="de">Eine Android-App möchte einen Befehl als Root ausführen. Bestätigen Sie, dass Sie es sind.</message>
+    <message xml:lang="pt_BR">Um app Android está pedindo para executar um comando como root. Confirme que é você.</message>
+    <message xml:lang="pt">Um app Android está pedindo para executar um comando como root. Confirme que é você.</message>
+    <message xml:lang="ru">Приложение Android запрашивает выполнение команды с правами root. Подтвердите, что это вы.</message>
+    <message xml:lang="it">Un'app Android chiede di eseguire un comando come root. Conferma che sei tu.</message>
+    <message xml:lang="vi">Một ứng dụng Android đang yêu cầu chạy lệnh với quyền root. Hãy xác nhận đó là bạn.</message>
+    <message xml:lang="id">Sebuah aplikasi Android meminta untuk menjalankan perintah sebagai root. Konfirmasi bahwa ini Anda.</message>
+    <message xml:lang="tr">Bir Android uygulaması bir komutu root olarak çalıştırmak istiyor. Siz olduğunuzu doğrulayın.</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
 </policyconfig>
