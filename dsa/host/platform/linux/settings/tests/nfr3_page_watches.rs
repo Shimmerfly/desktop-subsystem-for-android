@@ -22,7 +22,13 @@ fn nfr3_the_widgets_games_and_log_pages_wait_for_lines_and_never_look_on_a_timer
 fn nfr3_a_widgets_or_games_watch_that_ended_starts_again_on_a_status() {
     for name in ["apps.rs", "games.rs"] {
         let text = page(name);
-        assert!(text.contains("follow_status("), "{name} does not follow the status");
-        assert!(text.contains("News::Status(_)"), "{name} does not wait for a status");
+        assert!(
+            text.contains("follow_status("),
+            "{name} does not follow the status"
+        );
+        assert!(
+            text.contains("News::Status(_)"),
+            "{name} does not wait for a status"
+        );
     }
 }
