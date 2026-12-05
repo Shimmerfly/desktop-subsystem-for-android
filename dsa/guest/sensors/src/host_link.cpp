@@ -9,7 +9,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <string>
 #include <utility>
 
@@ -21,6 +23,13 @@ namespace {
 
 // The largest frame the host sends: a batch of readings is a few kilobytes.
 constexpr uint32_t kMaxHostFrame = 1024 * 1024;
+
+// The wait before connecting again after the host's sensor port could not be reached, doubled
+// after each failure up to the longest. A vsock port that starts listening tells nobody, so
+// this is the one wait here; it runs only while the host's window manager, which serves the
+// port, is not there, and never while the connection is open.
+constexpr std::chrono::milliseconds kFirstRetry{250};
+constexpr std::chrono::milliseconds kLongestRetry{8000};
 
 bool writeAll(int fd, const std::vector<uint8_t>& bytes) {
     size_t done = 0;
@@ -152,6 +161,7 @@ int HostLink::connectAndGreet(std::vector<HostSensor>* list) {
 
 void HostLink::run() {
     bool warned = false;
+    std::chrono::milliseconds retry = kFirstRetry;
     while (true) {
         {
             std::lock_guard<std::mutex> lock(mMutex);
@@ -165,10 +175,12 @@ void HostLink::run() {
                 warned = true;
             }
             std::unique_lock<std::mutex> lock(mMutex);
-            mChanged.wait_for(lock, std::chrono::seconds(2), [this] { return mStopping; });
+            mChanged.wait_for(lock, retry, [this] { return mStopping; });
+            retry = std::min(retry * 2, kLongestRetry);
             continue;
         }
         warned = false;
+        retry = kFirstRetry;
         SENSORS_LOGI("connected to the host's sensors: it has %zu", list.size());
         {
             std::lock_guard<std::mutex> lock(mMutex);

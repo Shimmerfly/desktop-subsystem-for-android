@@ -32,7 +32,10 @@ libfmq is not in the NDK, so `src/event_queue.cpp` writes it directly: the read 
 counters, the ring of events and the event flag the framework waits on.
 
 When the host's window manager restarts, the HAL connects again and asks for the sensors the
-framework still has on. Direct channels and data injection are not offered: the framework
+framework still has on. While the connection is open nothing wakes on a timer: readings come
+only while a sensor is on. Only while the window manager is not there does the HAL try its
+port again, after a wait that doubles from a quarter of a second up to 8 seconds, since a vsock
+port that starts listening tells nobody. Direct channels and data injection are not offered: the framework
 falls back to the event queue.
 
 ## Building and testing
