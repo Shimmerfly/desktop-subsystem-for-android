@@ -1990,8 +1990,15 @@ impl Session {
                 SessionState::Active | SessionState::Dozing
             )
         });
-        match AutoConnectWatcher::start(link, guest_ready, crate::adb_discovery::POLL_INTERVAL) {
+        match AutoConnectWatcher::start(
+            link,
+            guest_ready,
+            crate::adb_discovery::SERVER_LOOK_INTERVAL,
+        ) {
             Ok(watcher) => {
+                // Android's state decides whether it can answer adb: the watcher looks again
+                // when it changes.
+                self.shared.state_bells.add(watcher.bell());
                 // Where auto-connect stands is told on the watches of the state too.
                 let told = Arc::downgrade(&self.shared);
                 watcher.on_change(Box::new(move || {
