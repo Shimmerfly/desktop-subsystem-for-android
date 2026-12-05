@@ -137,12 +137,13 @@ fn drain(events: &OwnedFd, name: Option<&[u8]>) -> bool {
 fn drain(events: &OwnedFd, _name: Option<&[u8]>) -> bool {
     let mut any = false;
     loop {
-        // SAFETY: an empty change list and one event out, with a zero time-out.
+        // SAFETY: a zeroed kevent is a valid value to be written over.
         let mut event: libc::kevent = unsafe { std::mem::zeroed() };
         let none = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
+        // SAFETY: an empty change list and one event out, with a zero time-out.
         let got = unsafe {
             libc::kevent(
                 events.as_raw_fd(),
