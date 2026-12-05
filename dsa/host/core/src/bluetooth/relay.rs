@@ -9,7 +9,7 @@
 //! nobody serves it is told there is none, so the agent keeps Android's adapter off. Nothing a
 //! client sends reaches the guest unless it is a message the host sends, of the right size.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dsa_protocol::control::{self, envelope::Body};
 
@@ -32,6 +32,7 @@ enum Kind {
     Rfcomm,
     Pair,
     Name,
+    Notify,
 }
 
 /// A client's watch of the guest's Bluetooth messages, from [`Relay::serve`].
@@ -53,6 +54,12 @@ pub struct Relay {
     /// The guest's connections and RFCOMM connections, as the serving client opened them.
     links: BTreeSet<u32>,
     streams: BTreeSet<u32>,
+    /// The database the guest serves and the advertising sets it runs, as it last said, so a
+    /// client that takes over serves and advertises them at once.
+    served: Option<control::BluetoothServe>,
+    advertising: BTreeMap<u32, control::BluetoothAdvertise>,
+    /// The remote centrals the serving client said made requests and are still connected.
+    centrals: BTreeSet<u64>,
 }
 
 /// The kind and number of a request that waits for an answer, if `body` is one.
@@ -64,6 +71,7 @@ fn waits(body: &Body) -> Option<(Kind, u32)> {
         Body::BluetoothRfcommOpen(m) => Some((Kind::Rfcomm, m.request_id)),
         Body::BluetoothPair(m) => Some((Kind::Pair, m.request_id)),
         Body::BluetoothNameRequest(m) => Some((Kind::Name, m.request_id)),
+        Body::BluetoothServerNotify(m) => Some((Kind::Notify, m.request_id)),
         _ => None,
     }
 }
@@ -105,6 +113,10 @@ fn failure_of(kind: Kind, id: u32, outcome: Outcome, why: &str) -> Body {
             outcome,
             ..Default::default()
         }),
+        Kind::Notify => Body::BluetoothServerNotified(control::BluetoothServerNotified {
+            request_id: id,
+            outcome,
+        }),
     }
 }
 
@@ -131,9 +143,9 @@ impl Relay {
         self.next_id += 1;
         let first = self.servers.is_empty();
         if first && (self.using.radio || self.using.hal) {
-            let _ = tx.send(control::Envelope {
-                body: Some(Body::BluetoothUse(self.using)),
-            });
+            for body in self.what_the_guest_runs() {
+                let _ = tx.send(control::Envelope { body: Some(body) });
+            }
         }
         self.servers.push((self.next_id, tx));
         Served {
@@ -145,6 +157,22 @@ impl Relay {
     /// Whether any client serves the guest now.
     pub fn served(&self) -> bool {
         !self.servers.is_empty()
+    }
+
+    /// What a client that starts serving is told first: what the guest uses, then the
+    /// database it serves and the sets it advertises, in that order, so the host publishes the
+    /// database before it advertises it.
+    fn what_the_guest_runs(&self) -> Vec<Body> {
+        let mut bodies = vec![Body::BluetoothUse(self.using)];
+        if self.using.hal {
+            if let Some(served) = &self.served {
+                bodies.push(Body::BluetoothServe(served.clone()));
+            }
+            for advertise in self.advertising.values() {
+                bodies.push(Body::BluetoothAdvertise(advertise.clone()));
+            }
+        }
+        bodies
     }
 
     /// Hands `envelope` to the first client still there; its id, or `None` when none is. What
@@ -177,14 +205,17 @@ impl Relay {
                 stream,
             }));
         }
+        for central in std::mem::take(&mut self.centrals) {
+            lost.push(Body::BluetoothCentralGone(control::BluetoothCentralGone {
+                central,
+            }));
+        }
         if self.using.radio || self.using.hal {
-            let using = control::Envelope {
-                body: Some(Body::BluetoothUse(self.using)),
-            };
-            let told = self
-                .servers
-                .first()
-                .is_some_and(|(_, tx)| tx.send(using).is_ok());
+            let runs = self.what_the_guest_runs();
+            let told = self.servers.first().is_some_and(|(_, tx)| {
+                runs.into_iter()
+                    .all(|body| tx.send(control::Envelope { body: Some(body) }).is_ok())
+            });
             if !told && self.using.radio {
                 lost.push(no_radio());
             }
@@ -203,7 +234,24 @@ impl Relay {
                     // The stack stopped: what it had open is gone with it.
                     self.links.clear();
                     self.streams.clear();
+                    self.centrals.clear();
+                    self.served = None;
+                    self.advertising.clear();
                     self.pending.retain(|(kind, _), _| *kind == Kind::Pair);
+                }
+            }
+            Body::BluetoothServe(serve) => {
+                self.served = (!serve.attributes.is_empty()).then(|| serve.clone());
+            }
+            Body::BluetoothAdvertise(advertise) => {
+                if advertise.on {
+                    if self.advertising.len() < super::MAX_ADVERTISING_SETS as usize
+                        || self.advertising.contains_key(&advertise.set)
+                    {
+                        self.advertising.insert(advertise.set, advertise.clone());
+                    }
+                } else {
+                    self.advertising.remove(&advertise.set);
                 }
             }
             // The guest closed it; the client hears it below.
@@ -390,6 +438,39 @@ impl Relay {
                 name.name = cut(&name.name, MAX_NAME);
                 Body::BluetoothName(name)
             }
+            Body::BluetoothCentralRequest(request) => {
+                if !self.using.hal {
+                    return Ok(None);
+                }
+                if request.value.len() > MAX_VALUE {
+                    return Err(format!(
+                        "a central's value of {} bytes",
+                        request.value.len()
+                    ));
+                }
+                let central = request.central & 0xffff_ffff_ffff;
+                if !self.centrals.contains(&central) && self.centrals.len() >= MAX_LINKS {
+                    return Ok(None);
+                }
+                self.centrals.insert(central);
+                Body::BluetoothCentralRequest(control::BluetoothCentralRequest {
+                    central,
+                    ..request
+                })
+            }
+            Body::BluetoothCentralGone(gone) => {
+                if !self.centrals.remove(&(gone.central & 0xffff_ffff_ffff)) {
+                    return Ok(None);
+                }
+                Body::BluetoothCentralGone(gone)
+            }
+            Body::BluetoothServerNotified(notified) => {
+                if !holds(self, Kind::Notify, notified.request_id) {
+                    return Ok(None);
+                }
+                self.pending.remove(&(Kind::Notify, notified.request_id));
+                Body::BluetoothServerNotified(notified)
+            }
             other => {
                 return Err(format!(
                     "{} is not a message the host's Bluetooth sends",
@@ -430,6 +511,9 @@ impl Relay {
         self.pending.clear();
         self.links.clear();
         self.streams.clear();
+        self.centrals.clear();
+        self.served = None;
+        self.advertising.clear();
         if self.using.radio || self.using.hal {
             self.using = control::BluetoothUse::default();
             if let Some((_, tx)) = self.servers.first() {

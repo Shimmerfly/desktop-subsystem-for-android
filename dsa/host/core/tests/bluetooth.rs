@@ -3,18 +3,24 @@
 //! database, an RFCOMM peer), and what the guest is told comes back as control messages. The
 //! session's relay is tested the same way, with clients that come and go.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::bluetooth::relay::{Relay, NOBODY};
 use dsa_host_core::bluetooth::server::{BluetoothBridge, Log, Make};
+use dsa_host_core::bluetooth::LinkPreference;
 use dsa_host_core::bluetooth::{
-    assign_channels, gatt_table, AdapterState, Address, AddressType, ClassicDevice, EventSink,
-    Failure, GattCharacteristic, GattLink, GattService, GattTarget, HandleTarget, HostBluetooth,
-    HostDevice, HostEvent, LinkEvent, LinkSink, Outcome, Radio, RfcommService, RfcommStream,
-    StreamEvent, StreamSink, Subscription, Transport, Uuid, CCCD,
+    ad_sections, advertised_services, assign_channels, gatt_table, served_database, AdapterState,
+    Address, AddressType, Advertisement, Advertiser, CentralAsk, CentralRequest, ClassicDevice,
+    EventSink, Failure, GattCharacteristic, GattLink, GattServer, GattService, GattTarget,
+    HandleTarget, HostBluetooth, HostDevice, HostEvent, LinkEvent, LinkSink, Outcome, Radio,
+    RfcommService, RfcommStream, ServedService, ServerEvent, ServerSink, StreamEvent, StreamSink,
+    Subscription, Transport, Uuid, Wait, CCCD,
+};
+use dsa_host_core::bluetooth::{
+    central_link_security, read_protection, write_protection, LinkSecurity,
 };
 use dsa_protocol::control::{self, envelope::Body};
 
@@ -22,6 +28,8 @@ const WAIT: Duration = Duration::from_secs(10);
 
 const HEADPHONES: Address = 0x00_1a_7d_da_71_13;
 const SENSOR: Address = 0xc4_7c_8d_6a_33_01;
+const WATCH: Address = 0xd2_44_19_7a_0c_5e;
+const PHONE: Address = 0x5a_10_22_33_44_55;
 const BATTERY_SERVICE: u16 = 0x180f;
 const BATTERY_LEVEL: u16 = 0x2a19;
 const SERIAL_PORT: u16 = 0x1101;
@@ -43,6 +51,13 @@ struct World {
     stream_sink: Option<StreamSink>,
     scan_sink: Option<EventSink>,
     watch_sink: Option<EventSink>,
+    waits: Vec<Wait>,
+    served: Vec<ServedService>,
+    servers: usize,
+    server_sink: Option<ServerSink>,
+    advertised: BTreeMap<u32, Advertisement>,
+    notified: Vec<(Address, u16, Vec<u8>, bool)>,
+    preferences: Vec<LinkPreference>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +129,7 @@ impl HostBluetooth for Host {
                 le: false,
             }],
             detail: String::new(),
+            peripheral: true,
         }
     }
     fn watch(&self, events: EventSink) -> Result<(), String> {
@@ -138,8 +154,23 @@ impl HostBluetooth for Host {
         &self,
         address: Address,
         _address_type: AddressType,
+        wait: Option<Wait>,
         events: LinkSink,
     ) -> Result<Box<dyn GattLink>, Failure> {
+        if address == WATCH {
+            // Out of reach until the test brings it, which the host hears as its reconnection.
+            let Some(wait) = wait else {
+                return Err(Failure::new(Outcome::Unreachable, "out of reach"));
+            };
+            self.fake.world().waits.push(wait.clone());
+            if !wait.wait() {
+                return Err(Failure::new(Outcome::Failed, "the wait was cancelled"));
+            }
+            self.fake.world().link_sink = Some(events);
+            return Ok(Box::new(Gatt {
+                fake: self.fake.clone(),
+            }));
+        }
         if address != SENSOR {
             return Err(Failure::new(Outcome::Unreachable, "no such device"));
         }
@@ -191,6 +222,79 @@ impl HostBluetooth for Host {
             Err(Failure::new(Outcome::NotFound, "unknown"))
         }
     }
+    fn serve(
+        &self,
+        services: &[ServedService],
+        events: ServerSink,
+    ) -> Result<Box<dyn GattServer>, String> {
+        let mut world = self.fake.world();
+        world.served = services.to_vec();
+        world.server_sink = Some(events);
+        world.servers += 1;
+        Ok(Box::new(Server {
+            fake: self.fake.clone(),
+        }))
+    }
+    fn advertise(
+        &self,
+        set: u32,
+        advertisement: &Advertisement,
+    ) -> Result<Box<dyn Advertiser>, String> {
+        let mut world = self.fake.world();
+        // The database is up before an advertisement that offers it.
+        if advertisement.connectable {
+            assert!(
+                world.servers > 0,
+                "advertised before the database was published"
+            );
+        }
+        world.advertised.insert(set, advertisement.clone());
+        Ok(Box::new(Advertising {
+            fake: self.fake.clone(),
+            set,
+        }))
+    }
+}
+
+struct Server {
+    fake: Fake,
+}
+
+impl GattServer for Server {
+    fn notify(
+        &self,
+        central: Address,
+        value_handle: u16,
+        value: &[u8],
+        indication: bool,
+    ) -> Result<(), Failure> {
+        self.fake
+            .world()
+            .notified
+            .push((central, value_handle, value.to_vec(), indication));
+        Ok(())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let mut world = self.fake.world();
+        world.servers -= 1;
+        world.served.clear();
+    }
+}
+
+struct Advertising {
+    fake: Fake,
+    set: u32,
+}
+
+impl Advertiser for Advertising {}
+
+impl Drop for Advertising {
+    fn drop(&mut self) {
+        self.fake.world().advertised.remove(&self.set);
+    }
 }
 
 struct Gatt {
@@ -229,6 +333,10 @@ impl GattLink for Gatt {
             .push((service, characteristic, subscription));
         Ok(())
     }
+    fn prefer(&self, preference: LinkPreference) -> Result<(), Failure> {
+        self.fake.world().preferences.push(preference);
+        Ok(())
+    }
 }
 
 struct Rfcomm {
@@ -265,7 +373,11 @@ fn until<T>(
 }
 
 fn using(radio: bool, hal: bool) -> Body {
-    Body::BluetoothUse(control::BluetoothUse { radio, hal })
+    Body::BluetoothUse(control::BluetoothUse {
+        radio,
+        hal,
+        busy: false,
+    })
 }
 
 fn adapter_of(body: &Body) -> Option<control::HostBluetoothAdapter> {
@@ -296,6 +408,7 @@ fn connect(
             address,
             address_type: control::BluetoothAddressType::Public as i32,
             transport: transport as i32,
+            wait: false,
         })),
     );
     until(bridge, seen, |body| match body {
@@ -885,6 +998,7 @@ fn nfr5_bluetooth_bad_requests_fail_alone() {
             address: SENSOR,
             address_type: 0,
             transport: 0,
+            wait: false,
         })),
     );
     for id in 1..=3 {
@@ -1066,4 +1180,620 @@ fn fr26_bluetooth_rfcomm_channel_is_read_from_the_service_record() {
         None
     );
     assert_eq!(sdp_rfcomm_channel(&list[..9]), None);
+}
+
+/// Runs `bridge` until the fake host's world is as `ready` wants, or fails after a while.
+fn until_world(
+    bridge: &mut BluetoothBridge,
+    seen: &mut VecDeque<Body>,
+    fake: &Fake,
+    ready: impl Fn(&World) -> bool,
+) {
+    let deadline = Instant::now() + WAIT;
+    while !ready(&fake.world()) {
+        assert!(Instant::now() < deadline, "the host never got there");
+        seen.extend(bridge.wait(Duration::from_millis(20)));
+    }
+}
+
+fn attribute(
+    handle: u32,
+    kind: control::BluetoothGattKind,
+    uuid: u16,
+    properties: u32,
+    end_handle: u32,
+    value_handle: u32,
+) -> control::BluetoothGattAttribute {
+    control::BluetoothGattAttribute {
+        handle,
+        kind: kind as i32,
+        uuid: Uuid::from_short(uuid).0.to_vec(),
+        properties,
+        end_handle,
+        value_handle,
+        permissions: 0,
+    }
+}
+
+/// A heart rate service as Android's stack numbers it, after its own GAP service: the
+/// measurement notifies (value 42, configuration 43), the control point is written (45).
+fn heart_rate_database() -> Vec<control::BluetoothGattAttribute> {
+    use control::BluetoothGattKind as Kind;
+    vec![
+        attribute(1, Kind::PrimaryService, 0x1800, 0, 3, 0),
+        attribute(2, Kind::Characteristic, 0x2a00, 0x02, 0, 3),
+        attribute(40, Kind::PrimaryService, 0x180d, 0, 45, 0),
+        attribute(41, Kind::Characteristic, 0x2a37, 0x10, 0, 42),
+        attribute(43, Kind::Descriptor, 0x2902, 0, 0, 0),
+        attribute(44, Kind::Characteristic, 0x2a39, 0x08, 0, 45),
+    ]
+}
+
+/// Asks the bridge as a remote central would, and returns the request the guest is given and
+/// where the answer comes back.
+fn central_asks(
+    bridge: &mut BluetoothBridge,
+    seen: &mut VecDeque<Body>,
+    fake: &Fake,
+    handle: u16,
+    ask: CentralAsk,
+) -> (
+    control::BluetoothCentralRequest,
+    std::sync::mpsc::Receiver<Result<Vec<u8>, u8>>,
+) {
+    let sink = fake
+        .world()
+        .server_sink
+        .clone()
+        .expect("the database is served");
+    let (tx, rx) = std::sync::mpsc::channel();
+    sink(ServerEvent::Request(CentralRequest {
+        central: PHONE,
+        central_type: AddressType::Public,
+        handle,
+        ask,
+        mtu: 185,
+        security: LinkSecurity::None,
+        respond: Box::new(move |answer| {
+            let _ = tx.send(answer);
+        }),
+    }));
+    let request = until(bridge, seen, |body| match body {
+        Body::BluetoothCentralRequest(request) => Some(request.clone()),
+        _ => None,
+    });
+    (request, rx)
+}
+
+#[test]
+fn fr26_bluetooth_a_gatt_server_is_published_without_advertising() {
+    // An app opens a GATT server and adds a service, and advertises nothing: a central that is
+    // connected already (a watch the phone connected to) still finds it, as on a phone.
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: heart_rate_database(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.len() == 1
+    });
+    assert!(fake.world().advertised.is_empty());
+    let (read, _answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    assert_eq!((read.central, read.handle), (PHONE, 42));
+    // The app closes its server: the database goes.
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: Vec::new(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.is_empty()
+    });
+}
+
+#[test]
+fn fr26_an_app_can_advertise_and_serve_gatt() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: heart_rate_database(),
+        })),
+    );
+    // Flags, then the heart rate service's UUID.
+    let data = vec![2, 0x01, 0x06, 3, 0x03, 0x0d, 0x18];
+    seen.extend(
+        bridge.from_guest(Body::BluetoothAdvertise(control::BluetoothAdvertise {
+            on: true,
+            connectable: true,
+            scannable: true,
+            data: data.clone(),
+            scan_response: vec![5, 0x09, b'B', b'e', b'l', b't'],
+            set: 1,
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.advertised.contains_key(&1)
+    });
+    while bridge.peripheral_state() != (true, 1) {
+        seen.extend(bridge.wait(Duration::from_millis(20)));
+    }
+    {
+        let world = fake.world();
+        // The same service the app added, with the stack's handles; the GAP service is the
+        // host's own.
+        assert_eq!(world.served.len(), 1);
+        let service = &world.served[0];
+        assert_eq!(service.uuid, Uuid::from_short(0x180d));
+        assert_eq!(
+            service
+                .characteristics
+                .iter()
+                .map(|c| (c.value_handle, c.configuration))
+                .collect::<Vec<_>>(),
+            vec![(42, Some(43)), (45, None)]
+        );
+        let advertised = &world.advertised[&1];
+        assert!(advertised.connectable);
+        assert_eq!(advertised.data, data);
+        assert_eq!(
+            advertised_services(&advertised.sections()),
+            vec![Uuid::from_short(0x180d)]
+        );
+    }
+
+    // A central reads the measurement: the app's callback answers it.
+    let (read, answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    assert_eq!(read.kind, control::BluetoothCentralRequestKind::Read as i32);
+    assert_eq!((read.central, read.handle, read.mtu), (PHONE, 42, 185));
+    seen.extend(bridge.from_guest(Body::BluetoothCentralAnswer(
+        control::BluetoothCentralAnswer {
+            request_id: read.request_id,
+            att_error: 0,
+            value: vec![0x00, 72],
+        },
+    )));
+    assert_eq!(answer.recv_timeout(WAIT).unwrap(), Ok(vec![0x00, 72]));
+
+    // It writes the control point, and the app refuses with its own error.
+    let (write, answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        45,
+        CentralAsk::Write {
+            value: vec![1],
+            offset: 0,
+            with_response: true,
+        },
+    );
+    assert_eq!(
+        write.kind,
+        control::BluetoothCentralRequestKind::Write as i32
+    );
+    assert_eq!(write.value, vec![1]);
+    seen.extend(bridge.from_guest(Body::BluetoothCentralAnswer(
+        control::BluetoothCentralAnswer {
+            request_id: write.request_id,
+            att_error: 0x80,
+            value: Vec::new(),
+        },
+    )));
+    assert_eq!(answer.recv_timeout(WAIT).unwrap(), Err(0x80));
+
+    // A write without response is answered by nobody, and still reaches the app.
+    let (command, answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        45,
+        CentralAsk::Write {
+            value: vec![2],
+            offset: 0,
+            with_response: false,
+        },
+    );
+    assert_eq!(
+        command.kind,
+        control::BluetoothCentralRequestKind::WriteWithoutResponse as i32
+    );
+    assert_eq!(answer.recv_timeout(WAIT).unwrap(), Ok(Vec::new()));
+
+    // It subscribes, and the app notifies it.
+    let (subscribe, _answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Subscribe(Subscription::Notify),
+    );
+    assert_eq!(
+        subscribe.kind,
+        control::BluetoothCentralRequestKind::Subscribe as i32
+    );
+    assert_eq!(subscribe.subscription, 1);
+    seen.extend(bridge.from_guest(Body::BluetoothServerNotify(
+        control::BluetoothServerNotify {
+            request_id: 9,
+            central: PHONE,
+            handle: 42,
+            value: vec![0x00, 75],
+            indication: false,
+        },
+    )));
+    let notified = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothServerNotified(n) if n.request_id == 9 => Some(n.outcome),
+        _ => None,
+    });
+    assert_eq!(notified, control::BluetoothOutcome::Ok as i32);
+    assert_eq!(
+        fake.world().notified,
+        vec![(PHONE, 42, vec![0x00, 75], false)]
+    );
+
+    // The central leaves: the guest hears it.
+    let sink = fake.world().server_sink.clone().unwrap();
+    sink(ServerEvent::Gone(PHONE));
+    until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothCentralGone(g) if g.central == PHONE => Some(()),
+        _ => None,
+    });
+
+    // A request still waiting when the stack stops is answered, and nothing stays published.
+    let (_read, answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    seen.extend(bridge.from_guest(using(true, false)));
+    assert!(answer.recv_timeout(WAIT).unwrap().is_err());
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.advertised.is_empty() && world.servers == 0
+    });
+}
+
+#[test]
+fn fr26_bluetooth_an_advertising_set_stops_alone() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    for set in [0, 1] {
+        seen.extend(
+            bridge.from_guest(Body::BluetoothAdvertise(control::BluetoothAdvertise {
+                on: true,
+                connectable: false,
+                data: vec![4, 0xff, 0xe0, 0x00, set as u8],
+                set,
+                ..Default::default()
+            })),
+        );
+    }
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.advertised.len() == 2
+    });
+    while bridge.peripheral_state().1 != 2 {
+        seen.extend(bridge.wait(Duration::from_millis(20)));
+    }
+    seen.extend(
+        bridge.from_guest(Body::BluetoothAdvertise(control::BluetoothAdvertise {
+            on: false,
+            set: 0,
+            ..Default::default()
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.advertised.keys().copied().collect::<Vec<_>>() == vec![1]
+    });
+    // Advertising data longer than a legacy advertisement carries is refused.
+    seen.extend(
+        bridge.from_guest(Body::BluetoothAdvertise(control::BluetoothAdvertise {
+            on: true,
+            data: vec![0; 40],
+            set: 2,
+            ..Default::default()
+        })),
+    );
+    seen.extend(bridge.wait(Duration::from_millis(100)));
+    assert!(!fake.world().advertised.contains_key(&2));
+}
+
+#[test]
+fn fr26_bluetooth_a_connection_the_stack_waits_for_comes_when_the_device_does() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    let wait_for = |bridge: &mut BluetoothBridge, request_id: u32| {
+        bridge.from_guest(Body::BluetoothConnect(control::BluetoothConnect {
+            request_id,
+            address: WATCH,
+            address_type: control::BluetoothAddressType::Random as i32,
+            transport: control::BluetoothTransport::Le as i32,
+            wait: true,
+        }))
+    };
+    seen.extend(wait_for(&mut bridge, 11));
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.waits.len() == 1
+    });
+    // Out of reach: nothing is answered, and nothing is tried again meanwhile.
+    seen.extend(bridge.wait(Duration::from_millis(200)));
+    assert!(!seen
+        .iter()
+        .any(|body| matches!(body, Body::BluetoothConnected(_))));
+    assert_eq!(fake.world().waits.len(), 1);
+    // The watch comes in reach: the connection is made.
+    let wait = fake.world().waits[0].clone();
+    wait.arrive();
+    let connected = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothConnected(c) if c.request_id == 11 => Some(c.clone()),
+        _ => None,
+    });
+    assert_eq!(connected.outcome, control::BluetoothOutcome::Ok as i32);
+
+    // The stack stops waiting for another one: the request fails, and the wait ends.
+    seen.extend(wait_for(&mut bridge, 12));
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.waits.len() == 2
+    });
+    seen.extend(bridge.from_guest(Body::BluetoothConnectCancel(
+        control::BluetoothConnectCancel { request_id: 12 },
+    )));
+    let cancelled = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothConnected(c) if c.request_id == 12 => Some(c.outcome),
+        _ => None,
+    });
+    assert_eq!(cancelled, control::BluetoothOutcome::Failed as i32);
+    assert!(fake.world().waits[1].cancelled());
+}
+
+#[test]
+fn fr26_bluetooth_the_served_database_is_checked_and_keeps_its_handles() {
+    use control::BluetoothGattKind as Kind;
+    let services = served_database(&heart_rate_database()).unwrap();
+    assert_eq!(services.len(), 1);
+    assert_eq!((services[0].handle, services[0].end_handle), (40, 45));
+    // Out of order, or a characteristic outside any service: refused whole.
+    let mut backwards = heart_rate_database();
+    backwards.swap(3, 5);
+    assert!(served_database(&backwards).is_err());
+    let lost = vec![attribute(5, Kind::Characteristic, 0x2a37, 0x10, 0, 6)];
+    assert!(served_database(&lost).is_err());
+    let outside = vec![
+        attribute(10, Kind::PrimaryService, 0x180d, 0, 11, 0),
+        attribute(12, Kind::Characteristic, 0x2a37, 0x10, 0, 13),
+    ];
+    assert!(served_database(&outside).is_err());
+    assert_eq!(served_database(&[]).unwrap(), Vec::<ServedService>::new());
+}
+
+#[test]
+fn fr26_bluetooth_advertising_data_reads_as_scanners_read_it() {
+    let wide = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
+    let mut data = vec![2, 0x01, 0x06, 5, 0x03, 0x0f, 0x18, 0x0d, 0x18, 17, 0x07];
+    data.extend(wide.0.iter().rev());
+    data.extend([3, 0xff, 0x4c]);
+    let sections = ad_sections(&data);
+    assert_eq!(sections.len(), 4);
+    assert_eq!(sections[0], (0x01, vec![0x06]));
+    assert_eq!(
+        advertised_services(&sections),
+        vec![Uuid::from_short(0x180f), Uuid::from_short(0x180d), wide]
+    );
+    // A structure that runs past the end is not read.
+    assert_eq!(ad_sections(&[2, 0x01, 0x06, 9, 0xff, 1]).len(), 1);
+}
+
+#[test]
+fn fr26_bluetooth_relay_gives_a_new_client_the_database_and_the_advertisements() {
+    let mut relay = Relay::new();
+    let first = relay.serve();
+    relay.from_guest(using(true, true));
+    relay.from_guest(Body::BluetoothServe(control::BluetoothServe {
+        attributes: heart_rate_database(),
+    }));
+    relay.from_guest(Body::BluetoothAdvertise(control::BluetoothAdvertise {
+        on: true,
+        connectable: true,
+        set: 3,
+        ..Default::default()
+    }));
+    relay
+        .answer(
+            first.id,
+            Body::BluetoothCentralRequest(control::BluetoothCentralRequest {
+                request_id: 1,
+                central: PHONE,
+                handle: 42,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+        .expect("the guest is asked");
+    let second = relay.serve();
+    let told = relay.server_gone(first.id);
+    // The guest hears the central is gone with the client that had it.
+    assert!(told
+        .iter()
+        .any(|body| matches!(body, Body::BluetoothCentralGone(g) if g.central == PHONE)));
+    // The next client publishes the database before it advertises it.
+    let kinds: Vec<&str> = second
+        .requests
+        .try_iter()
+        .map(|envelope| match envelope.body {
+            Some(Body::BluetoothUse(_)) => "use",
+            Some(Body::BluetoothServe(_)) => "serve",
+            Some(Body::BluetoothAdvertise(_)) => "advertise",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, vec!["use", "serve", "advertise"]);
+    // A notify the client never answered fails when it goes.
+    relay.from_guest(Body::BluetoothServerNotify(
+        control::BluetoothServerNotify {
+            request_id: 4,
+            ..Default::default()
+        },
+    ));
+    let told = relay.server_gone(second.id);
+    assert!(told.iter().any(|body| matches!(
+        body,
+        Body::BluetoothServerNotified(n)
+            if n.request_id == 4 && n.outcome == control::BluetoothOutcome::Failed as i32
+    )));
+}
+
+#[test]
+fn fr26_bluetooth_an_apps_connection_priority_reaches_the_host() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    let connected = connect(
+        &mut bridge,
+        &mut seen,
+        SENSOR,
+        control::BluetoothTransport::Le,
+    );
+    // High priority (7.5 to 15 ms), then low power (100 to 125 ms), as Android asks for them.
+    for interval_max in [12, 100] {
+        seen.extend(bridge.from_guest(Body::BluetoothLinkParameters(
+            control::BluetoothLinkParameters {
+                link: connected.link,
+                interval_max,
+                latency: 0,
+                timeout: 500,
+            },
+        )));
+    }
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.preferences.len() == 2
+    });
+    assert_eq!(
+        fake.world().preferences,
+        vec![LinkPreference::Throughput, LinkPreference::Power]
+    );
+    assert_eq!(LinkPreference::of_interval(40), LinkPreference::Balanced);
+}
+
+#[test]
+fn fr26_a_served_attribute_asks_a_central_for_the_protection_the_stack_asks() {
+    use control::BluetoothGattKind as Kind;
+    // Android's permissions: read, read encrypted, read encrypted with protection from a man
+    // in the middle; write, write encrypted (and with that protection); signed writes.
+    assert_eq!(read_protection(0x0001), LinkSecurity::None);
+    assert_eq!(read_protection(0x0002), LinkSecurity::Encrypted);
+    assert_eq!(read_protection(0x0004), LinkSecurity::Authenticated);
+    assert_eq!(read_protection(0x0006), LinkSecurity::Authenticated);
+    assert_eq!(read_protection(0x0020), LinkSecurity::None);
+    assert_eq!(write_protection(0x0010), LinkSecurity::None);
+    assert_eq!(write_protection(0x0020), LinkSecurity::Encrypted);
+    assert_eq!(write_protection(0x0040), LinkSecurity::Authenticated);
+    assert_eq!(write_protection(0x0080), LinkSecurity::Encrypted);
+    assert_eq!(write_protection(0x0100), LinkSecurity::Authenticated);
+    assert_eq!(write_protection(0x0002), LinkSecurity::None);
+
+    // The database the stack serves keeps each value's and descriptor's permissions.
+    let mut measurement = attribute(41, Kind::Characteristic, 0x2a37, 0x10, 0, 42);
+    measurement.permissions = 0x0022;
+    let mut description = attribute(46, Kind::Descriptor, 0x2901, 0, 0, 0);
+    description.permissions = 0x0004;
+    let database = vec![
+        attribute(40, Kind::PrimaryService, 0x180d, 0, 47, 0),
+        measurement,
+        attribute(43, Kind::Descriptor, 0x2902, 0, 0, 0),
+        attribute(44, Kind::Characteristic, 0x2a39, 0x08, 0, 45),
+        description,
+    ];
+    let services = served_database(&database).unwrap();
+    let measurement = &services[0].characteristics[0];
+    assert_eq!(measurement.permissions, 0x0022);
+    assert_eq!(
+        read_protection(measurement.permissions),
+        LinkSecurity::Encrypted
+    );
+    assert_eq!(
+        write_protection(measurement.permissions),
+        LinkSecurity::Encrypted
+    );
+    let described = &services[0].characteristics[1].descriptors[0];
+    assert_eq!((described.handle, described.permissions), (46, 0x0004));
+
+    // What a central's connection has once the host let a request through: nothing known
+    // when the attribute asked for nothing, and otherwise the protection the attribute asked
+    // for, or the stronger one of the key the host keeps for that central.
+    assert_eq!(
+        central_link_security(LinkSecurity::None, Some(LinkSecurity::Authenticated)),
+        LinkSecurity::None
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Encrypted, None),
+        LinkSecurity::Encrypted
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Encrypted, Some(LinkSecurity::Authenticated)),
+        LinkSecurity::Authenticated
+    );
+    assert_eq!(
+        central_link_security(LinkSecurity::Authenticated, Some(LinkSecurity::Encrypted)),
+        LinkSecurity::Authenticated
+    );
+}
+
+#[test]
+fn fr26_a_remote_centrals_link_protection_reaches_the_stack() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: heart_rate_database(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.len() == 1
+    });
+    // A central paired with protection from a man in the middle reads over its encrypted
+    // connection: the guest hears how the connection is protected, with the request.
+    let sink = fake
+        .world()
+        .server_sink
+        .clone()
+        .expect("the database is served");
+    sink(ServerEvent::Request(CentralRequest {
+        central: PHONE,
+        central_type: AddressType::Public,
+        handle: 42,
+        ask: CentralAsk::Read { offset: 0 },
+        mtu: 185,
+        security: LinkSecurity::Authenticated,
+        respond: Box::new(|_| {}),
+    }));
+    let request = until(&mut bridge, &mut seen, |body| match body {
+        Body::BluetoothCentralRequest(request) => Some(request.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        request.security,
+        control::BluetoothLinkSecurity::Authenticated as i32
+    );
+    // One whose connection is not known to be encrypted says so.
+    let (plain, _answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    assert_eq!(plain.security, control::BluetoothLinkSecurity::None as i32);
 }

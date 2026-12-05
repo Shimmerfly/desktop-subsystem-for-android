@@ -141,9 +141,20 @@ constexpr uint16_t LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY = 0x201B;
 constexpr uint16_t LE_READ_SUPPORTED_STATES = 0x201C;
 constexpr uint16_t LE_REMOTE_CONNECTION_PARAMETER_REQUEST_REPLY = 0x2020;
 constexpr uint16_t LE_REMOTE_CONNECTION_PARAMETER_REQUEST_NEGATIVE_REPLY = 0x2021;
-// Android's vendor command for the controller's capabilities, which the controller does not
-// have: it is answered as an unknown command, which the stack takes as none.
+// Android's vendor command for the controller's capabilities. While the host can advertise,
+// the controller says it has Android's multi-advertising (LE_MULTI_ADVT), so apps get as many
+// advertising sets as on a phone; otherwise it is answered as an unknown command, which the
+// stack takes as none.
 constexpr uint16_t LE_GET_VENDOR_CAPABILITIES = 0xFD53;
+// Android's multi-advertising: one command with a sub-command for each step of a set.
+constexpr uint16_t LE_MULTI_ADVT = 0xFD54;
+// DSA's vendor command (OCF 0x3A0): the stack's Bluetooth app hands the controller each service
+// of its GATT server's database as the stack adds it, and names each one it deletes
+// (dsa/apps/bluetooth, DsaHostLink). The database never crosses HCI otherwise.
+constexpr uint16_t DSA_GATT_SERVICE = 0xFFA0;
+// DSA's vendor event (the first octet of a vendor-specific event, 0xFF): the audio devices the
+// host has connected, and their profiles, for the stack's Bluetooth app to show apps.
+constexpr uint8_t DSA_HOST_AUDIO = 0xA0;
 
 // The commands the controller reports as supported, by their bit (octet * 10 + bit).
 constexpr uint16_t kSupportedCommandBits[] = {

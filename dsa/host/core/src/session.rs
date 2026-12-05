@@ -8517,7 +8517,13 @@ impl Worker {
                 | Body::BluetoothRfcommData(_)
                 | Body::BluetoothRfcommClose(_)
                 | Body::BluetoothPair(_)
-                | Body::BluetoothNameRequest(_)),
+                | Body::BluetoothNameRequest(_)
+                | Body::BluetoothConnectCancel(_)
+                | Body::BluetoothAdvertise(_)
+                | Body::BluetoothServe(_)
+                | Body::BluetoothCentralAnswer(_)
+                | Body::BluetoothServerNotify(_)
+                | Body::BluetoothLinkParameters(_)),
             ) => {
                 let replies = self.shared.bluetooth().from_guest(body);
                 for reply in replies {
@@ -8533,7 +8539,10 @@ impl Worker {
             | Some(Body::BluetoothGattValue(_))
             | Some(Body::BluetoothRfcommOpened(_))
             | Some(Body::BluetoothPaired(_))
-            | Some(Body::BluetoothName(_)) => {
+            | Some(Body::BluetoothName(_))
+            | Some(Body::BluetoothCentralRequest(_))
+            | Some(Body::BluetoothCentralGone(_))
+            | Some(Body::BluetoothServerNotified(_)) => {
                 eprintln!("control channel: dropping a Bluetooth message only the host sends");
             }
             Some(Body::SensorList(_))
