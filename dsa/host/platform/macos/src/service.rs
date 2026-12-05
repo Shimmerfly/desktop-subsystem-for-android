@@ -560,6 +560,12 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             prompt,
             dsa_host_core::root_approval::service_log(),
         )
+        // The owner check is a signature of the agent's challenge by the account's Secure
+        // Enclave key, checked against the public key kept in the settings.
+        .with_owner_keys(
+            Arc::new(crate::root_approval::MacOwnerKeys),
+            Arc::clone(&shared.settings),
+        )
         .with_screen_reader(Arc::new(crate::root_approval::voice_over_running)),
     ));
     let session = Arc::new(session);
