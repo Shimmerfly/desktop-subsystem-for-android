@@ -15,14 +15,19 @@
 //!
 //! The controllers are read only when Windows says something of them
 //! ([`dsa_host_core::gamepads::hear`]): Windows.Gaming.Input says when one arrives or leaves,
-//! and GameInput when one sends new input ([`super::game_input`]). With none connected, or one
-//! connected and left alone, nothing is read. Where Windows has no GameInput (Windows 10
-//! before the May 2019 update, or a later one without it), a connected controller is read
-//! every few milliseconds, as its input has no other word, and nothing is read while none is.
+//! and GameInput when one sends new input ([`super::game_input`]). Where Windows has no
+//! GameInput (Windows 10 before the May 2019 update, or a later one without it), raw input says
+//! when one sends a report that changes ([`super::raw_input`]); raw input also says when one
+//! arrives or leaves. With none connected, or one connected and left alone, nothing is read.
+//! Only if Windows gives neither (raw input cannot be registered) is a connected controller
+//! read every few milliseconds, and nothing is read while none is.
 //!
 //! The Games page also sees each controller's key, interface, link and battery: XInput's
-//! battery information for an Xbox controller, and Windows.Gaming.Input's for the others, read
-//! again with the controller at most every [`BATTERY_POLL`].
+//! battery information for an Xbox controller, and Windows.Gaming.Input's for the others.
+//! Neither says when a battery changes, so a battery is read again when Windows says it may
+//! have changed (a battery controller's report, [`BatteryReports`], or a controller's report
+//! of its battery strength through raw input), when a controller arrives, when the Games page
+//! opens, and with input at most every [`BATTERY_ON_INPUT`].
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -120,10 +125,14 @@ pub fn state_from_xinput(
     }
 }
 
-/// How often a controller's battery is read again, when the controller is read: it changes
-/// slowly, and reading it takes longer than reading the controller. Neither XInput nor
-/// Windows.Gaming.Input says when it changes.
-const BATTERY_POLL: Duration = Duration::from_secs(10);
+/// How often at most a controller's input makes its battery be read again. A battery is read
+/// when a controller arrives, when Windows says a battery may have changed (a battery
+/// controller's report, or a controller's own report of its battery strength), and when the
+/// Games page opens; XInput and Windows.Gaming.Input have no word of their own for it. Input
+/// also reads it, but no more often than this, as reading a battery takes longer than reading
+/// the controller and a game sends input many times a second. Nothing reads it because time
+/// passed.
+const BATTERY_ON_INPUT: Duration = Duration::from_secs(10);
 
 /// The link and battery of an XInput controller from its `XINPUT_BATTERY_INFORMATION`: a wired
 /// one has no battery; a wireless one reports a level of four, not a percentage.
@@ -153,6 +162,9 @@ pub struct XInputPads {
     looked: [Option<Instant>; SLOTS as usize],
     /// Each slot's link and battery, and when they were read.
     battery: [Option<(GamepadLink, Option<u8>, Instant)>; SLOTS as usize],
+    /// Whether the next read reads every battery again, and whether this one does.
+    battery_next: bool,
+    battery_now: bool,
 }
 
 impl Default for XInputPads {
@@ -161,6 +173,8 @@ impl Default for XInputPads {
             present: [false; SLOTS as usize],
             looked: [None; SLOTS as usize],
             battery: [None; SLOTS as usize],
+            battery_next: false,
+            battery_now: false,
         }
     }
 }
@@ -171,7 +185,8 @@ impl XInputPads {
             XInputGetBatteryInformation, BATTERY_DEVTYPE_GAMEPAD, XINPUT_BATTERY_INFORMATION,
         };
         let index = slot as usize;
-        let fresh = self.battery[index].is_some_and(|(_, _, read)| read.elapsed() < BATTERY_POLL);
+        let fresh = !self.battery_now
+            && self.battery[index].is_some_and(|(_, _, read)| read.elapsed() < BATTERY_ON_INPUT);
         if !fresh {
             // SAFETY: a plain structure XInput fills in.
             let mut info: XINPUT_BATTERY_INFORMATION = unsafe { std::mem::zeroed() };
@@ -200,6 +215,7 @@ impl XInputPads {
 impl GamepadSource for XInputPads {
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)> {
         use windows_sys::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE};
+        self.battery_now = std::mem::take(&mut self.battery_next);
         let mut pads = Vec::new();
         for slot in 0..SLOTS {
             let index = slot as usize;
@@ -301,6 +317,9 @@ pub fn follow(
         )
     };
     let (signals, waits) = gamepads::pad_signals();
+    let (ear, heard) = gamepads::pad_ear();
+    // The Games page opening reads the batteries again.
+    let waits = waits.tell_looks(ear.clone());
     super::hosts::follow_controllers_reach(Some(Box::new({
         let signals = signals.clone();
         move |reach| signals.active(reach)
@@ -337,7 +356,6 @@ pub fn follow(
             return;
         }
     };
-    let (ear, heard) = gamepads::pad_ear();
     let arrivals = match Arrivals::watch(&ear) {
         Ok(arrivals) => Some(arrivals),
         Err(why) => {
@@ -353,10 +371,36 @@ pub fn follow(
         Err(why) => {
             note(
                 logger.as_deref(),
-                &format!(
-                    "gamepads: {why}; a connected controller is read every {} ms",
-                    gamepads::POLL.as_millis()
-                ),
+                &format!("gamepads: {why}; raw input tells of the controllers' input"),
+            );
+            None
+        }
+    };
+    // Raw input runs either way: it says when a controller's own report of its battery
+    // changes, and where there is no GameInput, when its input does.
+    let raw_input = match super::raw_input::RawInput::start(ear.clone(), readings.is_none()) {
+        Ok(raw_input) => Some(raw_input),
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &if readings.is_some() {
+                    format!("gamepads: {why}; no controller's own battery report is heard")
+                } else {
+                    format!(
+                        "gamepads: {why}; a connected controller is read every {} ms",
+                        gamepads::POLL.as_millis()
+                    )
+                },
+            );
+            None
+        }
+    };
+    let battery_reports = match BatteryReports::watch(&ear) {
+        Ok(reports) => Some(reports),
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &format!("gamepads: Windows cannot say when a battery changes: {why}"),
             );
             None
         }
@@ -364,7 +408,10 @@ pub fn follow(
     // The controllers connected before Windows was asked to tell of them are read once now.
     ear.arrived();
     let mut pads = HostPads::default();
-    gamepads::hear(&mut pads, heard, readings.is_some(), &signals, &stop);
+    let input_heard = readings.is_some() || raw_input.is_some();
+    gamepads::hear(&mut pads, heard, input_heard, &signals, &stop);
+    drop(battery_reports);
+    drop(raw_input);
     drop(readings);
     drop(arrivals);
     super::hosts::follow_controllers_reach(None);
@@ -566,11 +613,15 @@ pub struct RawPads {
     /// What the Games page shows of each controller seen, by pad ID, and when its battery
     /// was read.
     details: std::collections::HashMap<u32, (GamepadDetails, Instant)>,
+    /// Whether the next read reads every battery again, and whether this one does.
+    battery_next: bool,
+    battery_now: bool,
     warned: bool,
 }
 
 impl RawPads {
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)> {
+        self.battery_now = std::mem::take(&mut self.battery_next);
         match self.try_read() {
             Ok(pads) => pads,
             Err(why) => {
@@ -610,10 +661,11 @@ impl RawPads {
                 .DisplayName()
                 .map(|name| name.to_string())
                 .unwrap_or_default();
-            let stale = self
-                .details
-                .get(&pad_id)
-                .is_none_or(|(_, read)| read.elapsed() >= BATTERY_POLL);
+            let stale = self.battery_now
+                || self
+                    .details
+                    .get(&pad_id)
+                    .is_none_or(|(_, read)| read.elapsed() >= BATTERY_ON_INPUT);
             if stale {
                 let id = raw
                     .NonRoamableId()
@@ -724,6 +776,133 @@ impl Drop for Arrivals {
     }
 }
 
+/// The container of the computer itself, which holds its own batteries: every device inside
+/// the PC is in it, and a device plugged in or paired has a container of its own.
+const COMPUTER_CONTAINER: windows::core::GUID =
+    windows::core::GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
+
+/// The property that names a device's container.
+const CONTAINER_ID: &str = "System.Devices.ContainerId";
+
+/// Windows' word that a battery outside the computer changed, told to an ear
+/// ([`PadEar::battery`]) for as long as this lives: a `DeviceWatcher` of the battery
+/// controllers (`Battery.GetDeviceSelector`), and each one's `Battery.ReportUpdated`, which
+/// Windows raises when its charge, capacity or status changes. A controller whose battery
+/// Windows lists among the batteries (a HID power device) is heard this way. The computer's
+/// own batteries are left out, so its charging wakes nothing here.
+struct BatteryReports {
+    watcher: windows::Devices::Enumeration::DeviceWatcher,
+    tokens: [i64; 3],
+    batteries:
+        Arc<Mutex<std::collections::HashMap<String, (windows::Devices::Power::Battery, i64)>>>,
+}
+
+impl BatteryReports {
+    fn watch(ear: &PadEar) -> windows::core::Result<BatteryReports> {
+        use windows::core::{IInspectable, Interface, HSTRING};
+        use windows::Devices::Enumeration::{
+            DeviceInformation, DeviceInformationUpdate, DeviceWatcher,
+        };
+        use windows::Devices::Power::Battery;
+        use windows::Foundation::{IReference, TypedEventHandler};
+        let selector = Battery::GetDeviceSelector()?;
+        let properties: windows_collections::IIterable<HSTRING> =
+            vec![HSTRING::from(CONTAINER_ID)].into();
+        let watcher = DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(
+            &selector,
+            &properties,
+        )?;
+        let batteries: Arc<Mutex<std::collections::HashMap<String, (Battery, i64)>>> =
+            Arc::default();
+        let added = {
+            let (ear, batteries) = (ear.clone(), Arc::clone(&batteries));
+            watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(
+                move |_, info| {
+                    let Some(info) = info.as_ref() else {
+                        return Ok(());
+                    };
+                    let container = info
+                        .Properties()
+                        .and_then(|properties| properties.Lookup(&HSTRING::from(CONTAINER_ID)))
+                        .and_then(|value| value.cast::<IReference<windows::core::GUID>>())
+                        .and_then(|value| value.Value());
+                    if container.is_ok_and(|container| container == COMPUTER_CONTAINER) {
+                        return Ok(());
+                    }
+                    let id = info.Id()?;
+                    let battery = Battery::FromIdAsync(&id)?.join()?;
+                    let told = ear.clone();
+                    let token = battery.ReportUpdated(
+                        &TypedEventHandler::<Battery, IInspectable>::new(move |_, _| {
+                            told.battery();
+                            Ok(())
+                        }),
+                    )?;
+                    batteries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.to_string(), (battery, token));
+                    // A battery that comes may be a controller's that has just arrived.
+                    ear.battery();
+                    Ok(())
+                },
+            ))?
+        };
+        let removed = {
+            let batteries = Arc::clone(&batteries);
+            watcher.Removed(
+                &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
+                    move |_, update| {
+                        let Some(update) = update.as_ref() else {
+                            return Ok(());
+                        };
+                        let gone = batteries
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&update.Id()?.to_string());
+                        if let Some((battery, token)) = gone {
+                            let _ = battery.RemoveReportUpdated(token);
+                        }
+                        Ok(())
+                    },
+                ),
+            )?
+        };
+        // A watcher lists its devices only with a handler for each of its three events; a
+        // battery's update is heard through its own report.
+        let updated = watcher
+            .Updated(
+                &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(|_, _| Ok(())),
+            )?;
+        let reports = BatteryReports {
+            watcher,
+            tokens: [added, removed, updated],
+            batteries,
+        };
+        reports.watcher.Start()?;
+        Ok(reports)
+    }
+}
+
+// SAFETY: a WinRT device watcher and batteries are agile, and may be stopped and have their
+// handlers removed from any thread.
+unsafe impl Send for BatteryReports {}
+
+impl Drop for BatteryReports {
+    fn drop(&mut self) {
+        let _ = self.watcher.Stop();
+        let [added, removed, updated] = self.tokens;
+        let _ = self.watcher.RemoveAdded(added);
+        let _ = self.watcher.RemoveRemoved(removed);
+        let _ = self.watcher.RemoveUpdated(updated);
+        let batteries =
+            std::mem::take(&mut *self.batteries.lock().unwrap_or_else(|e| e.into_inner()));
+        for (_, (battery, token)) in batteries {
+            let _ = battery.RemoveReportUpdated(token);
+        }
+    }
+}
+
 /// Every controller the user has: the Xbox ones through XInput, the rest through
 /// Windows.Gaming.Input.
 #[derive(Default)]
@@ -745,6 +924,11 @@ impl GamepadSource for HostPads {
 
     fn arrived(&mut self) {
         self.xinput.arrived();
+    }
+
+    fn battery(&mut self) {
+        self.xinput.battery_next = true;
+        self.raw.battery_next = true;
     }
 
     /// Windows.Gaming.Input knows a controller as soon as it arrives, before XInput may have

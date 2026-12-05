@@ -59,6 +59,7 @@ pub mod passkeys;
 pub mod pin_shortcuts;
 pub mod present;
 pub mod print;
+pub mod raw_input;
 pub mod share;
 pub mod shutdown;
 pub mod single_instance;
