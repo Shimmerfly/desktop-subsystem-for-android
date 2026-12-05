@@ -9,8 +9,7 @@
 //! changes.
 
 use std::io::Read;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -325,7 +324,7 @@ impl Session {
 
     /// The passkey ceremonies from now on, for the user's desktop session to perform. `None`
     /// when the session serves no passkeys.
-    pub fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
+    pub fn watch_passkeys(&self) -> Option<crate::queue::Receiver<PasskeyEvent>> {
         let passkeys = self.shared.services().passkeys.clone()?;
         Some(passkeys.watch())
     }
@@ -505,16 +504,22 @@ impl Session {
 
 fn accept_keymint(mut listener: Box<dyn Listener>, shared: Arc<Shared>, hello: control::Hello) {
     let mut reported = false;
-    while !shared.log_port_stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(200)) {
+    let stop = shared.log_port_stop.clone();
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 if !reported {
                     eprintln!("keymint: accepting on the root key port failed: {error}");
                     reported = true;
                 }
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };

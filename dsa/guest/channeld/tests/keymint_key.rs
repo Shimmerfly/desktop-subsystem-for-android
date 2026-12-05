@@ -44,7 +44,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The host's side of one connection: the handshake, the request, then `answer`.
 fn host_answers(listener: &mut MemoryListener, answer: KeyMintRootKey) {
-    let mut connection = listener.accept(WAIT).expect("the daemon connects");
+    let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
     host_accept(
         connection.as_mut(),
         &local_hello(Role::Host, "dsa-hostd test"),
@@ -272,7 +272,7 @@ fn fr36_keymint_key_of_the_wrong_length_is_not_used_or_asked_again() {
 fn fr36_keymint_key_is_not_given_to_a_guest_with_another_secret() {
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(WAIT).expect("the daemon connects");
+        let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
         let accepted = host_accept(
             connection.as_mut(),
             &local_hello(Role::Host, "dsa-hostd test"),

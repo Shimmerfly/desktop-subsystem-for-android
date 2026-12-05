@@ -93,7 +93,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::memory::{IdleTrim, IDLE_TRIM_DELAY};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
-use dsa_transport::{Connector, Listener, TransportError};
+use dsa_transport::{Connector, Listener, Stop, TransportError};
 
 use self::adapter::{DisplayPresenter, DisplaySink};
 use self::frames::FrameRouter;
@@ -448,10 +448,10 @@ impl Compositor {
 
     /// Starts opening the web links the user's Android opens, on a thread of its own that
     /// ends with `stop`.
-    fn start_links(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_links(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let mut opener = self.link_opener.take()?;
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -521,11 +521,14 @@ impl Compositor {
 
     /// The shared slot holding the current VM ID.
     pub fn vm_id_slot(&self) -> VmIdSlot {
-        Arc::clone(&self.vm_id_slot)
+        self.vm_id_slot.clone()
     }
 
     /// Runs the compositor until `stop` is set.
-    pub fn run(mut self, stop: Arc<AtomicBool>) {
+    pub fn run(mut self, stop: Stop) {
+        // The flag the threads that look at it between pieces of work read; the ports and
+        // the app windows' listener are ended by `stop` itself, at once.
+        let flag = stop.shared_flag();
         if let Some(logger) = &self.logger {
             logger.log("dsa-wm starting");
         }
@@ -535,26 +538,26 @@ impl Compositor {
         let cmd_listener = self
             .bind_command
             .take()
-            .map(|bind| VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind));
+            .map(|bind| VmBoundListener::new(self.vm_id_slot.clone(), bind));
         let proc_listener = self
             .bind_process_pipe
             .take()
-            .map(|bind| VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind));
+            .map(|bind| VmBoundListener::new(self.vm_id_slot.clone(), bind));
 
         // 0. The app window hosts, the watch of the guest's tasks, and the requests to end
         // them.
-        let task_windows = self.start_task_windows(&stop);
+        let task_windows = self.start_task_windows(&flag);
         let links_thread = self.start_links(&stop);
         let clipboard_thread = self.start_clipboard(&stop);
         let location_thread = self.start_location(&stop);
         let language_thread = self.start_language(&stop);
         let bluetooth_thread = self.start_bluetooth(&stop);
-        let notifications_thread = self.start_notifications(&stop);
+        let notifications_thread = self.start_notifications(&flag);
         let widgets_thread = self.start_widgets(&stop);
-        let background_thread = self.start_background(&stop);
+        let background_thread = self.start_background(&flag);
         let video_thread = self.start_video(&stop);
-        let print_thread = self.start_print(&stop);
-        let passkeys_thread = self.start_passkeys(&stop);
+        let print_thread = self.start_print(&flag);
+        let passkeys_thread = self.start_passkeys(&flag);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
@@ -563,12 +566,12 @@ impl Compositor {
         let screen = crate::sensors::ScreenWatch::default();
         let sensors_thread = self.start_sensors(&stop, screen.clone());
         let camera_thread = self.start_camera(&stop);
-        let system_settings_thread = self.start_system_settings(&stop, screen);
+        let system_settings_thread = self.start_system_settings(&flag, screen);
         let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. Monitor thread that tracks the VM ID and state via the local API.
-        let monitor_stop = Arc::clone(&stop);
-        let monitor_slot = Arc::clone(&self.vm_id_slot);
+        let monitor_stop = Arc::clone(&flag);
+        let monitor_slot = self.vm_id_slot.clone();
         let monitor_connector_factory = (self.local_api_connector)();
         let poll_interval = self.config.status_poll_interval;
         let monitor_logger = self.logger.clone();
@@ -639,25 +642,28 @@ impl Compositor {
                                 None
                             };
 
-                            let mut slot = monitor_slot.lock().unwrap_or_else(|e| e.into_inner());
-                            let new_id =
-                                dsa_host_core::renderer::vm_after_asking(*slot, Some(new_id));
-                            if *slot != new_id {
+                            let mut changed = false;
+                            let new_id = monitor_slot.update(|slot| {
+                                let new_id =
+                                    dsa_host_core::renderer::vm_after_asking(slot, Some(new_id));
+                                changed = slot != new_id;
+                                new_id
+                            });
+                            if changed {
                                 if let Some(logger) = &monitor_logger {
                                     logger.log(&format!(
                                         "VM state changed: {:?}, ID: {:?}",
                                         status.state, new_id
                                     ));
                                 }
-                                *slot = new_id;
                             }
                         }
                         Err(_) => {
                             client_opt = None;
                             // No answer is no word about the VM: it stays as it was.
-                            let mut slot = monitor_slot.lock().unwrap_or_else(|e| e.into_inner());
-                            *slot = dsa_host_core::renderer::vm_after_asking(*slot, None);
-                            drop(slot);
+                            monitor_slot.update(|slot| {
+                                dsa_host_core::renderer::vm_after_asking(slot, None)
+                            });
                             observe(None);
                         }
                     }
@@ -683,7 +689,7 @@ impl Compositor {
             .expect("spawning compositor monitor thread");
 
         // 2. Command stream listener thread.
-        let cmd_stop = Arc::clone(&stop);
+        let cmd_stop = stop.clone();
         let cmd_renderer = Arc::clone(&self.renderer);
         let cmd_tracker = Arc::clone(&self.tracker);
         let cmd_logger = self.logger.clone();
@@ -694,8 +700,9 @@ impl Compositor {
                 let Some(mut cmd_listener) = cmd_listener else {
                     return;
                 };
-                while !cmd_stop.load(Ordering::Relaxed) {
-                    match cmd_listener.accept(Duration::from_millis(100)) {
+                let _closing = cmd_stop.close_on_stop(cmd_listener.closer());
+                while !cmd_stop.is_stopped() {
+                    match cmd_listener.accept(None) {
                         Ok(conn) => {
                             let renderer = Arc::clone(&cmd_renderer);
                             let tracker = Arc::clone(&cmd_tracker);
@@ -715,12 +722,16 @@ impl Compositor {
                                 },
                             );
                         }
-                        Err(TransportError::Timeout) => {}
+                        Err(_) if cmd_stop.is_stopped() => break,
                         Err(e) => {
                             if let Some(log) = &cmd_logger {
                                 log.log(&format!("command stream accept error: {e}"));
                             }
-                            thread::sleep(Duration::from_millis(50));
+                            if e == TransportError::Closed
+                                || cmd_stop.wait_timeout(Duration::from_millis(50))
+                            {
+                                break;
+                            }
                         }
                     }
                 }
@@ -728,7 +739,7 @@ impl Compositor {
             .expect("spawning compositor command thread");
 
         // 3. Process pipe listener thread.
-        let proc_stop = Arc::clone(&stop);
+        let proc_stop = stop.clone();
         let proc_renderer = Arc::clone(&self.renderer);
         let proc_tracker = Arc::clone(&self.tracker);
         let proc_logger = self.logger.clone();
@@ -739,8 +750,9 @@ impl Compositor {
                 let Some(mut proc_listener) = proc_listener else {
                     return;
                 };
-                while !proc_stop.load(Ordering::Relaxed) {
-                    match proc_listener.accept(Duration::from_millis(100)) {
+                let _closing = proc_stop.close_on_stop(proc_listener.closer());
+                while !proc_stop.is_stopped() {
+                    match proc_listener.accept(None) {
                         Ok(conn) => {
                             let renderer = Arc::clone(&proc_renderer);
                             let tracker = Arc::clone(&proc_tracker);
@@ -760,22 +772,24 @@ impl Compositor {
                                 },
                             );
                         }
-                        Err(TransportError::Timeout) => {}
+                        Err(_) if proc_stop.is_stopped() => break,
                         Err(e) => {
                             if let Some(log) = &proc_logger {
                                 log.log(&format!("process pipe accept error: {e}"));
                             }
-                            thread::sleep(Duration::from_millis(50));
+                            if e == TransportError::Closed
+                                || proc_stop.wait_timeout(Duration::from_millis(50))
+                            {
+                                break;
+                            }
                         }
                     }
                 }
             })
             .expect("spawning compositor process pipe thread");
 
-        // Wait until stop signal.
-        while !stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(100));
-        }
+        // Sleeps until the stop comes.
+        stop.wait();
 
         task_windows.stop(self.presenter.as_deref());
         let _ = monitor_thread.join();
@@ -844,10 +858,10 @@ impl Compositor {
     /// Starts decoding the guest's video on this computer's GPU, on a thread of its own that
     /// ends with `stop`: the guest's codec HAL connects to the video port for each decoder.
     /// The formats offered are those this computer's GPU decodes, found once at start.
-    fn start_video(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_video(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let bind = self.bind_video.take()?;
-        let listener = VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind);
-        let stop = Arc::clone(stop);
+        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let let_go = Arc::clone(&self.video_let_go);
         thread::Builder::new()
@@ -882,11 +896,11 @@ impl Compositor {
     /// and the stream goes on unheard, so the guest is never held up. Each app's output plays
     /// as that app in Windows' volume mixer, at the volume Android gives it, and a volume the
     /// user sets there goes back to Android; a second thread follows that over the local API.
-    fn start_audio(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_audio(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let bind = self.bind_audio.take()?;
-        let mut listener = VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind);
+        let mut listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
         let mut connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -899,7 +913,7 @@ impl Compositor {
                 let follower = {
                     let (volumes, stop, log, build) = (
                         Arc::clone(&volumes),
-                        Arc::clone(&stop),
+                        stop.clone(),
                         Arc::clone(&log),
                         build.clone(),
                     );
@@ -946,12 +960,12 @@ impl Compositor {
     /// The screen's orientation reaches them through `screen`.
     fn start_sensors(
         &mut self,
-        stop: &Arc<AtomicBool>,
+        stop: &Stop,
         screen: crate::sensors::ScreenWatch,
     ) -> Option<thread::JoinHandle<()>> {
         let bind = self.bind_sensors.take()?;
-        let listener = VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind);
-        let stop = Arc::clone(stop);
+        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         thread::Builder::new()
             .name("dsa-wm-sensors".into())
@@ -978,10 +992,10 @@ impl Compositor {
     /// and for each camera an app opens. A camera is opened only while an app uses it, in
     /// this user's session, so Windows applies this user's privacy settings and shows its
     /// in-use indicator for DSA.
-    fn start_camera(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_camera(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let bind = self.bind_camera.take()?;
-        let listener = VmBoundListener::new(Arc::clone(&self.vm_id_slot), bind);
-        let stop = Arc::clone(stop);
+        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         thread::Builder::new()
             .name("dsa-wm-camera".into())
@@ -1010,12 +1024,12 @@ impl Compositor {
     /// Starts carrying the text clipboard between the user and their Android, on a thread of
     /// its own that ends with `stop`. A clipboard that cannot be followed is logged; the rest
     /// of the window manager goes on.
-    fn start_clipboard(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_clipboard(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.share_clipboard {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1070,9 +1084,9 @@ impl Compositor {
 
     /// Starts carrying the user's game controllers to their Android, on a thread of its own
     /// that ends with `stop`.
-    fn start_gamepads(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_gamepads(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1089,12 +1103,12 @@ impl Compositor {
 
     /// Starts giving the user's Android the computer's location, on a thread of its own that
     /// ends with `stop`. Windows' location service runs only while Android wants a location.
-    fn start_location(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_location(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.give_location {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1112,12 +1126,12 @@ impl Compositor {
     /// Starts answering the speech and spelling requests of the user's Android with Windows'
     /// voices, speech recognition and spell checker, on a thread of its own that ends with
     /// `stop`. Each of the three runs on a thread of its own besides.
-    fn start_language(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_language(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.serve_language {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1134,12 +1148,12 @@ impl Compositor {
 
     /// Starts lending the computer's Bluetooth to the user's Android, on a thread of its own
     /// that ends with `stop`. Windows' Bluetooth is used only while Android uses Bluetooth.
-    fn start_bluetooth(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_bluetooth(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.serve_bluetooth {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1157,7 +1171,7 @@ impl Compositor {
     /// Starts showing the widgets of the user's Android on the desktop, on a thread of its own
     /// that ends with `stop`. Windows that cannot open are logged; the rest of the window
     /// manager goes on.
-    fn start_widgets(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_widgets(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.show_widgets {
             return None;
         }
@@ -1166,7 +1180,7 @@ impl Compositor {
         // while a UI Automation client reads a widget's window.
         let trees: widget_automation::TreeConnect =
             Arc::new(Mutex::new((self.local_api_connector)()));
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1257,12 +1271,12 @@ impl Compositor {
 
     /// Starts answering the address lookups of the user's Android, on a thread of its own that
     /// ends with `stop`.
-    fn start_geocoding(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_geocoding(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.host_services {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1279,12 +1293,12 @@ impl Compositor {
 
     /// Starts showing what the apps in the user's Android share with the PC, on a thread of
     /// its own that ends with `stop`. Each share window runs on a thread of its own besides.
-    fn start_shares(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_shares(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.host_services {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1306,7 +1320,7 @@ impl Compositor {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1546,11 +1560,11 @@ impl Compositor {
 
         let (events_tx, events_rx) = mpsc::channel();
         let (requests_tx, requests_rx) = mpsc::channel();
-        let manager_stop = Arc::new(AtomicBool::new(false));
+        let manager_stop = Stop::new();
         let (fronts_tx, fronts_rx) = mpsc::channel();
         let gestures_thread = gestures.and_then(|gestures| {
             let connector = (self.local_api_connector)();
-            let stop = Arc::clone(&manager_stop);
+            let stop = manager_stop.shared_flag();
             let logger = self.logger.clone();
             thread::Builder::new()
                 .name("dsa-wm-touch-gestures".into())
@@ -1578,7 +1592,7 @@ impl Compositor {
             launcher,
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
-            stop: Arc::clone(&manager_stop),
+            stop: manager_stop.shared_flag(),
             idle: Arc::clone(&idle),
             device,
             fronts,
@@ -1602,7 +1616,7 @@ impl Compositor {
             .ok();
 
         let accept_events = events_tx.clone();
-        let accept_stop = Arc::clone(&manager_stop);
+        let accept_stop = manager_stop.clone();
         let accept_logger = self.logger.clone();
         let accept_gpu = gpu_for_hosts.clone();
         let acceptor = thread::Builder::new()
@@ -1652,7 +1666,7 @@ impl Compositor {
         }
         let trim_idle = Arc::clone(&idle);
         let trim_let_go = Arc::clone(&self.video_let_go);
-        let trim_stop = Arc::clone(&manager_stop);
+        let trim_stop = manager_stop.shared_flag();
         let trim_logger = self.logger.clone();
         let trim_presence = self.presence.clone();
         let trimmer = thread::Builder::new()
@@ -1704,7 +1718,7 @@ impl Compositor {
 
         let settings_events = events_tx.clone();
         let settings_connector = (self.local_api_connector)();
-        let settings_stop = Arc::clone(&manager_stop);
+        let settings_stop = manager_stop.shared_flag();
         let settings_logger = self.logger.clone();
         let app_windows = thread::Builder::new()
             .name("dsa-wm-app-windows".into())
@@ -1775,7 +1789,7 @@ fn note_tasks(idle: &Mutex<IdleTrim>, event: &ManagerEvent) {
 #[derive(Default)]
 struct TaskWindowThreads {
     /// Stops the manager and the listener for the app window hosts.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Stop>,
     threads: Vec<thread::JoinHandle<()>>,
 }
 
@@ -1788,7 +1802,7 @@ impl TaskWindowThreads {
             let _ = presenter.present_displays(None);
         }
         if let Some(stop) = &self.stop {
-            stop.store(true, Ordering::SeqCst);
+            stop.stop();
         }
         for thread in self.threads {
             let _ = thread.join();

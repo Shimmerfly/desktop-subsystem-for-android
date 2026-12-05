@@ -33,7 +33,7 @@ use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
 use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::stream::{accept_with_timeout, FramedConnection, StreamSocket};
+use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Connection, Connector, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -2172,25 +2172,61 @@ impl StreamSocket for Tcp {
     }
 }
 
-struct TcpListener(std::net::TcpListener);
+/// The standard library has no readiness wait for a TCP listener, so this test vehicle
+/// accepts on a thread of its own, blocked in `accept`, and hands each connection over a
+/// channel the closer can also end.
+struct TcpListener {
+    accepted: std::sync::mpsc::Receiver<Option<std::net::TcpStream>>,
+    wake: Arc<Mutex<std::sync::mpsc::Sender<Option<std::net::TcpStream>>>>,
+}
+
+impl TcpListener {
+    fn new(listener: std::net::TcpListener) -> TcpListener {
+        let (send, accepted) = std::sync::mpsc::channel();
+        let wake = Arc::new(Mutex::new(send.clone()));
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                if send.send(Some(stream)).is_err() {
+                    return;
+                }
+            }
+        });
+        TcpListener { accepted, wake }
+    }
+}
 
 impl dsa_transport::Listener for TcpListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let (stream, _) = accept_with_timeout(timeout, || self.0.accept())?;
-        stream.set_nonblocking(false)?;
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let next = match timeout {
+            None => self.accepted.recv().map_err(|_| TransportError::Closed)?,
+            Some(timeout) => match self.accepted.recv_timeout(timeout) {
+                Ok(next) => next,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(TransportError::Timeout)
+                }
+                Err(_) => return Err(TransportError::Closed),
+            },
+        };
+        let stream = next.ok_or(TransportError::Closed)?;
         Ok(Box::new(FramedConnection::new(Tcp(stream))))
+    }
+
+    fn closer(&self) -> dsa_transport::Closer {
+        let wake = Arc::clone(&self.wake);
+        dsa_transport::Closer::new(move || {
+            let _ = wake.lock().unwrap().send(None);
+        })
     }
 }
 
 #[test]
 fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().unwrap();
     let launcher = FakeLauncher::default();
     let session = Session::new(
         launcher.clone(),
-        Box::new(TcpListener(listener)),
+        Box::new(TcpListener::new(listener)),
         ControlHandshake::new("dsa-host test", WAIT),
         SessionConfig {
             connect_timeout: WAIT,
@@ -3755,7 +3791,7 @@ fn nothing_for_the_guest(agent: &mut Box<dyn Connection>) {
 }
 
 /// Asserts that no watcher hears of anything for a while.
-fn nothing_for_the_host(watch: &Receiver<String>) {
+fn nothing_for_the_host(watch: &dsa_host_core::queue::Receiver<String>) {
     if let Ok(text) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {text:?}");
     }
@@ -3925,7 +3961,9 @@ fn send_image(agent: &mut Box<dyn Connection>, clip_id: u32, png: &[u8]) {
     }
 }
 
-fn nothing_for_the_host_clips(watch: &Receiver<dsa_host_core::clipboard::Clip>) {
+fn nothing_for_the_host_clips(
+    watch: &dsa_host_core::queue::Receiver<dsa_host_core::clipboard::Clip>,
+) {
     if let Ok(clip) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {clip:?}");
     }
@@ -4094,7 +4132,7 @@ fn clicked(key: &str) -> Body {
     Body::NotificationClicked(dsa_protocol::control::NotificationClicked { key: key.into() })
 }
 
-fn nothing_for_the_watcher(watch: &Receiver<NotificationEvent>) {
+fn nothing_for_the_watcher(watch: &dsa_host_core::queue::Receiver<NotificationEvent>) {
     if let Ok(event) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the watcher heard of {event:?}");
     }
@@ -6626,7 +6664,7 @@ fn next_print_result(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::
 /// Sends a whole print job from the agent, and returns what the watcher was given.
 fn print_from_guest(
     agent: &mut Box<dyn Connection>,
-    watch: &Receiver<PrintEvent>,
+    watch: &dsa_host_core::queue::Receiver<PrintEvent>,
     guest_id: u32,
 ) -> PrintJob {
     send_body(agent, print_job(guest_id, REPORT.len() as u64));
@@ -6901,8 +6939,7 @@ fn fr30_a_controller_connected_before_the_guest_reaches_it_and_its_rumble_comes_
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
-    let (played, rumble) = std::sync::mpsc::channel();
-    session.watch_gamepad_rumble(Box::new(move |effect| played.send(effect).is_ok()));
+    let rumble = session.watch_gamepad_rumble();
     let pad = GamepadInfo {
         pad_id: 1,
         name: "Xbox Controller".into(),
@@ -7624,7 +7661,6 @@ fn geocode_until_answered(
 fn fr36_network_location_and_geocoder_come_from_the_host() {
     use dsa_host_core::geocode;
     use dsa_protocol::control::{GeocodeRequest, GeocodeStatus, LocationRequest};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7654,9 +7690,9 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     // session, from the boundary data the host keeps.
     let (_service, connector) = service_over(&session);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        let (seen, stop) = (Arc::clone(&seen), stop.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut geocoder = RecordingGeocoder {
@@ -7764,7 +7800,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     assert_eq!(invalid.request_id, 9);
     assert_eq!(invalid.status, GeocodeStatus::Invalid as i32);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
 }
 
@@ -7836,7 +7872,6 @@ fn shared_text(text: &str) -> dsa_protocol::control::DragItem {
 #[test]
 fn fr36_sharing_hands_content_to_the_host_share_ui() {
     use dsa_protocol::control::{DragData, DragEnd, ShareOutcome, ShareToHost};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7844,9 +7879,9 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     let spool = std::env::temp_dir().join(format!("dsa-share-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spool);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop, spool) = (Arc::clone(&seen), Arc::clone(&stop), spool.clone());
+        let (seen, stop, spool) = (Arc::clone(&seen), stop.clone(), spool.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut ui = FakeShareUi { seen };
@@ -7939,7 +7974,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     assert_eq!(content.links, vec!["https://example.com/trip".to_string()]);
     assert_eq!(files, &vec![("photo.jpg".to_string(), photo)]);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
     let _ = std::fs::remove_dir_all(&spool);
 }

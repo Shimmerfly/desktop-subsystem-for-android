@@ -73,7 +73,7 @@ fn pr5_the_server_learns_the_clients_user_from_the_kernel() {
     let _client = UnixLocalConnector { path }
         .connect(Duration::from_secs(1))
         .unwrap();
-    let (_, peer) = listener.accept(Duration::from_secs(5)).unwrap();
+    let (_, peer) = listener.accept(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(peer.user, format!("uid:{}", current_uid()));
 }
 
@@ -110,7 +110,7 @@ fn fr4_a_unix_connection_hands_out_a_second_sender_for_another_thread() {
     // must give a sender of its own; without one an app's window host could not attach.
     let (mut listener, mut connector) = unix_pair();
     let mut client = connector.connect(Duration::from_secs(1)).unwrap();
-    let mut server = listener.accept(Duration::from_secs(1)).unwrap();
+    let mut server = listener.accept(Some(Duration::from_secs(1))).unwrap();
     let mut sender = server
         .try_clone_sender()
         .expect("a Unix connection gives a second sender");

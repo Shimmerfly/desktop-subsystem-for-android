@@ -2,8 +2,7 @@
 //! the user's session over the local API (the in-memory transport), which answers them with
 //! fake host services, and the answers come back to the guest the same way.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -216,7 +215,7 @@ impl UserAndroid for Guest {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
     fn serve_language(&self) -> Option<Served> {
@@ -241,14 +240,14 @@ impl UserAndroid for Guest {
 struct Serving {
     /// What the client told the guest of the host's voices as it started.
     announced: Vec<Body>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     client: Option<thread::JoinHandle<()>>,
     _service: RunningService,
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stop();
         if let Some(client) = self.client.take() {
             let _ = client.join();
         }
@@ -262,9 +261,9 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = RunningService::start(Box::new(listener), androids);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let client = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             let (speech, recognition, spelling) = (host.clone(), host.clone(), host);
             let backends = Backends {

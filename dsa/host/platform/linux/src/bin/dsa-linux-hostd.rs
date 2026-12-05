@@ -14,17 +14,8 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::time::Duration;
-
     use dsa_host_linux::config::{HostConfig, DEFAULT_CONFIG};
-
-    static SIGNALLED: AtomicBool = AtomicBool::new(false);
-
-    extern "C" fn on_signal(_: libc::c_int) {
-        SIGNALLED.store(true, Ordering::SeqCst);
-    }
+    use dsa_transport::Stop;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The service starts this program again as a user, to reach that user's Secret Service,
@@ -53,24 +44,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let handler: extern "C" fn(libc::c_int) = on_signal;
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    // SAFETY: ignoring a signal has no preconditions.
     unsafe {
-        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
         // A client that goes away mid-answer is an error to report, not a reason to die.
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        std::thread::spawn(move || loop {
-            if SIGNALLED.load(Ordering::SeqCst) {
-                stop.store(true, Ordering::SeqCst);
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        });
+    // SIGTERM and SIGINT end the service the moment they come.
+    let stop = Stop::new();
+    if let Err(error) = dsa_host_unix::signals::stop_on_signals(stop.clone()) {
+        eprintln!("dsa-linux-hostd: the stop signals cannot be handled: {error}");
+        return ExitCode::FAILURE;
     }
     let build = format!("dsa-linux-hostd {}", dsa_host_linux::VERSION);
     match dsa_host_linux::service::serve(config, &build, stop) {

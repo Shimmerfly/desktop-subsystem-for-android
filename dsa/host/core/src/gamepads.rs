@@ -10,14 +10,14 @@
 //! Nothing here names a host operating system API.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Closer, Connector, Stop};
 
 use crate::host_api::GamepadStream;
 use crate::host_api::{ClientError, GamepadSender, HostApiClient};
@@ -310,18 +310,10 @@ pub enum HubCommand {
     },
 }
 
-/// What hands a window manager's connection a command of the service: false once the
-/// connection is gone.
-pub type HubWriter = Box<dyn FnMut(&HubCommand) -> bool + Send>;
-
-/// What plays the rumble effects of a user's Android on the controllers of one window manager:
-/// false once it no longer takes them.
-pub type RumbleSink = Box<dyn FnMut(GamepadRumble) -> bool + Send>;
-
 #[derive(Default)]
 struct HubUser {
     inventory: Vec<GamepadReport>,
-    watchers: Vec<(u64, HubWriter)>,
+    watchers: Vec<(u64, crate::queue::Sender<HubCommand>)>,
 }
 
 /// The service's view of each user's controllers: the latest list the user's window manager
@@ -334,16 +326,17 @@ pub struct GamepadHub {
 }
 
 impl GamepadHub {
-    /// A window manager of `user` carries the controllers from now on, and hears the service's
-    /// commands through `writer` the moment they are made: its ID.
-    pub fn join(&self, user: &str, writer: HubWriter) -> u64 {
+    /// A window manager of `user` carries the controllers from now on: its ID, and what the
+    /// service sends it.
+    pub fn join(&self, user: &str) -> (u64, crate::queue::Receiver<HubCommand>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = crate::queue::channel();
         self.lock()
             .entry(user.to_string())
             .or_default()
             .watchers
-            .push((id, writer));
-        id
+            .push((id, sender));
+        (id, receiver)
     }
 
     /// The window manager `id` of `user` went away. With the last one, so does the list.
@@ -390,7 +383,9 @@ impl GamepadHub {
         let Some(entry) = users.get_mut(user) else {
             return false;
         };
-        entry.watchers.retain_mut(|(_, writer)| writer(&command));
+        entry
+            .watchers
+            .retain(|(_, sender)| sender.send(command.clone()).is_ok());
         !entry.watchers.is_empty()
     }
 
@@ -813,11 +808,11 @@ pub fn follow(
     build: &str,
     source: &mut dyn GamepadSource,
     active: &dyn Fn() -> bool,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_gamepads());
         let mut stream = match stream {
@@ -829,13 +824,13 @@ pub fn follow(
                     ));
                     warned = true;
                 }
-                sleep_unless(stop, RETRY);
+                crate::follower::wait(stop, RETRY);
                 continue;
             }
         };
         warned = false;
         let mut link = Link::new();
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.is_stopped() {
             let read = source_read(source);
             if let Err(why) = link.pads(read, active(), &mut stream, log) {
                 log(&format!("gamepads: the service connection ended: {why}"));
@@ -860,7 +855,7 @@ pub fn follow(
             });
         }
         link.end(&mut |pad, strong, weak| source.rumble(pad, strong, weak));
-        sleep_unless(stop, RETRY);
+        crate::follower::wait(stop, RETRY);
     }
 }
 
@@ -890,6 +885,8 @@ enum Wake {
     Signal(PadSignal),
     Service(u64, FromService),
     Ended(u64, String),
+    /// The owner stopped the carrier.
+    Stopped,
 }
 
 /// Where a platform that hears its controllers sends what it hears, from any thread; made by
@@ -928,8 +925,8 @@ pub fn pad_signals() -> (PadSignals, PadWaits) {
     )
 }
 
-/// Carries the host's controllers to the user's Android for as long as the process runs, as
-/// [`follow`] does, for a platform that hears its controllers come, go and change: it waits on
+/// Carries the host's controllers to the user's Android until `stop` is set, as [`follow`]
+/// does, for a platform that hears its controllers come, go and change: it waits on
 /// what the platform signals and on what the service sends, and wakes on its own only when a
 /// rumble ends or a held report to the Games page is due. `active` is whether the controllers
 /// reach Android at the start; `rumble` runs a controller's motors. What the service sends is
@@ -939,13 +936,21 @@ pub fn follow_events(
     build: &str,
     waits: PadWaits,
     mut active: bool,
+    stop: &Stop,
     rumble: &mut dyn FnMut(u32, u16, u16),
     log: &dyn Fn(&str),
 ) {
+    // A stop wakes the wait at once, like any other signal.
+    let _stopping = {
+        let wake = waits.sender.clone();
+        stop.close_on_stop(Closer::new(move || {
+            let _ = wake.send(Wake::Stopped);
+        }))
+    };
     let mut warned = false;
     let mut pads: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = Vec::new();
     let mut connection: u64 = 0;
-    loop {
+    while !stop.is_stopped() {
         connection += 1;
         let mut connector = connect();
         let watch = HostApiClient::connect(&mut *connector, build, CONNECT_TIMEOUT)
@@ -1030,6 +1035,10 @@ pub fn follow_events(
                     alive = false;
                     Ok(())
                 }
+                Some(Wake::Stopped) => {
+                    link.end(rumble);
+                    return;
+                }
                 // What an earlier connection's reader said.
                 Some(Wake::Service(..) | Wake::Ended(..)) => Ok(()),
                 // A held report's time came.
@@ -1061,19 +1070,13 @@ fn wait_out(
         match waits.receiver.recv_timeout(left) {
             Ok(Wake::Signal(PadSignal::Pads(now))) => *pads = now,
             Ok(Wake::Signal(PadSignal::Active(now))) => *active = now,
+            Ok(Wake::Stopped) => return false,
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => break,
             Err(RecvTimeoutError::Disconnected) => return false,
         }
     }
     true
-}
-
-fn sleep_unless(stop: &AtomicBool, wait: Duration) {
-    let deadline = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[cfg(test)]
@@ -1277,11 +1280,7 @@ mod tests {
         let hub = GamepadHub::default();
         assert_eq!(hub.list("alice", &[]), (Vec::new(), false));
         assert!(!hub.send("alice", HubCommand::Choices(Vec::new())));
-        let (sender, commands) = std::sync::mpsc::channel();
-        let id = hub.join(
-            "alice",
-            Box::new(move |command: &HubCommand| sender.send(command.clone()).is_ok()),
-        );
+        let (id, commands) = hub.join("alice");
         hub.report("alice", vec![report(0, "xinput:0"), report(1, "xinput:1")]);
         let (list, watched) = hub.list("alice", &["xinput:1".to_string()]);
         assert!(watched);

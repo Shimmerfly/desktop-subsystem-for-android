@@ -17,7 +17,6 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::language::server::{self, Backends};
@@ -37,7 +36,7 @@ const BUILD: &str = "dsa-devices speech and spelling";
 const NO_RECOGNITION: &str = "this desktop has no speech recognition service that programs share";
 
 /// Serves the user's Android with the desktop's speech and spelling until `stop` is set.
-pub fn serve(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+pub fn serve(mut connector: Box<dyn Connector>, stop: dsa_transport::Stop, log: Log) {
     let backends = Backends {
         speech: Box::new(|| Box::new(SpeechDispatcher::default()) as Box<dyn SpeechSynthesizer>),
         recognition: Box::new(|| {

@@ -9,18 +9,17 @@
 //! Each user's session has a [`CidListener`] for its VM's CID on each port it serves, so one
 //! user's guest never reaches another user's session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_bridge::BridgeStream;
 use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Closer, Connection, Listener, TransportError};
 
 /// Any CID: a listener bound to it accepts from every guest.
 pub const VMADDR_CID_ANY: u32 = libc::VMADDR_CID_ANY;
@@ -220,10 +219,90 @@ pub fn connect_stream(cid: u32, port: u32, timeout: Duration) -> io::Result<Box<
 /// How many accepted connections may wait for their session.
 const QUEUE: usize = 16;
 
+/// The connections waiting for one guest's listener. The hub's thread fills it; the
+/// listener's thread sleeps on it until a connection comes, the listener is replaced by a
+/// newer one for the same guest, or its closer ends it.
+struct Route {
+    state: Mutex<RouteState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct RouteState {
+    streams: VecDeque<VsockStream>,
+    /// A newer listener took the guest's connections.
+    replaced: bool,
+    /// The listener's closer was used.
+    closed: bool,
+}
+
+impl Route {
+    fn new() -> Arc<Route> {
+        Arc::new(Route {
+            state: Mutex::new(RouteState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RouteState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hands `stream` to the listener; a full queue means the session is not taking
+    /// connections, and this one goes.
+    fn offer(&self, stream: VsockStream) {
+        let mut state = self.lock();
+        if state.closed || state.replaced || state.streams.len() >= QUEUE {
+            return;
+        }
+        state.streams.push_back(stream);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn end(&self, replaced: bool) {
+        let mut state = self.lock();
+        if replaced {
+            state.replaced = true;
+        } else {
+            state.closed = true;
+        }
+        state.streams.clear();
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn take(&self, timeout: Option<Duration>) -> Result<VsockStream, TransportError> {
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+        let mut state = self.lock();
+        loop {
+            if state.closed || state.replaced {
+                return Err(TransportError::Closed);
+            }
+            if let Some(stream) = state.streams.pop_front() {
+                return Ok(stream);
+            }
+            state = match deadline {
+                None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(TransportError::Timeout);
+                    }
+                    self.changed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+        }
+    }
+}
+
 /// One port of the host, served for every guest, each connection handed to its CID's listener.
 pub struct VsockHub {
     port: u32,
-    routes: Mutex<HashMap<u32, (u64, SyncSender<VsockStream>)>>,
+    routes: Mutex<HashMap<u32, (u64, Arc<Route>)>>,
     generations: AtomicU64,
 }
 
@@ -308,12 +387,9 @@ impl VsockHub {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&cid)
-                .map(|(_, sender)| sender.clone());
+                .map(|(_, route)| Arc::clone(route));
             match route {
-                // A full queue means the session is not taking connections; this one goes.
-                Some(route) => {
-                    let _ = route.try_send(stream);
-                }
+                Some(route) => route.offer(stream),
                 None => eprintln!(
                     "vsock port {}: closed a connection from the guest at {cid}, which no \
                      session runs",
@@ -327,18 +403,23 @@ impl VsockHub {
     /// and the log port) or as plain bytes (`raw`, the file server). A listener registered
     /// for the same CID before is replaced.
     pub fn listener(self: &Arc<Self>, cid: u32, raw: bool) -> CidListener {
-        let (sender, receiver) = mpsc::sync_channel(QUEUE);
+        let route = Route::new();
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
-        self.routes
+        let replaced = self
+            .routes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(cid, (generation, sender));
+            .insert(cid, (generation, Arc::clone(&route)));
+        // The listener this one replaces hears it at once.
+        if let Some((_, old)) = replaced {
+            old.end(true);
+        }
         CidListener {
             hub: Arc::clone(self),
             cid,
             generation,
             raw,
-            receiver,
+            route,
         }
     }
 }
@@ -349,32 +430,35 @@ pub struct CidListener {
     cid: u32,
     generation: u64,
     raw: bool,
-    receiver: Receiver<VsockStream>,
+    route: Arc<Route>,
 }
 
 impl CidListener {
     /// The next connection from this listener's guest as the plain stream, for a port the
-    /// service passes on whole (the device ports, relayed to the user's device lender).
-    pub fn accept_stream(&mut self, timeout: Duration) -> Result<VsockStream, TransportError> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(stream) => Ok(stream),
-            Err(RecvTimeoutError::Timeout) => Err(TransportError::Timeout),
-            Err(RecvTimeoutError::Disconnected) => Err(TransportError::Closed),
-        }
+    /// service passes on whole (the device ports, relayed to the user's device lender). Waits
+    /// at most `timeout` (with no limit when `None`); `Closed` once a newer listener took the
+    /// guest's connections or the closer was used.
+    pub fn accept_stream(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<VsockStream, TransportError> {
+        self.route.take(timeout)
     }
 }
 
 impl Listener for CidListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(stream) => Ok(if self.raw {
-                Box::new(RawStreamConnection::new(stream))
-            } else {
-                Box::new(FramedConnection::new(stream))
-            }),
-            Err(RecvTimeoutError::Timeout) => Err(TransportError::Timeout),
-            Err(RecvTimeoutError::Disconnected) => Err(TransportError::Closed),
-        }
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let stream = self.route.take(timeout)?;
+        Ok(if self.raw {
+            Box::new(RawStreamConnection::new(stream))
+        } else {
+            Box::new(FramedConnection::new(stream))
+        })
+    }
+
+    fn closer(&self) -> Closer {
+        let route = Arc::clone(&self.route);
+        Closer::new(move || route.end(false))
     }
 }
 

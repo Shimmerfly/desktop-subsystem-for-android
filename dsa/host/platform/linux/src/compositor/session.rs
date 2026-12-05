@@ -204,10 +204,14 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// to the main thread, which hands the windows' reports back.
 struct MainWidgets {
     to_main: ToMain,
-    reports: Receiver<WindowReport>,
+    reports: dsa_host_core::queue::Receiver<WindowReport>,
 }
 
 impl WidgetWindows for MainWidgets {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         self.to_main.send(Message::Widget(command));
     }
@@ -220,7 +224,7 @@ impl WidgetWindows for MainWidgets {
 /// Shows the widgets placed on the desktop: the watch runs on a thread of its own and
 /// reconnects when the service restarts, and the desktop's theme is followed on another, so
 /// the edit border and handles of a widget window match it.
-fn show_widgets(to_main: ToMain, reports: Receiver<WindowReport>) {
+fn show_widgets(to_main: ToMain, reports: dsa_host_core::queue::Receiver<WindowReport>) {
     {
         let to_main = to_main.clone();
         std::thread::spawn(move || {
@@ -241,11 +245,11 @@ fn show_widgets(to_main: ToMain, reports: Receiver<WindowReport>) {
     }
     std::thread::spawn(move || {
         let mut windows = MainWidgets { to_main, reports };
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         dsa_host_core::widget_windows::sync(
             Box::new(connector()),
             &mut windows,
-            stop,
+            &stop,
             WIDGETS_BUILD,
             Arc::new(log),
         );
@@ -706,9 +710,6 @@ fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
     });
 }
 
-/// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
-/// core's carrier, which waits on them and on the service, and runs the motors through
-/// `motors`.
 /// What the windows call themselves to the service when they watch and keep the key maps.
 const KEY_MAP_BUILD: &str = "dsa-compositor key map";
 
@@ -733,6 +734,9 @@ fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSave
     KeyMapSaver::new(connect, KEY_MAP_BUILD, lines)
 }
 
+/// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
+/// core's carrier, which waits on them and on the service, and runs the motors through
+/// `motors`.
 fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
     let spawned = std::thread::Builder::new()
         .name("dsa-gamepads".into())
@@ -743,11 +747,14 @@ fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
                     motors.rumble(pad_id, strong, weak);
                 }
             };
+            // The compositor carries the controllers for as long as it runs.
+            let stop = dsa_transport::Stop::new();
             dsa_host_core::gamepads::follow_events(
                 &mut connect,
                 BUILD,
                 waits,
                 false,
+                &stop,
                 &mut rumble,
                 &log,
             );
@@ -904,7 +911,7 @@ struct Main {
     /// Where the apps' requests to pin a shortcut go to be asked about.
     pins: Option<Sender<PinShortcutRequest>>,
     /// Where the widget windows' reports go, to the widgets' watch.
-    widget_reports: Sender<WindowReport>,
+    widget_reports: dsa_host_core::queue::Sender<WindowReport>,
     /// The renderer process, whose word on its GPU device is followed.
     renderer: Arc<RendererClient>,
     /// The renderer's count of device changes last seen: a change is a GPU reset.
@@ -1433,7 +1440,7 @@ pub fn run() -> Result<(), String> {
         .then(|| Arc::new(Mutex::new(Vec::new())));
     let renderer = start_renderer(frames.clone(), images.clone(), waker);
     let accessibility = start_accessibility(to_main.clone());
-    let (widget_reports, widget_report_receiver) = mpsc::channel();
+    let (widget_reports, widget_report_receiver) = dsa_host_core::queue::channel();
     show_widgets(to_main.clone(), widget_report_receiver);
 
     let key_map_saver = follow_key_maps(to_main.clone());

@@ -2,16 +2,17 @@
 //! report back, and the watch that ties them to the service's widgets ([`sync`]).
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use dsa_protocol::host_api::types::PointerAction;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::geometry::{android_density, placement_of, ScreenRect};
-use crate::host_api::HostApiClient;
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::queue::Bell;
 use crate::session::SessionState;
 use crate::widgets::{Placement, Widget, WidgetEvent, WidgetFrame};
 
@@ -23,9 +24,6 @@ const ANSWER: Duration = Duration::from_secs(5);
 
 /// How long to wait before connecting again after the service could not be reached.
 const RETRY: Duration = Duration::from_secs(1);
-
-/// How long the watch waits for the service before it passes on what the windows reported.
-const POLL: Duration = Duration::from_millis(15);
 
 /// What the window manager asks of the widget windows.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +89,8 @@ pub trait WidgetWindows {
     fn command(&mut self, command: WindowCommand);
     /// What the windows reported since the last call.
     fn reports(&mut self) -> Vec<WindowReport>;
+    /// Rings `bell` for each report from now on, so the watch sleeps until one comes.
+    fn ring_on_reports(&mut self, bell: &Bell);
 }
 
 /// The command a change to the widgets is for the windows.
@@ -206,18 +206,18 @@ fn send_reports(
 pub fn sync(
     mut connector: Box<dyn Connector>,
     windows: &mut dyn WidgetWindows,
-    stop: Arc<AtomicBool>,
+    stop: &Stop,
     build: &str,
     log: Log,
 ) {
     let mut last_error = String::new();
     let mut started_android = false;
     let mut shown: HashSet<i32> = HashSet::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(&mut *connector, build, ANSWER)
             .and_then(|client| client.watch_widgets());
         let requests = HostApiClient::connect(&mut *connector, build, ANSWER);
-        let (mut stream, mut requests) = match (stream, requests) {
+        let (stream, mut requests) = match (stream, requests) {
             (Ok(stream), Ok(requests)) => (stream, requests),
             (Err(error), _) | (_, Err(error)) => {
                 let error = error.to_string();
@@ -225,7 +225,7 @@ pub fn sync(
                     log(&format!("widgets cannot reach the service: {error}"));
                     last_error = error;
                 }
-                thread::sleep(RETRY);
+                stop.wait_timeout(RETRY);
                 continue;
             }
         };
@@ -260,34 +260,83 @@ pub fn sync(
             shown.insert(widget.widget_id);
             windows.command(WindowCommand::Place(widget));
         }
-        while !stop.load(Ordering::Relaxed) {
-            let mut settings = |widget_id: i32| {
-                match HostApiClient::connect(&mut *connector, build, ANSWER) {
-                    Ok(client) => {
-                        let thread_log = Arc::clone(&log);
-                        let spawned = thread::Builder::new()
-                            .name("dsa-wm-widget-settings".into())
-                            .spawn(move || reconfigure(client, widget_id, &*thread_log));
-                        if let Err(why) = spawned {
-                            log(&format!(
-                                "the settings of widget {widget_id} did not open: {why}"
-                            ));
+        // A thread of the stream's own waits for the widgets' changes with no time limit;
+        // this one, which drives the windows, sleeps until a change or a report rings it.
+        let split = stream.closer().map(|closer| (stream, closer));
+        let (mut stream, closer) = match split {
+            Ok(split) => split,
+            Err(error) => {
+                log(&format!("widgets cannot reach the service: {error}"));
+                stop.wait_timeout(RETRY);
+                continue;
+            }
+        };
+        let bell = Bell::new();
+        windows.ring_on_reports(&bell);
+        let (changes, changed) = crate::queue::channel::<Result<WidgetEvent, String>>();
+        changed.ring(&bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        thread::scope(|scope| {
+            let reading = thread::Builder::new()
+                .name("dsa-wm-widgets-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match stream.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(event)) => {
+                            if changes.send(Ok(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = changes.send(Err(error.to_string()));
+                            return;
                         }
                     }
-                    Err(error) => log(&format!(
-                        "the settings of widget {widget_id} did not open: the service cannot be reached: {error}"
-                    )),
-                }
-            };
-            let reports = windows.reports();
-            if let Err(error) = send_reports(&mut requests, reports, &*log, &mut settings) {
-                log(&format!(
-                    "a widget's window did not reach the service: {error}"
-                ));
-                break;
+                });
+            if let Err(why) = reading {
+                log(&format!("the widgets' reader did not start: {why}"));
+                return;
             }
-            match stream.next(POLL) {
-                Ok(Some(event)) => {
+            let mut seen = 0;
+            'connected: loop {
+                let mut settings = |widget_id: i32| {
+                    match HostApiClient::connect(&mut *connector, build, ANSWER) {
+                        Ok(client) => {
+                            let thread_log = Arc::clone(&log);
+                            let spawned = thread::Builder::new()
+                                .name("dsa-wm-widget-settings".into())
+                                .spawn(move || reconfigure(client, widget_id, &*thread_log));
+                            if let Err(why) = spawned {
+                                log(&format!(
+                                    "the settings of widget {widget_id} did not open: {why}"
+                                ));
+                            }
+                        }
+                        Err(error) => log(&format!(
+                            "the settings of widget {widget_id} did not open: the service cannot be reached: {error}"
+                        )),
+                    }
+                };
+                let reports = windows.reports();
+                if let Err(error) = send_reports(&mut requests, reports, &*log, &mut settings) {
+                    log(&format!(
+                        "a widget's window did not reach the service: {error}"
+                    ));
+                    break;
+                }
+                for event in changed.try_iter() {
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(error) => {
+                            if !stop.is_stopped() {
+                                log(&format!(
+                                    "the widgets' connection to the service ended: {error}"
+                                ));
+                            }
+                            break 'connected;
+                        }
+                    };
                     match &event {
                         WidgetEvent::Placed(widget) => {
                             shown.insert(widget.widget_id);
@@ -301,15 +350,13 @@ pub fn sync(
                         windows.command(command);
                     }
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    log(&format!(
-                        "the widgets' connection to the service ended: {error}"
-                    ));
+                if !bell.wait(&mut seen) {
                     break;
                 }
             }
-        }
+            // The reader ends with the connection.
+            closer.close();
+        });
     }
     for id in shown {
         windows.command(WindowCommand::Remove(id));
@@ -321,11 +368,15 @@ pub fn sync(
 /// The Linux and macOS window managers run their widget windows on their main thread so.
 pub struct ChannelWidgetWindows {
     pub commands: std::sync::mpsc::Sender<WindowCommand>,
-    pub reports: std::sync::mpsc::Receiver<WindowReport>,
+    pub reports: crate::queue::Receiver<WindowReport>,
     pub wake: Box<dyn Fn() + Send>,
 }
 
 impl WidgetWindows for ChannelWidgetWindows {
+    fn ring_on_reports(&mut self, bell: &Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         if self.commands.send(command).is_ok() {
             (self.wake)();

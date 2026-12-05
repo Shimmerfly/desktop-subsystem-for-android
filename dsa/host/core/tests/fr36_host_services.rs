@@ -1552,7 +1552,7 @@ fn passkey_response(agent: &mut Box<dyn Connection>, request_id: u64) -> control
 /// Sends `request` and expects it refused without any ceremony reaching the watcher.
 fn refused(
     agent: &mut Box<dyn Connection>,
-    watch: &std::sync::mpsc::Receiver<PasskeyEvent>,
+    watch: &dsa_host_core::queue::Receiver<PasskeyEvent>,
     request: control::PasskeyRequest,
     why: &str,
 ) -> String {

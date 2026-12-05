@@ -431,10 +431,10 @@ fn main() -> std::process::ExitCode {
 
     // The waiting window stays until the app's first window opens, so the taskbar never loses
     // the app in between: the windows' thread closes it as that window opens. An app that never
-    // opens a window does not leave it on the screen for longer than a minute.
+    // opens a window does not leave it on the screen for longer than core's wait.
     let first_window = starting.map(|window| {
         let control = window.detach();
-        control.close_after(std::time::Duration::from_secs(60));
+        control.close_after(dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT);
         Box::new(move || control.close()) as dsa_host_windows::app_window::window::FirstWindow
     });
 

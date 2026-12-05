@@ -63,13 +63,14 @@ class ImageLayoutTests(unittest.TestCase):
     def test_nfr2_channeld_may_arm_a_cpu_stall_trigger_on_each_app_process_group(self):
         # An app process that runs where it is is heard through a CPU stall trigger on its
         # group's cpu.pressure, which zygote makes as root (mode 0644): the daemon writes it with
-        # CAP_DAC_OVERRIDE, which init gives it and the policy lets it use. Android's policy
-        # allows dac_override only to dac_override_allowed, so the domain must be in it, on
-        # Android 16 and 17 alike (one policy file for both).
+        # CAP_DAC_OVERRIDE, which init gives it and the policy lets it use. The policy must not
+        # name dac_override_allowed: only neverallow rules use that attribute, and the built
+        # plat_sepolicy.cil of Android 16 and 17 leaves those rules and its declaration out, so
+        # naming it stops the policy from compiling.
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         self.assertRegex(cil, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
-        self.assertRegex(cil, r"\(typeattributeset dac_override_allowed \([^)]*\bdsa_channeld\b")
+        self.assertNotIn("dac_override_allowed", re.sub(r";[^\n]*", "", cil))
         self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwrite\b")
         self.assertRegex(cil, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bopen\b")
         rc = (here / "dsa-channeld.rc").read_text()

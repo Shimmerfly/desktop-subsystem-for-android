@@ -7,7 +7,6 @@
 //! for Enterprise, which Microsoft is retiring. Nothing is sent over the network, so the
 //! position stays on the PC.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use dsa_host_core::geocode;
@@ -21,7 +20,7 @@ const BUILD: &str = "dsa-wm geocode";
 /// Answers the address lookups of the user's Android until `stop`.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log = |line: &str| note(logger.as_deref(), line);

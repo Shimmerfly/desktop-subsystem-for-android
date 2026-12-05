@@ -2,7 +2,6 @@
 //! with in-memory listeners standing in for the clients' callbacks.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{
@@ -64,8 +63,8 @@ fn task_updated(task_id: i32) -> Vec<u8> {
 const AGENT: Peer = Peer(1200);
 const COMPOSER: Peer = Peer(800);
 
-fn router() -> (Router, mpsc::Receiver<Vec<u8>>) {
-    let (to_host, host) = mpsc::channel();
+fn router() -> (Router, dsa_guest_channeld::to_host::FromGuest) {
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let is_agent = |peer| {
         if peer == AGENT {
             Ok(())
@@ -451,7 +450,7 @@ fn fr3_a_host_that_connects_again_learns_the_apps_before_their_tasks() {
 }
 
 /// What the host was sent, without the reports of how far the guest has got.
-fn apart_from_boot(host: &mpsc::Receiver<Vec<u8>>) -> Vec<Vec<u8>> {
+fn apart_from_boot(host: &dsa_guest_channeld::to_host::FromGuest) -> Vec<Vec<u8>> {
     host.try_iter()
         .filter(|frame| boot_report(frame).is_none())
         .collect()
@@ -465,7 +464,7 @@ fn boot_report(frame: &[u8]) -> Option<(bool, bool)> {
     }
 }
 
-fn reports(host: &mpsc::Receiver<Vec<u8>>) -> Vec<(bool, bool)> {
+fn reports(host: &dsa_guest_channeld::to_host::FromGuest) -> Vec<(bool, bool)> {
     host.try_iter()
         .filter_map(|frame| boot_report(&frame))
         .collect()
@@ -859,14 +858,14 @@ fn fr30_the_hosts_controllers_stop_at_the_daemon_and_the_system_settings_reach_t
         fn make(
             &self,
             _: &GamepadConnected,
-            _: mpsc::Sender<Vec<u8>>,
+            _: dsa_guest_channeld::to_host::ToHost,
         ) -> Result<Box<dyn VirtualPad>, String> {
             Ok(Box::new(Pad(self.clone())))
         }
     }
 
     let (router, _host) = router();
-    let (to_host, _) = mpsc::channel();
+    let (to_host, _) = dsa_guest_channeld::to_host::channel();
     let pads = Pads::default();
     let router = router.on_gamepads(Arc::new(GamepadDevices::new(
         Box::new(pads.clone()),
@@ -932,7 +931,7 @@ fn fr36_only_the_agent_sends_backups_and_passkey_requests() {
 #[test]
 fn nfr1_the_daemon_fills_in_each_listed_process_share_of_the_system_disk() {
     use dsa_protocol::control::{GuestMemory, ProcessMemory};
-    let (to_host, host) = mpsc::channel();
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Ok(())).on_dax_share(|pid| match pid {
         655 => Some(80 * 1024),
         3433 => Some(12 * 1024),
@@ -965,7 +964,7 @@ fn nfr1_the_daemon_fills_in_each_listed_process_share_of_the_system_disk() {
         .collect();
     assert_eq!(shares, [(655, 80 * 1024), (3433, 12 * 1024), (9999, 0)]);
     // Never more than the process's PSS, which it is part of.
-    let (to_host, host) = mpsc::channel();
+    let (to_host, host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Ok(())).on_dax_share(|_| Some(500 * 1024));
     router
         .from_guest(
