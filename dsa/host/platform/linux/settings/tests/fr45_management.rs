@@ -311,6 +311,52 @@ fn fr45_the_pages_follow_a_change_on_the_watch_without_a_timer() {
 }
 
 /// The translations of a `.po` file of single-line entries.
+#[test]
+fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
+    use dsa_settings_linux::model::{AltStore, Gapps};
+    let stores = AltStore::read_all(&json!({"stores": [
+        {"id": "fdroid", "name": "F-Droid", "package": "org.fdroid.fdroid",
+         "homepage": "https://f-droid.org/", "installed": false, "version": "",
+         "blocked_by": "organization"},
+        {"id": "microg", "name": "microG", "package": "com.google.android.gms",
+         "homepage": "https://microg.org/", "installed": false, "version": "",
+         "blocked_by": "google_play"},
+    ]}));
+    let gapps = Gapps::read(&json!({
+        "package": null, "installed": false, "android": null, "restart_needed": false,
+        "blocked_by": "microg",
+        "terms_url": "https://policies.google.com/terms",
+        "registration_url": "https://www.google.com/android/uncertified/",
+    }));
+
+    // Locked: no Install, and the rows name the organization (the lock), not each other.
+    for store in &stores {
+        let locked = store.under_policy(false);
+        assert_eq!(locked.blocked_by, "organization");
+        assert!(!locked.can_install(false));
+        assert!(!locked.blocked_by_google_play());
+        assert_eq!(
+            view::alt_store_status(&locked, false, None),
+            "Not installed"
+        );
+    }
+    let locked = gapps.under_policy(false);
+    assert!(!locked.can_install(false));
+    assert!(!locked.blocked());
+    assert_eq!(view::gapps_blocked_text(&locked), "");
+
+    // The policy lifts: a list read while it held no longer blocks, and the exclusion shows.
+    let fdroid = stores[0].under_policy(true);
+    assert!(fdroid.can_install(false));
+    let microg = stores[1].under_policy(true);
+    assert!(!microg.can_install(false));
+    assert!(microg.blocked_by_google_play());
+    let free = gapps.under_policy(true);
+    assert!(free.blocked());
+    assert!(!free.can_install(false));
+    assert_ne!(view::gapps_blocked_text(&free), "");
+}
+
 fn catalogue(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut entries = BTreeMap::new();

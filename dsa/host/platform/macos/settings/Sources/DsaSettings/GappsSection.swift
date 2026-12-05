@@ -22,13 +22,16 @@ struct GappsSection: View {
             if vm.servicesUpdateNeeded {
                 Banner(kind: .info, title: T("GappsStatusCard.Header"), message: vm.servicesUpdateText)
             }
+            if vm.microgBlocks(allowed: allowed) {
+                Note(text: vm.blockedText)
+            }
             if vm.restartNeeded {
                 Banner(kind: .info, title: T("GappsRestartBar.Title"), message: T("GappsRestartBar.Message"))
             }
             ButtonRow(title: T("GappsInstallCard.Header"),
                       detail: vm.isInstalling ? T("GappsInstalling.Text") : T("GappsInstallCard.Description"),
-                      action: T("GappsInstallButton.Content"), enabled: vm.canInstall && allowed, busy: vm.isInstalling) {
-                Task { await vm.install() }
+                      action: T("GappsInstallButton.Content"), enabled: vm.canInstall(allowed: allowed), busy: vm.isInstalling) {
+                Task { await vm.install(allowed: allowed) }
             }
             if !allowed {
                 ManagedNote(detail: T("GappsNotAllowed.Text"))

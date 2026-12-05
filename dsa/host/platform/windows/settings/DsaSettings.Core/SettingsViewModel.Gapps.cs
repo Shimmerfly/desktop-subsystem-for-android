@@ -42,7 +42,25 @@ public sealed partial class SettingsViewModel
     /// must be installed again, and while its Google Play services do not work on this
     /// Android. Never while the organization's policy forbids Google Play.</summary>
     public bool CanInstallGapps =>
-        CanChange && GooglePlayAllowed && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+        CanChange && GappsBlock.Length == 0
+        && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+
+    /// <summary>What stands in the way of installing Google Play, in the order every host
+    /// checks it: the organization's policy (<c>organization</c>, shown as managed by the
+    /// organization), then microG (<c>microg</c>); empty when nothing does. The policy is taken
+    /// from the settings, which follow its changes as they come.</summary>
+    public string GappsBlock =>
+        !GooglePlayAllowed ? "organization"
+        : _gapps?.BlockedBy is { } by && by != "organization" ? by
+        : "";
+
+    /// <summary>microG is installed, which takes the same package names as Google Play, so
+    /// Google Play cannot be installed until microG is removed. The organization's lock comes
+    /// first and is shown instead.</summary>
+    public bool GappsBlocked => GappsBlock == "microg";
+
+    /// <summary>Why Install is off while microG is installed.</summary>
+    public string GappsBlockedText => GappsBlocked ? _text.Get("Gapps_BlockedByMicrog") : "";
 
     /// <summary>The installed package's own Google Play services are in use on an Android where
     /// they do not work, so Google sign-in fails until Google Play is installed again (or the
@@ -140,7 +158,7 @@ public sealed partial class SettingsViewModel
     }
 
     public Task InstallGappsAsync() =>
-        GooglePlayAllowed ? ChangeGappsAsync(_service.InstallGappsAsync, installing: true) : Task.CompletedTask;
+        GappsBlock.Length == 0 ? ChangeGappsAsync(_service.InstallGappsAsync, installing: true) : Task.CompletedTask;
 
     public Task RemoveGappsAsync() => ChangeGappsAsync(_service.RemoveGappsAsync, installing: false);
 
@@ -165,5 +183,8 @@ public sealed partial class SettingsViewModel
             _installingGapps = false;
             ChangedAll();
         }
+        // microG and Google Play take the same package names: the microG row now says
+        // whether it can be installed.
+        await LoadStoresAsync().ConfigureAwait(true);
     }
 }

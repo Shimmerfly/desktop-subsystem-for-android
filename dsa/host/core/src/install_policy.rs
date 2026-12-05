@@ -249,7 +249,7 @@ impl Installer {
         }
         for id in crate::alt_stores::ALL {
             let store = id.store();
-            if package == store.package
+            if store.packages().any(|name| name == package)
                 && facts
                     .signers
                     .iter()
@@ -331,15 +331,6 @@ pub fn refuses_any(policy: &InstallPolicy, locks: Locks) -> bool {
     policy.mode.restricted() || !locks.alternative_stores
 }
 
-/// The packages of microG (Google Play services in its open source form, its services
-/// framework stand-in and its store stand-in). Installing them is governed by the alternative
-/// stores lock, as the stores themselves are.
-const MICROG_PACKAGES: [&str; 3] = [
-    "com.google.android.gms",
-    "com.google.android.gsf",
-    GOOGLE_PLAY_PACKAGE,
-];
-
 /// How [`decide`] answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -358,23 +349,19 @@ impl Verdict {
 pub fn decide(policy: &InstallPolicy, locks: Locks, request: &InstallRequest) -> Verdict {
     let installer = Installer::of(&request.installer);
     if !locks.alternative_stores {
+        use crate::alt_stores::StoreId;
         let store = crate::alt_stores::ALL
             .into_iter()
             .map(|id| id.store())
-            .find(|store| store.package == request.package);
-        if let Some(store) = store {
+            .find(|store| store.packages().any(|package| package == request.package));
+        // microG takes the package names of Google Play services and the Play Store, which
+        // Google Play updates itself under; those updates are Google Play's, not microG.
+        let play_update = installer == Installer::Store("Google Play")
+            && store.map(|store| store.id) == Some(StoreId::MicroG);
+        if let Some(store) = store.filter(|_| !play_update) {
             return Verdict::Refused(format!(
-                "the organization's policy does not allow alternative stores, so {} ({}) is \
-                 not installed",
-                store.name, store.package
-            ));
-        }
-        // Google Play updates itself and Google Play services under these package names.
-        let play_update = installer == Installer::Store("Google Play");
-        if MICROG_PACKAGES.contains(&request.package.as_str()) && !play_update {
-            return Verdict::Refused(format!(
-                "the organization's policy does not allow microG, so {} is not installed",
-                request.package
+                "the organization's policy does not allow alternative stores or microG, so {}                  ({}) is not installed",
+                store.name, request.package
             ));
         }
     }
@@ -660,6 +647,47 @@ mod tests {
         update.package = "com.google.android.gms".into();
         assert!(decide(&open, locked, &update).allowed());
         assert!(decide(&open, Locks::default(), &fdroid).allowed());
+
+        // Every package of microG's entry among the stores, its companion included, by DSA's
+        // own store install too, and the refusal names microG.
+        use crate::alt_stores::StoreId;
+        let microg_store = StoreId::MicroG.store();
+        let packages: Vec<&str> = microg_store.packages().collect();
+        assert!(packages.contains(&GOOGLE_PLAY_PACKAGE), "{packages:?}");
+        for package in microg_store.packages() {
+            for installer in [host_installer(), browser(), store_facts(StoreId::FDroid)] {
+                let mut install = request(installer, microg_store.certificate_sha256);
+                install.package = package.into();
+                match decide(&open, locked, &install) {
+                    Verdict::Refused(why) => assert!(why.contains("microG"), "{why}"),
+                    Verdict::Allowed => panic!("the lock let {package} in"),
+                }
+                assert!(decide(&open, Locks::default(), &install).allowed());
+            }
+            // Google Play updating itself under the same names is Google Play's own update.
+            let mut update = request(play(), OTHER_CERT);
+            update.package = package.into();
+            assert!(decide(&open, locked, &update).allowed(), "{package}");
+        }
+    }
+
+    #[test]
+    fn fr45_microg_counts_as_an_alternative_store_only_with_its_certificate() {
+        use crate::alt_stores::StoreId;
+        let microg_store = StoreId::MicroG.store();
+        for package in microg_store.packages() {
+            let facts = InstallerFacts {
+                package: package.into(),
+                system: false,
+                signers: vec![microg_store.certificate_sha256.into()],
+            };
+            assert_eq!(Installer::of(&facts), Installer::Store("microG"));
+            let other = InstallerFacts {
+                signers: vec![OTHER_CERT.into()],
+                ..facts
+            };
+            assert_eq!(Installer::of(&other), Installer::App(package.into()));
+        }
     }
 
     #[test]

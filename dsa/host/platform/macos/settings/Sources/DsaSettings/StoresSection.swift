@@ -23,9 +23,10 @@ struct StoresSection: View {
                         Task { await vm.open(store.id) }
                     }
                 } else {
-                    ButtonRow(title: store.name, detail: vm.status(store), action: T("AltStoreInstallButton.Content"),
-                              enabled: vm.canInstall(store) && allowed, busy: vm.installing == store.id) {
-                        Task { await vm.install(store.id) }
+                    ButtonRow(title: store.name, detail: vm.status(store, allowed: allowed),
+                              action: T("AltStoreInstallButton.Content"),
+                              enabled: vm.canInstall(store, allowed: allowed), busy: vm.installing == store.id) {
+                        Task { await vm.install(store.id, allowed: allowed) }
                     }
                 }
             }

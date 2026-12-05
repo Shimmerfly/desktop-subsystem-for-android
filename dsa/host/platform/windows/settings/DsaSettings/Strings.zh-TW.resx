@@ -2794,6 +2794,12 @@ Android 會拒絕安裝。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>開啟</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>遊戲</value>
   </data>

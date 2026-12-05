@@ -83,6 +83,56 @@ public class Fr45ManagementTests
     }
 
     [Fact]
+    public async Task Fr45_the_organization_lock_is_shown_before_the_microg_exclusion()
+    {
+        // The policy forbids the stores, microG and Google Play while Google Play is installed
+        // and microG would be blocked by it: every row and the Google Play item name the
+        // organization, not each other.
+        var microgBlocked =
+            "{\"stores\":[{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
+        var gapps =
+            "{\"package\":null,\"installed\":false,\"android\":null,\"restart_needed\":false," +
+            "\"blocked_by\":\"microg\",\"terms_url\":\"https://policies.google.com/terms\"," +
+            "\"registration_url\":\"https://www.google.com/android/uncertified/\"}";
+        var cli = Cli(Managed)
+            .Answer("stores status --json", microgBlocked)
+            .Answer("gapps status --json", gapps);
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        var microg = vm.AltStores.Single();
+        Assert.Equal("Managed_ByOrganization", microg.Status);
+        Assert.False(microg.CanInstall);
+        Assert.Equal("organization", vm.GappsBlock);
+        Assert.False(vm.GappsBlocked);
+        Assert.Equal("", vm.GappsBlockedText);
+        Assert.False(vm.CanInstallGapps);
+        await vm.InstallStoreAsync("microg");
+        await vm.InstallGappsAsync();
+        Assert.DoesNotContain("stores install microg --json", cli.Calls);
+        Assert.DoesNotContain("gapps install --json", cli.Calls);
+
+        // The policy lifts: the exclusion shows again, and a list read while the policy held
+        // that still names the organization no longer blocks.
+        var stale =
+            "{\"stores\":[{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\"," +
+            "\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"organization\"}," +
+            "{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\"," +
+            "\"homepage\":\"https://microg.org/\",\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\"}]}";
+        cli = Cli(Open)
+            .Answer("stores status --json", stale)
+            .Answer("gapps status --json", gapps);
+        vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        Assert.True(vm.AltStores[0].CanInstall);
+        Assert.Equal("AltStore_BlockedByGooglePlay", vm.AltStores[1].Status);
+        Assert.False(vm.AltStores[1].CanInstall);
+        Assert.Equal("microg", vm.GappsBlock);
+        Assert.True(vm.GappsBlocked);
+        Assert.Equal("Gapps_BlockedByMicrog", vm.GappsBlockedText);
+    }
+
+    [Fact]
     public async Task Fr45_an_older_service_leaves_every_setting_to_the_user()
     {
         var vm = new SettingsViewModel(new DsaService(Cli("{\"render_gpu\":\"display\",\"version\":\"1.0.0\"}")), new KeyText())

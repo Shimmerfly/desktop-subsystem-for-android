@@ -234,6 +234,7 @@ public sealed partial class SettingsViewModel
         nameof(AdbAutoConnectState), nameof(AdbAutoConnectStateText),
         nameof(AlternativeStoresAllowed), nameof(AlternativeStoresLocked), nameof(AltStores),
         nameof(GooglePlayAllowed), nameof(GooglePlayLocked), nameof(CanInstallGapps),
+        nameof(GappsBlock), nameof(GappsBlocked), nameof(GappsBlockedText),
     ];
 
     /// <summary>Reads the settings again when the status watch says they changed: a save from

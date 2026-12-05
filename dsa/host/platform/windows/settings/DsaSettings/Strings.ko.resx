@@ -2792,6 +2792,12 @@ Android가 설치를 거부합니다.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>열기</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>게임</value>
   </data>

@@ -52,10 +52,94 @@ final class StoresViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canInstall(fdroid))
     }
 
-    func test_fr43_a_service_that_cannot_list_the_stores_still_offers_all_three() async {
+    func test_fr43_a_service_that_cannot_list_the_stores_still_offers_every_store() async {
         let (_, vm) = make()
         await vm.load()
-        XCTAssertEqual(vm.stores.map(\.id), ["onestore", "aurora", "fdroid"])
+        XCTAssertEqual(vm.stores.map(\.id), ["onestore", "aurora", "fdroid", "microg"])
+    }
+
+    private func microg(_ fields: String) -> String {
+        #"{"stores":[{"id":"fdroid","name":"F-Droid","package":"org.fdroid.fdroid","homepage":"https://f-droid.org/","installed":false,"version":""},"#
+            + #"{"id":"microg","name":"microG","package":"com.google.android.gms","homepage":"https://microg.org/","#
+            + fields + "}]}"
+    }
+
+    private func gapps(blockedBy: String?) -> String {
+        #"{"package":null,"installed":false,"android":null,"restart_needed":false,"blocked_by":"#
+            + (blockedBy.map { "\"\($0)\"" } ?? "null")
+            + #","terms_url":"https://policies.google.com/terms","registration_url":"https://www.google.com/android/uncertified/"}"#
+    }
+
+    func test_fr43_microg_and_google_play_exclude_each_other() async {
+        // Google Play installed: microG's button is off and its row says why.
+        let (cli, vm) = make()
+        cli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":"google_play""#))
+        await vm.load()
+        let blocked = vm.stores[1]
+        XCTAssertEqual(blocked.id, "microg")
+        XCTAssertFalse(vm.canInstall(blocked))
+        XCTAssertEqual(vm.status(blocked), "AltStore_BlockedByGooglePlay")
+        XCTAssertTrue(vm.canInstall(vm.stores[0]))
+        await vm.install("microg")
+        XCTAssertFalse(cli.called("stores install microg --json"))
+
+        // microG installed: the Google Play item reads where it stands again, and its Install
+        // is off with the reason.
+        let gappsCli = FakeCli()
+        let gappsVm = GappsViewModel(service: DsaService(cli: gappsCli), text: KeyText())
+        gappsCli.answer("gapps status --json", gapps(blockedBy: nil))
+        await gappsVm.load()
+        XCTAssertTrue(gappsVm.canInstall)
+        XCTAssertFalse(gappsVm.blocked)
+        let (storesCli, storesVm) = make()
+        storesVm.microgChanged = { await gappsVm.load() }
+        storesCli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":null"#))
+        storesCli.answer("stores install microg --json",
+                         microg(#""installed":true,"version":"0.3.18.252432","blocked_by":null"#))
+        await storesVm.load()
+        XCTAssertTrue(storesVm.canInstall(storesVm.stores[1]))
+        gappsCli.answer("gapps status --json", gapps(blockedBy: "microg"))
+        await storesVm.install("microg")
+        XCTAssertTrue(storesCli.called("stores install microg --json"))
+        XCTAssertEqual(storesVm.status(storesVm.stores[1]), "AltStore_InstalledVersion")
+        XCTAssertTrue(gappsVm.blocked)
+        XCTAssertFalse(gappsVm.canInstall)
+        XCTAssertEqual(gappsVm.blockedText, "Gapps_BlockedByMicrog")
+    }
+
+    func test_fr45_the_organization_lock_is_shown_before_the_microg_exclusion() async {
+        // The policy forbids the stores, microG and Google Play while Google Play stands in
+        // microG's way and microG in Google Play's: nothing installs and neither names the other.
+        let (cli, vm) = make()
+        cli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":"google_play""#))
+        await vm.load()
+        for store in vm.stores {
+            XCTAssertEqual(vm.block(store, allowed: false), "organization")
+            XCTAssertFalse(vm.canInstall(store, allowed: false))
+            XCTAssertEqual(vm.status(store, allowed: false), "AltStore_NotInstalled")
+        }
+        await vm.install("fdroid", allowed: false)
+        XCTAssertFalse(cli.called("stores install fdroid --json"))
+        let gappsCli = FakeCli()
+        let gappsVm = GappsViewModel(service: DsaService(cli: gappsCli), text: KeyText())
+        gappsCli.answer("gapps status --json", gapps(blockedBy: "microg"))
+        await gappsVm.load()
+        XCTAssertEqual(gappsVm.block(allowed: false), "organization")
+        XCTAssertFalse(gappsVm.microgBlocks(allowed: false))
+        XCTAssertFalse(gappsVm.canInstall(allowed: false))
+        await gappsVm.install(allowed: false)
+        XCTAssertFalse(gappsCli.called("gapps install --json"))
+
+        // The policy lifts: a list read while it held no longer blocks, and the exclusion shows.
+        let (staleCli, staleVm) = make()
+        staleCli.answer("stores status --json", microg(#""installed":false,"version":"","blocked_by":"google_play""#)
+            .replacingOccurrences(of: #""version":""},"#, with: #""version":"","blocked_by":"organization"},"#))
+        await staleVm.load()
+        XCTAssertEqual(staleVm.stores[0].blockedBy, "organization")
+        XCTAssertTrue(staleVm.canInstall(staleVm.stores[0], allowed: true))
+        XCTAssertEqual(staleVm.status(staleVm.stores[1], allowed: true), "AltStore_BlockedByGooglePlay")
+        XCTAssertTrue(gappsVm.microgBlocks(allowed: true))
+        XCTAssertFalse(gappsVm.canInstall(allowed: true))
     }
 
     func test_fr43_alternative_store_strings_exist_in_every_language() throws {
@@ -65,7 +149,8 @@ final class StoresViewModelTests: XCTestCase {
         let strings = try XCTUnwrap(root["strings"] as? [String: Any])
         let keys = ["AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
                     "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed",
-                    "AltStoreInstallButton.Content", "AltStoreOpenButton.Content"]
+                    "AltStoreInstallButton.Content", "AltStoreOpenButton.Content",
+                    "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog"]
         for key in keys {
             let localizations = try XCTUnwrap((strings[key] as? [String: Any])?["localizations"] as? [String: Any], key)
             for language in InterfaceLanguage.all {

@@ -74,6 +74,7 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
+use crate::alt_stores::{self, PlayPackages};
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeChange};
 use crate::app_windows::{
@@ -2103,6 +2104,15 @@ fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> 
     installed
         .known
         .then(|| installed.apps.into_iter().map(app_from_wire).collect())
+}
+
+/// What `android` has of the packages Google Play and microG both take, with the certificates
+/// each is really signed with.
+fn play_packages(android: &dyn UserAndroid) -> Result<PlayPackages, TaskRequestError> {
+    Ok(PlayPackages {
+        services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
 }
 
 /// The installed apps among `events`, if the Android has said which it has.
@@ -8168,11 +8178,10 @@ impl HostApiService {
         let Some((store, _)) = &self.settings else {
             return refuse(connection, Self::no_settings());
         };
+        // The organization's policy is checked first, as every host orders it
+        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
         if !store.locks().google_play_allowed() {
-            let why = crate::org_policy::managed_refusal(
-                crate::org_policy::settings_names::GOOGLE_PLAY,
-                "not allowed",
-            );
+            let why = alt_stores::Block::OrganizationGooglePlay.reason();
             return refuse(connection, error(ErrorCode::NotAllowed, why));
         }
         let Some(source) = &self.gapps else {
@@ -8194,6 +8203,22 @@ impl HostApiService {
         ) {
             let why = format!("Android is {state}; start it and install Google Play again");
             return refuse(connection, error(ErrorCode::NotRunning, why));
+        }
+        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // The agent sees each package's own signature, which tells microG from Google's apps.
+        let play = match play_packages(&*android) {
+            Ok(play) => play,
+            Err(TaskRequestError::NotRunning(why)) => {
+                return refuse(connection, error(ErrorCode::NotRunning, why))
+            }
+            Err(TaskRequestError::Failed(why)) => {
+                return refuse(connection, error(ErrorCode::Unavailable, why))
+            }
+        };
+        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+            let why = block.reason();
+            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
+            return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = android.gapps() else {
             let why = "Android did not say which version it runs; try again once it has \
