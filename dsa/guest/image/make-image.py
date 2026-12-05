@@ -10097,6 +10097,61 @@ def unlisted_verified_boot_partitions(found, fstab):
     return [name for _, name in found if name not in listed]
 
 
+def vbmeta_algorithm(info):
+    """The signing algorithm `avbtool info_image` prints for a vbmeta image, `NONE` for one no key
+    signs; None when it prints none."""
+    for line in info.splitlines():
+        if line.strip().startswith("Algorithm:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def unsigned_vbmeta_problems(found, info_of):
+    """The problems with the signatures of the vbmeta images verified boot reads: the top-level
+    vbmeta and every partition it chains to (`found`, from verified_boot_partitions) must be
+    signed, or a locked boot refuses them. `info_of` gives `avbtool info_image`'s output for an
+    image file of PARTITION_IMAGES, or None when the build made no such file."""
+    problems = []
+    files = {name[:-len("_a")]: file for name, file in PARTITION_IMAGES.items()}
+    for name in ["vbmeta"] + [name for kind, name in found if kind == "chain"]:
+        file = files.get(name)
+        info = info_of(file) if file else None
+        if info is None:
+            problems.append(f"verified boot reads {name}'s vbmeta, which the build did not make")
+            continue
+        algorithm = vbmeta_algorithm(info)
+        if algorithm in (None, "NONE"):
+            problems.append(f"{file}'s vbmeta is signed by no key, so a locked boot refuses it "
+                            f"(OK_NOT_SIGNED)")
+    return problems
+
+
+def standalone_vbmeta_entries(fstab):
+    """The fstab entries that have first stage init check their partition's own vbmeta (avb_keys).
+    A logical partition's own vbmeta is the one in its footer, which the build signs with no key:
+    its hashtree is described by the chained vbmeta its avb= names. A locked boot logs that the
+    footer is not signed (OK_NOT_SIGNED) before it falls back, so no entry asks for it."""
+    entries = []
+    for line in fstab.splitlines():
+        fields = line.split()
+        if line.startswith("#") or len(fields) < 5:
+            continue
+        if any(flag.split("=", 1)[0] == "avb_keys" for flag in fields[4].split(",")):
+            entries.append(fields[1])
+    return entries
+
+
+def avbtool_info(otatools, image):
+    """`avbtool info_image`'s output for `image`, or None when it is not there."""
+    if not image.exists():
+        return None
+    result = subprocess.run([otatools / "bin/avbtool", "info_image", "--image", image],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"avbtool could not read {image.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
 def system_disk(images, otatools, work, out):
     """Lays the system images out on the shared read-only system disk and converts it to a dynamic VHDX."""
     super_raw = work / "super.raw"
@@ -10121,6 +10176,13 @@ def system_disk(images, otatools, work, out):
     unlisted = unlisted_verified_boot_partitions(found, (HERE / "fstab.dsa").read_text())
     if unlisted:
         sys.exit(f"verified boot reads {', '.join(unlisted)}, which fstab.dsa does not list for first stage mount")
+    unsigned = unsigned_vbmeta_problems(found, lambda file: avbtool_info(otatools, images / file))
+    if unsigned:
+        sys.exit("; ".join(unsigned))
+    standalone = standalone_vbmeta_entries((HERE / "fstab.dsa").read_text())
+    if standalone:
+        sys.exit(f"fstab.dsa has first stage init check the unsigned footer vbmeta of {', '.join(standalone)} "
+                 "(avb_keys); their hashtrees are in the chained vbmeta images")
     sgdisk = shutil.which("sgdisk") or str(otatools / "bin/sgdisk")
     cmd = [sgdisk, "--clear", f"--disk-guid={SYSTEM_DISK_GUID}"]
     number = 1

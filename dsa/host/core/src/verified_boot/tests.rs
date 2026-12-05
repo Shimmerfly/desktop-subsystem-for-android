@@ -682,3 +682,100 @@ fn fr36_a_trusted_key_is_read_from_openssl_modulus_text() {
     assert!(!key.trusted().is_blob(&key_b().blob()));
     assert!(TrustedKey::from_modulus_text("Modulus=abc").is_err());
 }
+
+#[test]
+fn fr36_keys_made_before_signing_are_upgraded_in_the_first_verified_boot() {
+    // The owner's data, made while the images were not yet signed: those boots were orange and
+    // unlocked because of the image alone, and the first green boot of the same data lets
+    // KeyMint open and wrap again the key blobs bound to that boot.
+    let good = fixture();
+    let dir = write("keys-before-signing", good);
+    let data = dir.join("userdata.vhdx");
+    let record = unverified_boot_record(&data);
+    let quiet = |_: &str| {};
+
+    std::fs::remove_file(dir.join(SIGNATURE_FILE)).unwrap();
+    let before = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert_eq!(before.state, BootState::Unverified);
+    assert!(before.before_signing);
+    let lines = before.bootconfig_for_data(&data, &quiet);
+    assert!(!lines.contains(UNLOCKED_BOOT_KEYS_BOOTCONFIG), "{lines}");
+    assert!(
+        !record.exists(),
+        "an image made before signing marks nothing"
+    );
+
+    std::fs::write(dir.join(SIGNATURE_FILE), &good.signature).unwrap();
+    let green = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert_eq!(green.state, BootState::Verified);
+    assert!(!green.before_signing);
+    let lines = green.bootconfig_for_data(&data, &quiet);
+    assert!(lines.contains("androidboot.verifiedbootstate = \"green\""));
+    assert!(
+        lines.contains(&format!("{UNLOCKED_BOOT_KEYS_BOOTCONFIG} = \"upgrade\"\n")),
+        "{lines}"
+    );
+    // Every later green boot keeps it: Keystore upgrades an app's key only when the app uses
+    // it, which may be long after the first green boot.
+    assert!(green
+        .bootconfig_for_data(&data, &quiet)
+        .contains(UNLOCKED_BOOT_KEYS_BOOTCONFIG));
+    // The line is never part of a boot without the user's data in view.
+    assert!(!green.bootconfig().contains(UNLOCKED_BOOT_KEYS_BOOTCONFIG));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fr36_keys_of_a_truly_unverified_boot_never_reach_a_verified_one() {
+    // A host without DSA's key boots any image orange and unlocked. Keys made then are made by
+    // software nothing vouched for, so once that data has booted so, no verified boot of it
+    // lets KeyMint upgrade keys of an unverified boot again. A verified boot itself never gets
+    // the line in an unverified state: KeyMint only reads it when the boot is green and locked,
+    // so a key made under green stays bound to green.
+    let good = fixture();
+    let dir = write("truly-unverified", good);
+    let data = dir.join("userdata.vhdx");
+    let record = unverified_boot_record(&data);
+    let quiet = |_: &str| {};
+
+    let orange = Verifier::new(Err("no key".into()), None)
+        .verify(&boot(&dir))
+        .unwrap();
+    assert_eq!(orange.state, BootState::Unverified);
+    assert!(!orange.before_signing);
+    let lines = orange.bootconfig_for_data(&data, &quiet);
+    assert!(!lines.contains(UNLOCKED_BOOT_KEYS_BOOTCONFIG), "{lines}");
+    assert!(
+        record.exists(),
+        "the unverified boot is recorded with the data"
+    );
+
+    let green = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert_eq!(green.state, BootState::Verified);
+    let lines = green.bootconfig_for_data(&data, &quiet);
+    assert!(!lines.contains(UNLOCKED_BOOT_KEYS_BOOTCONFIG), "{lines}");
+
+    // An image made before signing does not take the record back.
+    std::fs::remove_file(dir.join(SIGNATURE_FILE)).unwrap();
+    let before = verifier(key_a()).verify(&boot(&dir)).unwrap();
+    assert!(before.before_signing);
+    before.bootconfig_for_data(&data, &quiet);
+    assert!(record.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fr14_an_image_the_host_cannot_read_is_not_refused_as_unverified() {
+    // A disk the host could not open (sharing, a sparse file its virtual disk calls refuse)
+    // says nothing about the image: the start is a problem with the computer, and an image on
+    // trial is not given up for it. A file that reads but is wrong is still refused.
+    let good = fixture();
+    let dir = write("unreadable", good);
+    std::fs::remove_file(dir.join("system.img")).unwrap();
+    let why = verifier(key_a())
+        .verify(&boot(&dir))
+        .expect_err("an image whose disk cannot be read does not boot");
+    assert!(is_not_checked(&why), "{why}");
+    assert!(!is_not_verified(&why), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
