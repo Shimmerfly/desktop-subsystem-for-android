@@ -3992,9 +3992,9 @@ CODEC2_SERVICE_CONTEXT = f"{CODEC2_INSTANCE} u:object_r:hal_codec2_service:s0"
 # allocator. The guest's software decoders take handles as well.
 CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
 # DSA's sensors HAL (dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
-# orientation and light sensors to Android, and the Cuttlefish APEXes whose sensors HAL it
-# replaces. It runs in the vendor sensors domain; sensors.cil lets it reach the host's sensor
-# port over vsock.
+# orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
+# and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
+# domain; sensors.cil lets it reach the host's sensor port over vsock.
 SENSORS_DIR = REPO / "dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
@@ -10281,7 +10281,7 @@ def main():
                              "guest's sound on the host's default output device")
     parser.add_argument("--sensors", type=Path,
                         help="DSA's sensors HAL (dsa-sensors) built for the guest; it replaces "
-                             "Cuttlefish's, and shows the host's motion and light sensors")
+                             "Cuttlefish's, and shows the host's motion, light and environment sensors")
     parser.add_argument("--camera", type=Path,
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")
