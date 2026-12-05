@@ -7,6 +7,8 @@
 //!   entry's actions.
 //! - `dsa-compositor --launch-shortcut <package> <id>`: starts one of the app's shortcuts, as
 //!   the entry's shortcut actions and a pinned shortcut on the desktop do.
+//! - `dsa-compositor --boot-animation`: plays the boot animation the waiting window shows, until
+//!   the window is closed, without starting Android, for the settings app's About page.
 //! - `dsa-compositor --install-autostart`: starts the compositor with every session.
 
 #[cfg(not(target_os = "linux"))]
@@ -45,6 +47,17 @@ fn main() -> std::process::ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     session::log(&why);
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(arg) if arg == dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT => {
+            // The settings app's About page: the waiting window's boot animation until the
+            // user closes it. It starts nothing and asks the service nothing.
+            match dsa_host_linux::compositor::starting_splash::run_preview() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    session::log(&format!("the boot animation is not shown: {why}"));
                     ExitCode::FAILURE
                 }
             }

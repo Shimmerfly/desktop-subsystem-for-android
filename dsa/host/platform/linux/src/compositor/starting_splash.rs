@@ -18,6 +18,13 @@
 //! in the tone the animation's background calls for. A press on the band moves the window, a
 //! press on the icon or a right click opens the desktop's window menu, and the buttons
 //! minimize and close it, by pointer and by touch.
+//!
+//! The same window plays the animation on its own for the settings app's About page
+//! ([`run_preview`], `dsa-compositor --boot-animation`): titled and named as core's
+//! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button, the
+//! desktop's close or Esc), goes at once without the fade, and the program ends with it. Its
+//! size, its frames and their pacing by frame callbacks are the waiting window's. Nothing
+//! tells it to stop from outside, so between events it sleeps until the desktop sends one.
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +33,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, raster::Rasterizer, Frame, FrameStats};
-use dsa_host_core::compositor::boot_splash;
+use dsa_host_core::compositor::boot_splash::{self, SplashPurpose};
 use dsa_host_core::compositor::caption::{
     scaled, title_bar_hit, CaptionButton, CaptionHit, CaptionLayout, CaptionState, CaptionTone,
     TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
@@ -35,6 +42,7 @@ use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -94,7 +102,7 @@ impl StartingWindow {
         let thread = std::thread::Builder::new()
             .name("dsa-starting-window".into())
             .spawn(move || {
-                if let Err(why) = run(&package, &shared) {
+                if let Err(why) = run(SplashPurpose::Launch, &package, &shared) {
                     super::session::log(&format!("the starting window is not shown: {why}"));
                 }
             })
@@ -102,6 +110,20 @@ impl StartingWindow {
         StartingWindow { stop, thread }
     }
 }
+
+/// Plays the boot animation in the waiting window on the calling thread until the user closes
+/// it, for the settings app's About page. Android is not started and the service is not asked
+/// anything.
+pub fn run_preview() -> Result<(), String> {
+    run(SplashPurpose::Preview, "", &AtomicBool::new(false))
+}
+
+/// `xdg_toplevel`'s app ID for the preview, which no app's desktop entry carries: DSA's own,
+/// so the desktop shows DSA's icon for it.
+const PREVIEW_APP_ID: &str = crate::root_approval::ICON_NAME;
+
+/// `KEY_ESC` of `linux/input-event-codes.h`, as `wl_keyboard` reports it.
+const KEY_ESC: u32 = 1;
 
 impl Drop for StartingWindow {
     fn drop(&mut self) {
@@ -138,6 +160,9 @@ struct State {
     cursor_device: Option<WpCursorShapeDeviceV1>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
+    /// Whether Esc closes the window; only then is the keyboard taken.
+    escape_closes: bool,
+    keyboard: Option<WlKeyboard>,
 }
 
 impl State {
@@ -341,12 +366,14 @@ impl Drop for Buffer {
 const ACCESS_KEY: i32 = 0;
 
 /// The starting window as an AT-SPI application, the way the compositor shows its windows:
-/// one active frame named "Starting Android..." in `language`, with no buttons and no tree.
-/// It joins the accessibility bus only while the session's accessibility is on.
+/// one active frame named for `purpose` in `language` ("Starting Android..." while an app
+/// opens), with no buttons and no tree. It joins the accessibility bus only while the
+/// session's accessibility is on.
 fn announce(
+    purpose: SplashPurpose,
     language: dsa_host_core::ui_language::UiLanguage,
 ) -> Arc<crate::accessibility::watch::Shared> {
-    use crate::accessibility::objects::{starting_window_facts, Access};
+    use crate::accessibility::objects::{splash_window_facts, Access};
     use crate::accessibility::watch::Shared;
     let shared = Shared::new(
         Access::new(language, dsa_host_core::accessibility::PRESENCE_GRACE),
@@ -355,11 +382,11 @@ fn announce(
         Arc::new(|line: &str| super::session::log(line)),
     );
     crate::accessibility::bus::start(Arc::clone(&shared));
-    shared.sync(ACCESS_KEY, starting_window_facts(language));
+    shared.sync(ACCESS_KEY, splash_window_facts(purpose, language));
     shared
 }
 
-fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
+fn run(purpose: SplashPurpose, package: &str, stop: &AtomicBool) -> Result<(), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&connection)
@@ -383,13 +410,21 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
 
     let (dark, reduce_motion) = crate::devices::settings::starting_look();
     let language = crate::interface_language::ui_language();
-    let (app_name, mut app_icon) = app_name_and_icon(package);
+    // The app's name and icon while it opens; the animation's name for the preview, which
+    // shows no app.
+    let (app_name, mut app_icon) = match purpose {
+        SplashPurpose::Launch => app_name_and_icon(package),
+        SplashPurpose::Preview => (purpose.title("", language), CaptionIcon::default()),
+    };
     let text = crate::compositor::text::Text::load().ok();
     let tone = boot_splash::title_bar_tone(boot_splash::background(dark));
     let surface = compositor.create_surface(&qh, ());
     let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
-    toplevel.set_app_id(crate::shell::desktop_entry::app_id(package));
+    toplevel.set_app_id(match purpose {
+        SplashPurpose::Launch => crate::shell::desktop_entry::app_id(package),
+        SplashPurpose::Preview => PREVIEW_APP_ID.to_string(),
+    });
     // The window draws its own band over the animation, as a task window draws its
     // decorations; a desktop that would draw its own title bar is asked not to.
     let decoration = decorations.as_ref().map(|manager| {
@@ -401,7 +436,7 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         toplevel.set_title(app_name.clone());
     }
     // A screen reader hears what the window waits for from its frame on the accessibility bus.
-    let access = announce(language);
+    let access = announce(purpose, language);
     surface.commit();
 
     let free = Arc::new(AtomicBool::new(true));
@@ -424,6 +459,8 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         cursor_device: None,
         pointer: None,
         touch: None,
+        escape_closes: purpose.closes_on_escape(),
+        keyboard: None,
     };
     let mut band_pixels: Option<(BandKey, Vec<u8>)> = None;
     let mut title_text: Option<((u32, u32), Vec<u8>)> = None;
@@ -451,7 +488,8 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
         .unwrap_or_else(Instant::now);
     loop {
         if fade.is_none() && (stop.load(Ordering::Acquire) || state.closed) {
-            if reduce_motion || !state.configured {
+            // The preview has no app's window to fade into: it goes at once.
+            if reduce_motion || !state.configured || !purpose.fades_on_close() {
                 break;
             }
             fade = Some(Instant::now());
@@ -572,12 +610,17 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
             .flush()
             .map_err(|error| format!("the Wayland display went away: {error}"))?;
         // Woken by the desktop's events (a frame callback above all), or after a moment to
-        // look at `stop`.
-        let wait = if fade.is_some() || (moving && state.frame_due) {
-            every
+        // look at `stop`. The preview has no `stop`: only the desktop's events end its wait,
+        // and while it cannot be seen nothing wakes it until the desktop shows it again.
+        let paced = moving && state.frame_due && (purpose.starts_android() || !state.suspended);
+        let wait = if fade.is_some() || paced {
+            Some(every)
+        } else if purpose.starts_android() {
+            Some(Duration::from_millis(100))
         } else {
-            Duration::from_millis(100)
+            None
         };
+        let wait_ms = wait.map_or(-1, |wait| wait.as_millis() as i32);
         if let Some(guard) = queue.prepare_read() {
             let mut fds = [libc::pollfd {
                 fd: guard.connection_fd().as_raw_fd(),
@@ -585,7 +628,7 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
                 revents: 0,
             }];
             // SAFETY: one valid pollfd entry.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, wait.as_millis() as i32) };
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, wait_ms) };
             if ready > 0 {
                 let _ = guard.read();
             }
@@ -622,6 +665,9 @@ fn run(package: &str, stop: &AtomicBool) -> Result<(), String> {
     }
     if let Some(touch) = state.touch.take().filter(|t| t.version() >= 3) {
         touch.release();
+    }
+    if let Some(keyboard) = state.keyboard.take().filter(|k| k.version() >= 3) {
+        keyboard.release();
     }
     if let Some(decoration) = decoration {
         decoration.destroy();
@@ -677,6 +723,34 @@ impl Dispatch<WlSeat, ()> for State {
         }
         if capabilities.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
             state.touch = Some(seat.get_touch(qh, ()));
+        }
+        if state.escape_closes
+            && capabilities.contains(wl_seat::Capability::Keyboard)
+            && state.keyboard.is_none()
+        {
+            state.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut State,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        // Esc closes the preview; the keymap's file is let go as it comes, as no other key
+        // is read.
+        if let wl_keyboard::Event::Key {
+            key: KEY_ESC,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } = event
+        {
+            state.closed = true;
         }
     }
 }
