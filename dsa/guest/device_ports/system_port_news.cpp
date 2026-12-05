@@ -6,6 +6,11 @@
 // the HALs that wait on it. It has no timeout: it sleeps until the property changes.
 
 #include <sys/system_properties.h>
+// The serial reads (__system_property_area_serial, __system_property_serial) are declared
+// only in this header in the NDK the guest builds with; libc exports both.
+#define _REALLY_INCLUDE_SYS__SYSTEM_PROPERTIES_H_
+#include <sys/_system_properties.h>
+#undef _REALLY_INCLUDE_SYS__SYSTEM_PROPERTIES_H_
 
 #include <condition_variable>
 #include <cstdlib>

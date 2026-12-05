@@ -438,7 +438,9 @@ void Controller::initiate(int64_t nowMs) {
     } else {
         targets.push_back({init.peerType, init.peer});
     }
-    for (const auto& [type, address] : targets) {
+    for (const auto& target : targets) {
+        const uint8_t type = target.first;
+        const uint64_t address = target.second;
         if (linkTo(address, true) != nullptr || init.failed.count(address) != 0) continue;
         const bool waiting = std::any_of(init.waiting.begin(), init.waiting.end(),
                                          [&](const auto& entry) { return entry.second.second == address; });

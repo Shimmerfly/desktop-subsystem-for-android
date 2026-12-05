@@ -287,12 +287,14 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
         val companions = context.getSystemService(CompanionDeviceManager::class.java) ?: return
         // A self-managed association names no Bluetooth device: its app reaches the device
         // its own way.
-        fun bluetoothApps(associations: List<*>?): Set<String> =
-            associations.orEmpty()
-                .filterIsInstance<AssociationInfo>()
-                .filter { it.deviceMacAddress != null }
-                .mapTo(mutableSetOf()) { it.packageName }
         try {
+            // AssociationInfo.getPackageName is hidden from the SDK the agent compiles against.
+            val packageNameOf = AssociationInfo::class.java.getMethod("getPackageName")
+            fun bluetoothApps(associations: List<*>?): Set<String> =
+                associations.orEmpty()
+                    .filterIsInstance<AssociationInfo>()
+                    .filter { it.deviceMacAddress != null }
+                    .mapNotNullTo(mutableSetOf()) { packageNameOf.invoke(it) as? String }
             val listenerClass =
                 Class.forName("android.companion.CompanionDeviceManager\$OnAssociationsChangedListener")
             val listener = listenerProxy(
