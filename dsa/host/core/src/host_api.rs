@@ -74,6 +74,7 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
+use crate::alt_stores::{self, PlayPackages};
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeChange};
 use crate::app_windows::{
@@ -2077,6 +2078,15 @@ fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> 
     installed
         .known
         .then(|| installed.apps.into_iter().map(app_from_wire).collect())
+}
+
+/// What `android` has of the packages Google Play and microG both take, with the certificates
+/// each is really signed with.
+fn play_packages(android: &dyn UserAndroid) -> Result<PlayPackages, TaskRequestError> {
+    Ok(PlayPackages {
+        services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
 }
 
 /// The installed apps among `events`, if the Android has said which it has.
@@ -7972,6 +7982,26 @@ impl HostApiService {
         ) {
             let why = format!("Android is {state}; start it and install Google Play again");
             return refuse(connection, error(ErrorCode::NotRunning, why));
+        }
+        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // The agent sees each package's own signature, which tells microG from Google's apps.
+        let play = match play_packages(&*android) {
+            Ok(play) => play,
+            Err(TaskRequestError::NotRunning(why)) => {
+                return refuse(connection, error(ErrorCode::NotRunning, why))
+            }
+            Err(TaskRequestError::Failed(why)) => {
+                return refuse(connection, error(ErrorCode::Unavailable, why))
+            }
+        };
+        if let Some(exclusion) = alt_stores::google_play_blocked(&play) {
+            eprintln!(
+                "gapps: refused Google Play for {}: {}",
+                peer.user,
+                exclusion.reason()
+            );
+            let why = exclusion.reason().to_string();
+            return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = android.gapps() else {
             let why = "Android did not say which version it runs; try again once it has \

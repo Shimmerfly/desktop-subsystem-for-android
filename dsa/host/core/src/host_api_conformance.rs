@@ -118,6 +118,9 @@ pub struct FakeAndroid {
     link_watchers: Mutex<Vec<Sender<String>>>,
     /// The files it was given, in order.
     pub files: Mutex<Vec<FileTransfer>>,
+    /// Packages it reports as installed beside [`KNOWN_PACKAGE`], with their versions and
+    /// signers: Play services as microG or Google sign them.
+    pub other_packages: Mutex<Vec<(String, InstalledPackage)>>,
     /// Each word on whether the clipboard is shared, in order.
     pub clipboard_shared: Mutex<Vec<bool>>,
     /// The text copied on the host it was given, in order.
@@ -308,6 +311,7 @@ impl FakeAndroid {
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
+            other_packages: Mutex::new(Vec::new()),
             clipboard_shared: Mutex::new(Vec::new()),
             host_clipboard: Mutex::new(Vec::new()),
             clipboard_watchers: Mutex::new(Vec::new()),
@@ -1073,6 +1077,15 @@ impl UserAndroid for FakeAndroid {
     }
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
+        if let Some((_, other)) = self
+            .other_packages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == package)
+        {
+            return Ok(Some(other.clone()));
+        }
         use sha2::Digest;
         Ok((package == KNOWN_PACKAGE).then(|| InstalledPackage {
             version_code: INSTALLED_VERSION,
@@ -1597,6 +1610,13 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr32_a_build_that_is_refused_leaves_the_settings_as_they_were() {
             $crate::host_api_conformance::refused_gapps_leave_nothing(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr43_microg_and_google_play_exclude_each_other() {
+            $crate::host_api_conformance::gapps_are_refused_beside_microg(
                 &mut || $make,
                 ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
             );
@@ -4663,6 +4683,58 @@ pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Pat
         }
         other => panic!("expected the build to be refused, got {other:?}"),
     }
+    assert_eq!(store.gapps(&user).unwrap(), None);
+    assert!(disks(&user).unwrap().contents().is_empty());
+}
+
+/// Google Play is refused while microG is installed, with the reason, before anything is
+/// downloaded: microG takes the package names of Play services and the Play Store.
+pub fn gapps_are_refused_beside_microg(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let zip = gapps::package::fixture::sample();
+    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    let asked = lite.asked();
+    let disks = gapps_disks("microg", scratch);
+    let service = gapps_service(
+        androids.clone(),
+        store.clone(),
+        lite,
+        "microg",
+        scratch,
+        disks.clone(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    connect(&mut *connector).start().unwrap();
+    let microg = InstalledPackage {
+        version_code: 252432036,
+        version_name: "0.3.18.252432".into(),
+        signer_sha256: vec![(0..32)
+            .map(|i| {
+                u8::from_str_radix(
+                    &crate::alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect()],
+    };
+    androids
+        .of(&user)
+        .unwrap()
+        .other_packages
+        .lock()
+        .unwrap()
+        .push((crate::alt_stores::PLAY_SERVICES_PACKAGE.into(), microg));
+    match connect(&mut *connector).install_gapps(&mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InstallRefused);
+            assert!(detail.contains("microG is installed"), "{detail}");
+        }
+        other => panic!("expected Google Play to be refused beside microG, got {other:?}"),
+    }
+    assert!(asked.lock().unwrap().is_empty(), "nothing was downloaded");
     assert_eq!(store.gapps(&user).unwrap(), None);
     assert!(disks(&user).unwrap().contents().is_empty());
 }
