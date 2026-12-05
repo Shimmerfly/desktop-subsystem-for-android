@@ -69,8 +69,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 mod windows_host {
     use std::io::BufRead;
-    use std::os::windows::io::IntoRawHandle;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, OnceLock};
     use std::thread;
     use std::time::Duration;
