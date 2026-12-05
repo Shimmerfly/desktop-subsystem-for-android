@@ -4,6 +4,8 @@
 #include "sensor_table.h"
 
 #include <algorithm>
+#include <cmath>
+#include <set>
 
 namespace dsa::sensors {
 
@@ -54,6 +56,9 @@ int32_t handleOf(Kind kind) { return static_cast<int32_t>(kind); }
 bool isWakeUp(const SensorDef& def) { return (def.flags & kFlagWakeUp) != 0; }
 
 std::optional<Kind> kindOfHandle(int32_t handle) {
+    if (handle == kOrientationHandle) {
+        return Kind::RotationVector;
+    }
     if (handle < static_cast<int32_t>(Kind::Accelerometer) || handle > static_cast<int32_t>(Kind::HingeAngle)) {
         return std::nullopt;
     }
@@ -84,7 +89,18 @@ std::vector<SensorDef> sensorList(const std::vector<HostSensor>& host) {
         def.minDelayUs = minDelayUs;
         def.maxDelayUs = kMaxDelayUs;
         def.flags = info.flags;
-        list.push_back(std::move(def));
+        list.push_back(def);
+        if (sensor.kind == Kind::RotationVector) {
+            SensorDef orientation = def;
+            orientation.handle = kOrientationHandle;
+            orientation.type = kTypeOrientation;
+            orientation.typeAsString = "android.sensor.orientation";
+            orientation.name = def.name + " (azimuth, pitch, roll)";
+            orientation.maxRange = 360.0f;
+            orientation.resolution = 1.0f / 256.0f;
+            orientation.flags = kFlagContinuous;
+            list.push_back(std::move(orientation));
+        }
     }
     std::sort(list.begin(), list.end(), [](const SensorDef& a, const SensorDef& b) { return a.handle < b.handle; });
     return list;
@@ -102,8 +118,17 @@ Activations::Activations(const std::vector<SensorDef>& sensors) {
     }
 }
 
-Request Activations::request(const State& state) const {
-    return Request{state.kind, state.enabled, state.enabled ? clampInterval(state.periodNs, state.minDelayUs) : 0};
+Request Activations::request(Kind kind) const {
+    Request request{kind, false, 0};
+    for (const auto& [handle, state] : mSensors) {
+        if (state.kind != kind || !state.enabled) {
+            continue;
+        }
+        const uint32_t interval = clampInterval(state.periodNs, state.minDelayUs);
+        request.intervalUs = request.enabled ? std::min(request.intervalUs, interval) : interval;
+        request.enabled = true;
+    }
+    return request;
 }
 
 bool Activations::has(int32_t handle) const { return mSensors.count(handle) != 0; }
@@ -119,7 +144,7 @@ std::optional<Request> Activations::activate(int32_t handle, bool enabled) {
         return std::nullopt;
     }
     found->second.enabled = enabled;
-    return request(found->second);
+    return request(found->second.kind);
 }
 
 std::optional<Request> Activations::batch(int32_t handle, int64_t samplingPeriodNs) {
@@ -131,14 +156,15 @@ std::optional<Request> Activations::batch(int32_t handle, int64_t samplingPeriod
     if (!found->second.enabled) {
         return std::nullopt;
     }
-    return request(found->second);
+    return request(found->second.kind);
 }
 
 std::vector<Request> Activations::active() const {
     std::vector<Request> on;
+    std::set<Kind> asked;
     for (const auto& [handle, state] : mSensors) {
-        if (state.enabled) {
-            on.push_back(request(state));
+        if (state.enabled && asked.insert(state.kind).second) {
+            on.push_back(request(state.kind));
         }
     }
     return on;
@@ -146,14 +172,32 @@ std::vector<Request> Activations::active() const {
 
 std::vector<Request> Activations::clear() {
     std::vector<Request> off;
+    std::set<Kind> asked;
     for (auto& [handle, state] : mSensors) {
-        if (state.enabled) {
-            state.enabled = false;
-            off.push_back(request(state));
+        if (state.enabled && asked.insert(state.kind).second) {
+            off.push_back(Request{state.kind, false, 0});
         }
+        state.enabled = false;
         state.periodNs = kDefaultPeriodNs;
     }
     return off;
+}
+
+std::array<float, 3> legacyOrientation(float x, float y, float z, float w) {
+    // The entries of quatToMatrix that OrientationSensor reads, under the same names.
+    const double r00 = 1.0 - 2.0 * y * y - 2.0 * z * z;
+    const double r10 = 2.0 * x * y + 2.0 * z * w;
+    const double r20 = 2.0 * x * z - 2.0 * y * w;
+    const double r21 = 2.0 * y * z + 2.0 * x * w;
+    const double r22 = 1.0 - 2.0 * x * x - 2.0 * y * y;
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    double azimuth = std::atan2(-r10, r00) * kRadToDeg;
+    if (azimuth < 0) {
+        azimuth += 360.0;
+    }
+    const double pitch = std::atan2(-r21, r22) * kRadToDeg;
+    const double roll = std::asin(std::min(1.0, std::max(-1.0, r20))) * kRadToDeg;
+    return {static_cast<float>(azimuth), static_cast<float>(pitch), static_cast<float>(roll)};
 }
 
 std::vector<PlainEvent> EventClock::stamp(const std::vector<Reading>& readings, int64_t nowNs) {
@@ -188,6 +232,27 @@ std::vector<PlainEvent> EventClock::stamp(const std::vector<Reading>& readings, 
         if (reading.kind == Kind::RotationVector) {
             // The heading's accuracy: not known.
             event.values[4] = -1.0f;
+            // The legacy orientation the same reading gives, at the same time.
+            PlainEvent orientation;
+            orientation.handle = kOrientationHandle;
+            orientation.type = kTypeOrientation;
+            orientation.payload = Payload::Vec3;
+            orientation.status = kStatusHigh;
+            const std::array<float, 3> angles =
+                legacyOrientation(event.values[0], event.values[1], event.values[2], event.values[3]);
+            orientation.values[0] = angles[0];
+            orientation.values[1] = angles[1];
+            orientation.values[2] = angles[2];
+            int64_t at = timestamp;
+            auto lastOrientation = mLast.find(kOrientationHandle);
+            if (lastOrientation != mLast.end() && at <= lastOrientation->second) {
+                at = lastOrientation->second + 1;
+            }
+            mLast[kOrientationHandle] = at;
+            orientation.timestampNs = at;
+            events.push_back(event);
+            events.push_back(orientation);
+            continue;
         }
         if (reading.kind == Kind::MagneticField) {
             // The host's calibration, which Android's compass apps read as the accuracy.

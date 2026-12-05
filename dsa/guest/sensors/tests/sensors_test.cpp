@@ -7,7 +7,9 @@
 // become; and the writes into the framework's event queue. The protocol folder is the only
 // argument.
 
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -46,6 +48,8 @@ std::vector<uint8_t> vector(const std::string& name) {
     ::dsa::test::fail(__FILE__, __LINE__, "the vectors have no case " + name);
     return {};
 }
+
+float half() { return std::sqrt(0.5f); }
 
 HostSensor hostSensor(Kind kind, uint32_t minIntervalUs) {
     HostSensor sensor;
@@ -133,8 +137,9 @@ TEST(fr26_each_host_sensor_becomes_one_android_sensor) {
         // A second accelerometer is not listed twice.
         hostSensor(Kind::Accelerometer, 5000),
     });
-    EXPECT_EQ(list.size(), 4u);
-    if (list.size() != 4) return;
+    // The orientation sensor brings the legacy orientation with it.
+    EXPECT_EQ(list.size(), 5u);
+    if (list.size() != 5) return;
     EXPECT_EQ(list[0].handle, 1);
     EXPECT_EQ(list[0].type, kTypeAccelerometer);
     EXPECT_EQ(list[0].typeAsString, std::string("android.sensor.accelerometer"));
@@ -148,6 +153,8 @@ TEST(fr26_each_host_sensor_becomes_one_android_sensor) {
     EXPECT_EQ(list[3].type, kTypeLight);
     EXPECT_EQ(list[3].flags, kFlagOnChange);
     EXPECT_EQ(list[3].minDelayUs, 100000);
+    EXPECT_EQ(list[4].handle, kOrientationHandle);
+    EXPECT_EQ(list[4].type, kTypeOrientation);
 }
 
 TEST(fr26_a_sensor_the_host_lacks_is_not_listed) {
@@ -202,8 +209,9 @@ TEST(fr26_readings_become_events_on_the_boot_clock_in_order) {
             reading(Kind::Gyroscope, 3000, {1.0f}),
         },
         5'000'000'000);
-    EXPECT_EQ(events.size(), 4u);
-    if (events.size() != 4) return;
+    // The rotation vector's reading gives the legacy orientation too.
+    EXPECT_EQ(events.size(), 5u);
+    if (events.size() != 5) return;
     // The newest reading is now; the one 2 ms older on the host is 2 ms older here.
     EXPECT_EQ(events[0].timestampNs, 4'998'000'000);
     EXPECT_EQ(events[1].timestampNs, 5'000'000'000);
@@ -348,6 +356,81 @@ TEST(fr26_the_new_readings_become_events_in_android_units) {
     EXPECT_EQ(accel.size(), 1u);
     if (accel.empty()) return;
     EXPECT_EQ(accel[0].status, kStatusHigh);
+}
+
+TEST(fr26_a_host_orientation_sensor_gives_old_compass_apps_the_legacy_orientation) {
+    // Without the host's orientation sensor there is no legacy orientation from the HAL:
+    // Android's sensor service makes its own from the motion sensors, if it has them.
+    const std::vector<SensorDef> without = sensorList({hostSensor(Kind::Accelerometer, 16000)});
+    for (const SensorDef& def : without) {
+        EXPECT_TRUE(def.type != kTypeOrientation);
+    }
+    const std::vector<SensorDef> list = sensorList({hostSensor(Kind::RotationVector, 16000)});
+    EXPECT_EQ(list.size(), 2u);
+    if (list.size() != 2) return;
+    const SensorDef& orientation = list[1];
+    EXPECT_EQ(orientation.handle, kOrientationHandle);
+    EXPECT_EQ(orientation.type, kTypeOrientation);
+    EXPECT_EQ(orientation.typeAsString, std::string("android.sensor.orientation"));
+    EXPECT_EQ(orientation.flags, kFlagContinuous);
+    EXPECT_EQ(orientation.maxRange, 360.0f);
+    EXPECT_EQ(orientation.minDelayUs, 16000);
+    EXPECT_TRUE(kindOfHandle(kOrientationHandle) == Kind::RotationVector);
+}
+
+TEST(fr26_the_legacy_orientation_is_android_s_own_azimuth_pitch_and_roll) {
+    const float h = half();
+    auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    // Flat, the top edge to the north.
+    std::array<float, 3> o = legacyOrientation(0, 0, 0, 1);
+    EXPECT_TRUE(near(o[0], 0) && near(o[1], 0) && near(o[2], 0));
+    // Flat, turned a quarter clockwise seen from above: the top edge to the east.
+    o = legacyOrientation(0, 0, -h, h);
+    EXPECT_TRUE(near(o[0], 90));
+    // A quarter counter-clockwise: to the west, as 270 rather than -90.
+    o = legacyOrientation(0, 0, h, h);
+    EXPECT_TRUE(near(o[0], 270));
+    // Top edge raised a quarter (about x, y towards z): the z axis moves away from y, so the
+    // pitch is negative, as Android's legacy orientation has it.
+    o = legacyOrientation(h, 0, 0, h);
+    EXPECT_TRUE(near(o[1], -90));
+    // Right edge lowered a quarter (about y, z towards x): a roll of -90 degrees, the sign
+    // Android's service gives (the arcsine of the matrix entry 2(xz - yw)).
+    o = legacyOrientation(0, h, 0, h);
+    EXPECT_TRUE(near(o[2], -90));
+}
+
+TEST(fr26_the_legacy_orientation_and_the_rotation_vector_share_the_host_sensor) {
+    Activations activations(sensorList({hostSensor(Kind::RotationVector, 16000)}));
+    const int32_t rotation = handleOf(Kind::RotationVector);
+    // The legacy orientation alone runs the host's orientation sensor.
+    activations.batch(kOrientationHandle, 100'000'000);
+    EXPECT_TRUE(activations.activate(kOrientationHandle, true) == (Request{Kind::RotationVector, true, 100000}));
+    // Both on: the faster rate.
+    activations.batch(rotation, 20'000'000);
+    EXPECT_TRUE(activations.activate(rotation, true) == (Request{Kind::RotationVector, true, 20000}));
+    EXPECT_EQ(activations.active().size(), 1u);
+    // One off: the host's sensor keeps running for the other, at its rate.
+    EXPECT_TRUE(activations.activate(rotation, false) == (Request{Kind::RotationVector, true, 100000}));
+    // Both off: it stops.
+    EXPECT_TRUE(activations.activate(kOrientationHandle, false) == (Request{Kind::RotationVector, false, 0}));
+    activations.activate(rotation, true);
+    activations.activate(kOrientationHandle, true);
+    EXPECT_EQ(activations.clear().size(), 1u);
+
+    // One reading gives both events, each sensor's own.
+    EventClock clock;
+    const std::vector<PlainEvent> events =
+        clock.stamp({reading(Kind::RotationVector, 1000, {0.0f, 0.0f, -half(), half()})}, 5'000'000'000);
+    EXPECT_EQ(events.size(), 2u);
+    if (events.size() != 2) return;
+    EXPECT_EQ(events[0].handle, rotation);
+    EXPECT_EQ(events[1].handle, kOrientationHandle);
+    EXPECT_EQ(events[1].type, kTypeOrientation);
+    EXPECT_TRUE(events[1].payload == Payload::Vec3);
+    EXPECT_EQ(events[1].status, kStatusHigh);
+    EXPECT_TRUE(std::fabs(events[1].values[0] - 90.0f) < 0.01f);
+    EXPECT_EQ(events[1].timestampNs, events[0].timestampNs);
 }
 
 TEST(fr26_the_framework_says_through_its_wake_lock_queue_how_many_wake_up_events_it_handled) {

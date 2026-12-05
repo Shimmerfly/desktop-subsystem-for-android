@@ -9,6 +9,7 @@ Android:
 | Accelerometer | `TYPE_ACCELEROMETER` | m/s^2 |
 | Gyrometer | `TYPE_GYROSCOPE` | rad/s |
 | Orientation sensor | `TYPE_ROTATION_VECTOR` | unit quaternion |
+| Orientation sensor | `TYPE_ORIENTATION` | azimuth, pitch and roll in degrees |
 | Light sensor | `TYPE_LIGHT` | lux |
 | Magnetometer | `TYPE_MAGNETIC_FIELD` | µT, with the host's calibration as the accuracy |
 | Barometer | `TYPE_PRESSURE` | hPa |
@@ -21,7 +22,14 @@ apps see the computer as it is.
 Android derives the rest from these. With a magnetometer and an accelerometer, its sensor
 service adds the geomagnetic rotation vector, and with a gyroscope too the rotation vector
 when the host lends none, so a map app knows where north is. The host's own orientation
-sensor fuses the host's magnetometer on the host. Uncalibrated magnetic field values are not
+sensor fuses the host's magnetometer on the host.
+
+The legacy `TYPE_ORIENTATION`, which old compass apps still ask for, comes from the HAL
+whenever the host lends its orientation sensor. Android's sensor service makes that sensor
+itself only from a gyroscope, an accelerometer and a magnetometer, and hides its own from apps
+when the HAL has a rotation vector, so without the HAL's those apps would find none. The HAL
+computes it from the same reading as the rotation vector, with the formula the service uses
+for its own, and the host's sensor runs while either is on, at the faster rate. Uncalibrated magnetic field values are not
 offered: the hosts give only calibrated ones, and Android's fusion uses those.
 
 The proximity and hinge angle sensors are wake-up sensors, because Android's

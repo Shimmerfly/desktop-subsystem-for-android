@@ -22,6 +22,7 @@ namespace dsa::sensors {
 constexpr int32_t kTypeMetaData = 0;
 constexpr int32_t kTypeAccelerometer = 1;
 constexpr int32_t kTypeMagneticField = 2;
+constexpr int32_t kTypeOrientation = 3;
 constexpr int32_t kTypeGyroscope = 4;
 constexpr int32_t kTypeLight = 5;
 constexpr int32_t kTypePressure = 6;
@@ -62,11 +63,27 @@ struct SensorDef {
 // Each kind has a handle of its own, the same on every boot: its protocol number.
 int32_t handleOf(Kind kind);
 
+// The handle of the legacy orientation sensor (TYPE_ORIENTATION: azimuth, pitch and roll in
+// degrees), which the HAL derives from the host's orientation sensor. Android's sensor
+// service makes this sensor itself only when the HAL has no rotation vector of its own (and
+// then only from a gyroscope, an accelerometer and a magnetometer); when the host lends its
+// orientation sensor, the service keeps its own for debugging and apps would find none. So
+// the HAL offers it beside the rotation vector, computed as the service computes its own.
+constexpr int32_t kOrientationHandle = 100;
+
 // Whether the sensor's events wake the system. Android's SensorManager.getDefaultSensor
 // returns only the wake-up sensor of a proximity or hinge angle type, so those two are
 // wake-up sensors, as on a phone or a foldable.
 bool isWakeUp(const SensorDef& def);
+
+// The host's sensor a handle reads: its own kind, and the orientation sensor for the legacy
+// orientation.
 std::optional<Kind> kindOfHandle(int32_t handle);
+
+// Azimuth (0 to 360), pitch (-180 to 180) and roll (-90 to 90), in degrees, of the rotation
+// vector `x, y, z, w`, as Android's sensor service computes its legacy orientation from its
+// own rotation (frameworks/native services/sensorservice OrientationSensor and quat.h).
+std::array<float, 3> legacyOrientation(float x, float y, float z, float w);
 
 // The Android sensors for the host's, one per kind, in handle order. A kind the host does not
 // have is not there.
@@ -89,15 +106,19 @@ class Activations {
     explicit Activations(const std::vector<SensorDef>& sensors);
 
     // The framework turns a sensor on or off. Nothing for a handle this HAL does not have.
+    // Two handles may read one host sensor (the rotation vector and the legacy orientation):
+    // the host's sensor runs while either is on, at the faster of their rates.
     std::optional<Request> activate(int32_t handle, bool enabled);
 
     // The framework sets a sensor's rate. Asks the host only while the sensor is on.
     std::optional<Request> batch(int32_t handle, int64_t samplingPeriodNs);
 
-    // Every sensor that is on, to ask a host that has just connected for again.
+    // Every host sensor that is on, once each, to ask a host that has just connected for
+    // again.
     std::vector<Request> active() const;
 
-    // Turns every sensor off, as initialize does; returns what to tell the host.
+    // Turns every sensor off, as initialize does; returns what to tell the host, once for
+    // each host sensor that was on.
     std::vector<Request> clear();
 
     bool has(int32_t handle) const;
@@ -112,7 +133,8 @@ class Activations {
         int64_t periodNs = kDefaultPeriodNs;
         int32_t minDelayUs = 0;
     };
-    Request request(const State& state) const;
+    // What the host is asked for its sensor of `kind`, from every handle that reads it.
+    Request request(Kind kind) const;
 
     std::map<int32_t, State> mSensors;
 };
