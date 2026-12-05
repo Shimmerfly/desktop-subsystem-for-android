@@ -113,11 +113,12 @@ mod watch {
                     };
                     drop(state);
                     // Asking the service waits on a socket, so it is not done on the main
-                    // thread; the thread ends with the answer.
-                    let (front, signals, keeps_focus) = (
+                    // thread; the thread ends with the answer. It takes a handle on the signals
+                    // of its own, and this one answers when the thread cannot start.
+                    let (front, keeps_focus, asking) = (
                         Arc::clone(&front),
-                        signals.clone(),
                         Arc::clone(&keeps_focus),
+                        signals.clone(),
                     );
                     let asked = std::thread::Builder::new()
                         .name("dsa-front-focus".into())
@@ -126,7 +127,7 @@ mod watch {
                             let mut state = front.lock().unwrap_or_else(|e| e.into_inner());
                             if state.reach != reaches {
                                 state.reach = reaches;
-                                signals.active(reaches);
+                                asking.active(reaches);
                             }
                         });
                     if asked.is_err() {
