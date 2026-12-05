@@ -1750,6 +1750,14 @@ impl ClientDemand {
     pub fn end(&mut self) -> Option<PresenceChange> {
         self.presence.end()
     }
+
+    /// When [`poll`](Self::poll) may next stop the continuous watch for quiet, for a window
+    /// that looks then and not on a timer ([`ClientPresence::due`]): `None` while no watch
+    /// runs, or while a client listens. An assistive technology that goes is an event of its
+    /// own (a setting change, a client that stops listening), not a time.
+    pub fn due(&self, listening: bool) -> Option<Instant> {
+        self.presence.due(listening)
+    }
 }
 
 /// A watch on one task's tree, from the session: what the guest sends about the task, until

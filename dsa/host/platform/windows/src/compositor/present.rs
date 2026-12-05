@@ -55,7 +55,7 @@ use dsa_host_core::compositor::caption_pieces::{
 };
 use dsa_host_core::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
-    wanted_swapchain_buffers, HiddenBuffers, HiddenFrame,
+    wanted_swapchain_buffers, HiddenBuffers, HiddenFrame, IDLE_SWAPCHAIN_DELAY,
 };
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
 use dsa_host_core::compositor::grown_window::{
@@ -445,6 +445,15 @@ struct State {
     /// read of the band waiting: either makes the next tick ask.
     frames_since_tick: bool,
     band_pending: bool,
+    /// When the band and the statistics were last read: the next read waits [`READ_EVERY`]
+    /// after it.
+    last_read: Option<Instant>,
+    /// When the window's thread runs [`WindowPresenter::tick`] next for this window, as it
+    /// last said; something due sooner rings it ([`WindowPresenter::on_tick_due`]).
+    tick_coming: Option<Instant>,
+    /// Whether a buffer of a still swapchain was due to go back but could not (the window
+    /// was minimized or held a frame for a new size): the change that ends that rings a tick.
+    idle_blocked: bool,
     capture_wanted: bool,
     captured: Option<Result<CapturedFrame, String>>,
     /// Where the frame on the screen is in the window, as last committed.
@@ -522,6 +531,15 @@ pub type FrameReady = Box<dyn Fn() + Send + Sync>;
 /// Tells a window what the app's frame shows under its title bar.
 pub type BandColour = Box<dyn Fn(BandSample) + Send + Sync>;
 
+/// Tells the window's thread that something of the window is due sooner than the tick it
+/// has coming: it runs [`WindowPresenter::tick`] then.
+pub type TickDue = Box<dyn Fn() + Send + Sync>;
+
+/// The least time between two reads of the band and the frame statistics while frames come:
+/// the window manager samples the band from the newest frame, and a read for every frame
+/// would cost a round trip each.
+const READ_EVERY: Duration = Duration::from_millis(200);
+
 /// What showing one frame changed.
 struct Shown {
     new_size: bool,
@@ -537,6 +555,7 @@ pub struct WindowPresenter {
     claim_released: Condvar,
     frame_ready: Mutex<Option<FrameReady>>,
     band_colour: Mutex<Option<BandColour>>,
+    tick_due: Mutex<Option<TickDue>>,
     /// The newest client size the guest was asked for while the window holds its size, not yet
     /// taken into the state ([`WindowPresenter::held_size_asked`]). Apart from the state's lock,
     /// which the frame thread holds across a window manager round trip, so the window's own
@@ -628,6 +647,9 @@ impl WindowPresenter {
                 band_sample: BandSample::default(),
                 frames_since_tick: false,
                 band_pending: false,
+                last_read: None,
+                tick_coming: None,
+                idle_blocked: false,
                 capture_wanted: false,
                 captured: None,
                 placed: None,
@@ -639,6 +661,7 @@ impl WindowPresenter {
             claim_released: Condvar::new(),
             frame_ready: Mutex::new(None),
             band_colour: Mutex::new(None),
+            tick_due: Mutex::new(None),
             held_asked: Mutex::new(None),
             capture_done: Condvar::new(),
             logger,
@@ -675,6 +698,46 @@ impl WindowPresenter {
 
     pub fn on_band_colour(&self, told: BandColour) {
         *self.band_colour.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
+    }
+
+    /// `due` is rung when something of the window comes due sooner than the tick its thread
+    /// has coming for it; the thread then runs [`tick`](Self::tick), which says when it is
+    /// due next. Nothing else runs it.
+    pub fn on_tick_due(&self, due: TickDue) {
+        *self.tick_due.lock().unwrap_or_else(|e| e.into_inner()) = Some(due);
+    }
+
+    /// Something of the window is due at `at`: the window's thread is rung unless a tick it
+    /// has coming comes by then. So frames that come faster than [`READ_EVERY`] ring it once
+    /// for each read, not once for each frame.
+    fn want_tick(&self, state: &mut State, at: Instant) {
+        if state.closed || state.tick_coming.is_some_and(|coming| coming <= at) {
+            return;
+        }
+        state.tick_coming = Some(at);
+        if let Some(due) = self
+            .tick_due
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            due();
+        }
+    }
+
+    /// When the band and the statistics may be read next: at once, or [`READ_EVERY`] after
+    /// the last read.
+    fn read_at(state: &State, now: Instant) -> Instant {
+        state.last_read.map_or(now, |at| (at + READ_EVERY).max(now))
+    }
+
+    /// What kept a still swapchain's buffer from going back may have ended: the window's
+    /// thread looks again now.
+    fn unblocked(&self, state: &mut State) {
+        if state.idle_blocked && !state.hidden.hidden() && state.follow.kept().is_none() {
+            state.idle_blocked = false;
+            self.want_tick(state, Instant::now());
+        }
     }
 
     fn tell_band(&self, sample: Option<BandSample>) {
@@ -728,6 +791,10 @@ impl WindowPresenter {
             state.buffers = Some((first.buffer_width, first.buffer_height));
         }
         state.band_pending = first.band_pending;
+        if state.band_pending {
+            let at = Self::read_at(state, Instant::now());
+            self.want_tick(state, at);
+        }
         if let Some(sample) = band_from_answer(&first) {
             state.band_sample = sample;
         }
@@ -781,6 +848,7 @@ impl WindowPresenter {
         // The new window manager's generation is taken as it is, not as a second replacement.
         state.wm_generation = 0;
         state.redraw_due = true;
+        self.want_tick(&mut state, Instant::now());
     }
 
     /// Shows the surfaces an answer placed in this process, in place of the ones before.
@@ -1174,6 +1242,8 @@ impl WindowPresenter {
         // desktop's SetWindowPos of the suggested rectangle, which the wait held up.
         let wait = committed && state.follow.waits_for_commit();
         let device = state.tree.as_ref().map(|tree| tree.device.clone());
+        // A frame kept for the new size may have been taken.
+        self.unblocked(&mut state);
         drop(state);
         self.claim_released.notify_all();
         if wait {
@@ -1218,6 +1288,7 @@ impl WindowPresenter {
             .take();
         state.follow.set_held(held);
         state.held_since = held.then(Instant::now);
+        self.unblocked(&mut state);
         if let Some(region) = state.kept_region.take().filter(|_| held) {
             let started = Instant::now();
             match self.present_back_buffer(&mut state, region) {
@@ -1236,12 +1307,16 @@ impl WindowPresenter {
     pub fn release_claim(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.follow.release();
+        self.unblocked(&mut state);
         drop(state);
         self.claim_released.notify_all();
     }
 
     fn size_asked(&self, state: &mut State, view: (u32, u32)) {
         state.latency.view_changed(view, Instant::now());
+        if let Some(at) = state.latency.stuck_due() {
+            self.want_tick(state, at);
+        }
         trace_stage(
             self.logger.as_deref(),
             self.task_id,
@@ -1251,14 +1326,22 @@ impl WindowPresenter {
         );
     }
 
-    /// Time has passed: a window that waits long for a frame of the size asked for is logged,
-    /// the window manager reads what waits to be read (the band, the statistics), and a
-    /// window whose swapchain has been still for a while gives a buffer back.
-    pub fn tick(&self) {
+    /// Does what of the window is due now, and says when something is due next (`None`:
+    /// nothing until an event rings [`on_tick_due`](Self::on_tick_due)). Due are: drawing the
+    /// title bar and the splash again on a new window manager; reading the band and the
+    /// frame statistics, at most every [`READ_EVERY`] once frames came or while a read is
+    /// still owed; giving a buffer back once the swapchain has been still for
+    /// `IDLE_SWAPCHAIN_DELAY`; and logging a window that has waited `STUCK` for a frame of the
+    /// size asked for. A tree that could not be made again is tried again here, and by the
+    /// next frame's commit.
+    pub fn tick(&self) -> Option<Instant> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
-            return;
+            return None;
         }
+        let now = Instant::now();
+        // The tick is now: what comes due meanwhile does not ring for another.
+        state.tick_coming = Some(now);
         if state.tree.is_none() {
             self.recompose(&mut state);
         }
@@ -1270,8 +1353,9 @@ impl WindowPresenter {
         let watching = Self::watching(&state) && state.presents.pending() > 0;
         let owed = state.frames_since_tick || state.band_pending || watching;
         let mut band_changed = None;
-        if owed {
+        if owed && Self::read_at(&state, now) <= now {
             state.frames_since_tick = false;
+            state.last_read = Some(now);
             let before = state.band_sample;
             let generation = state.wm_generation;
             let call = SurfaceCall {
@@ -1305,8 +1389,35 @@ impl WindowPresenter {
                 ),
             );
         }
+        let next = Self::next_due(&mut state, Instant::now());
+        state.tick_coming = next;
         drop(state);
         self.tell_band(band_changed);
+        next
+    }
+
+    /// When something of the window is due next after `now`, as [`tick`](Self::tick) does it.
+    fn next_due(state: &mut State, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut due = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
+        let watching = Self::watching(state) && state.presents.pending() > 0;
+        if state.frames_since_tick || state.band_pending || watching {
+            due(Self::read_at(state, now).max(now));
+        }
+        if state.buffers.is_some() && state.buffer_count > wanted_swapchain_buffers(Duration::MAX) {
+            if let Some(at) = state.paced_at.map(|at| at + IDLE_SWAPCHAIN_DELAY) {
+                if at > now {
+                    due(at);
+                } else {
+                    // Due but kept back: the change that ends that rings a tick.
+                    state.idle_blocked = true;
+                }
+            }
+        }
+        if let Some(at) = state.latency.stuck_due() {
+            due(at.max(now));
+        }
+        next
     }
 
     fn release_idle_buffer(&self, state: &mut State) {
@@ -1480,6 +1591,8 @@ impl WindowPresenter {
         if state.closed || !state.hidden.show() {
             return;
         }
+        // A swapchain made again for the restored window gives its buffer back when still.
+        self.want_tick(&mut state, Instant::now());
         let Some((texture, region)) = state.newest else {
             return;
         };
@@ -1606,6 +1719,8 @@ impl WindowPresenter {
         }
         state.last_frame_at = Some(now);
         state.frames_since_tick = true;
+        let at = Self::read_at(&state, now);
+        self.want_tick(&mut state, at);
         if state.hidden.frame() == HiddenFrame::Hold {
             return Ok(());
         }
@@ -2116,6 +2231,8 @@ impl WindowPresenter {
         if state.first_frame.is_none() {
             state.first_frame = Some(count.unwrap_or(0));
             self.first_frame_presented(size, count);
+            // The window stops saying it is loading to the clients that read it.
+            self.want_tick(state, Instant::now());
         }
     }
 
