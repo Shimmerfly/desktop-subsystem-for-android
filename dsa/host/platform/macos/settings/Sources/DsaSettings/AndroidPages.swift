@@ -335,6 +335,7 @@ struct BackgroundPage: View {
 /// shown it watches the placed widgets, so one placed or removed elsewhere shows at once.
 struct WidgetsPage: View {
     @ObservedObject var vm: WidgetsViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -396,7 +397,7 @@ struct WidgetsPage: View {
         .task {
             await vm.refresh()
             // The watch runs dsa as a child process; leaving the page cancels it, which ends dsa.
-            await vm.watch(retry: 5)
+            await vm.watch(news: status.news())
         }
     }
 }

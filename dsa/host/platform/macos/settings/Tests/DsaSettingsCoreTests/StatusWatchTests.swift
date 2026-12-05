@@ -41,3 +41,24 @@ final class StatusWatchTests: XCTestCase {
         XCTAssertEqual(cli.calls, [["status", "--watch"]], "only the one watch ran")
     }
 }
+
+/// The Games and Widgets pages watch again when the status watch says a status, not on a timer.
+@MainActor
+final class WatchAgainTests: XCTestCase {
+    func test_nfr3_a_page_watch_that_ended_starts_again_only_on_a_status() async {
+        let (news, said) = AsyncStream<StatusNews>.makeStream()
+        var tries = 0
+        let status = DsaService.parseStatusLine(#"{"event":"status","state":"Active","start_button":"restart"}"#)!
+        said.yield(.settings)
+        said.yield(.unreachable("away"))
+        said.yield(status)
+        said.yield(.androidVersions)
+        said.finish()
+        await watchAgainOnStatus(news) {
+            tries += 1
+            throw DsaError(.serviceUnreachable, "away")
+        }
+        // Once at once, once after the one status; settings, versions and unreachable start none.
+        XCTAssertEqual(tries, 2)
+    }
+}

@@ -30,6 +30,29 @@ extension DsaService {
     }
 }
 
+/// Runs `watchOnce` until the task is cancelled, and again each time it ends once `news` says
+/// a status: the page keeps what it shows meanwhile. The first status `news` gives may be the
+/// last one said before; it starts one more try at once, after which only new statuses do.
+@MainActor
+public func watchAgainOnStatus(_ news: AsyncStream<StatusNews>, _ watchOnce: () async throws -> Void) async {
+    var said = news.makeAsyncIterator()
+    while !Task.isCancelled {
+        do {
+            try await watchOnce()
+        } catch {
+            // The service is away or Android stopped: watched again on the next status.
+        }
+        while true {
+            guard let next = await said.next() else {
+                return
+            }
+            if case .status = next {
+                break
+            }
+        }
+    }
+}
+
 /// Follows the DSA service for the whole app through one `dsa status --watch` process, which
 /// says the status at once and again at each change, and when settings or the Android versions
 /// change, and waits for the service between watches. The menu bar item and the pages listen to
