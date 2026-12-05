@@ -36,8 +36,12 @@ class FakeAppPrintDocument : AppPrintDocument {
     /** The app answers its [index]th layout. */
     fun answer(index: Int, result: WriteResult) = answers[index](result)
 
-    override fun finish() {
-        events += "finished"
+    override fun finish(end: PrintEnd) {
+        events += when (end) {
+            is PrintEnd.Printed -> "printed"
+            is PrintEnd.Canceled -> "canceled"
+            is PrintEnd.Failed -> "failed: ${end.reason}"
+        }
     }
 }
 
@@ -168,15 +172,15 @@ class HostPrinterTest {
     @Test
     fun fr26_the_hosts_answer_ends_the_job_with_the_app() {
         val outcomes = listOf(
-            PrintOutcome.PRINT_OUTCOME_PRINTED,
-            PrintOutcome.PRINT_OUTCOME_CANCELED,
-            PrintOutcome.PRINT_OUTCOME_FAILED,
+            PrintOutcome.PRINT_OUTCOME_PRINTED to "printed",
+            PrintOutcome.PRINT_OUTCOME_CANCELED to "canceled",
+            PrintOutcome.PRINT_OUTCOME_FAILED to "failed: out of paper",
         )
-        for (outcome in outcomes) {
+        for ((outcome, end) in outcomes) {
             val document = FakeAppPrintDocument()
             val id = start(document)
             assertTrue(printer.handle(result(id, outcome, "out of paper")))
-            assertEquals(listOf("started", "finished"), document.events)
+            assertEquals(listOf("started", end), document.events)
         }
     }
 
@@ -187,11 +191,11 @@ class HostPrinterTest {
         document.gone!!()
         runPosted()
         assertEquals(id, sent.last().printJobCancel.jobId)
-        assertEquals(listOf("started", "finished"), document.events)
+        assertEquals(listOf("started", "canceled"), document.events)
         // A late answer or layout changes nothing.
         printer.handle(result(id, PrintOutcome.PRINT_OUTCOME_PRINTED))
         printer.handle(layout(id, 4))
-        assertEquals(listOf("started", "finished"), document.events)
+        assertEquals(listOf("started", "canceled"), document.events)
         assertTrue(document.layouts.isEmpty())
     }
 
@@ -201,7 +205,7 @@ class HostPrinterTest {
         val document = FakeAppPrintDocument()
         printer.started(document)
         assertTrue(sent.isEmpty())
-        assertEquals(listOf("finished"), document.events)
+        assertEquals(listOf("failed: DSA's host is not connected"), document.events)
     }
 
     @Test
@@ -212,7 +216,7 @@ class HostPrinterTest {
         sendWorks = false
         document.answer(0, WriteResult.Written(byteArrayOf(1), 1, emptyList()))
         runPosted()
-        assertEquals(listOf("started", "finished"), document.events)
+        assertEquals(listOf("started", "failed: the document could not reach DSA's host"), document.events)
     }
 
     @Test
@@ -220,7 +224,7 @@ class HostPrinterTest {
         val document = FakeAppPrintDocument()
         start(document)
         printer.connected()
-        assertEquals(listOf("started", "finished"), document.events)
+        assertEquals(listOf("started", "failed: DSA's host restarted before it printed the document"), document.events)
     }
 
     @Test

@@ -66,6 +66,8 @@
     <uses-permission android:name="android.permission.ACT_AS_PACKAGE_FOR_ACCESSIBILITY" />
     <!-- Reading the label and launcher activity of any app. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Recording the print jobs the agent's print screen takes in the print spooler. -->
+    <uses-permission android:name="android.permission.BIND_PRINT_SPOOLER_SERVICE" />
     <!--
       Reading the Google Services Framework Android ID, which Google's page for uncertified
       devices asks for, once the user has installed Google Play. Google's services framework

@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.print.IPrintDocumentAdapter
 import android.print.PrintJobInfo
 import android.window.OnBackInvokedDispatcher
+import io.github.thisisthepy.dsa.agent.print.PrintEnd
 
 /**
  * Takes the print dialog Android opens when an app prints, in place of the print spooler's own
@@ -32,18 +33,24 @@ class HostPrintActivity : Activity() {
         val adapter = IPrintDocumentAdapter.Stub.asInterface(binder)
         val info = intent.getParcelableExtra(EXTRA_PRINT_JOB, PrintJobInfo::class.java)
         val packageName = intent.getStringExtra(Intent.EXTRA_PACKAGE_NAME).orEmpty()
+        // The spooler records the job, as its own screen does, so the app's print job shows it.
+        val spooler = info?.let { AndroidPrintSpooler(this, it) }
+        spooler?.created()
         val printing = AndroidPrintDocument(
             adapter = adapter,
             packageName = packageName,
             appLabel = appLabel(packageName),
             documentName = info?.label.orEmpty(),
-            closed = { finish() },
+            closed = { end ->
+                spooler?.ended(end)
+                finish()
+            },
         )
         document = printing
         val agent = AgentApplication.agent
         if (agent == null) {
             // Nothing can reach the host: the app hears at once that printing is over.
-            printing.finish()
+            printing.finish(PrintEnd.Failed("DSA's agent is not running"))
             return
         }
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {

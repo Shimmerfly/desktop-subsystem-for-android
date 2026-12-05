@@ -21,6 +21,7 @@ import android.system.OsConstants
 import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.print.Duplex
 import io.github.thisisthepy.dsa.agent.print.HostPrinter
+import io.github.thisisthepy.dsa.agent.print.PrintEnd
 import io.github.thisisthepy.dsa.agent.print.PrintLayoutRequest
 import io.github.thisisthepy.dsa.agent.print.WriteResult
 import java.io.ByteArrayOutputStream
@@ -31,14 +32,14 @@ import java.io.FileDescriptor
  * spooler drives it: start, a layout for each set of choices, a write after each layout, and
  * finish. The adapter writes into a pipe, as it does for the spooler, which the main thread
  * reads whenever the pipe has data (the looper's file descriptor events), so no thread waits on
- * it. [closed] runs once printing is over, and closes the job's screen.
+ * it. [closed] runs once printing is over, with how it ended, and closes the job's screen.
  */
 class AndroidPrintDocument(
     private val adapter: IPrintDocumentAdapter,
     override val packageName: String,
     override val appLabel: String,
     override val documentName: String,
-    private val closed: () -> Unit,
+    private val closed: (PrintEnd) -> Unit,
 ) : AppPrintDocument {
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
@@ -289,7 +290,7 @@ class AndroidPrintDocument(
         }
     }
 
-    override fun finish() {
+    override fun finish(end: PrintEnd) {
         val (signal, waiting) = synchronized(lock) {
             if (finished) return
             finished = true
@@ -312,7 +313,7 @@ class AndroidPrintDocument(
         } catch (e: Exception) {
             // The app is gone; it has nothing left to finish.
         }
-        main.post { closed() }
+        main.post { closed(end) }
     }
 
     companion object {

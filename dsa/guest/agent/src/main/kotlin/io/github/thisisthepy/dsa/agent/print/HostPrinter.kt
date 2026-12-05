@@ -33,6 +33,18 @@ data class PrintLayoutRequest(
     val pages: List<IntRange>,
 )
 
+/** How a print job ended, as the app's print job then shows it. */
+sealed interface PrintEnd {
+    /** The host printed it. */
+    object Printed : PrintEnd
+
+    /** The user canceled it, on the host or in Android, or the app went away. */
+    object Canceled : PrintEnd
+
+    /** It could not be printed, for [reason]. */
+    class Failed(val reason: String) : PrintEnd
+}
+
 /** What came of laying the document out and writing it. */
 sealed interface WriteResult {
     /**
@@ -71,8 +83,11 @@ interface AppPrintDocument {
      */
     fun layOut(layout: PrintLayoutRequest, done: (WriteResult) -> Unit)
 
-    /** Printing is over: the app is told, and the job's screen in Android closes. */
-    fun finish()
+    /**
+     * Printing is over: the app is told, its print job ends as [end] says, and the job's screen
+     * in Android closes.
+     */
+    fun finish(end: PrintEnd)
 }
 
 /**
@@ -107,7 +122,7 @@ class HostPrinter(
     fun started(document: AppPrintDocument) {
         if (!isConnected()) {
             log.info("an app printed while DSA's host is not connected; the job ends")
-            document.finish()
+            document.finish(PrintEnd.Failed(NOT_CONNECTED))
             return
         }
         lastId = if (lastId == Int.MAX_VALUE) 1 else lastId + 1
@@ -122,22 +137,25 @@ class HostPrinter(
         if (!send(Envelope.newBuilder().setPrintJob(message).build().toByteArray())) {
             log.info("the print job could not reach DSA's host; it ends")
             jobs.remove(id)
-            document.finish()
+            document.finish(PrintEnd.Failed(UNREACHABLE))
         }
     }
 
-    /** The app or the user ended the job in Android: the host closes its dialog. */
-    private fun ended(id: Int) {
+    /**
+     * The job ended in Android (the app or the user ended it, or it failed there): the host
+     * closes its dialog.
+     */
+    private fun ended(id: Int, end: PrintEnd = PrintEnd.Canceled) {
         val job = jobs.remove(id) ?: return
         send(Envelope.newBuilder().setPrintJobCancel(PrintJobCancel.newBuilder().setJobId(id)).build().toByteArray())
-        job.document.finish()
+        job.document.finish(end)
     }
 
     /** A new connection: the host that had the last connection's jobs is gone. */
     fun connected() {
         val lost = jobs.values.toList()
         jobs.clear()
-        for (job in lost) job.document.finish()
+        for (job in lost) job.document.finish(PrintEnd.Failed("DSA's host restarted before it printed the document"))
     }
 
     /** Acts on a print dialog's layout or a job's outcome, if the frame is one. */
@@ -233,7 +251,7 @@ class HostPrinter(
     /** The job cannot go on: the host closes its dialog, and the app is told printing is over. */
     private fun fail(id: Int, reason: String) {
         log.info("print job $id ends: $reason")
-        ended(id)
+        ended(id, PrintEnd.Failed(reason))
     }
 
     /** The host's answer: the job is over. */
@@ -243,13 +261,14 @@ class HostPrinter(
             log.info("the host answered print job $id, which Android no longer has")
             return
         }
-        when (outcome) {
-            PrintOutcome.PRINT_OUTCOME_PRINTED -> log.info("print job $id was printed on the host")
-            PrintOutcome.PRINT_OUTCOME_CANCELED -> log.info("print job $id was canceled on the host")
-            else -> log.info("print job $id failed on the host: ${message.ifEmpty { "no reason given" }}")
+        val end = when (outcome) {
+            PrintOutcome.PRINT_OUTCOME_PRINTED -> PrintEnd.Printed
+            PrintOutcome.PRINT_OUTCOME_CANCELED -> PrintEnd.Canceled
+            else -> PrintEnd.Failed(message.ifEmpty { "DSA's host could not print the document" })
         }
+        log.info("print job $id ended on the host: ${end.javaClass.simpleName}")
         try {
-            job.document.finish()
+            job.document.finish(end)
         } catch (e: Exception) {
             log.warn("ending a print job failed", e)
         }
@@ -271,5 +290,9 @@ class HostPrinter(
 
         /** The most page ranges a layout carries. */
         const val MAX_RANGES = 64
+
+        private const val NOT_CONNECTED = "DSA's host is not connected"
+
+        private const val UNREACHABLE = "the document could not reach DSA's host"
     }
 }

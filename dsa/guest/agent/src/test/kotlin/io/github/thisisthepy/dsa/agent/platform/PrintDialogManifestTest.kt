@@ -51,6 +51,15 @@ class PrintDialogManifestTest {
     }
 
     @Test
+    fun fr26_the_agent_may_record_its_print_jobs_in_the_spooler_as_the_spoolers_screen_does() {
+        val permission = "android.permission.BIND_PRINT_SPOOLER_SERVICE"
+        val requested = manifest.children("uses-permission").map { it.attr("name") }
+        assertTrue("the manifest asks for $permission", permission in requested)
+        val allowed = File("privapp-permissions-dsa-agent.xml").readText()
+        assertTrue("the privileged allowlist has $permission", "\"$permission\"" in allowed)
+    }
+
+    @Test
     fun fr26_the_agent_offers_no_print_service_that_would_bring_androids_print_screen_back() {
         val services = manifest.children("service").filter { service ->
             service.children("action").any { it.attr("name") == "android.printservice.PrintService" }
