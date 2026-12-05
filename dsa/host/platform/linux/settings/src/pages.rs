@@ -9,6 +9,8 @@ pub enum Page {
     Apps,
     Background,
     Widgets,
+    /// Game convenience: the apps that keep their focus while another window has it.
+    Games,
     Display,
     Identity,
     Network,
@@ -21,12 +23,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 12] = [
+    pub const ALL: [Page; 13] = [
         Page::General,
         Page::Memory,
         Page::Apps,
         Page::Background,
         Page::Widgets,
+        Page::Games,
         Page::Display,
         Page::Identity,
         Page::Network,
@@ -53,6 +56,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::Background => "Running in the background",
             Page::Widgets => "Widgets",
+            Page::Games => "Games",
             Page::Display => "Display and GPU",
             Page::Updates => "Updates",
             Page::Identity => "Device identity",
@@ -70,6 +74,7 @@ impl Page {
             Page::Apps => "view-app-grid-symbolic",
             Page::Background => "media-playback-start-symbolic",
             Page::Widgets => "view-grid-symbolic",
+            Page::Games => "input-gaming-symbolic",
             Page::Display => "video-display-symbolic",
             Page::Updates => "software-update-available-symbolic",
             Page::Identity => "contact-new-symbolic",
@@ -88,6 +93,7 @@ impl Page {
             Page::Apps => "apps",
             Page::Background => "background",
             Page::Widgets => "widgets",
+            Page::Games => "games",
             Page::Display => "display",
             Page::Updates => "updates",
             Page::Identity => "identity",
@@ -133,6 +139,14 @@ mod tests {
         assert_eq!(app_of(&args(&["--app", "../evil"])), None);
         assert_eq!(app_of(&args(&["--app", "notes"])), None);
         assert_eq!(app_of(&args(&["--page", "apps"])), None);
+    }
+
+    #[test]
+    fn fr44_the_games_page_sits_after_widgets_as_on_windows() {
+        let games = Page::ALL.iter().position(|p| *p == Page::Games).unwrap();
+        assert_eq!(Page::ALL[games - 1], Page::Widgets);
+        assert_eq!(Page::ALL[games + 1], Page::Display);
+        assert_eq!(Page::from_id("games"), Some(Page::Games));
     }
 
     #[test]

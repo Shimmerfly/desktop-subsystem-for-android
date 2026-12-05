@@ -466,7 +466,9 @@ pub fn remove_legacy_agents(home: &Path, uid: u32) -> Result<(), String> {
 
 /// How often a registration is tried, and how long to wait between tries: launchd may still
 /// hold the label of an agent just booted out or unregistered.
+#[cfg(target_os = "macos")]
 const REGISTER_TRIES: u32 = 20;
+#[cfg(target_os = "macos")]
 const REGISTER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Registers the bundled agents, after moving off any legacy ones. Each agent is unregistered

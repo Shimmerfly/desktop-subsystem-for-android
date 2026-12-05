@@ -3262,6 +3262,10 @@ message AppWindowSettings {
   // the top edge. DEFAULT, the default, follows the user's choice for every app
   // (Settings.app_top_edge_reveal, off unless the user turned it on).
   TopEdgeReveal top_edge_reveal = 10;
+  // Whether the user added the app to the Games page's list of apps that may keep their focus,
+  // which otherwise holds only the games. It stays until the user removes the app from the
+  // list. An app with keep_focus on counts as added too. Off by default.
+  bool in_games_list = 11;
 }
 
 // Whether an app's full screen windows show their title bar when the pointer reaches the top

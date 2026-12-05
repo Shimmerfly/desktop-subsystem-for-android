@@ -251,7 +251,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     host.set_header_suffix(Some(&refresh));
     let (total_row, total_label) = value_row(&tr("In use on this computer"), "");
     total_row.set_subtitle(&tr(
-        "The RAM the virtual machine, the window manager and the app windows hold now.",
+        "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.",
     ));
     host.add(&total_row);
     let (vm_row, vm_label) = value_row(&tr("Android's VM now"), "");
@@ -323,7 +323,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                     kernel_rows.clear();
                     process_rows.clear();
                     let Ok(memory) = r else { return };
-                    total_label.set_label(&view::size_kb(view::host_own_kb(&memory)));
+                    total_label.set_label(&view::size_kb(view::page_total_kb(&memory)));
                     vm_label.set_label(
                         &match (view::vm_size_kb(&memory), memory.vm_beyond_guest_kb) {
                             (Some(vm), Some(beyond)) => trf(
@@ -338,7 +338,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                             (None, _) => String::new(),
                         },
                     );
-                    if memory.host.is_empty() {
+                    if !view::android_running(&memory) {
                         host_rows.note(&tr(
                             "Android is not running, so it takes no memory on this computer.",
                         ));
@@ -996,7 +996,23 @@ fn program_progress(ctx: &Shared, program: &adw::PreferencesGroup) {
     gtk::glib::timeout_add_local(std::time::Duration::from_millis(1500), poll);
 }
 
-/// The versions, the licences, the source code and the notices.
+/// Plays the boot animation in a window of its own through the compositor, which starts
+/// nothing and ends when the user closes the window. Its exit is collected by GLib's child
+/// watch when it comes, so no finished process is left behind and nothing here waits for it.
+fn play_boot_animation(ctx: &Shared) {
+    let command = view::boot_animation_command();
+    let argv: Vec<&std::ffi::OsStr> = command.iter().map(std::ffi::OsStr::new).collect();
+    match gtk::gio::Subprocess::newv(&argv, gtk::gio::SubprocessFlags::NONE) {
+        Ok(process) => process.wait_async(None::<&gtk::gio::Cancellable>, |_| {}),
+        Err(error) => tell(
+            ctx,
+            &tr("Show boot animation"),
+            &format!("{}: {}", command[0], error.message()),
+        ),
+    }
+}
+
+/// The versions, the boot animation, the licences, the source code and the notices.
 pub fn about(ctx: &Shared) -> gtk::Widget {
     let page = Rc::new(Page::new());
     let product = group("", None);
@@ -1019,6 +1035,15 @@ pub fn about(ctx: &Shared) -> gtk::Widget {
     page.add(&product);
 
     let links = group("", None);
+    let boot_animation = link_row(
+        &tr("Show boot animation"),
+        &tr("Plays the animation shown while Android starts, until you close it. Android does not start."),
+    );
+    links.add(&boot_animation);
+    {
+        let ctx = ctx.clone();
+        boot_animation.connect_activated(move |_| play_boot_animation(&ctx));
+    }
     let licenses = link_row(
         &tr("Licences"),
         &tr("DSA is licensed under the Apache License 2.0. Open the licences of every component it ships."),

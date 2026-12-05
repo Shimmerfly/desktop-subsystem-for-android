@@ -166,11 +166,12 @@
 ; paths carry each process's uid and pid. zygote makes the group as root, so the file is root's
 ; and mode 0644, and the daemon (the system user) writes it with dac_override, which init gives
 ; it (dsa-channeld.rc). The daemon holds dac_override in effect only on its pageout thread and
-; only around those opens. Android's policy allows dac_override only to the domains in
-; dac_override_allowed ("neverallow ~dac_override_allowed self:global_capability_class_set
-; dac_override"), so the daemon's domain joins that attribute.
+; only around those opens. Android's source policy lets only dac_override_allowed domains use
+; dac_override, but that attribute appears only in neverallow rules, which the built
+; plat_sepolicy.cil leaves out, so the shipped policy does not declare it and naming it here
+; would stop the policy from compiling. The image compiles and loads the policy without
+; neverallow checks, so the grant below is all the daemon needs.
 (allow dsa_channeld cgroup_v2 (file (write open)))
-(typeattributeset dac_override_allowed (dsa_channeld))
 (allow dsa_channeld self (capability (dac_override)))
 ;
 ; Evicted page cache read back (workingset_refault_file in /proc/vmstat) tells the trim the

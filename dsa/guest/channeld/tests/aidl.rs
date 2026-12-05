@@ -34,12 +34,13 @@ fn fr3_the_channel_service_matches_its_aidl_definition() {
     let (package, name, methods) = interface("IChannel");
     assert_eq!(format!("{package}.{name}"), aidl::CHANNEL_DESCRIPTOR);
     assert_eq!(format!("{package}.{name}/default"), aidl::INSTANCE);
-    assert_eq!(methods, ["send", "subscribe"]);
+    assert_eq!(methods, ["send", "subscribe", "touch"]);
     let code = |method: &str| {
         aidl::FIRST_CALL_TRANSACTION + methods.iter().position(|m| m == method).unwrap() as u32
     };
     assert_eq!(aidl::SEND, code("send"));
     assert_eq!(aidl::SUBSCRIBE, code("subscribe"));
+    assert_eq!(aidl::TOUCH, code("touch"));
     // What aidl gives every versioned interface: FIRST_CALL_TRANSACTION + 16777214 and
     // + 16777213, the top of the range a user transaction may use.
     assert_eq!(aidl::GET_INTERFACE_VERSION, 0x00ff_ffff);

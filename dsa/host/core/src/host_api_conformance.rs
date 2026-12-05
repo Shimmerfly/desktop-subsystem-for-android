@@ -1373,6 +1373,12 @@ macro_rules! host_api_conformance {
             });
         }
         #[test]
+        fn fr44_pointers_a_window_left_down_are_dropped_when_its_input_stream_ends() {
+            $crate::host_api_conformance::pointers_left_down_are_dropped_when_the_stream_ends(
+                &mut || $make,
+            );
+        }
+        #[test]
         fn fr16_key_input_reaches_the_callers_android_in_order_with_pointer_input() {
             $crate::host_api_conformance::key_input_reaches_the_caller(&mut || $make);
         }
@@ -2327,6 +2333,44 @@ pub fn pointer_input_to_stopped_android_is_dropped(make: MakeLocal<'_>) {
     input.send(&up).expect("the event is sent");
     let android = androids.of(&user).unwrap();
     assert_eq!(pointers_given(&android, 1), vec![up]);
+}
+
+pub fn pointers_left_down_are_dropped_when_the_stream_ends(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let mut input = connect(&mut *connector)
+        .stream_input()
+        .expect("streaming input");
+    // A mouse press, and a mapped key's touch, that the window never lifts.
+    let press = pointer(4, PointerAction::Down, 1.0);
+    let mut touch = PointerEvent::new(4, PointerAction::Down, PointerTool::Touch, (5.0, 6.0));
+    touch.pointer_id = 0x4b4d_0000;
+    touch.pressure = 1.0;
+    input.send(&press).expect("the event is sent");
+    input.send(&touch).expect("the event is sent");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(pointers_given(&android, 2), vec![press, touch]);
+    // The window's program ends: its connection goes with it.
+    drop(input);
+    let given = pointers_given(&android, 4);
+    assert_eq!(
+        given.len(),
+        4,
+        "Android was not told to drop the pointers: {given:?}"
+    );
+    let dropped: Vec<(PointerAction, PointerTool, u32)> = given[2..]
+        .iter()
+        .map(|event| (event.action, event.tool, event.pointer_id))
+        .collect();
+    assert_eq!(
+        dropped,
+        vec![
+            (PointerAction::Cancel, PointerTool::Mouse, 0),
+            (PointerAction::Cancel, PointerTool::Touch, 0x4b4d_0000),
+        ]
+    );
 }
 
 fn key(task_id: i32, action: KeyAction, key_code: u32, meta_state: u32) -> KeyEvent {

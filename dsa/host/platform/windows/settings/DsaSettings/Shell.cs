@@ -211,6 +211,32 @@ internal static class Shell
         }
     }
 
+    /// <summary>Plays the boot animation in a window of its own, through the installed app
+    /// window program, without starting Android. The program ends when the user closes the
+    /// window; nothing here waits for it. Returns why it could not, or null.</summary>
+    public static string? PlayBootAnimation()
+    {
+        var program = Dsa.Settings.Core.BootAnimationPreview.ProgramPath(App.InstallFolder);
+        if (!File.Exists(program))
+        {
+            return string.Format(App.Text.Get("FolderMissingBody"), program);
+        }
+        try
+        {
+            var start = new ProcessStartInfo(program) { UseShellExecute = false, WorkingDirectory = App.InstallFolder };
+            foreach (var argument in Dsa.Settings.Core.BootAnimationPreview.Arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+            Process.Start(start)?.Dispose();
+            return null;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return program + ": " + e.Message;
+        }
+    }
+
     /// <summary>The APK Installer, installed beside the settings app in the same folder.</summary>
     public static string ApkInstallerPath => Path.Combine(AppContext.BaseDirectory, "DsaApkInstaller.exe");
 

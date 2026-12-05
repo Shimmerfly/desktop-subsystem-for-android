@@ -259,12 +259,13 @@ public final class DsaService {
     // MARK: Memory and GPUs
 
     static func readMemory(_ json: Json) -> MemoryReport {
-        let host = json["host"].items.compactMap { p -> HostProcess? in
-            guard let role = HostRole.parse(p.optionalString("role")) else {
-                return nil
-            }
-            return HostProcess(role: role, pid: UInt32(truncatingIfNeeded: p.uint("pid")),
-                               workingSetKb: p.uint("working_set_kb"), privateKb: p.uint("private_kb"))
+        // dsa decides which processes the page shows and adds exactly those into
+        // memory_page_total_kb, so every one of them gets a row, its role known here or not,
+        // and no other process does.
+        let host = json["host"].items.filter { $0.bool("on_memory_page") }.map { p in
+            HostProcess(role: HostRole.parse(p.optionalString("role")), pid: UInt32(truncatingIfNeeded: p.uint("pid")),
+                        workingSetKb: p.uint("working_set_kb"), privateKb: p.uint("private_kb"),
+                        mappedKb: p.uint("mapped_kb"))
         }
         var guest: GuestMemoryInfo?
         let g = json["guest"]
@@ -299,7 +300,7 @@ public final class DsaService {
                     ? GooglePlayMemory(processes: g["google_play"].uint("processes"), cost: share(g["google_play"]))
                     : nil)
         }
-        return MemoryReport(guest: guest, host: host, hostTotalKb: json.uint("host_total_kb"),
+        return MemoryReport(guest: guest, host: host, pageTotalKb: json.uint("memory_page_total_kb"),
                             vmBeyondGuestKb: json.optionalUInt("vm_beyond_guest_kb"))
     }
 

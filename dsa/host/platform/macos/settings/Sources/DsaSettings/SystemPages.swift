@@ -477,7 +477,8 @@ struct UpdatesPage: View {
     }
 }
 
-/// About: the versions, the licences, the source code, and the trademark notices.
+/// About: the versions, the boot animation, the licences, the source code, and the trademark
+/// notices.
 struct AboutPage: View {
     @ObservedObject var vm: SettingsViewModel
 
@@ -501,6 +502,11 @@ struct AboutPage: View {
                 if vm.hasAndroidVersion {
                     ValueRow(title: T("AboutAndroidVersionCard.Header"), detail: T("AboutAndroidVersionCard.Description"),
                              value: vm.androidVersion)
+                }
+                LinkRow(title: T("AboutBootAnimationCard.Header"), detail: T("AboutBootAnimationCard.Description")) {
+                    if let problem = Shell.playBootAnimation() {
+                        Shell.tell(T("AboutBootAnimationCard.Header"), problem)
+                    }
                 }
                 LinkRow(title: T("AboutLicenseCard.Header"), detail: T("AboutLicenseCard.Description")) {
                     Shell.open(folder: Shell.licenseFolder)

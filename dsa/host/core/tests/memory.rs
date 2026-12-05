@@ -2069,3 +2069,77 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
         Some(at(46) + QUIET_TRIM_DELAY)
     );
 }
+
+#[test]
+fn fr17_memory_page_total_is_the_sum_of_its_rows_without_the_settings_app() {
+    let mut vm = host(HostRole::Vm, 4, 600);
+    vm.mapped_kb = 200 * MIB;
+    // Sections are counted by the renderer too, but the page's rows only take out the mapped
+    // disk pages, so the page's total does the same.
+    vm.section_kb = 50 * MIB;
+    let snapshot = MemorySnapshot {
+        guest: None,
+        host: vec![
+            vm,
+            host(HostRole::WindowManager, 10, 28),
+            host(HostRole::Renderer, 13, 28),
+            host(HostRole::AppWindow, 11, 50),
+            host(HostRole::Settings, 40, 209),
+            host(HostRole::Service, 2, 31),
+        ],
+    };
+    let rows: Vec<&HostProcessMemory> = snapshot
+        .host
+        .iter()
+        .filter(|p| p.role.on_memory_page())
+        .collect();
+    assert!(rows.iter().all(|p| p.role != HostRole::Settings));
+    assert!(rows.iter().any(|p| p.role == HostRole::Service));
+    let rows_kb: u64 = rows.iter().map(|p| p.without_mapped_kb()).sum();
+    assert_eq!(snapshot.memory_page_total_kb(), rows_kb);
+    assert_eq!(rows_kb, (400 + 28 + 28 + 50 + 31) * MIB);
+    // `dsa memory` itself still counts the whole of DSA, the settings app included.
+    assert_eq!(
+        snapshot.host_total_kb(),
+        (600 + 28 + 28 + 50 + 209 + 31) * MIB
+    );
+
+    let json = snapshot_json(&snapshot);
+    assert_eq!(json["memory_page_total_kb"], rows_kb);
+    assert_eq!(json["host_total_kb"], snapshot.host_total_kb());
+    let shown: u64 = json["host"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["on_memory_page"] == true)
+        .map(|p| p["working_set_kb"].as_u64().unwrap() - p["mapped_kb"].as_u64().unwrap())
+        .sum();
+    assert_eq!(shown, rows_kb);
+    assert_eq!(json["host"][4]["role"], "settings app");
+    assert_eq!(json["host"][4]["on_memory_page"], false);
+    assert_eq!(json["host"][5]["role"], "service");
+    assert_eq!(json["host"][5]["on_memory_page"], true);
+}
+
+#[test]
+fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
+    // The match names every role, so a new role fails to build here until the test says
+    // where it goes on the page, and that has to agree with what the page does.
+    fn placed(role: HostRole) -> bool {
+        match role {
+            HostRole::Vm => true,
+            HostRole::WindowManager => true,
+            HostRole::Renderer => true,
+            HostRole::AppWindow => true,
+            HostRole::Service => true,
+            HostRole::Settings => false,
+        }
+    }
+    for role in HostRole::ALL {
+        assert_eq!(role.on_memory_page(), placed(role), "{}", role.name());
+    }
+    // Every role is in the list, once, in the order the processes are listed.
+    let mut ranks: Vec<u8> = HostRole::ALL.iter().map(|r| r.rank()).collect();
+    ranks.dedup();
+    assert_eq!(ranks, (0..HostRole::ALL.len() as u8).collect::<Vec<_>>());
+}

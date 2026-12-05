@@ -331,12 +331,14 @@ public struct ArmTranslationInfo: Equatable, Sendable {
 }
 
 /// What a host process does for the user's Android.
-public enum HostRole: String, Sendable {
+public enum HostRole: String, CaseIterable, Sendable {
     case vm = "Vm"
     case windowManager = "WindowManager"
     /// The graphics renderer (dsa-gfx), which the window manager starts.
     case renderer = "Renderer"
     case appWindow = "AppWindow"
+    /// The service that runs the VM (dsa-hostd), shared by every user of the Mac.
+    case service = "Service"
 
     static func parse(_ role: String?) -> HostRole? {
         switch role {
@@ -344,16 +346,24 @@ public enum HostRole: String, Sendable {
         case "window manager": return .windowManager
         case "graphics renderer": return .renderer
         case "app window": return .appWindow
+        case "service": return .service
         default: return nil
         }
     }
 }
 
+/// One host process the Memory page shows. `role` is nil for a role this app does not know.
+/// `mappedKb` is the part of the working set that is pages of the disk files the VM maps
+/// directly, which the host drops without writing, so `ownKb` is what the process holds for
+/// itself.
 public struct HostProcess: Equatable, Sendable {
-    public var role: HostRole
+    public var role: HostRole?
     public var pid: UInt32
     public var workingSetKb: UInt64
     public var privateKb: UInt64
+    public var mappedKb: UInt64 = 0
+
+    public var ownKb: UInt64 { workingSetKb - min(mappedKb, workingSetKb) }
 }
 
 /// What some of Android's processes cost, in KiB: their pages in memory, and their share of
@@ -404,12 +414,14 @@ public struct GuestMemoryInfo: Equatable, Sendable {
     public var googlePlay: GooglePlayMemory? = nil
 }
 
-/// The memory of the user's Android. `vmBeyondGuestKb` is what the VM holds on the host
-/// beyond what Android uses, nil until Android has reported.
+/// The memory of the user's Android. `host` holds the processes the Memory page shows, as dsa
+/// decides them, and `pageTotalKb` is the page's total, which dsa works out from exactly those
+/// processes. `vmBeyondGuestKb` is what the VM holds on the host beyond what Android uses, nil
+/// until Android has reported.
 public struct MemoryReport: Equatable, Sendable {
     public var guest: GuestMemoryInfo?
     public var host: [HostProcess]
-    public var hostTotalKb: UInt64
+    public var pageTotalKb: UInt64
     public var vmBeyondGuestKb: UInt64?
 }
 

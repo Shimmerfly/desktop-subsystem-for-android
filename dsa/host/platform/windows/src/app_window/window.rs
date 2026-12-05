@@ -73,6 +73,7 @@ use dsa_host_core::compositor::window_sizing::{
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
+use dsa_host_core::key_map::MapEnd;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -111,8 +112,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCMOUSEMOVE, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
 };
 
 use crate::compositor::log::{
@@ -265,6 +266,10 @@ impl Drop for UiHandle {
     }
 }
 
+/// What is done once the app's first window has opened, such as closing the window shown
+/// while Android started.
+pub type FirstWindow = Box<dyn FnOnce() + Send>;
+
 /// What the UI thread is given to start.
 pub struct UiSetup {
     /// Where reports about the windows go.
@@ -279,6 +284,9 @@ pub struct UiSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the UI thread lists the windows that are open, in task ID order.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called once, on the UI thread, when the app's first window has opened. It must not
+    /// block: the window's messages wait for it.
+    pub first_window: Option<FirstWindow>,
     /// Dials the service's local API to watch a task's accessibility tree, while a UI
     /// Automation client reads its window. `None` answers clients with an empty tree.
     pub accessibility: Option<ApiConnect>,
@@ -470,6 +478,8 @@ struct Ui {
     setup: UiSetup,
     /// Whether the windows' system menu offers New window, as the window manager last said.
     new_window: bool,
+    /// What is done when the first window has opened, until it is done.
+    first_window: Cell<Option<FirstWindow>>,
 }
 
 thread_local! {
@@ -510,7 +520,7 @@ fn register_class(
     Ok(())
 }
 
-fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
+fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
     // SAFETY: plain Win32 calls on this thread's own windows.
     unsafe {
         // Sizes are in real pixels on every monitor; a window that moves to a monitor of
@@ -557,6 +567,7 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
             *ui.borrow_mut() = Some(Ui {
                 open: HashMap::new(),
                 commands,
+                first_window: Cell::new(setup.first_window.take()),
                 setup,
                 new_window: false,
             });
@@ -732,9 +743,19 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
-        // The key map's touches lift when the window loses the keyboard.
-        if message == WM_KILLFOCUS {
-            super::key_mapping::focus_lost(hwnd as isize);
+        // The key map's touches lift when the window can no longer hear the releases of the
+        // keys and buttons that hold them: it loses the keyboard, a loop of the system's own
+        // (moving or sizing the window, its menu) takes the keys before the map sees them, or
+        // another window takes the mouse from it.
+        match message {
+            WM_KILLFOCUS => super::key_mapping::ended(hwnd as isize, MapEnd::FocusLost),
+            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::SystemLoop)
+            }
+            WM_CAPTURECHANGED if lparam as HWND != hwnd => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::MouseLost)
+            }
+            _ => {}
         }
         // The Android items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
@@ -2675,8 +2696,13 @@ impl Ui {
         }
     }
 
-    /// Lists the windows that are open.
+    /// Lists the windows that are open, and does what waits for the first of them once one is.
     fn publish(&self) {
+        if !self.open.is_empty() {
+            if let Some(first_window) = self.first_window.take() {
+                first_window();
+            }
+        }
         let mut listing: Vec<OpenWindow> = self
             .open
             .iter()

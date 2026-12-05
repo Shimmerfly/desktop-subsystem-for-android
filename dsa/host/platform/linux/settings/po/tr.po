@@ -63,8 +63,17 @@ msgstr "Grafik işleyici"
 msgid "App window"
 msgstr "Uygulama penceresi"
 
+msgid "Service"
+msgstr "Hizmet"
+
+msgid "Other process"
+msgstr "Diğer işlem"
+
 msgid "Process {0}, {1} private"
 msgstr "İşlem {0}, {1} özel"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "İşlem {0}, {1} özel. Bu bilgisayarın tüm kullanıcıları tarafından paylaşılır."
 
 msgid "Apps and system"
 msgstr "Uygulamalar ve sistem"
@@ -666,8 +675,8 @@ msgstr "Bu bilgisayarda"
 msgid "In use on this computer"
 msgstr "Bu bilgisayarda kullanımda"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "Sanal makinenin, pencere yöneticisinin ve uygulama pencerelerinin şu anda tuttuğu RAM."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM."
 
 msgid "Android's VM now"
 msgstr "Şu anki Android VM'si"
@@ -902,6 +911,12 @@ msgstr "DSA, Apache License 2.0 ile lisanslanmıştır. Birlikte gelen tüm bile
 
 msgid "Source code"
 msgstr "Kaynak kodu"
+
+msgid "Show boot animation"
+msgstr "Açılış animasyonunu göster"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Android başlarken görünen animasyonu siz kapatana kadar oynatır. Android başlatılmaz."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android bağımsız bir açık kaynak projesidir.\nMicrosoft veya Google ile bağlantılı değildir, onlar tarafından onaylanmamış veya desteklenmemektedir."
@@ -1892,3 +1907,45 @@ msgstr "Çekirdeğin ve sürücülerinin ayırdığı büyük arabellekler; graf
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Çekirdeğin her işlemci çekirdeği için birer tane tuttuğu veriler. Boyutu Android başlarken belirlenir."
+
+msgid "Games"
+msgstr "Oyunlar"
+
+msgid "Game convenience"
+msgstr "Oyun kolaylığı"
+
+msgid "Keep game focus"
+msgstr "Oyun odağını koru"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Liste oyunlarınızı ve Uygulama ekle ile eklediğiniz uygulamaları gösterir.\nAşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.\nTuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider."
+
+msgid "Add app"
+msgstr "Uygulama ekle"
+
+msgid "Select all"
+msgstr "Tümünü seç"
+
+msgid "Add"
+msgstr "Ekle"
+
+msgid "Choose the apps to add"
+msgstr "Eklenecek uygulamaları seçin"
+
+msgid "Every installed app is on the list already."
+msgstr "Yüklü uygulamaların hepsi zaten listede."
+
+msgid "No app matches the search."
+msgstr "Aramayla eşleşen uygulama yok."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android'de yüklü oyun yok. Başka uygulamaları listeye koymak için Uygulama ekle'yi kullanın."
+
+msgid "Game · {0}"
+msgstr "Oyun · {0}"
+
+msgid "Added · {0}"
+msgstr "Eklendi · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Oyun ayarları okunamadı veya değiştirilemedi"

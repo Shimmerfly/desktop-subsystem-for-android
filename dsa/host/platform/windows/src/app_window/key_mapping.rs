@@ -29,7 +29,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::{InputEvent, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::key_map::{
     self, editor_hit, marks, shortcut, ControlKind, EditorKey, EditorPart, KeyMap, KeyMapEditor,
-    MapShortcut, Mark, Touch, TouchMapper, TouchPhase, Trigger, REPEAT_CHOICES,
+    MapEnd, MapShortcut, Mark, Touch, TouchMapper, TouchPhase, Trigger, REPEAT_CHOICES,
 };
 use dsa_host_core::ui_text::key_map::{key_map_text, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -40,8 +40,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MapVirtualKeyW, ReleaseCapture, SetCapture, MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_F4,
-    VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT,
+    GetCapture, GetKeyState, MapVirtualKeyW, ReleaseCapture, SetCapture, MAPVK_VSC_TO_VK_EX,
+    VK_CONTROL, VK_F4, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_PROCESSKEY, VK_RBUTTON,
+    VK_RWIN, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
@@ -105,6 +106,17 @@ struct MappedWindow {
     /// A short note over the game, and when it ends.
     note: Option<(String, Instant)>,
     text_field: bool,
+    /// Whether the window took the mouse for a mapped button, so the button's release comes
+    /// back to it wherever the pointer is then.
+    captured: bool,
+}
+
+/// What a mouse button message asks of the window's mouse capture, done once the map's state
+/// is put down (taking or releasing the capture sends the window a message at once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseCapture {
+    Take,
+    Release,
 }
 
 /// The windows' maps on the UI thread.
@@ -282,6 +294,7 @@ pub fn window_opened(window: isize, task_id: i32) {
                 editor: None,
                 note: None,
                 text_field: false,
+                captured: false,
             },
         );
         // SAFETY: the window is live on this thread.
@@ -293,9 +306,17 @@ pub fn window_opened(window: isize, task_id: i32) {
 pub fn window_closed(window: isize) {
     let hwnd = window as HWND;
     with_state(|state| {
+        let frame = state.frame(hwnd);
         if let Some(mut window) = state.windows.remove(&(hwnd as isize)) {
-            let lifted = window.mapper.release_all();
-            state.send(window.task_id, (1, 1), &lifted, None);
+            let lifted = window.mapper.end(MapEnd::WindowClosed);
+            // SAFETY: the window is still live on this thread while it closes.
+            unsafe { KillTimer(hwnd, TOUCH_TIMER) };
+            state.send(
+                window.task_id,
+                frame.map_or((1, 1), |f| f.task_size),
+                &lifted,
+                None,
+            );
             if let Some(overlay) = window.overlay.take() {
                 overlay.destroy();
             }
@@ -326,7 +347,7 @@ pub fn map_arrived() {
                     task_id,
                     frame.map_or((1, 1), |f| f.task_size),
                     &lifted,
-                    None,
+                    Some(hwnd as HWND),
                 );
             }
             // SAFETY: the window is live on this thread.
@@ -350,22 +371,28 @@ pub fn text_field(window: isize, focused: bool) {
             task_id,
             frame.map_or((1, 1), |f| f.task_size),
             &lifted,
-            None,
+            Some(hwnd),
         );
         // SAFETY: the window is live on this thread.
         unsafe { state.redraw(hwnd) };
     });
 }
 
-/// The window lost the keyboard focus: every touch the map holds lifts.
-pub fn focus_lost(window: isize) {
+/// The window can no longer count on hearing the releases of what the map holds (it lost the
+/// keyboard focus, a loop of the system's own took over its keys, another window took the
+/// mouse): the touches the map holds lift, as [`TouchMapper::end`] says for `why`.
+pub fn ended(window: isize, why: MapEnd) {
     let hwnd = window as HWND;
     with_state(|state| {
-        let frame = unsafe { (state.frame_of)(hwnd) };
+        let frame = state.frame(hwnd);
         let Some(window) = state.windows.get_mut(&(hwnd as isize)) else {
             return;
         };
-        let lifted = window.mapper.release_all();
+        if why == MapEnd::MouseLost {
+            // The window no longer holds the mouse for the map's buttons.
+            window.captured = false;
+        }
+        let lifted = window.mapper.end(why);
         let task_id = window.task_id;
         state.send(
             task_id,
@@ -479,7 +506,19 @@ unsafe fn key_message(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, down: bool) ->
 }
 
 unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
-    with_state(|state| state.mouse(hwnd, button, down)).unwrap_or(false)
+    let Some((taken, capture)) = with_state(|state| state.mouse(hwnd, button, down)) else {
+        return false;
+    };
+    match capture {
+        Some(MouseCapture::Take) => {
+            SetCapture(hwnd);
+        }
+        Some(MouseCapture::Release) => {
+            ReleaseCapture();
+        }
+        None => {}
+    }
+    taken
 }
 
 impl State {
@@ -643,13 +682,17 @@ impl State {
         }
     }
 
-    fn mouse(&mut self, hwnd: HWND, button: u32, down: bool) -> bool {
+    /// A mouse button went down or up: whether the map took it, and what the window's mouse
+    /// capture must do. A mapped button takes the mouse while it is down, so its release comes
+    /// back to the window even off it; the window lets go once the map holds no button and no
+    /// other button is down (the window's own press keeps the capture it took).
+    fn mouse(&mut self, hwnd: HWND, button: u32, down: bool) -> (bool, Option<MouseCapture>) {
         let frame = self.frame(hwnd);
         let Some(window) = self.windows.get_mut(&(hwnd as isize)) else {
-            return false;
+            return (false, None);
         };
         if window.editor.is_some() {
-            return false;
+            return (false, None);
         }
         if let Some(frame) = frame {
             window
@@ -657,21 +700,38 @@ impl State {
                 .set_size(frame.task_size.0 as f32, frame.task_size.1 as f32);
         }
         let task_id = window.task_id;
-        match window
+        let Some(touches) = window
             .mapper
             .press(Trigger::Mouse(button), down, Instant::now())
+        else {
+            return (false, None);
+        };
+        // SAFETY: reads this thread's capture.
+        let has_capture = unsafe { GetCapture() } == hwnd;
+        let capture = if down && window.mapper.holds_mouse() && !has_capture {
+            window.captured = true;
+            Some(MouseCapture::Take)
+        } else if !down
+            && window.captured
+            && !window.mapper.holds_mouse()
+            && !held(VK_LBUTTON)
+            && !held(VK_RBUTTON)
+            && !held(VK_MBUTTON)
+            && !held(VK_XBUTTON1)
+            && !held(VK_XBUTTON2)
         {
-            Some(touches) => {
-                self.send(
-                    task_id,
-                    frame.map_or((1, 1), |f| f.task_size),
-                    &touches,
-                    Some(hwnd),
-                );
-                true
-            }
-            None => false,
-        }
+            window.captured = false;
+            has_capture.then_some(MouseCapture::Release)
+        } else {
+            None
+        };
+        self.send(
+            task_id,
+            frame.map_or((1, 1), |f| f.task_size),
+            &touches,
+            Some(hwnd),
+        );
+        (true, capture)
     }
 
     /// Ctrl+Shift+K: the map goes on or off for the app, and is kept so.
@@ -696,7 +756,7 @@ impl State {
                     task_id,
                     frame.map_or((1, 1), |f| f.task_size),
                     &lifted,
-                    None,
+                    Some(other as HWND),
                 );
             }
             self.redraw(other as HWND);
@@ -738,28 +798,30 @@ impl State {
                 let map = self.map.clone();
                 let hwnds: Vec<isize> = self.windows.keys().copied().collect();
                 for other in hwnds {
+                    // Each window's touches lift at their own window's size.
+                    let other_frame = self.frame(other as HWND);
                     if let Some(window) = self.windows.get_mut(&other) {
                         let lifted = window.mapper.set_map(map.clone());
                         let task_id = window.task_id;
                         self.send(
                             task_id,
-                            frame.map_or((1, 1), |f| f.task_size),
+                            other_frame.map_or((1, 1), |f| f.task_size),
                             &lifted,
-                            None,
+                            Some(other as HWND),
                         );
                     }
                     self.redraw(other as HWND);
                 }
             }
             None => {
-                let lifted = window.mapper.release_all();
+                let lifted = window.mapper.end(MapEnd::EditorOpened);
                 window.editor = Some(KeyMapEditor::new(self.map.clone()));
                 let task_id = window.task_id;
                 self.send(
                     task_id,
                     frame.map_or((1, 1), |f| f.task_size),
                     &lifted,
-                    None,
+                    Some(hwnd),
                 );
                 self.redraw(hwnd);
             }
