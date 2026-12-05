@@ -2,7 +2,7 @@ diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 index b9c11f67..104771e6 100644
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig
-@@ -661,4 +661,18 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
+@@ -661,4 +661,33 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
  source "drivers/misc/keba/Kconfig"
  source "drivers/misc/amd-sbi/Kconfig"
  source "drivers/misc/rp1/Kconfig"
@@ -13,11 +13,26 @@ index b9c11f67..104771e6 100644
 +	default n
 +	help
 +	  The Desktop Subsystem for Android host shares memory with the
-+	  guest for decoded video pictures and for graphics memory, instead
-+	  of sending their bytes through a socket. This driver lets the codec
-+	  HAL map the pictures, read only, through /dev/dsa_video_pictures,
-+	  and each app map its own graphics allocations through
-+	  /dev/dsa_graphics_memory, once init has written where they are.
++	  guest for decoded video pictures, for graphics memory and for
++	  printed documents, instead of sending their bytes through a socket.
++	  This driver lets the codec HAL map the pictures, read only, through
++	  /dev/dsa_video_pictures, each app map its own graphics allocations
++	  through /dev/dsa_graphics_memory, and the agent map the printed
++	  documents through /dev/dsa_print_documents, once init has written
++	  where they are.
++
++	  Unless you are building the DSA guest kernel, say N.
++
++config DSA_SHARED_REGIONS
++	bool "DSA: shared memory a host names through virtio"
++	depends on DSA_SHARED_MEMORY && VIRTIO
++	default DSA_SHARED_MEMORY
++	help
++	  Where the hypervisor says where shared memory is only through
++	  virtio (Virtualization.framework on macOS 27 and later), the
++	  Desktop Subsystem for Android host gives its guest a virtio device
++	  with shared memory regions. This driver hands them to the DSA
++	  shared memory drivers.
 +
 +	  Unless you are building the DSA guest kernel, say N.
  endmenu
@@ -25,12 +40,14 @@ diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
 index b32a2597..529bf143 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -75,3 +75,5 @@ obj-$(CONFIG_MCHP_LAN966X_PCI)	+= lan966x-pci.o
+@@ -75,3 +75,7 @@ obj-$(CONFIG_MCHP_LAN966X_PCI)	+= lan966x-pci.o
  obj-y				+= keba/
  obj-y				+= amd-sbi/
  obj-$(CONFIG_MISC_RP1)		+= rp1/
 +obj-$(CONFIG_DSA_SHARED_MEMORY)	+= dsa_shared_memory.o
 +obj-$(CONFIG_DSA_SHARED_MEMORY)	+= dsa_graphics_memory.o
++obj-$(CONFIG_DSA_SHARED_MEMORY)	+= dsa_print_documents.o
++obj-$(CONFIG_DSA_SHARED_REGIONS)	+= dsa_shared_regions.o
 diff --git a/drivers/misc/dsa_shared_memory.c b/drivers/misc/dsa_shared_memory.c
 new file mode 100644
 index 00000000..97c7427d
@@ -754,4 +771,311 @@ index 00000000..5d1a0c3e
 +device_initcall(dsa_graphics_memory_init);
 +
 +MODULE_DESCRIPTION("DSA: host memory shared with the guest for graphics");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/dsa_print_documents.c b/drivers/misc/dsa_print_documents.c
+new file mode 100644
+index 00000000..00000000
+--- /dev/null
++++ b/drivers/misc/dsa_print_documents.c
+@@ -0,0 +1,232 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DSA print documents: the region of host memory the Desktop Subsystem for
++ * Android host shares with its guest for the PDFs apps print, as a device the
++ * guest's agent maps.
++ *
++ * When an app prints, the host's print dialog asks the app, through the agent,
++ * for its document laid out for the paper the user picked, and names a slot of
++ * this region for it. The agent reads the app's PDF from its pipe straight into
++ * its mapping of the slot, and the host reads the PDF where it lies, so the
++ * document is written once and never copied through a socket.
++ *
++ * The region is not the guest's RAM: the hypervisor maps it into the VM's
++ * physical address space beside it (on Windows an HCS shared memory region
++ * backed by a named section; on Linux a crosvm file-backed mapping of a file
++ * in /dev/shm; on macOS 27 a virtio shared memory region, which the
++ * dsa_shared_regions driver hands this one). Where it is becomes known only
++ * once the VM runs, so init writes
++ *
++ *   /sys/module/dsa_print_documents/parameters/print_documents
++ *
++ * with "<address>,<length>" (the address in hex, 0x first; the length in
++ * bytes). The address is as the host reports it: the byte address or the page
++ * number of one, whichever holds the region's header (the eight bytes
++ * "DSAPDOC1", then its id and its length as __u64s). A candidate must be page
++ * aligned and lie wholly outside the guest's RAM. The first value that names a
++ * region holds for the rest of the boot.
++ *
++ * /dev/dsa_print_documents maps the region for reading and writing. The file
++ * reports the region's length as its size, so the agent maps it as it maps a
++ * file (FileChannel.map). Pages come in on a fault, so a mapping costs page
++ * tables only for the slots the agent writes, and no struct pages (VM_PFNMAP):
++ * the region costs the guest no memory of its own. Until the region is known
++ * the device refuses to open, which tells the agent to send documents in
++ * pieces on the control channel instead.
++ *
++ * Only init may write the parameter, and only the agent's domain may open the
++ * device (the image's SELinux policy): the region holds every app's printed
++ * documents.
++ *
++ * Unless you are building the DSA guest kernel, say N.
++ */
++
++#include <linux/fs.h>
++#include <linux/io.h>
++#include <linux/ioport.h>
++#include <linux/kernel.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++#include <linux/unaligned.h>
++
++#define DSA_PRINT_MAGIC "DSAPDOC1"
++
++int dsa_print_documents_attach(u64 address, u64 length);
++
++static DEFINE_MUTEX(dsa_print_lock);
++static phys_addr_t dsa_print_base;
++/* Set last, once dsa_print_base is: a reader that sees a length sees the base. */
++static u64 dsa_print_length;
++
++static u64 dsa_print_region_length(void)
++{
++	return smp_load_acquire(&dsa_print_length);
++}
++
++/* Whether the header lies at `base`, saying a length the range holds. */
++static bool dsa_print_has_header(phys_addr_t base, u64 length)
++{
++	void *header;
++	bool found;
++
++	header = memremap(base, PAGE_SIZE, MEMREMAP_WB);
++	if (!header)
++		return false;
++	found = !memcmp(header, DSA_PRINT_MAGIC, 8) &&
++		get_unaligned_le64(header + 16) <= length &&
++		get_unaligned_le64(header + 8) != 0;
++	memunmap(header);
++	return found;
++}
++
++/*
++ * Takes the region at `base` if it is one: aligned, outside the guest's RAM,
++ * and holding the header. The range is claimed, so /dev/mem cannot reach it,
++ * where nothing else holds it already.
++ */
++static int dsa_print_take(phys_addr_t base, u64 length)
++{
++	if (!base || !PAGE_ALIGNED(base) || !PAGE_ALIGNED(length) ||
++	    base + length < base)
++		return -EINVAL;
++	if (region_intersects(base, length, IORESOURCE_SYSTEM_RAM,
++			      IORES_DESC_NONE) != REGION_DISJOINT)
++		return -EINVAL;
++	if (!dsa_print_has_header(base, length))
++		return -ENODEV;
++	if (!request_mem_region(base, length, "dsa_print_documents"))
++		pr_warn("dsa_print_documents: %pa is held by another driver; mapping it anyway\n",
++			&base);
++	dsa_print_base = base;
++	smp_store_release(&dsa_print_length, length);
++	pr_info("dsa_print_documents: %llu MiB of host memory for print documents at %pa\n",
++		length >> 20, &base);
++	return 0;
++}
++
++/*
++ * Takes the region at `address` (a byte address or the page number of one)
++ * with `length` bytes. The first region named holds for the boot. Also called
++ * by the virtio driver that finds the region itself.
++ */
++int dsa_print_documents_attach(u64 address, u64 length)
++{
++	int err;
++
++	if (!length)
++		return -EINVAL;
++	mutex_lock(&dsa_print_lock);
++	if (dsa_print_region_length()) {
++		/* The region does not move within a boot. */
++		err = length == dsa_print_region_length() ? 0 : -EBUSY;
++		goto out;
++	}
++	err = dsa_print_take(address, length);
++	if (err && address < (1ULL << (63 - PAGE_SHIFT)))
++		err = dsa_print_take((phys_addr_t)address << PAGE_SHIFT, length);
++	if (err)
++		pr_warn("dsa_print_documents: no region at %#llx (%llu bytes): %d\n",
++			address, length, err);
++out:
++	mutex_unlock(&dsa_print_lock);
++	return err;
++}
++EXPORT_SYMBOL_GPL(dsa_print_documents_attach);
++
++static int dsa_print_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned long long address, length;
++
++	if (sscanf(val, "%llx,%llu", &address, &length) != 2 || !length)
++		return -EINVAL;
++	return dsa_print_documents_attach(address, length);
++}
++
++static int dsa_print_get(char *buffer, const struct kernel_param *kp)
++{
++	u64 length = dsa_print_region_length();
++
++	if (!length)
++		return sysfs_emit(buffer, "none\n");
++	return sysfs_emit(buffer, "%#llx,%llu\n", (unsigned long long)dsa_print_base,
++			  (unsigned long long)length);
++}
++
++static const struct kernel_param_ops dsa_print_ops = {
++	.set = dsa_print_set,
++	.get = dsa_print_get,
++};
++
++module_param_cb(print_documents, &dsa_print_ops, NULL, 0644);
++MODULE_PARM_DESC(print_documents,
++		 "Where the host's memory for print documents is: <address>,<length>");
++
++static int dsa_print_open(struct inode *inode, struct file *file)
++{
++	u64 length = dsa_print_region_length();
++
++	if (!length)
++		return -ENODEV;
++	/* The size a file mapping checks before it maps (FileChannel.map extends otherwise). */
++	inode_lock(inode);
++	i_size_write(inode, length);
++	inode_unlock(inode);
++	return 0;
++}
++
++static vm_fault_t dsa_print_fault(struct vm_fault *vmf)
++{
++	u64 offset = (u64)vmf->pgoff << PAGE_SHIFT;
++
++	if (offset >= dsa_print_region_length())
++		return VM_FAULT_SIGBUS;
++	return vmf_insert_pfn(vmf->vma, vmf->address, PHYS_PFN(dsa_print_base + offset));
++}
++
++static const struct vm_operations_struct dsa_print_vm_ops = {
++	.fault = dsa_print_fault,
++};
++
++static int dsa_print_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	u64 length = dsa_print_region_length();
++	u64 offset = (u64)vma->vm_pgoff << PAGE_SHIFT;
++	unsigned long size = vma->vm_end - vma->vm_start;
++
++	if (!(vma->vm_flags & VM_SHARED))
++		return -EINVAL;
++	if (!length || offset >= length || size > length - offset)
++		return -EINVAL;
++	/* A child does not inherit the mapping: the documents are the agent's to write. */
++	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
++	vma->vm_ops = &dsa_print_vm_ops;
++	return 0;
++}
++
++static const struct file_operations dsa_print_fops = {
++	.owner = THIS_MODULE,
++	.open = dsa_print_open,
++	.mmap = dsa_print_mmap,
++};
++
++static struct miscdevice dsa_print_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "dsa_print_documents",
++	.fops = &dsa_print_fops,
++	/* SELinux decides who opens it: the agent's domain alone. */
++	.mode = 0666,
++};
++
++static int __init dsa_print_documents_init(void)
++{
++	return misc_register(&dsa_print_device);
++}
++device_initcall(dsa_print_documents_init);
++
++MODULE_DESCRIPTION("DSA: host memory shared with the guest for print documents");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/dsa_shared_regions.c b/drivers/misc/dsa_shared_regions.c
+new file mode 100644
+index 00000000..00000000
+--- /dev/null
++++ b/drivers/misc/dsa_shared_regions.c
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DSA shared regions: the virtio device a Desktop Subsystem for Android host
++ * gives its guest where the hypervisor says where shared memory is only
++ * through virtio (Virtualization.framework on macOS 27 and later, as a custom
++ * virtio device with shared memory regions and no queues).
++ *
++ * The device's shared memory region 1 is the memory for print documents. The
++ * driver reads where the transport put it and hands it to dsa_print_documents,
++ * which then serves it to the agent exactly as when init names it. Hosts that
++ * say where their regions are on the control channel (Windows, Linux) give no
++ * such device, and this driver binds nothing there.
++ *
++ * The device ID is the last one modern virtio over PCI can carry (PCI device
++ * 0x107f); the virtio specification has not assigned it.
++ *
++ * Unless you are building the DSA guest kernel, say N.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/virtio.h>
++#include <linux/virtio_config.h>
++
++#define VIRTIO_ID_DSA_SHARED_REGIONS 63
++#define DSA_REGION_PRINT_DOCUMENTS 1
++
++int dsa_print_documents_attach(u64 address, u64 length);
++
++static int dsa_regions_probe(struct virtio_device *vdev)
++{
++	struct virtio_shm_region region;
++
++	if (virtio_get_shm_region(vdev, &region, DSA_REGION_PRINT_DOCUMENTS))
++		dsa_print_documents_attach(region.addr, region.len);
++	else
++		dev_warn(&vdev->dev, "the host shares no memory for print documents\n");
++	virtio_device_ready(vdev);
++	return 0;
++}
++
++static void dsa_regions_remove(struct virtio_device *vdev)
++{
++	virtio_reset_device(vdev);
++}
++
++static const struct virtio_device_id dsa_regions_ids[] = {
++	{ VIRTIO_ID_DSA_SHARED_REGIONS, VIRTIO_DEV_ANY_ID },
++	{ 0 },
++};
++
++static struct virtio_driver dsa_regions_driver = {
++	.driver.name = KBUILD_MODNAME,
++	.id_table = dsa_regions_ids,
++	.probe = dsa_regions_probe,
++	.remove = dsa_regions_remove,
++};
++
++module_virtio_driver(dsa_regions_driver);
++
++MODULE_DEVICE_TABLE(virtio, dsa_regions_ids);
++MODULE_DESCRIPTION("DSA: shared memory a host names through virtio");
 +MODULE_LICENSE("GPL");

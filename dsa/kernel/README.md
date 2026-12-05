@@ -115,6 +115,13 @@ Vulkan drivers map their host-visible memory from): once init writes where both 
 `/sys/module/dsa_graphics_memory/parameters/graphics_memory`, each process may map, through
 `/dev/dsa_graphics_memory`, only the grants whose keys the host's renderer gave it, and the driver
 takes every mapping of a grant away before it tells the renderer the grant is free.
+The patch also adds `drivers/misc/dsa_print_documents.c` for the memory the host shares for the
+PDFs apps print: once init writes where it is to
+`/sys/module/dsa_print_documents/parameters/print_documents`, the agent alone (SELinux) maps it,
+for reading and writing and without struct pages, through `/dev/dsa_print_documents`, and reads
+each app's PDF into the slot the host named. `drivers/misc/dsa_shared_regions.c`
+(`CONFIG_DSA_SHARED_REGIONS`) binds the virtio device a macOS 27 host gives the guest instead,
+reads where its shared memory region is, and hands it to the same driver.
 
 gralloc's buffers are dumb buffers of the vkms card: shmem objects that a CPU writes through a
 mapping which inserts the pages by PFN, so the writes never mark a page dirty. minigbm unmaps a
