@@ -13,6 +13,13 @@ interface ChannelEndpoint {
 
     /** Calls [onGone], on any thread, once the daemon behind this endpoint dies. */
     fun onGone(onGone: () -> Unit)
+
+    /**
+     * Gives the daemon's key map touchscreen one contact of the host's key map: [pointerId],
+     * doing [action] (0 down, 1 move, 2 up, 3 cancel) at ([x], [y]) as fractions of the
+     * display's width and height.
+     */
+    fun touch(pointerId: Int, action: Int, x: Float, y: Float)
 }
 
 /** Finds the control daemon's service; null while it is not up. */
@@ -43,6 +50,8 @@ class ChannelClient(
      */
     private val intercept: (ByteArray) -> Boolean = { false },
 ) {
+    // Read from the input thread too ([touch]).
+    @Volatile
     private var endpoint: ChannelEndpoint? = null
     private var generation = 0
     private var started = false
@@ -67,6 +76,17 @@ class ChannelClient(
             lost(generation)
             false
         }
+    }
+
+    /**
+     * Gives the daemon's key map touchscreen one contact; false when there is no connection.
+     * Throws when the daemon did not take it, which the caller says once. Called on the input
+     * thread: a daemon that died is found again by the scheduler's thread, as for [send].
+     */
+    fun touch(pointerId: Int, action: Int, x: Float, y: Float): Boolean {
+        val current = endpoint ?: return false
+        current.touch(pointerId, action, x, y)
+        return true
     }
 
     private fun connect() {

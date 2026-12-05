@@ -26,6 +26,8 @@ pub const FIRST_CALL_TRANSACTION: u32 = 1;
 pub const SEND: u32 = FIRST_CALL_TRANSACTION;
 /// `IChannel.subscribe(in IChannelListener listener)`.
 pub const SUBSCRIBE: u32 = FIRST_CALL_TRANSACTION + 1;
+/// `IChannel.touch(int pointerId, int action, float x, float y)`.
+pub const TOUCH: u32 = FIRST_CALL_TRANSACTION + 2;
 /// `IChannelListener.onFrame(in byte[] frame)`, one way.
 pub const ON_FRAME: u32 = FIRST_CALL_TRANSACTION;
 /// The version query every versioned AIDL interface answers.

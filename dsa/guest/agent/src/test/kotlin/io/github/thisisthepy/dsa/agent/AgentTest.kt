@@ -1109,6 +1109,47 @@ class AgentTest {
     }
 
     @Test
+    fun fr44_a_key_map_touch_goes_to_the_daemons_key_map_touchscreen_not_the_injected_stream() {
+        tasks.running = listOf(appTask(4))
+        started()
+        val keyMapTouch = { action: PointerAction ->
+            Envelope.newBuilder().setPointerEvent(
+                PointerEvent.newBuilder()
+                    .setTaskId(4)
+                    .setAction(action)
+                    .setTool(PointerTool.POINTER_TOOL_TOUCH)
+                    .setPointerId(io.github.thisisthepy.dsa.agent.input.PointerInput.KEY_MAP_POINTERS)
+                    .setX(10f)
+                    .setY(30f)
+                    .setPressure(1f),
+            ).build().toByteArray()
+        }
+
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_DOWN))
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_UP))
+        // The mouse still moves over the game while a key holds a touch.
+        daemon.deliver(keyMapTouch(PointerAction.POINTER_ACTION_DOWN))
+        daemon.deliver(pointerFrame(4, PointerAction.POINTER_ACTION_HOVER_MOVE, 12f, 30f))
+        scheduler.runDue()
+
+        // appTask(4) sits at (40, 20) on the display, which is 1920 by 1080: the touch is at
+        // (50, 50), as fractions of the display.
+        val first = io.github.thisisthepy.dsa.agent.input.PointerInput.KEY_MAP_POINTERS
+        assertEquals(
+            listOf(
+                listOf(first, 0, 50f / 1920, 50f / 1080),
+                listOf(first, 2, 50f / 1920, 50f / 1080),
+                listOf(first, 0, 50f / 1920, 50f / 1080),
+            ),
+            daemon.touches,
+        )
+        assertEquals(
+            listOf(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE),
+            injector.injected.map { it.action },
+        )
+    }
+
+    @Test
     fun fr5_a_touch_is_injected_while_the_agents_own_thread_is_busy() {
         tasks.running = listOf(appTask(4))
         locator.up = daemon

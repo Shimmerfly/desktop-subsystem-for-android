@@ -701,6 +701,25 @@ struct Pending {
     touch: Touch,
 }
 
+/// An event after which the window can no longer count on seeing the release of a key or
+/// mouse button the map holds, or after which the map must not touch: each one ends the map's
+/// touches, as [`TouchMapper::end`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapEnd {
+    /// The window lost the keyboard focus: the keys' releases go to another window.
+    FocusLost,
+    /// The window entered a loop of the system's own (moving or sizing it with the pointer, its
+    /// window menu) that takes the keys and buttons before the window's map sees them.
+    SystemLoop,
+    /// The editor opened over the window: every key is the editor's while it is open.
+    EditorOpened,
+    /// The window is closing: nothing is left to lift its touches later.
+    WindowClosed,
+    /// The mapped mouse buttons were released where the window does not hear it: another
+    /// window took the mouse from it. Only the controls the mouse works end.
+    MouseLost,
+}
+
 /// The state of one control while its key is down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Held {
@@ -716,6 +735,11 @@ enum Held {
 /// focus ([`TouchMapper::press`]), and calls [`TouchMapper::tick`] by
 /// [`TouchMapper::next_due`] for the touches that come later. A key the mapper takes never
 /// reaches the app as a key: neither its press, its repeats nor its release.
+///
+/// Every touch the mapper puts down is lifted exactly once: by its own key's release, by its
+/// own time (a tap, a swipe), or by an event that ends the map's touches ([`MapEnd`], a new
+/// map, the map turned off, a text field taking the focus). After such an event a key still
+/// held works nothing until it is pressed again, since its release may never come.
 #[derive(Debug, Clone)]
 pub struct TouchMapper {
     map: KeyMap,
@@ -725,6 +749,10 @@ pub struct TouchMapper {
     text_field: bool,
     /// The keys and buttons the mapper took and that are still down.
     down: Vec<Trigger>,
+    /// The keys the mapper took before an event ended its touches, whose releases are still
+    /// the mapper's (so the app never sees a release it never saw pressed), but which work no
+    /// control until they are pressed again.
+    released_unseen: Vec<Trigger>,
     /// Each control's state while its key is down, by index.
     held: Vec<Option<Held>>,
     /// The pointers that are down, by control index.
@@ -740,6 +768,7 @@ impl TouchMapper {
             size: (0.0, 0.0),
             text_field: false,
             down: Vec::new(),
+            released_unseen: Vec::new(),
             held: vec![None; count],
             touching: vec![None; count],
             pending: Vec::new(),
@@ -905,6 +934,20 @@ impl TouchMapper {
     /// take it, so it reaches the app as it is; otherwise the touches to send now (perhaps
     /// none, for a key's repeats).
     pub fn press(&mut self, trigger: Trigger, down: bool, now: Instant) -> Option<Vec<Touch>> {
+        if let Some(at) = self
+            .released_unseen
+            .iter()
+            .position(|known| *known == trigger)
+        {
+            self.released_unseen.remove(at);
+            if !down {
+                // The release of a key held when the map's touches ended: still the mapper's,
+                // and it lifts nothing, since nothing of it is down.
+                return Some(Vec::new());
+            }
+            // Pressed again (or repeating after the window got the focus back): a press like
+            // any other from here.
+        }
         let taken = self.down.contains(&trigger);
         if !down {
             if !taken {
@@ -1047,10 +1090,43 @@ impl TouchMapper {
         pending.chain(repeats).min()
     }
 
-    /// Lifts every touch at once and forgets every key it holds, as when the window loses the
-    /// keyboard focus. The keys' releases, when they come, still are the mapper's, so the app
-    /// never sees a release it never saw pressed.
-    pub fn release_all(&mut self) -> Vec<Touch> {
+    /// Ends the map's touches for `why`: the touches to send now. Every event but
+    /// [`MapEnd::MouseLost`] lifts every touch, drops what was still to come (a tap's lift, a
+    /// swipe's steps, a repeat's taps) and lets go of every key and button the mapper holds:
+    /// their releases, if they come, are still the mapper's, but a key works nothing again
+    /// until it is pressed again. [`MapEnd::MouseLost`] does that for the mouse buttons alone,
+    /// whose releases will not come.
+    pub fn end(&mut self, why: MapEnd) -> Vec<Touch> {
+        match why {
+            MapEnd::FocusLost
+            | MapEnd::SystemLoop
+            | MapEnd::EditorOpened
+            | MapEnd::WindowClosed => self.release_all(),
+            MapEnd::MouseLost => {
+                let mut out = Vec::new();
+                let buttons: Vec<Trigger> = self
+                    .down
+                    .iter()
+                    .copied()
+                    .filter(|trigger| matches!(trigger, Trigger::Mouse(_)))
+                    .collect();
+                self.released_unseen
+                    .retain(|trigger| !matches!(trigger, Trigger::Mouse(_)));
+                for button in buttons {
+                    self.down.retain(|known| *known != button);
+                    if let Some(index) = self.map.control_of(button) {
+                        // A tap and a swipe finish on their own; a hold or a repeat ends as if
+                        // the button came up.
+                        self.released(index, Instant::now(), &mut out);
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// Lifts every touch at once and lets go of every key it holds.
+    fn release_all(&mut self) -> Vec<Touch> {
         let mut out = Vec::new();
         self.pending.clear();
         for index in 0..self.touching.len() {
@@ -1059,12 +1135,29 @@ impl TouchMapper {
                 out.push(self.touch(index, TouchPhase::Up, at));
             }
         }
+        for trigger in self.down.drain(..) {
+            if !self.released_unseen.contains(&trigger) {
+                self.released_unseen.push(trigger);
+            }
+        }
         out
     }
 
     /// Whether `trigger` is a key or button the mapper holds, whose release is its own.
     pub fn holds(&self, trigger: Trigger) -> bool {
-        self.down.contains(&trigger)
+        self.down.contains(&trigger) || self.released_unseen.contains(&trigger)
+    }
+
+    /// Whether any touch of the map is down now.
+    pub fn touching(&self) -> bool {
+        self.touching.iter().any(Option::is_some)
+    }
+
+    /// Whether the mapper holds a mouse button, whose release the window must hear.
+    pub fn holds_mouse(&self) -> bool {
+        self.down
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Mouse(_)))
     }
 }
 
@@ -1596,6 +1689,196 @@ mod tests {
         });
         off.set_size(100.0, 100.0);
         assert_eq!(off.press(Trigger::Key(SPACE), true, now), None);
+    }
+
+    /// What the guest sees of the mapper's touches: every pointer down, and every one lifted.
+    /// It fails a test on a pointer put down twice, lifted twice or lifted without going down.
+    #[derive(Default)]
+    struct Sink {
+        down: Vec<u32>,
+        downs: usize,
+        ups: usize,
+    }
+
+    impl Sink {
+        fn take(&mut self, touches: &[Touch]) {
+            for touch in touches {
+                match touch.phase {
+                    TouchPhase::Down => {
+                        assert!(
+                            !self.down.contains(&touch.pointer_id),
+                            "pointer {:#x} went down twice",
+                            touch.pointer_id
+                        );
+                        self.down.push(touch.pointer_id);
+                        self.downs += 1;
+                    }
+                    TouchPhase::Move => assert!(
+                        self.down.contains(&touch.pointer_id),
+                        "pointer {:#x} moved while up",
+                        touch.pointer_id
+                    ),
+                    TouchPhase::Up => {
+                        let at = self
+                            .down
+                            .iter()
+                            .position(|id| *id == touch.pointer_id)
+                            .unwrap_or_else(|| {
+                                panic!("pointer {:#x} lifted while up", touch.pointer_id)
+                            });
+                        self.down.remove(at);
+                        self.ups += 1;
+                    }
+                }
+            }
+        }
+
+        /// Every pointer that went down came up, once.
+        fn all_lifted(&self) {
+            assert!(self.down.is_empty(), "still down: {:x?}", self.down);
+            assert_eq!(self.downs, self.ups);
+        }
+    }
+
+    /// The mapper with a hold on F, the WASD joystick, a repeat on R and a swipe on Q down,
+    /// and a tap on Space whose lift is still to come.
+    fn everything_held(mapper: &mut TouchMapper, sink: &mut Sink, now: Instant) {
+        for trigger in [
+            Trigger::Key(key('f')),
+            Trigger::Key(key('w')),
+            Trigger::Key(key('d')),
+            Trigger::Key(key('r')),
+            Trigger::Key(key('q')),
+            Trigger::Key(SPACE),
+        ] {
+            sink.take(&mapper.press(trigger, true, now).unwrap());
+        }
+        sink.take(&mapper.tick(now + Duration::from_millis(10)));
+        assert!(mapper.touching());
+        assert!(!sink.down.is_empty());
+    }
+
+    /// After an event ended the touches: the releases that come still are the mapper's and
+    /// lift nothing, time sends nothing, and every touch came up once.
+    fn nothing_after(mapper: &mut TouchMapper, sink: &mut Sink, now: Instant) {
+        sink.all_lifted();
+        assert!(!mapper.touching());
+        assert_eq!(mapper.next_due(), None);
+        for trigger in [
+            Trigger::Key(key('f')),
+            Trigger::Key(key('w')),
+            Trigger::Key(key('d')),
+            Trigger::Key(key('r')),
+            Trigger::Key(key('q')),
+            Trigger::Key(SPACE),
+        ] {
+            assert_eq!(mapper.press(trigger, false, now), Some(vec![]));
+        }
+        sink.take(&mapper.tick(now + Duration::from_secs(10)));
+        sink.all_lifted();
+    }
+
+    #[test]
+    fn fr44_every_ending_event_lifts_every_touch_of_the_map_once() {
+        for why in [
+            MapEnd::FocusLost,
+            MapEnd::SystemLoop,
+            MapEnd::EditorOpened,
+            MapEnd::WindowClosed,
+        ] {
+            let mut mapper = mapper();
+            let mut sink = Sink::default();
+            let now = Instant::now();
+            everything_held(&mut mapper, &mut sink, now);
+            sink.take(&mapper.end(why));
+            nothing_after(&mut mapper, &mut sink, now);
+            // Ending again lifts nothing more.
+            assert!(mapper.end(why).is_empty(), "{why:?} lifted twice");
+        }
+    }
+
+    #[test]
+    fn fr44_turning_the_map_off_a_new_map_or_a_text_field_lifts_every_touch_once() {
+        let now = Instant::now();
+        let ends: [fn(&mut TouchMapper) -> Vec<Touch>; 3] = [
+            |mapper| mapper.set_on(false),
+            |mapper| mapper.set_map(game_map()),
+            |mapper| mapper.set_text_field(true),
+        ];
+        for end in ends {
+            let mut mapper = mapper();
+            let mut sink = Sink::default();
+            everything_held(&mut mapper, &mut sink, now);
+            sink.take(&end(&mut mapper));
+            nothing_after(&mut mapper, &mut sink, now);
+        }
+    }
+
+    #[test]
+    fn fr44_a_key_held_through_a_lost_focus_does_not_hold_the_joystick_afterwards() {
+        let mut mapper = mapper();
+        let mut sink = Sink::default();
+        let now = Instant::now();
+        // W down; the window loses the focus and W comes up in another window.
+        sink.take(&mapper.press(Trigger::Key(key('w')), true, now).unwrap());
+        sink.take(&mapper.end(MapEnd::FocusLost));
+        sink.all_lifted();
+        // Back in the window: D alone moves the joystick right, not up and right, and its
+        // release ends the touch, which W (whose release never came) does not hold down.
+        let pressed = mapper.press(Trigger::Key(key('d')), true, now).unwrap();
+        sink.take(&pressed);
+        let reach = DEFAULT_JOYSTICK_RADIUS * 500.0;
+        assert!((pressed.last().unwrap().x - (200.0 + reach)).abs() < 0.01);
+        assert!((pressed.last().unwrap().y - 350.0).abs() < 0.01);
+        sink.take(&mapper.press(Trigger::Key(key('d')), false, now).unwrap());
+        sink.all_lifted();
+        // W pressed again works as any press.
+        sink.take(&mapper.press(Trigger::Key(key('w')), true, now).unwrap());
+        assert!(mapper.touching());
+        sink.take(&mapper.press(Trigger::Key(key('w')), false, now).unwrap());
+        sink.all_lifted();
+    }
+
+    #[test]
+    fn fr44_a_mouse_button_released_out_of_hearing_lifts_its_touch_once() {
+        let mut map = game_map();
+        // A hold on the middle button and a repeat on the back button.
+        map.controls.push(KeyControl {
+            mouse_button: 4,
+            ..KeyControl::new(ControlKind::Hold, 0.3, 0.3)
+        });
+        map.controls.push(KeyControl {
+            mouse_button: 8,
+            interval_ms: 100,
+            ..KeyControl::new(ControlKind::Repeat, 0.4, 0.4)
+        });
+        let mut mapper = TouchMapper::new(map);
+        mapper.set_size(1000.0, 500.0);
+        let mut sink = Sink::default();
+        let now = Instant::now();
+        sink.take(&mapper.press(Trigger::Mouse(4), true, now).unwrap());
+        sink.take(&mapper.press(Trigger::Mouse(8), true, now).unwrap());
+        sink.take(&mapper.press(Trigger::Key(key('f')), true, now).unwrap());
+        assert!(mapper.holds_mouse());
+        sink.take(&mapper.end(MapEnd::MouseLost));
+        assert!(!mapper.holds_mouse());
+        // The repeat taps no more once its last tap lifts; the key's hold is untouched.
+        sink.take(&mapper.tick(now + Duration::from_secs(5)));
+        assert_eq!(sink.down, vec![FIRST_POINTER_ID + 2]);
+        sink.take(&mapper.press(Trigger::Key(key('f')), false, now).unwrap());
+        sink.all_lifted();
+    }
+
+    #[test]
+    fn fr44_a_tap_lifted_by_an_ending_event_is_not_lifted_again_by_its_time() {
+        let mut mapper = mapper();
+        let mut sink = Sink::default();
+        let now = Instant::now();
+        sink.take(&mapper.press(Trigger::Key(SPACE), true, now).unwrap());
+        sink.take(&mapper.end(MapEnd::FocusLost));
+        sink.take(&mapper.tick(now + TAP_HOLD * 2));
+        sink.all_lifted();
+        assert_eq!(sink.downs, 1);
     }
 
     #[test]
