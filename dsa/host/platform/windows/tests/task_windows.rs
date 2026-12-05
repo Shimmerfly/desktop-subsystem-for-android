@@ -202,7 +202,6 @@ fn start_with(
         RunningService::start(Box::new(api_listener), androids.clone())
     };
     let config = CompositorConfig {
-        status_poll_interval: Duration::from_millis(50),
         ..Default::default()
     };
     let unbound = || -> Result<Box<dyn Listener>, TransportError> {

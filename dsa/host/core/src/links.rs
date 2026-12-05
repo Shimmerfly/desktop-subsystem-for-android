@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use dsa_transport::{Connector, Stop};
 
-use crate::follower::wait;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The longest link that crosses, in bytes.
@@ -138,9 +138,6 @@ pub trait LinkOpener: Send {
     fn open(&mut self, url: &str) -> Result<(), String>;
 }
 
-/// How long the watch waits before it reconnects to the service.
-const RETRY: Duration = Duration::from_secs(2);
-
 /// How long a connection to the service may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -158,18 +155,21 @@ pub fn open_link(url: &str, opener: &mut dyn LinkOpener, log: &dyn Fn(&str)) {
 }
 
 /// Watches the links of the user's Android through `connector` and opens each with `opener`,
-/// until `stop` is set. A lost connection is made again; a link that fails the check is
+/// until `stop` is set. A lost connection is made again as [`Reconnect`] says, so a service
+/// that is away wakes nothing until `starts` says it listens; a link that fails the check is
 /// dropped and logged. Not being able to watch yet is logged once until a watch succeeds, so
 /// an Android that is down does not fill the log.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     opener: &mut dyn LinkOpener,
     stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_links());
         let watched = stream.and_then(|stream| stream.closer().map(|closer| (stream, closer)));
@@ -183,7 +183,6 @@ pub fn follow(
                     log(&format!("links: cannot watch Android's links yet: {why}"));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -196,12 +195,12 @@ pub fn follow(
                 Err(why) => {
                     if !stop.is_stopped() {
                         log(&format!("links: the watch of Android's links ended: {why}"));
-                        wait(stop, RETRY);
                     }
                     break;
                 }
             }
         }
+        reach.ended();
     }
 }
 

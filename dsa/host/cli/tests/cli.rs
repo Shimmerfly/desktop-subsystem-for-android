@@ -2060,6 +2060,18 @@ fn fr15_dsa_status_no_start_asks_a_running_service_only() {
 }
 
 #[test]
+fn nfr3_dsa_status_watch_is_one_process_that_follows_the_status() {
+    let invocation = parse(&args("status --watch")).unwrap();
+    assert_eq!(invocation.command, Cmd::Status);
+    assert!(invocation.watch);
+    assert!(!parse(&args("status")).unwrap().watch);
+    assert!(
+        parse(&args("start --watch")).is_err(),
+        "only the status is watched"
+    );
+}
+
+#[test]
 fn fr17_dsa_settings_reads_and_changes_the_settings_through_the_service() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
@@ -2124,6 +2136,39 @@ fn fr17_dsa_settings_reports_why_a_value_was_refused() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn nfr3_dsa_memory_watch_is_one_process_that_the_memory_page_follows() {
+    let invocation = parse(&args("memory --watch")).unwrap();
+    assert_eq!(invocation.command, Cmd::Memory);
+    assert!(invocation.watch);
+    assert!(!parse(&args("memory")).unwrap().watch);
+    assert_eq!(dsa_cli::MEMORY_SAMPLE_EVERY, Duration::from_secs(1));
+}
+
+#[test]
+fn nfr3_dsa_memory_watch_samples_only_the_working_sets_and_says_only_what_changed() {
+    let ((listener, mut connector, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    let stop = dsa_transport::Stop::new();
+    let stopper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            // Long enough for two samples of the working sets.
+            std::thread::sleep(dsa_cli::MEMORY_SAMPLE_EVERY * 5 / 2);
+            stop.stop();
+        })
+    };
+    let mut lines = Vec::new();
+    dsa_cli::follow_memory_json(Some(&endpoint), &mut *connector, &stop, |line| {
+        lines.push(line)
+    });
+    stopper.join().unwrap();
+    // The fake service's report stays the same, so it is said once however often it is read.
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "memory");
+    assert!(lines[0]["guest"].is_null(), "{}", lines[0]);
 }
 
 #[test]

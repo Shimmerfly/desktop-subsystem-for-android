@@ -155,10 +155,7 @@ fn fr44_the_page_follows_the_list_dsa_games_watch_prints() {
     assert_eq!(list[0].package, "com.example.chess");
     assert_eq!(GameApp::read_watch_line("not json"), None);
     assert_eq!(GameApp::read_watch_line("{\"event\":\"other\"}"), None);
-    assert_eq!(
-        GameApp::read_watch_line("{\"apps\":[]}"),
-        Some(Vec::new())
-    );
+    assert_eq!(GameApp::read_watch_line("{\"apps\":[]}"), Some(Vec::new()));
 }
 
 #[test]

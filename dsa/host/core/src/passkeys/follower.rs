@@ -19,7 +19,7 @@ use std::time::Duration;
 use dsa_transport::{Connector, Stop};
 
 use super::{Ceremony, CeremonyResult, PasskeyEvent};
-use crate::follower::{wait, watch_until_ended};
+use crate::follower::{watch_until_ended, Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::{Bell, Receiver, Sender};
 
@@ -111,10 +111,6 @@ pub struct PasskeyFollowing {
     pub build: &'static str,
     /// How long a request to the service is waited for.
     pub answer: Duration,
-    /// How long to wait before connecting again after the service could not be reached. No
-    /// event says the service's port opened, so this is the one wait, and it runs only while
-    /// the service is not there.
-    pub retry: Duration,
     /// The name of each ceremony's thread.
     pub thread_name: &'static str,
 }
@@ -122,9 +118,12 @@ pub struct PasskeyFollowing {
 /// Performs the passkey ceremonies of the user's Android until `stop`.
 ///
 /// The watch waits for ceremonies with no time limit, and a ceremony that ends rings the
-/// follower, which then reports it; nothing wakes on a timer while the service is there.
+/// follower, which then reports it. A lost connection is made again as [`Reconnect`] says, so
+/// a service that is away wakes nothing until `starts` says it listens; what finished meanwhile
+/// is reported once a connection is made. Nothing wakes on a timer.
 pub fn follow_passkeys(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     following: &PasskeyFollowing,
     run: &PasskeyRun,
     stop: &Stop,
@@ -136,7 +135,8 @@ pub fn follow_passkeys(
     done.ring(&bell);
     let mut running: HashMap<u64, Arc<Cancel>> = HashMap::new();
     let mut last_error = String::new();
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let watch = HostApiClient::connect(&mut *connector, following.build, following.answer)
             .and_then(|client| client.watch_passkeys())
             .and_then(|watch| {
@@ -151,8 +151,6 @@ pub fn follow_passkeys(
                     log(&format!("passkeys cannot reach the service: {error}"));
                     last_error = error;
                 }
-                report(connector, following, &done, &mut running, log);
-                wait(stop, following.retry);
                 continue;
             }
         };
@@ -189,6 +187,7 @@ pub fn follow_passkeys(
                 "the passkeys' connection to the service ended: {error}"
             ));
         }
+        reach.ended();
     }
     // The follower is ending: what still runs is canceled in the host's prompt.
     for cancel in running.values() {

@@ -195,16 +195,23 @@ public class Nfr1SettingsAppHangTests
     }
 
     [Fact]
-    public void Nfr1_page_timers_skip_a_tick_while_their_poll_runs()
+    public void Nfr3_pages_follow_the_status_watch_and_let_news_pass_while_their_last_run_goes()
     {
         var pages = Path.Combine(SettingsSources.Dir("DsaSettings", "Pages"));
         foreach (var file in Directory.GetFiles(pages, "*.xaml.cs"))
         {
-            foreach (var line in File.ReadAllLines(file).Where(l => l.Contains(".Tick +=")))
-            {
-                Assert.Contains("PollingTimers.Once(", line);
-            }
+            var code = File.ReadAllText(file);
+            // No page asks on a timer: the only timer left is the deadline of an update of
+            // DSA whose service has not come back.
+            Assert.DoesNotContain("PollingTimers", code);
+            Assert.DoesNotMatch(@"Interval = TimeSpan\.From(Milli)?Seconds", code);
         }
+        foreach (var page in new[] { "GeneralPage.xaml.cs", "MemoryPage.xaml.cs", "NetworkPage.xaml.cs", "UpdatesPage.xaml.cs" })
+        {
+            Assert.Contains("StatusFollow.Attach(this", File.ReadAllText(SettingsSources.File("DsaSettings", "Pages", page)));
+        }
+        var follow = File.ReadAllText(SettingsSources.File("DsaSettings", "StatusFollow.cs"));
+        Assert.Contains("if (!flight.Running)", follow);
         var window = File.ReadAllText(SettingsSources.File("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("if (side == _pageSide)", window);
         var trim = File.ReadAllText(SettingsSources.File("DsaSettings", "WorkingSetTrim.cs"));

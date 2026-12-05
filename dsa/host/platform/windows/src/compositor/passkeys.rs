@@ -27,7 +27,7 @@ use dsa_host_core::passkeys::follower::{
     follow_passkeys, perform_guarded, PasskeyFollowing, PasskeyLog, PasskeyRun,
 };
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::compositor::log::{note, CompositorLogger};
 
@@ -35,7 +35,6 @@ use crate::compositor::log::{note, CompositorLogger};
 const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-wm passkeys",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
     thread_name: "dsa-wm-passkey",
 };
 
@@ -53,13 +52,20 @@ pub trait Authenticator: Send + Sync {
 pub fn serve(
     mut connector: Box<dyn Connector>,
     authenticator: Arc<dyn Authenticator>,
-    stop: dsa_transport::Stop,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let run: PasskeyRun =
         Arc::new(move |_, ceremony, cancel| authenticator.perform(ceremony, cancel));
     let log: PasskeyLog = Arc::new(move |line| note(logger.as_deref(), line));
-    follow_passkeys(&mut *connector, &FOLLOWING, &run, &stop, &log);
+    follow_passkeys(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        &FOLLOWING,
+        &run,
+        &stop,
+        &log,
+    );
 }
 
 /// Performs `ceremony`, unless it was withdrawn first; a panic in the authenticator's code is a

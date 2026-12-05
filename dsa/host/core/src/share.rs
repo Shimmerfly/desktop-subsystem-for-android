@@ -26,7 +26,7 @@ use dsa_protocol::host_api::types;
 use dsa_transport::{Connector, Stop};
 
 use crate::drag::{self, DragChunk, DragItem, DragRead};
-use crate::follower::wait;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The most items one share carries.
@@ -405,13 +405,13 @@ pub fn share_one(
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the watcher waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// Shows what the caller's Android shares in `ui` until `stop` is set, one share at a time,
-/// with the files copied under `spool`. A lost connection is made again.
+/// with the files copied under `spool`. A lost connection is made again as [`Reconnect`]
+/// says, so a service that is away wakes nothing until `starts` says it listens.
 pub fn serve(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     ui: &mut dyn ShareUi,
     spool: &Path,
@@ -419,7 +419,8 @@ pub fn serve(
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, ANSWER)
             .and_then(|client| client.watch_shares())
             .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
@@ -430,7 +431,6 @@ pub fn serve(
                     log(&format!("share: cannot take Android's shares yet: {why}"));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -488,6 +488,6 @@ pub fn serve(
                 log(&format!("share: the outcome did not reach Android: {why}"));
             }
         }
-        wait(stop, RETRY);
+        reach.ended();
     }
 }

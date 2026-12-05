@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use dsa_transport::{Connector, Stop};
 
-use crate::follower::wait;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{ClientError, HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf, PrintRequest};
 use crate::print_region::RegionPdf;
@@ -144,9 +144,6 @@ pub struct PrintFollowing {
     pub build: &'static str,
     /// How long a request to the service is waited for.
     pub answer: Duration,
-    /// How long to wait before connecting again after the service could not be reached. There
-    /// is no event for a port that opens; the stop ends the wait at once.
-    pub retry: Duration,
     /// The name of each job's thread.
     pub thread_name: &'static str,
 }
@@ -338,10 +335,12 @@ fn withdraw_all(links: &Links) {
 }
 
 /// Shows the host's print dialog for the jobs of the user's Android until `stop`, reconnecting
-/// to the service whenever the connection ends. Documents that lie in the memory Android shares
-/// for print documents are read in `regions`.
+/// to the service whenever the connection ends, as [`Reconnect`] says: a service that is away
+/// wakes nothing until `starts` says it listens. Documents that lie in the memory Android
+/// shares for print documents are read in `regions`.
 pub fn follow_print_jobs(
     connect: PrintConnect,
+    starts: &mut dyn ServiceStarts,
     following: &'static PrintFollowing,
     run: &PrintRun,
     stop: &Stop,
@@ -351,7 +350,8 @@ pub fn follow_print_jobs(
     let mut regions = regions;
     let links: Links = Arc::new(Mutex::new(HashMap::new()));
     let mut last_error = String::new();
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = client(&connect, following)
             .and_then(|client| client.watch_print_jobs())
             .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
@@ -363,7 +363,6 @@ pub fn follow_print_jobs(
                     log(&format!("printing cannot reach the service: {error}"));
                     last_error = error;
                 }
-                wait(stop, following.retry);
                 continue;
             }
         };
@@ -403,6 +402,7 @@ pub fn follow_print_jobs(
         }
         // The service that carried the open jobs is gone, and their documents with it.
         withdraw_all(&links);
+        reach.ended();
     }
     withdraw_all(&links);
 }

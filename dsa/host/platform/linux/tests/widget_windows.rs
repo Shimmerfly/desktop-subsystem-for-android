@@ -145,6 +145,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         thread::spawn(move || {
             dsa_host_core::widget_windows::sync(
                 connector,
+                &mut dsa_host_core::follower::NoStarts,
                 &mut windows,
                 &stop,
                 "widget-test",
@@ -296,6 +297,7 @@ fn fr12_right_clicking_a_widget_resizes_or_removes_it() {
         thread::spawn(move || {
             dsa_host_core::widget_windows::sync(
                 connector,
+                &mut dsa_host_core::follower::NoStarts,
                 &mut windows,
                 &stop,
                 "widget-test",

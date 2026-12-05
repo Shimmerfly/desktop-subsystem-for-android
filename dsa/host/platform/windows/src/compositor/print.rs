@@ -31,7 +31,6 @@ use crate::compositor::log::{note, CompositorLogger};
 static FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-wm print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
     thread_name: "dsa-wm-print",
 };
 
@@ -59,7 +58,15 @@ pub fn serve(
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+    follow_print_jobs(
+        connect,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        &FOLLOWING,
+        &run,
+        &stop,
+        &log,
+        print_regions(),
+    );
 }
 
 /// This user's view of the section the service made for print documents, opened by its name.

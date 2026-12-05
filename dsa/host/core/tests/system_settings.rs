@@ -300,38 +300,83 @@ fn fr30_an_apps_full_screen_choice_and_the_default_cross_the_local_api() {
     assert_eq!(windows.defaults, settings.app_full_screen);
 }
 
-/// Host settings a test changes, as the user would in the host's settings.
+/// Host settings a test changes, as the user would in the host's settings. Its wait has no
+/// time limit: it ends on a change or on its waker, and counts both.
 #[derive(Clone, Default)]
 struct FakeHostSettings {
     now: Arc<Mutex<SystemSettings>>,
-    changed: Arc<std::sync::atomic::AtomicBool>,
+    word: Arc<(Mutex<Word>, std::sync::Condvar)>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[derive(Default)]
+struct Word {
+    changed: bool,
+    woken: bool,
+    waits: usize,
 }
 
 impl FakeHostSettings {
     fn change(&self, settings: SystemSettings) {
         *self.now.lock().unwrap() = settings;
-        self.changed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (word, heard) = &*self.word;
+        word.lock().unwrap().changed = true;
+        heard.notify_all();
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn waits(&self) -> usize {
+        self.word.0.lock().unwrap().waits
     }
 }
 
 impl dsa_host_core::system_settings::SystemSettingsSource for FakeHostSettings {
     fn read(&mut self) -> SystemSettings {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.now.lock().unwrap().clone()
     }
-    fn wait_for_change(&mut self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if self
-                .changed
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return true;
-            }
-            thread::sleep(Duration::from_millis(5));
+    fn wait_for_change(&mut self) -> bool {
+        let (word, heard) = &*self.word;
+        let mut word = word.lock().unwrap();
+        word.waits += 1;
+        while !word.changed && !word.woken {
+            word = heard.wait(word).unwrap();
         }
-        false
+        word.woken = false;
+        std::mem::take(&mut word.changed)
     }
+    fn waker(&self) -> dsa_transport::Closer {
+        let word = Arc::clone(&self.word);
+        dsa_transport::Closer::new(move || {
+            let (word, heard) = &*word;
+            word.lock().unwrap().woken = true;
+            heard.notify_all();
+        })
+    }
+}
+
+/// Follows `host` into the service behind `connector` on a thread, until `stop`, with `log`
+/// getting the lines.
+fn follow(
+    host: &FakeHostSettings,
+    connector: MemoryLocalConnector,
+    stop: &dsa_transport::Stop,
+    log: Arc<Mutex<Vec<String>>>,
+) -> thread::JoinHandle<()> {
+    let (mut source, stop) = (host.clone(), stop.clone());
+    thread::spawn(move || {
+        dsa_host_core::system_settings::follow(
+            Box::new(connector),
+            "test",
+            &mut source,
+            Box::new(dsa_host_core::follower::NoStarts),
+            &stop,
+            &move |line: &str| log.lock().unwrap().push(line.to_string()),
+        )
+    })
 }
 
 #[test]
@@ -340,20 +385,8 @@ fn fr30_a_change_to_the_hosts_settings_reaches_android() {
     let (connector, _service) = service(Arc::clone(&android));
     let host = FakeHostSettings::default();
     host.change(seoul());
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let follower = {
-        let (mut source, stop) = (host.clone(), Arc::clone(&stop));
-        let mut connector = connector.clone();
-        thread::spawn(move || {
-            dsa_host_core::system_settings::follow(
-                &mut connector,
-                "test",
-                &mut source,
-                &stop,
-                &|_: &str| {},
-            )
-        })
-    };
+    let stop = dsa_transport::Stop::new();
+    let follower = follow(&host, connector, &stop, Arc::default());
     assert_eq!(android.settings(1)[0], seoul());
     // The user turns the host's dark mode off and picks another accent color.
     let light = SystemSettings {
@@ -363,118 +396,82 @@ fn fr30_a_change_to_the_hosts_settings_reaches_android() {
     };
     host.change(light.clone());
     assert_eq!(android.settings(2)[1], light);
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    follower.join().unwrap();
-}
-
-/// A source that counts the idle waits it is asked for, as a window that answers its messages
-/// only while it is waited through.
-#[derive(Clone, Default)]
-struct CountedWaits {
-    waits: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl dsa_host_core::system_settings::SystemSettingsSource for CountedWaits {
-    fn read(&mut self) -> SystemSettings {
-        seoul()
-    }
-    fn wait_for_change(&mut self, timeout: Duration) -> bool {
-        thread::sleep(timeout);
-        false
-    }
-    fn idle(&mut self, wait: Duration) {
-        self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        thread::sleep(wait);
-    }
-}
-
-#[test]
-fn fr26_the_settings_source_is_waited_through_while_the_service_is_out_of_reach() {
-    // No service listens: every connection is refused, and follow waits to try again.
-    let (listener, mut connector) = local::pair();
-    drop(listener);
-    let source = CountedWaits::default();
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let follower = {
-        let (mut source, stop) = (source.clone(), Arc::clone(&stop));
-        thread::spawn(move || {
-            dsa_host_core::system_settings::follow(
-                &mut connector,
-                "test",
-                &mut source,
-                &stop,
-                &|_: &str| {},
-            )
-        })
-    };
-    // The window that hears display changes is pumped while follow waits, not left alone
-    // for the whole wait before the next try.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while source.waits.load(std::sync::atomic::Ordering::SeqCst) < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "the source was not waited through while the service was out of reach"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    stop.stop();
     follower.join().unwrap();
 }
 
 #[test]
-fn fr30_the_resend_of_unchanged_settings_writes_no_log_line() {
-    // dev.40: a fifth of the window manager's last 20,000 log lines were the same "Android
-    // follows" line, written at every resend every 30 s though nothing had changed.
+fn nfr3_the_settings_follower_waits_on_the_sources_word_and_nothing_else() {
     let android = Arc::new(Following::default());
     let (connector, _service) = service(Arc::clone(&android));
     let host = FakeHostSettings::default();
     host.change(seoul());
+    let stop = dsa_transport::Stop::new();
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let follower = {
-        let (mut source, stop, lines) = (host.clone(), Arc::clone(&stop), Arc::clone(&lines));
-        let mut connector = connector.clone();
-        thread::spawn(move || {
-            dsa_host_core::system_settings::follow_rereading_every(
-                &mut connector,
-                "test",
-                &mut source,
-                &stop,
-                &|line: &str| lines.lock().unwrap().push(line.to_string()),
-                Duration::from_millis(20),
-            )
-        })
-    };
-    // Sent again and again, so a service that restarted still gets them.
-    assert!(android.settings(4).len() >= 4);
+    let follower = follow(&host, connector, &stop, Arc::clone(&lines));
+    assert_eq!(android.settings(1)[0], seoul());
+    // Settled: the follower waits on the source, and nothing wakes it while nothing changes.
+    let deadline = Instant::now() + WAIT;
+    while host.waits() == 0 {
+        assert!(Instant::now() < deadline, "the source was never waited on");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let (reads, waits) = (host.reads(), host.waits());
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(host.reads(), reads, "read again without word of a change");
+    assert_eq!(host.waits(), waits, "woke without word of a change");
+    assert_eq!(android.settings(1).len(), 1, "sent again without a change");
+
+    // Word of a change that changed nothing is read, and neither sent nor logged.
+    host.change(seoul());
+    let deadline = Instant::now() + WAIT;
+    while host.reads() == reads {
+        assert!(
+            Instant::now() < deadline,
+            "the word of a change was not read"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        android.settings(1).len(),
+        1,
+        "unchanged settings were sent again"
+    );
     let follows = |lines: &[String]| {
         lines
             .iter()
             .filter(|l| l.contains("Android follows"))
             .count()
     };
-    assert_eq!(
-        follows(&lines.lock().unwrap()),
-        1,
-        "{:?}",
-        lines.lock().unwrap()
-    );
-    // A change is logged.
-    host.change(SystemSettings {
-        dark_mode: false,
-        ..seoul()
-    });
+    assert_eq!(follows(&lines.lock().unwrap()), 1);
+
+    // The stop ends the wait at once.
+    let stopped = Instant::now();
+    stop.stop();
+    follower.join().unwrap();
+    assert!(stopped.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn fr26_the_settings_source_is_waited_on_while_the_service_is_out_of_reach() {
+    // No service listens: every connection is refused, and the follower waits for a start.
+    let (listener, connector) = local::pair();
+    drop(listener);
+    let host = FakeHostSettings::default();
+    let stop = dsa_transport::Stop::new();
+    let follower = follow(&host, connector, &stop, Arc::default());
+    // The source (on Windows, the window that hears display changes) is waited on, and so
+    // answered, while the service is away.
     let deadline = Instant::now() + WAIT;
-    while follows(&lines.lock().unwrap()) < 2 && Instant::now() < deadline {
+    while host.waits() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the source was not waited on while the service was out of reach"
+        );
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        follows(&lines.lock().unwrap()),
-        2,
-        "{:?}",
-        lines.lock().unwrap()
-    );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
 }
 
@@ -519,6 +516,7 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
             let active = move || front.load(std::sync::atomic::Ordering::SeqCst);
             dsa_host_core::gamepads::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test",
                 &mut source,
                 &active,
@@ -585,6 +583,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
         thread::spawn(move || {
             dsa_host_core::gamepads::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test",
                 &mut source,
                 &|| true,

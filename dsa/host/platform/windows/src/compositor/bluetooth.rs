@@ -103,7 +103,14 @@ pub fn serve(
     let log: Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
     let make: Make =
         Arc::new(|| WindowsBluetooth::open().map(|host| Arc::new(host) as Arc<dyn HostBluetooth>));
-    server::serve(&mut *connector, BUILD, make, &stop, log);
+    server::serve(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        make,
+        &stop,
+        log,
+    );
 }
 
 /// COM for the calling thread, in the multithreaded apartment, while it lives.

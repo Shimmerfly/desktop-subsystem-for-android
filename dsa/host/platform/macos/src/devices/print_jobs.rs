@@ -22,7 +22,6 @@ use super::Log;
 static FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-devices print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
     thread_name: "dsa-print-job",
 };
 
@@ -52,10 +51,24 @@ pub fn layout_for_paper(width: f64, height: f64, landscape: bool) -> PrintLayout
 
 /// Shows the print panel for the jobs of the user's Android until `stop`, reconnecting to the
 /// service whenever the connection ends. Each panel's job waits on a thread of its own.
-pub fn serve(connector: Box<dyn Connector>, print: Print, stop: dsa_transport::Stop, log: Log) {
+pub fn serve(
+    connector: Box<dyn Connector>,
+    mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
+    print: Print,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let run: PrintRun = Arc::new(move |link| print(link));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+    follow_print_jobs(
+        connect,
+        &mut *starts,
+        &FOLLOWING,
+        &run,
+        &stop,
+        &log,
+        print_regions(),
+    );
 }
 
 /// This user's view of the memory the service shares with the VM for print documents (macOS 27

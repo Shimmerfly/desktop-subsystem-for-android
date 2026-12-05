@@ -31,7 +31,6 @@ use super::Log;
 const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-devices passkeys",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
     thread_name: "dsa-passkey",
 };
 
@@ -266,13 +265,14 @@ pub fn await_prompt(
 /// service whenever the connection ends. Each ceremony runs on a thread of its own.
 pub fn serve(
     mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
     perform: Perform,
     stop: dsa_transport::Stop,
     log: Log,
 ) {
     let run: PasskeyRun =
         Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel));
-    follow_passkeys(&mut *connector, &FOLLOWING, &run, &stop, &log);
+    follow_passkeys(&mut *connector, &mut *starts, &FOLLOWING, &run, &stop, &log);
 }
 
 #[cfg(test)]

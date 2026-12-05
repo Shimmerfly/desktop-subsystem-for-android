@@ -441,7 +441,6 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
     let menu_dir = setup.menu.dir.clone();
     let compositor = Compositor::with_custom_transport(
         CompositorConfig {
-            status_poll_interval: Duration::from_millis(50),
             ..Default::default()
         },
         Arc::new(FakeRenderer::new()),

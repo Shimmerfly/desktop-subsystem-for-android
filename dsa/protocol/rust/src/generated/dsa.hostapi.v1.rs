@@ -48,6 +48,47 @@ pub struct UpdateProgram {}
 /// Asks for the runtime ID of the caller's Android VM.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetVmId {}
+/// Asks for the state of the caller's Android and its VM, and for word of every change from
+/// then on, so a client follows them without asking again. The service answers Done, then
+/// sends a StatusChange with the status as it is, and another each time any of it changes; it
+/// sends nothing while none of it changes. It also sends SettingsChanged each time settings
+/// are saved that the caller follows (its settings, the machine's, or its window settings for
+/// apps) and each time where adb auto-connect stands changes, so the client reads them again
+/// then, and AndroidVersionsChanged each time what GetAndroidVersions answers changes (an
+/// image downloaded or put in place, a trial boot ended, a restart that waits). From the
+/// answer on, the connection carries only these frames from the service; a client that sends
+/// anything more on it is disconnected.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchStatus {}
+/// The caller's Android as it is now, on a WatchStatus connection.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StatusChange {
+    #[prost(enumeration = "SessionState", tag = "1")]
+    pub state: i32,
+    /// Why it last stopped, as Status.last_reason says it. Empty when it has not stopped yet.
+    #[prost(string, tag = "2")]
+    pub last_reason: ::prost::alloc::string::String,
+    /// The runtime ID of its VM, as VmId says it. Empty when the VM is not running.
+    #[prost(string, tag = "3")]
+    pub vm_id: ::prost::alloc::string::String,
+    /// News about the Android image, as Status.update_notice says it.
+    #[prost(string, tag = "4")]
+    pub update_notice: ::prost::alloc::string::String,
+    /// What keeps it from being ready, as Status.problem says it.
+    #[prost(string, tag = "5")]
+    pub problem: ::prost::alloc::string::String,
+    /// Where an update of DSA itself stands, as Status.program_update says it.
+    #[prost(message, optional, tag = "6")]
+    pub program_update: ::core::option::Option<ProgramUpdateProgress>,
+}
+/// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
+/// ones it uses again (GetSettings, ListAppWindowSettings).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SettingsChanged {}
+/// What GetAndroidVersions answers changed, on a WatchStatus connection: the caller asks for
+/// it again.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AndroidVersionsChanged {}
 /// Asks for the app tasks of the caller's Android, each of which the compositor shows as one
 /// window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1982,9 +2023,28 @@ pub struct Tasks {
     pub installed: ::core::option::Option<InstalledApps>,
 }
 /// Asks how much memory the caller's Android takes: inside the guest, as it last reported,
-/// and on the host, the processes that run it.
+/// and on the host, the processes that run it. Unless `last_report`, the service first asks
+/// the guest for a new report and waits a moment for it; with `last_report` it answers with
+/// the guest's last report as it is, as a client that follows WatchMemory does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetMemory {}
+pub struct GetMemory {
+    #[prost(bool, tag = "1")]
+    pub last_report: bool,
+}
+/// Asks for word of every change to what GetMemory answers that the service hears of, so a
+/// client that shows it live reads it then and not on a timer. The service answers Done, then
+/// sends a MemoryChanged each time the guest reports its memory, the VM's memory grows or is
+/// given back to the host, the caller's Android changes state (Doze among them), or one of
+/// its app windows opens or closes; it sends nothing while none of that happens. What no
+/// event tells (the host processes' working sets) the client reads at the rate it shows them.
+/// From the answer on, the connection carries only these frames from the service; a client
+/// that sends anything more on it is disconnected.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchMemory {}
+/// Something GetMemory answers changed, on a WatchMemory connection: the client reads it
+/// again, with `last_report`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MemoryChanged {}
 /// One Android process's share of the guest's memory.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestProcessMemory {
@@ -3815,7 +3875,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800, 810"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800, 810, 820, 821"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4041,6 +4101,10 @@ pub mod request {
         ServeBluetooth(super::ServeBluetooth),
         #[prost(message, tag = "810")]
         ReportDevicePort(super::ReportDevicePort),
+        #[prost(message, tag = "820")]
+        WatchStatus(super::WatchStatus),
+        #[prost(message, tag = "821")]
+        WatchMemory(super::WatchMemory),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4136,7 +4200,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4246,6 +4310,14 @@ pub mod envelope {
         SensorBufferRefused(super::SensorBufferRefused),
         #[prost(message, tag = "823")]
         SetSensorBufferRate(super::SetSensorBufferRate),
+        #[prost(message, tag = "830")]
+        StatusChange(super::StatusChange),
+        #[prost(message, tag = "831")]
+        SettingsChanged(super::SettingsChanged),
+        #[prost(message, tag = "832")]
+        AndroidVersionsChanged(super::AndroidVersionsChanged),
+        #[prost(message, tag = "833")]
+        MemoryChanged(super::MemoryChanged),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

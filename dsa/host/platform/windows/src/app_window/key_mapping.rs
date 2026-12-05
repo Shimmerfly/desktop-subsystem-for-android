@@ -1,9 +1,9 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
 //! [`dsa_host_core::key_map`].
 //!
-//! The window host reads its app's map from the service's local API and reads it again every
-//! few seconds, so the Games page's switch, an import or a deletion reaches open windows
-//! without a restart. Each task window has a [`TouchMapper`]. The UI thread's message loop
+//! The window host reads its app's map from the service's local API, and again each time the
+//! service says the settings were saved, so the Games page's switch, an import or a deletion
+//! reaches open windows without a restart. Each task window has a [`TouchMapper`]. The UI thread's message loop
 //! hands every key and mouse button message of a task window to [`intercept`] before it
 //! translates or dispatches it: a key the map takes never makes a character or reaches the
 //! app; the mapper's touches go to the guest as multi-touch pointer events in the task's own
@@ -21,17 +21,21 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::follower::follow_status;
+use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::input::{InputEvent, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::key_map::{
     self, editor_hit, marks, shortcut, ControlKind, EditorKey, EditorPart, KeyMap, KeyMapEditor,
     MapEnd, MapShortcut, Mark, Touch, TouchMapper, TouchPhase, Trigger, REPEAT_CHOICES,
 };
 use dsa_host_core::ui_text::key_map::{key_map_text, KeyMapText};
+use dsa_transport::Stop;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -74,9 +78,6 @@ const NOTE_TIMER: usize = 0x4b4e;
 
 /// How long a note ("Key mapping on") shows.
 const NOTE_TIME: Duration = Duration::from_millis(1500);
-
-/// How often the window host reads its app's map again.
-const MAP_POLL: Duration = Duration::from_secs(3);
 
 /// How long reading or saving the map waits for the service.
 const API_TIMEOUT: Duration = Duration::from_secs(5);
@@ -203,6 +204,12 @@ pub fn start(
 }
 
 /// Reads the app's map until the UI thread ends, and saves the maps it is handed.
+///
+/// The map is read when a watch of the status begins and each time it says the settings were
+/// saved, which a change of a key map anywhere (the Games page, another window's editor) is.
+/// Between watches the follower waits for the service to start ([`follow_status`]), and the
+/// maps are saved on a thread of their own as they are handed. A map that could not be saved
+/// is saved when the next watch begins. Nothing reads the map on a timer.
 fn follow(
     api: ApiConnect,
     package: String,
@@ -211,10 +218,11 @@ fn follow(
     wake: isize,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    let mut last: Option<KeyMap> = None;
-    let mut client: Option<HostApiClient> = None;
-    let mut warned = false;
-    let publish = |map: KeyMap, last: &mut Option<KeyMap>| {
+    let last: Mutex<Option<KeyMap>> = Mutex::new(None);
+    let unsaved: Mutex<Option<KeyMap>> = Mutex::new(None);
+    let warned = AtomicBool::new(false);
+    let publish = |map: KeyMap| {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
         if last.as_ref() != Some(&map) {
             *arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(map.clone());
             *last = Some(map);
@@ -224,50 +232,89 @@ fn follow(
             }
         }
     };
-    let mut waiting: Option<KeyMap> = None;
-    loop {
-        if client.is_none() {
-            let mut connector = api();
-            client = HostApiClient::connect(&mut *connector, BUILD, API_TIMEOUT).ok();
+    let failed = |why: &str| {
+        if !warned.swap(true, Ordering::Relaxed) {
+            note(
+                logger.as_deref(),
+                &format!("key map: cannot reach the service: {why}"),
+            );
         }
-        if let Some(active) = client.as_mut() {
-            let result = match waiting.take() {
-                Some(map) => {
-                    let saved = active.set_key_map(&map);
-                    if saved.is_err() {
-                        // The map is kept for the next try.
-                        waiting = Some(map);
-                    }
-                    saved
-                }
-                None => active.key_maps(),
-            };
-            match result {
-                Ok(maps) => {
-                    warned = false;
-                    publish(key_map::map_of(&maps, &package), &mut last);
-                }
-                Err(why) => {
-                    if !warned {
-                        note(
-                            logger.as_deref(),
-                            &format!("key map: cannot reach the service: {why}"),
-                        );
-                        warned = true;
-                    }
-                    client = None;
+    };
+    let connect = || {
+        let mut connector = api();
+        HostApiClient::connect(&mut *connector, BUILD, API_TIMEOUT)
+    };
+    // Saves `map`, or reads the maps when there is none, and publishes the app's.
+    let exchange = |map: Option<KeyMap>| {
+        let result = connect().and_then(|mut client| match &map {
+            Some(map) => client.set_key_map(map),
+            None => client.key_maps(),
+        });
+        match result {
+            Ok(maps) => {
+                warned.store(false, Ordering::Relaxed);
+                publish(key_map::map_of(&maps, &package));
+            }
+            Err(why) => {
+                failed(&why.to_string());
+                if let Some(map) = map {
+                    // Kept for the next watch, unless a newer map came meanwhile.
+                    unsaved
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert(map);
                 }
             }
         }
-        if waiting.is_some() && client.is_some() {
-            continue;
+    };
+    // The UI thread ending drops the sender of the maps, which ends the saving thread, and its
+    // stop ends the watch.
+    let stop = Stop::new();
+    thread::scope(|scope| {
+        let saving = thread::Builder::new()
+            .name("dsa-app-window-key-map-save".into())
+            .spawn_scoped(scope, || {
+                // The receiver moves to this thread, which alone reads it.
+                let to_save = to_save;
+                while let Ok(map) = to_save.recv() {
+                    // Only the newest of the maps handed meanwhile is saved.
+                    let map = to_save.try_iter().last().unwrap_or(map);
+                    unsaved.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    exchange(Some(map));
+                }
+                stop.stop();
+            });
+        if let Err(why) = saving {
+            note(
+                logger.as_deref(),
+                &format!("key map: the maps made here cannot be saved: {why}"),
+            );
+            stop.stop();
+            return;
         }
-        match to_save.recv_timeout(MAP_POLL) {
-            Ok(map) => waiting = Some(map),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-    }
+        // Whether the next status begins a watch, when the map is read again.
+        let begins = AtomicBool::new(true);
+        follow_status(
+            &stop,
+            &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+            || connect().map_err(|why| why.to_string()),
+            |news| {
+                let read = match news {
+                    StatusNews::Status(_) => begins.swap(false, Ordering::Relaxed),
+                    StatusNews::SettingsChanged => true,
+                    StatusNews::AndroidVersionsChanged => false,
+                };
+                if read {
+                    let map = unsaved.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    exchange(map);
+                }
+            },
+            |why| {
+                begins.store(true, Ordering::Relaxed);
+                failed(why);
+            },
+        );
+    });
 }
 
 /// Runs `f` on the state, unless there is none or it is in use (a call made from inside

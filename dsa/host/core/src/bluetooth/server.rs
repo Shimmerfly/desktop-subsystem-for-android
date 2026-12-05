@@ -40,7 +40,7 @@ use super::{
     ATT_UNLIKELY_ERROR, MAX_ADVERTISING_DATA, MAX_ADVERTISING_SETS, MAX_CENTRAL_REQUESTS,
     MAX_DETAIL, MAX_LINKS, MAX_NAME, MAX_RFCOMM_PIECE, MAX_STREAMS, MAX_VALUE, MAX_WAITS,
 };
-use crate::follower::wait;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::Bell;
 
@@ -1584,8 +1584,6 @@ fn stream_writer(stream: u32, opened: Box<dyn RfcommStream>) -> Sender<Vec<u8>> 
 
 /// How long the server waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the server waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 impl BluetoothBridge {
     /// Rings `bell` each time something comes back from the host's Bluetooth, for a thread
@@ -1597,13 +1595,22 @@ impl BluetoothBridge {
 
 /// Serves the Bluetooth of the caller's Android through the local API until `stop` is set,
 /// with the host's Bluetooth `make` makes while the Android uses it. A lost connection lets
-/// go of the host's Bluetooth and is made again.
+/// go of the host's Bluetooth and is made again as [`Reconnect`] says, so a service that is
+/// away wakes nothing until `starts` says it listens.
 ///
 /// A thread of the connection's own waits for the guest's messages with no time limit; this
 /// thread, which holds the host's Bluetooth, sleeps until a message or a result rings it.
-pub fn serve(connector: &mut dyn Connector, build: &str, make: Make, stop: &Stop, log: Log) {
+pub fn serve(
+    connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
+    build: &str,
+    make: Make,
+    stop: &Stop,
+    log: Log,
+) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.serve_bluetooth())
             .and_then(|stream| {
@@ -1618,7 +1625,6 @@ pub fn serve(connector: &mut dyn Connector, build: &str, make: Make, stop: &Stop
                     log(&format!("bluetooth: cannot serve Android yet: {why}"));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -1687,6 +1693,6 @@ pub fn serve(connector: &mut dyn Connector, build: &str, make: Make, stop: &Stop
             closer.close();
         });
         drop(bridge);
-        wait(stop, RETRY);
+        reach.ended();
     }
 }

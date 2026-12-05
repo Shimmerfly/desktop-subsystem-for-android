@@ -107,6 +107,41 @@ message UpdateProgram {}
 // Asks for the runtime ID of the caller's Android VM.
 message GetVmId {}
 
+// Asks for the state of the caller's Android and its VM, and for word of every change from
+// then on, so a client follows them without asking again. The service answers Done, then
+// sends a StatusChange with the status as it is, and another each time any of it changes; it
+// sends nothing while none of it changes. It also sends SettingsChanged each time settings
+// are saved that the caller follows (its settings, the machine's, or its window settings for
+// apps) and each time where adb auto-connect stands changes, so the client reads them again
+// then, and AndroidVersionsChanged each time what GetAndroidVersions answers changes (an
+// image downloaded or put in place, a trial boot ended, a restart that waits). From the
+// answer on, the connection carries only these frames from the service; a client that sends
+// anything more on it is disconnected.
+message WatchStatus {}
+
+// The caller's Android as it is now, on a WatchStatus connection.
+message StatusChange {
+  SessionState state = 1;
+  // Why it last stopped, as Status.last_reason says it. Empty when it has not stopped yet.
+  string last_reason = 2;
+  // The runtime ID of its VM, as VmId says it. Empty when the VM is not running.
+  string vm_id = 3;
+  // News about the Android image, as Status.update_notice says it.
+  string update_notice = 4;
+  // What keeps it from being ready, as Status.problem says it.
+  string problem = 5;
+  // Where an update of DSA itself stands, as Status.program_update says it.
+  ProgramUpdateProgress program_update = 6;
+}
+
+// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
+// ones it uses again (GetSettings, ListAppWindowSettings).
+message SettingsChanged {}
+
+// What GetAndroidVersions answers changed, on a WatchStatus connection: the caller asks for
+// it again.
+message AndroidVersionsChanged {}
+
 // Asks for the app tasks of the caller's Android, each of which the compositor shows as one
 // window.
 message ListTasks {}
@@ -1862,8 +1897,26 @@ message Tasks {
 }
 
 // Asks how much memory the caller's Android takes: inside the guest, as it last reported,
-// and on the host, the processes that run it.
-message GetMemory {}
+// and on the host, the processes that run it. Unless `last_report`, the service first asks
+// the guest for a new report and waits a moment for it; with `last_report` it answers with
+// the guest's last report as it is, as a client that follows WatchMemory does.
+message GetMemory {
+  bool last_report = 1;
+}
+
+// Asks for word of every change to what GetMemory answers that the service hears of, so a
+// client that shows it live reads it then and not on a timer. The service answers Done, then
+// sends a MemoryChanged each time the guest reports its memory, the VM's memory grows or is
+// given back to the host, the caller's Android changes state (Doze among them), or one of
+// its app windows opens or closes; it sends nothing while none of that happens. What no
+// event tells (the host processes' working sets) the client reads at the rate it shows them.
+// From the answer on, the connection carries only these frames from the service; a client
+// that sends anything more on it is disconnected.
+message WatchMemory {}
+
+// Something GetMemory answers changed, on a WatchMemory connection: the client reads it
+// again, with `last_report`.
+message MemoryChanged {}
 
 // One Android process's share of the guest's memory.
 message GuestProcessMemory {
@@ -3535,6 +3588,8 @@ message Request {
     SetKeyMap set_key_map = 764;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
+    WatchStatus watch_status = 820;
+    WatchMemory watch_memory = 821;
   }
 }
 
@@ -3634,5 +3689,9 @@ message Envelope {
     SensorBufferOpened sensor_buffer_opened = 821;
     SensorBufferRefused sensor_buffer_refused = 822;
     SetSensorBufferRate set_sensor_buffer_rate = 823;
+    StatusChange status_change = 830;
+    SettingsChanged settings_changed = 831;
+    AndroidVersionsChanged android_versions_changed = 832;
+    MemoryChanged memory_changed = 833;
   }
 }

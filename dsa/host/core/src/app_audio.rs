@@ -30,7 +30,7 @@ use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 use dsa_transport::{Connection, Connector, Stop, TransportError};
 
-use crate::follower::{both_ways, wait};
+use crate::follower::{both_ways, Reconnect, ServiceStarts};
 use crate::host_api::UNTIL_CLOSED;
 use crate::queue::Bell;
 use sha2::{Digest, Sha256};
@@ -558,18 +558,18 @@ pub fn session_id(package_name: &str) -> [u8; 16] {
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the follower waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// Follows the caller's Android's outputs into `volumes` until `stop` is set, and sends the
 /// volumes the user sets on the host to the service. `guest_changed` hears each output whose
 /// volume Android changed, for a host that has no mixer of its own per app. A lost
-/// connection is made again; while there is none, every output plays as the shared one.
+/// connection is made again as [`Reconnect`] says, so a service that is away wakes nothing
+/// until `starts` says it listens; while there is none, every output plays as the shared one.
 ///
 /// The lists are read with no time limit on this thread, and the volumes the user sets are
 /// sent as they come on a thread of their own.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     volumes: &AppVolumes,
     stop: &Stop,
@@ -578,7 +578,8 @@ pub fn follow(
 ) {
     let changes = volumes.changes();
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let watch = crate::host_api::HostApiClient::connect(connector, build, ANSWER)
             .and_then(|client| client.watch_app_audio())
             .and_then(|watch| watch.closer().map(|closer| (watch, closer)));
@@ -593,7 +594,6 @@ pub fn follow(
                 }
                 // What the user sets meanwhile has nowhere to go.
                 while changes.try_recv().is_ok() {}
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -662,7 +662,7 @@ pub fn follow(
             },
         );
         volumes.forget();
-        wait(stop, RETRY);
+        reach.ended();
     }
 }
 

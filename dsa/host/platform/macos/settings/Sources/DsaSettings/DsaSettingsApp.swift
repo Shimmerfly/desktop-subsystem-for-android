@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
     let identity: DeviceIdentityViewModel
     let android: AndroidVersionViewModel
     let logs: LogViewModel
+    /// The one `dsa status --watch` the menu bar item and the pages follow.
+    let status: StatusFollower
 
     init() {
         cli = ProcessDsaCli(path: ProcessDsaCli.locate())
@@ -38,7 +40,7 @@ final class AppModel: ObservableObject {
         stores = StoresViewModel(service: service, text: appText)
         widevine = WidevineViewModel(service: service, text: appText)
         backup = BackupViewModel(service: service, text: appText)
-        memory = MemoryViewModel(service: service, text: appText)
+        memory = MemoryViewModel(service: service, text: appText, stream: cli)
         install = InstallViewModel(service: service, text: appText)
         apps = AppsViewModel(service: AppsService(cli: cli), text: appText)
         widgets = WidgetsViewModel(service: service, text: appText, stream: cli)
@@ -47,13 +49,14 @@ final class AppModel: ObservableObject {
         identity = DeviceIdentityViewModel(service: service, text: appText)
         android = AndroidVersionViewModel(cli: cli, text: appText)
         logs = LogViewModel(stream: cli, service: service, text: appText)
-        // The menu bar item shows Android's state while the app runs, so it is read every few
-        // seconds; the General page reads it more often while it is shown.
-        let polled = self.general
+        // The menu bar item shows Android's state while the app runs, as the watch of the
+        // status says it at each change; nothing is asked on a timer.
+        let status = StatusFollower(stream: cli)
+        self.status = status
+        let general = self.general
         Task { @MainActor in
-            while true {
-                await polled.poll()
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            for await news in status.news() {
+                general.follow(news)
             }
         }
     }

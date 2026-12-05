@@ -39,6 +39,12 @@ impl StopEvent {
         unsafe { WaitForSingleObject(self.0 .0, 0) == WAIT_OBJECT_0 }
     }
 
+    /// The event's handle, for a wait of the caller's own; it stays open while this value
+    /// lives.
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.0 .0
+    }
+
     /// A closer that sets this event.
     pub(crate) fn closer(self: &Arc<StopEvent>) -> Closer {
         let event = Arc::clone(self);

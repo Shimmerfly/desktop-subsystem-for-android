@@ -77,6 +77,11 @@ impl Pending {
         self.open.take(request_id)
     }
 
+    /// When the oldest question will have waited [`ASK_FOR`], if one is open.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.open.next_expiry()
+    }
+
     /// The questions older than [`ASK_FOR`] at `now`, which are declined.
     pub fn expired(&mut self, now: Instant) -> Vec<PinShortcutRequest> {
         self.open

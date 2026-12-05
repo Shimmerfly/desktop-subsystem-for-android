@@ -47,6 +47,12 @@ impl<K: Ord + Copy> OpenQuestions<K> {
         self.open.contains_key(&key)
     }
 
+    /// When the oldest open question will have waited [`ASK_FOR`]: the one moment a host that
+    /// waits on its questions needs to wake for. `None` while none is open.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.open.values().map(|(_, asked)| *asked + ASK_FOR).min()
+    }
+
     /// The questions older than [`ASK_FOR`] at `now`, which are declined: taken, with their keys.
     pub fn expired(&mut self, now: Instant) -> Vec<(K, PinShortcutRequest)> {
         let old: Vec<K> = self
@@ -112,5 +118,20 @@ mod tests {
         assert_eq!(answer("cancel", "add", "cancel", false), Some(false));
         assert_eq!(answer("dismiss", "add", "cancel", true), Some(false));
         assert_eq!(answer("default", "add", "cancel", false), None);
+    }
+
+    #[test]
+    fn nfr3_the_next_expiry_is_the_oldest_questions_and_none_without_questions() {
+        let mut open = OpenQuestions::new();
+        assert_eq!(open.next_expiry(), None);
+        let now = Instant::now();
+        open.asked(2, request(2), now + Duration::from_secs(10));
+        open.asked(1, request(1), now);
+        assert_eq!(open.next_expiry(), Some(now + ASK_FOR));
+        open.take(1);
+        assert_eq!(
+            open.next_expiry(),
+            Some(now + Duration::from_secs(10) + ASK_FOR)
+        );
     }
 }

@@ -1922,3 +1922,44 @@ pub fn last_reason_text(reason: &str, lang: dsa_host_core::ui_language::UiLangua
 pub fn session_language() -> dsa_host_core::ui_language::UiLanguage {
     dsa_host_core::ui_language::UiLanguage::from_posix_env(|name| std::env::var(name).ok())
 }
+
+/// What a live page's watch does after one of the page's own events: it is mapped or
+/// unmapped, or its window is suspended (minimised, hidden or fully covered) or comes back.
+/// The Memory page follows one `dsa memory --watch` while it is seen, and none while not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveStep {
+    /// Start the watch.
+    Start,
+    /// End the watch.
+    Stop,
+    /// Leave the watch as it is.
+    Keep,
+}
+
+/// Whether a live page's watch runs, and what each of its events does to it.
+#[derive(Debug, Default)]
+pub struct LiveRefresh {
+    running: bool,
+}
+
+impl LiveRefresh {
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The page is `mapped` (shown, with every parent shown) and its window `suspended` or not.
+    pub fn seen(&mut self, mapped: bool, window_suspended: bool) -> LiveStep {
+        let wanted = mapped && !window_suspended;
+        match (wanted, self.running) {
+            (true, false) => {
+                self.running = true;
+                LiveStep::Start
+            }
+            (false, true) => {
+                self.running = false;
+                LiveStep::Stop
+            }
+            _ => LiveStep::Keep,
+        }
+    }
+}

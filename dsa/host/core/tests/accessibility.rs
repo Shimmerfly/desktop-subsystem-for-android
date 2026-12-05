@@ -566,6 +566,31 @@ fn fr18_the_guest_is_asked_while_a_client_asks_and_stops_after_the_grace() {
 }
 
 #[test]
+fn nfr3_a_watch_sleeps_until_the_grace_ends_and_not_while_a_client_listens() {
+    let start = Instant::now();
+    let grace = Duration::from_secs(30);
+    let mut presence = ClientPresence::new(grace);
+    // Nothing watched: nothing is due.
+    assert_eq!(presence.due(false), None);
+    presence.asked(start);
+    // The grace ends when the last ask is that old, and not before.
+    assert_eq!(presence.due(false), Some(start + grace));
+    presence.asked(start + Duration::from_secs(10));
+    assert_eq!(presence.due(false), Some(start + Duration::from_secs(40)));
+    // While a client listens nothing is due: only its going wakes the watch.
+    assert_eq!(presence.due(true), None);
+    // Its going, told while it still listened, starts the grace then.
+    assert_eq!(presence.poll(start + Duration::from_secs(100), true), None);
+    assert_eq!(presence.due(false), Some(start + Duration::from_secs(130)));
+    assert_eq!(presence.poll(start + Duration::from_secs(129), false), None);
+    assert_eq!(
+        presence.poll(start + Duration::from_secs(130), false),
+        Some(PresenceChange::Stop)
+    );
+    assert_eq!(presence.due(false), None);
+}
+
+#[test]
 fn fr18_a_client_that_is_not_a_screen_reader_does_not_start_the_watch() {
     let start = Instant::now();
     let mut demand = ClientDemand::new(Duration::from_secs(30), SNAPSHOT_INTERVAL);

@@ -179,20 +179,11 @@ public final class WidgetsViewModel: ObservableObject {
         }
     }
 
-    /// Watches the placed widgets until the task is cancelled, watching again after `retry`
-    /// seconds whenever the watch ends, as it does when Android stops.
-    public func watch(retry: Double) async {
-        while !Task.isCancelled {
-            do {
-                try await watchOnce()
-            } catch {
-                // Android stopped or the service is away: the page keeps what it shows, and
-                // the watch starts again below.
-            }
-            if Task.isCancelled {
-                return
-            }
-            try? await Task.sleep(nanoseconds: UInt64(retry * 1_000_000_000))
-        }
+    /// Watches the placed widgets until the task is cancelled. When the watch ends, as it does
+    /// when Android stops or the service is away, it watches again once `news` says a status:
+    /// the app's one watch of the status says one when the service listens again and when
+    /// Android's state changes, so nothing wakes here while neither happens.
+    public func watch(news: AsyncStream<StatusNews>) async {
+        await watchAgainOnStatus(news) { try await self.watchOnce() }
     }
 }

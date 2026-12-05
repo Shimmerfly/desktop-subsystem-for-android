@@ -38,7 +38,14 @@ pub fn follow(
     let _com = MultithreadedApartment::enter();
     let mut provider = WindowsGeolocator::default();
     let log = |line: &str| note(logger.as_deref(), line);
-    location::follow(&mut *connector, BUILD, &mut provider, &stop, &log);
+    location::follow(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        &mut provider,
+        &stop,
+        &log,
+    );
 }
 
 /// COM for this thread, in the multithreaded apartment, so waiting for an answer from the

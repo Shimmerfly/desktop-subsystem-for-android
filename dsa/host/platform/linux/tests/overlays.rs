@@ -2266,9 +2266,13 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     read_log(&socket, &log);
     // Each boot may take a third of what is left, so the second one still has its turn.
     let boot = (deadline.saturating_duration_since(Instant::now())) / 3;
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,
@@ -2413,9 +2417,13 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     let boot = deadline
         .saturating_duration_since(Instant::now())
         .saturating_sub(Duration::from_secs(180));
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready again with the Google apps: {why}"),
             &service,
@@ -2723,9 +2731,13 @@ fn boot_with_google_play(
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     read_log(&socket, &log);
     let boot = (deadline.saturating_duration_since(Instant::now())) / 4;
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,
@@ -2831,9 +2843,13 @@ fn boot_with_google_play(
     let boot = deadline
         .saturating_duration_since(Instant::now())
         .saturating_sub(after);
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready again with the Google apps: {why}"),
             &service,
@@ -3255,12 +3271,13 @@ fn restart_android(boot: &mut GooglePlayBoot, within: Duration, why: &str) {
         }
     }
     let started = boot.started;
-    if let Err(error) = boot
-        .api
-        .ensure_running(within, Duration::from_secs(2), |state| {
+    if let Err(error) = boot.api.ensure_running(
+        within,
+        || client(&boot.socket, Duration::from_secs(10)).watch_status(),
+        |state| {
             eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        })
-    {
+        },
+    ) {
         boot.fail(format!("Android did not become ready {why}: {error}"));
     }
     if let Err(error) = boot.adb.connect(Duration::from_secs(120)) {
@@ -3501,12 +3518,13 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
         .saturating_duration_since(Instant::now())
         .saturating_sub(one_window + Duration::from_secs(60));
     let started = boot.started;
-    if let Err(why) = boot
-        .api
-        .ensure_running(rest, Duration::from_secs(2), |state| {
+    if let Err(why) = boot.api.ensure_running(
+        rest,
+        || client(&boot.socket, Duration::from_secs(10)).watch_status(),
+        |state| {
             eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        })
-    {
+        },
+    ) {
         boot.fail(format!(
             "Android did not become ready with its disks cached: {why}"
         ));

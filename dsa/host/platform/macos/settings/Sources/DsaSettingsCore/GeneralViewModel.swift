@@ -88,8 +88,26 @@ public final class GeneralViewModel: ObservableObject {
     /// setup stops the service, and starting it again would run the old version under setup.
     public var updating: (() -> Bool)?
 
-    /// Reads the state again without marking the page busy, as a timer does while the page is
-    /// shown. Does nothing while a start or a stop is under way.
+    /// Shows what the watch of the status said (`StatusFollower`): the status at once, or that
+    /// the service cannot be reached. Nothing is asked. Does nothing while a start or a stop is
+    /// under way, which shows its own answer.
+    public func follow(_ news: StatusNews) {
+        if isBusy {
+            return
+        }
+        switch news {
+        case .status(let now):
+            status = now
+            error = nil
+        case .unreachable(let reason):
+            self.error = Format.problem(text, DsaError(.serviceUnreachable, reason))
+        default:
+            break
+        }
+    }
+
+    /// Reads the state again without marking the page busy. Does nothing while a start or a
+    /// stop is under way.
     public func poll() async {
         if isBusy {
             return
