@@ -281,6 +281,49 @@ fn follow_proxy(screen: &ScreenOrientationCell) {
     }
 }
 
+/// Whether a `PropertiesChanged` signal of `interface`, with its `changed` and `invalidated`
+/// properties, says iio-sensor-proxy's property `name` changed.
+pub fn proxy_property_changed(
+    interface: &str,
+    changed: &HashMap<String, OwnedValue>,
+    invalidated: &[String],
+    name: &str,
+) -> bool {
+    interface == PROXY && (changed.contains_key(name) || invalidated.iter().any(|n| n == name))
+}
+
+/// Hands iio-sensor-proxy's light level to `sink`: once now, and again each time the proxy
+/// says it changed. Returns when the bus connection is closed, as stopping the sensor does.
+fn follow_proxy_light(bus: &Connection, sink: &(dyn Fn(HostReading) + Send + Sync)) {
+    let Ok(sensor_proxy) = proxy(bus, PROXY_SERVICE, PROXY_PATH.into(), PROXY) else {
+        return;
+    };
+    let Ok(properties) = proxy(bus, PROXY_SERVICE, PROXY_PATH.into(), PROPERTIES) else {
+        return;
+    };
+    // Subscribed before the claim and the first read, so a change in between is not missed.
+    let Ok(changes) = properties.receive_signal("PropertiesChanged") else {
+        return;
+    };
+    // The proxy hands out readings only to a client that claimed the sensor, for as long as
+    // its connection lasts.
+    let _ = sensor_proxy.call::<_, _, ()>("ClaimLight", &());
+    if let Some(reading) = read_proxy(SensorKind::Light, &sensor_proxy) {
+        sink(reading);
+    }
+    for message in changes {
+        type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+        let Ok((interface, changed, invalidated)) = message.body().deserialize::<Change>() else {
+            continue;
+        };
+        if proxy_property_changed(&interface, &changed, &invalidated, "LightLevel") {
+            if let Some(reading) = read_proxy(SensorKind::Light, &sensor_proxy) {
+                sink(reading);
+            }
+        }
+    }
+}
+
 /// The IIO channel prefix for a kind of sensor.
 fn channel(kind: SensorKind) -> &'static str {
     match kind {
@@ -526,6 +569,22 @@ impl HostSensors for LinuxSensors {
             source_for(kind).ok_or_else(|| format!("this computer has no {}", kind.name()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let micros = Arc::new(AtomicU64::new(interval.as_micros() as u64));
+        if source == Source::Proxy && kind == SensorKind::Light {
+            // Android's light sensor reports on change, and so does iio-sensor-proxy: its
+            // LightLevel is followed from the bus, never read on a timer.
+            let bus = Connection::system().map_err(|e| format!("the system bus: {e}"))?;
+            let thread_bus = bus.clone();
+            let thread = thread::Builder::new()
+                .name("dsa-sensor-light".into())
+                .spawn(move || follow_proxy_light(&thread_bus, &*sink))
+                .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
+            return Ok(Box::new(Running {
+                stop,
+                micros,
+                thread: Some(thread),
+                bus: Some(bus),
+            }));
+        }
         let (thread_stop, thread_micros) = (Arc::clone(&stop), Arc::clone(&micros));
         let thread = thread::Builder::new()
             .name(format!("dsa-sensor-{}", channel(kind)))
@@ -565,6 +624,7 @@ impl HostSensors for LinuxSensors {
             stop,
             micros,
             thread: Some(thread),
+            bus: None,
         }))
     }
 
@@ -587,6 +647,9 @@ struct Running {
     stop: Arc<AtomicBool>,
     micros: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
+    /// The bus a sensor followed from its signals listens on; closing it ends the thread's
+    /// wait for the next signal, and iio-sensor-proxy releases the sensor of a client gone.
+    bus: Option<Connection>,
 }
 
 impl RunningSensor for Running {
@@ -600,6 +663,9 @@ impl RunningSensor for Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(bus) = self.bus.take() {
+            let _ = bus.close();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -609,6 +675,26 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr26_the_proxys_light_level_is_read_again_only_when_it_says_it_changed() {
+        let level = |interface: &str, name: &str| {
+            let mut changed = HashMap::new();
+            changed.insert(name.to_string(), OwnedValue::from(42u32));
+            proxy_property_changed(interface, &changed, &[], "LightLevel")
+        };
+        assert!(level(PROXY, "LightLevel"));
+        // Another property, or another interface, wakes nothing.
+        assert!(!level(PROXY, "AccelerometerOrientation"));
+        assert!(!level("org.freedesktop.DBus.Peer", "LightLevel"));
+        // A change that does not carry the value still says it changed.
+        assert!(proxy_property_changed(
+            PROXY,
+            &HashMap::new(),
+            &["LightLevel".to_string()],
+            "LightLevel"
+        ));
+    }
 
     fn fake_device(files: &[(&str, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
