@@ -1011,6 +1011,12 @@ Các cài đặt này áp dụng cho mọi người dùng của PC này, nên ch
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA được cấp phép theo Apache License 2.0. Mở giấy phép của mọi thành phần đi kèm.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Xem hoạt ảnh khởi động</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Phát hoạt ảnh hiện khi Android khởi động, cho đến khi bạn đóng nó. Android không khởi động.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Mã nguồn</value>
   </data>

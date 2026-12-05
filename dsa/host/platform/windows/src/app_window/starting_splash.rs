@@ -23,6 +23,12 @@
 //! answers the band as Windows' caption (`HTCAPTION`, so dragging it moves the window), the
 //! icon as `HTSYSMENU` and the buttons with their codes; the buttons are pressed here, on the
 //! non-client mouse messages, which Windows also sends for a touch.
+//!
+//! The same window plays the animation on its own for the settings app's About page
+//! ([`run_preview`], `dsa-app-window.exe --boot-animation`): titled and named as core's
+//! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button,
+//! Alt+F4 or Esc), goes at once without the fade, and the program ends with it. Its size, its
+//! frames, its frame timer and its theme are the waiting window's.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -30,7 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
-use dsa_host_core::compositor::boot_splash::{self, SplashLayout};
+use dsa_host_core::compositor::boot_splash::{self, SplashLayout, SplashPurpose};
 use dsa_host_core::compositor::caption::{
     paint_title_bar, title_bar_hit, BandSample, CaptionButton, CaptionHit, CaptionLayout,
     CaptionPalette, CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
@@ -49,7 +55,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
@@ -60,10 +66,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LWA_ALPHA, MSG, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED,
     SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
     SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETTITLEBARINFOEX, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    WM_GETTITLEBARINFOEX, WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
 use super::caption::{
@@ -111,6 +117,8 @@ type TitleText = ((u32, u32), u32, Option<Vec<u8>>);
 
 /// What the window's thread keeps while it is open.
 struct State {
+    /// Why the window is open: an app waiting for Android, or the preview.
+    purpose: SplashPurpose,
     started: Instant,
     fade: Option<Instant>,
     reduce_motion: bool,
@@ -265,15 +273,29 @@ unsafe fn style_frame(hwnd: HWND, dark: bool) {
     }
 }
 
-/// Runs the window, titled `title`, on the calling thread until it is closed; `hwnd` gets
-/// the window once it is open. What it shows and how long its frames took is written to
-/// `logger`.
-pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>>) {
+/// Runs the preview of the boot animation on the calling thread until the user closes it:
+/// the waiting window, titled with the animation's name in the user's language, which starts
+/// nothing. What it showed goes to `logger`.
+pub fn run_preview(logger: Option<Arc<CompositorLogger>>) {
+    let purpose = SplashPurpose::Preview;
+    let title = purpose.title("", crate::ui_language::user_language());
+    run(&title, purpose, &AtomicIsize::new(0), logger);
+}
+
+/// Runs the window, titled `title`, for `purpose` on the calling thread until it is closed;
+/// `hwnd` gets the window once it is open. What it shows and how long its frames took is
+/// written to `logger`.
+pub fn run(
+    title: &str,
+    purpose: SplashPurpose,
+    hwnd: &AtomicIsize,
+    logger: Option<Arc<CompositorLogger>>,
+) {
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
     let app_name = title.to_string();
     let title = wide(title);
-    let name = wide(super::launch::starting_text());
+    let name = wide(purpose.accessible_name(crate::ui_language::user_language()));
     let animation = match boot_animation::embedded() {
         Ok(animation) => Some(animation),
         Err(why) => {
@@ -321,6 +343,7 @@ pub fn run(title: &str, hwnd: &AtomicIsize, logger: Option<Arc<CompositorLogger>
         let dark = dark();
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
+                purpose,
                 started: Instant::now(),
                 fade: None,
                 reduce_motion: reduce_motion(),
@@ -703,11 +726,21 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_KEYDOWN
+            if wparam == VK_ESCAPE as WPARAM
+                && with_state(|state| state.purpose.closes_on_escape()) == Some(true) =>
+        {
+            // The preview closes on Esc, as the close button closes it.
+            // SAFETY: this thread's window.
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            0
+        }
         WM_CLOSE => {
             // Fades out over the app's window, then goes. Asked again meanwhile, it only
-            // goes on fading. With animations off it goes at once.
+            // goes on fading. With animations off it goes at once, and so does the preview,
+            // which has no app's window to fade into.
             let fade = with_state(|state| {
-                if state.reduce_motion {
+                if state.reduce_motion || !state.purpose.fades_on_close() {
                     Some(false)
                 } else if state.fade.is_some() {
                     None

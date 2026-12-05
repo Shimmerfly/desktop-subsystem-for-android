@@ -49,6 +49,14 @@
                     </ui:CardControl.Header>
                     <TextBlock Text="{Binding AndroidVersion, Mode=OneWay}" Style="{StaticResource CardValue}" />
                 </ui:CardControl>
+                <ui:CardAction Click="OnPlayBootAnimation"
+                               AutomationProperties.Name="{l:Text AboutBootAnimationCard.Header}"
+                               AutomationProperties.HelpText="{l:Text AboutBootAnimationCard.Description}">
+                    <StackPanel>
+                        <TextBlock Text="{l:Text AboutBootAnimationCard.Header}" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{l:Text AboutBootAnimationCard.Description}" Style="{StaticResource CardDescription}" />
+                    </StackPanel>
+                </ui:CardAction>
                 <ui:CardAction Click="OnOpenLicenses"
                                AutomationProperties.Name="{l:Text AboutLicenseCard.Header}"
                                AutomationProperties.HelpText="{l:Text AboutLicenseCard.Description}">

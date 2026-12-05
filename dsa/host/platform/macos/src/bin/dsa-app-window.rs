@@ -6,6 +6,8 @@
 //! Dock it asks for the app to be started, or with `--shortcut` for one of its shortcuts; the
 //! window manager passes `--shown-by-window-manager` when it starts the program itself. Run
 //! from the bundle of a pinned shortcut on the Desktop, it starts that shortcut and ends.
+//! `dsa-app-window --boot-animation`, which the settings app's About page runs, shows only the
+//! waiting window's boot animation until the user closes it, starting nothing.
 
 #[cfg(not(target_os = "macos"))]
 fn main() -> std::process::ExitCode {
@@ -21,6 +23,20 @@ fn main() -> std::process::ExitCode {
     };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by the settings app's About page: the waiting window plays the boot animation
+    // until the user closes it, and the program ends with it. It starts nothing and asks the
+    // service nothing.
+    if dsa_host_core::compositor::boot_splash::SplashPurpose::of(&args)
+        == dsa_host_core::compositor::boot_splash::SplashPurpose::Preview
+    {
+        return match dsa_host_macos::compositor::starting_splash::run_preview() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("dsa-app-window: the boot animation is not shown: {why}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let Some(package) = package_of(&args) else {
         eprintln!("dsa-app-window: no app to show; pass --package or run it from an app bundle");
         return std::process::ExitCode::FAILURE;
