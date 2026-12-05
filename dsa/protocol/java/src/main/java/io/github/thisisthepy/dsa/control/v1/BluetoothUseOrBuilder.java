@@ -9,7 +9,7 @@ public interface BluetoothUseOrBuilder extends
 
   /**
    * <pre>
-   * An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+   * An app uses Bluetooth: the host watches its adapter and its paired devices.
    * </pre>
    *
    * <code>bool radio = 1;</code>
@@ -26,4 +26,15 @@ public interface BluetoothUseOrBuilder extends
    * @return The hal.
    */
   boolean getHal();
+
+  /**
+   * <pre>
+   * Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+   * an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+   * </pre>
+   *
+   * <code>bool busy = 3;</code>
+   * @return The busy.
+   */
+  boolean getBusy();
 }

@@ -1001,7 +1001,11 @@ fn nfr1_without_a_dax_source_the_memory_report_passes_unchanged() {
 const BLUETOOTH_HAL: Peer = Peer(900);
 
 fn bluetooth_use(radio: bool, hal: bool) -> Vec<u8> {
-    frame(Body::BluetoothUse(BluetoothUse { radio, hal }))
+    frame(Body::BluetoothUse(BluetoothUse {
+        radio,
+        hal,
+        busy: false,
+    }))
 }
 
 #[test]
@@ -1058,4 +1062,44 @@ fn fr26_bluetooth_data_from_the_host_reaches_only_the_processes_that_use_bluetoo
     router.from_host(&value);
     assert_eq!(hal.frames(), vec![value]);
     assert!(composer.frames().is_empty());
+}
+
+fn bluetooth_busy(hal: bool, busy: bool) -> Vec<u8> {
+    frame(Body::BluetoothUse(BluetoothUse {
+        radio: false,
+        hal,
+        busy,
+    }))
+}
+
+#[test]
+fn fr26_a_background_app_keeps_using_bluetooth_the_agent_hears_the_stack_is_busy() {
+    let (router, host) = router();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(BLUETOOTH_HAL, Arc::new(Recorder::default()));
+    router
+        .from_guest(AGENT, bluetooth_use(true, false))
+        .unwrap();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, false))
+        .unwrap();
+    // The stack holds a scan an app asked for, with no window open: the host and the agent
+    // both hear it, together with what the agent itself said.
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    let together = frame(Body::BluetoothUse(BluetoothUse {
+        radio: true,
+        hal: true,
+        busy: true,
+    }));
+    assert_eq!(apart_from_boot(&host).last(), Some(&together));
+    assert_eq!(agent.frames().last(), Some(&together));
+    // Told once: the same again is not repeated to the agent.
+    let before = agent.frames().len();
+    router
+        .from_guest(BLUETOOTH_HAL, bluetooth_busy(true, true))
+        .unwrap();
+    assert_eq!(agent.frames().len(), before);
 }

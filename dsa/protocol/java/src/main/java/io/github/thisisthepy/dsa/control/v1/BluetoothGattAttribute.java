@@ -228,6 +228,59 @@ public  final class BluetoothGattAttribute extends
     valueHandle_ = 0;
   }
 
+  public static final int PERMISSIONS_FIELD_NUMBER = 7;
+  private int permissions_;
+  /**
+   * <pre>
+   * In a database the guest serves: the permissions the stack gave a characteristic's value or
+   * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+   * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+   * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+   * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+   * central for the same protection before it passes a request on.
+   * </pre>
+   *
+   * <code>uint32 permissions = 7;</code>
+   * @return The permissions.
+   */
+  @java.lang.Override
+  public int getPermissions() {
+    return permissions_;
+  }
+  /**
+   * <pre>
+   * In a database the guest serves: the permissions the stack gave a characteristic's value or
+   * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+   * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+   * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+   * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+   * central for the same protection before it passes a request on.
+   * </pre>
+   *
+   * <code>uint32 permissions = 7;</code>
+   * @param value The permissions to set.
+   */
+  private void setPermissions(int value) {
+    
+    permissions_ = value;
+  }
+  /**
+   * <pre>
+   * In a database the guest serves: the permissions the stack gave a characteristic's value or
+   * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+   * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+   * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+   * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+   * central for the same protection before it passes a request on.
+   * </pre>
+   *
+   * <code>uint32 permissions = 7;</code>
+   */
+  private void clearPermissions() {
+    
+    permissions_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.BluetoothGattAttribute parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -550,6 +603,61 @@ public  final class BluetoothGattAttribute extends
       return this;
     }
 
+    /**
+     * <pre>
+     * In a database the guest serves: the permissions the stack gave a characteristic's value or
+     * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+     * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+     * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+     * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+     * central for the same protection before it passes a request on.
+     * </pre>
+     *
+     * <code>uint32 permissions = 7;</code>
+     * @return The permissions.
+     */
+    @java.lang.Override
+    public int getPermissions() {
+      return instance.getPermissions();
+    }
+    /**
+     * <pre>
+     * In a database the guest serves: the permissions the stack gave a characteristic's value or
+     * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+     * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+     * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+     * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+     * central for the same protection before it passes a request on.
+     * </pre>
+     *
+     * <code>uint32 permissions = 7;</code>
+     * @param value The permissions to set.
+     * @return This builder for chaining.
+     */
+    public Builder setPermissions(int value) {
+      copyOnWrite();
+      instance.setPermissions(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * In a database the guest serves: the permissions the stack gave a characteristic's value or
+     * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+     * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+     * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+     * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+     * central for the same protection before it passes a request on.
+     * </pre>
+     *
+     * <code>uint32 permissions = 7;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearPermissions() {
+      copyOnWrite();
+      instance.clearPermissions();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.BluetoothGattAttribute)
   }
   @java.lang.Override
@@ -572,10 +680,11 @@ public  final class BluetoothGattAttribute extends
             "properties_",
             "endHandle_",
             "valueHandle_",
+            "permissions_",
           };
           java.lang.String info =
-              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0000\u0000\u0001\u000b\u0002\f" +
-              "\u0003\n\u0004\u000b\u0005\u000b\u0006\u000b";
+              "\u0000\u0007\u0000\u0000\u0001\u0007\u0007\u0000\u0000\u0000\u0001\u000b\u0002\f" +
+              "\u0003\n\u0004\u000b\u0005\u000b\u0006\u000b\u0007\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

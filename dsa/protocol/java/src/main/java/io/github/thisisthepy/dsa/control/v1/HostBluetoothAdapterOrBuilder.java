@@ -69,4 +69,15 @@ public interface HostBluetoothAdapterOrBuilder extends
    */
   com.google.protobuf.ByteString
       getDetailBytes();
+
+  /**
+   * <pre>
+   * The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+   * guest's controller offers neither, and Android's apps see no advertiser.
+   * </pre>
+   *
+   * <code>bool peripheral = 6;</code>
+   * @return The peripheral.
+   */
+  boolean getPeripheral();
 }

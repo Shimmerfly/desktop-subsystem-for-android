@@ -17,6 +17,12 @@ import java.util.TreeMap;
  * dsa/protocol/java/test.sh, which passes the protocol folder as the only argument.
  */
 public final class VectorsTest {
+    /** A UUID on the Bluetooth base, as the messages carry one: 16 octets in printed order. */
+    private static ByteString bluetoothUuid(int value) {
+        return ByteString.copyFrom(new byte[] {0, 0, (byte) (value >> 8), (byte) value, 0, 0, 0x10, 0,
+                (byte) 0x80, 0, 0, (byte) 0x80, 0x5F, (byte) 0x9B, 0x34, (byte) 0xFB});
+    }
+
     private static final List<String> failures = new ArrayList<>();
 
     /** {@code count} bytes counting up from {@code first}. */
@@ -416,6 +422,122 @@ public final class VectorsTest {
                         .setLink(1)
                         .setHandle(3)
                         .setValue(ByteString.copyFrom(new byte[] {0x57})))
+                .build());
+        cases.put("bluetooth_use_busy", Envelope.newBuilder()
+                .setBluetoothUse(BluetoothUse.newBuilder().setRadio(true).setHal(true).setBusy(true))
+                .build());
+        cases.put("host_bluetooth_adapter_peripheral", Envelope.newBuilder()
+                .setHostBluetoothAdapter(HostBluetoothAdapter.newBuilder()
+                        .setRadio(BluetoothRadio.BLUETOOTH_RADIO_ON)
+                        .setAddress(0x001122334455L)
+                        .setPeripheral(true))
+                .build());
+        cases.put("bluetooth_connect_wait", Envelope.newBuilder()
+                .setBluetoothConnect(BluetoothConnect.newBuilder()
+                        .setRequestId(4)
+                        .setAddress(0xC47C8D6A3301L)
+                        .setAddressType(BluetoothAddressType.BLUETOOTH_ADDRESS_TYPE_RANDOM)
+                        .setTransport(BluetoothTransport.BLUETOOTH_TRANSPORT_LE)
+                        .setWait(true))
+                .build());
+        cases.put("bluetooth_connect_cancel", Envelope.newBuilder()
+                .setBluetoothConnectCancel(BluetoothConnectCancel.newBuilder().setRequestId(4))
+                .build());
+        cases.put("bluetooth_advertise", Envelope.newBuilder()
+                .setBluetoothAdvertise(BluetoothAdvertise.newBuilder()
+                        .setOn(true)
+                        .setConnectable(true)
+                        .setScannable(true)
+                        .setData(ByteString.copyFrom(new byte[] {2, 0x01, 0x06, 3, 0x03, 0x0D, 0x18}))
+                        .setScanResponse(ByteString.copyFrom(new byte[] {5, 0x09, 'B', 'e', 'l', 't'}))
+                        .setSet(1))
+                .build());
+        cases.put("bluetooth_serve", Envelope.newBuilder()
+                .setBluetoothServe(BluetoothServe.newBuilder()
+                        .addAttributes(BluetoothGattAttribute.newBuilder()
+                                .setHandle(40)
+                                .setKind(BluetoothGattKind.BLUETOOTH_GATT_KIND_PRIMARY_SERVICE)
+                                .setUuid(bluetoothUuid(0x180D))
+                                .setEndHandle(45))
+                        .addAttributes(BluetoothGattAttribute.newBuilder()
+                                .setHandle(41)
+                                .setKind(BluetoothGattKind.BLUETOOTH_GATT_KIND_CHARACTERISTIC)
+                                .setUuid(bluetoothUuid(0x2A37))
+                                .setProperties(0x10)
+                                .setValueHandle(42))
+                        .addAttributes(BluetoothGattAttribute.newBuilder()
+                                .setHandle(43)
+                                .setKind(BluetoothGattKind.BLUETOOTH_GATT_KIND_DESCRIPTOR)
+                                .setUuid(bluetoothUuid(0x2902))))
+                .build());
+        cases.put("bluetooth_central_request", Envelope.newBuilder()
+                .setBluetoothCentralRequest(BluetoothCentralRequest.newBuilder()
+                        .setRequestId(5)
+                        .setCentral(0x5A1022334455L)
+                        .setCentralType(BluetoothAddressType.BLUETOOTH_ADDRESS_TYPE_PUBLIC)
+                        .setKind(BluetoothCentralRequestKind.BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE)
+                        .setHandle(42)
+                        .setValue(ByteString.copyFrom(new byte[] {0x01, 0x02}))
+                        .setMtu(185))
+                .build());
+        cases.put("bluetooth_central_request_subscribe", Envelope.newBuilder()
+                .setBluetoothCentralRequest(BluetoothCentralRequest.newBuilder()
+                        .setRequestId(6)
+                        .setCentral(0x5A1022334455L)
+                        .setCentralType(BluetoothAddressType.BLUETOOTH_ADDRESS_TYPE_PUBLIC)
+                        .setKind(BluetoothCentralRequestKind.BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE)
+                        .setHandle(42)
+                        .setSubscription(2)
+                        .setMtu(185))
+                .build());
+        cases.put("bluetooth_central_request_secured", Envelope.newBuilder()
+                .setBluetoothCentralRequest(BluetoothCentralRequest.newBuilder()
+                        .setRequestId(7)
+                        .setCentral(0x5A1022334455L)
+                        .setCentralType(BluetoothAddressType.BLUETOOTH_ADDRESS_TYPE_PUBLIC)
+                        .setKind(BluetoothCentralRequestKind.BLUETOOTH_CENTRAL_REQUEST_KIND_READ)
+                        .setHandle(47)
+                        .setMtu(185)
+                        .setSecurity(BluetoothLinkSecurity.BLUETOOTH_LINK_SECURITY_AUTHENTICATED))
+                .build());
+        cases.put("bluetooth_serve_permissions", Envelope.newBuilder()
+                .setBluetoothServe(BluetoothServe.newBuilder()
+                        .addAttributes(BluetoothGattAttribute.newBuilder()
+                                .setHandle(46)
+                                .setKind(BluetoothGattKind.BLUETOOTH_GATT_KIND_CHARACTERISTIC)
+                                .setUuid(bluetoothUuid(0x2A29))
+                                .setProperties(0x02)
+                                .setValueHandle(47)
+                                .setPermissions(0x02)))
+                .build());
+        cases.put("bluetooth_central_answer", Envelope.newBuilder()
+                .setBluetoothCentralAnswer(BluetoothCentralAnswer.newBuilder()
+                        .setRequestId(5)
+                        .setAttError(0x0E)
+                        .setValue(ByteString.copyFrom(new byte[] {0x00, 0x48})))
+                .build());
+        cases.put("bluetooth_central_gone", Envelope.newBuilder()
+                .setBluetoothCentralGone(BluetoothCentralGone.newBuilder().setCentral(0x5A1022334455L))
+                .build());
+        cases.put("bluetooth_server_notify", Envelope.newBuilder()
+                .setBluetoothServerNotify(BluetoothServerNotify.newBuilder()
+                        .setRequestId(7)
+                        .setCentral(0x5A1022334455L)
+                        .setHandle(42)
+                        .setValue(ByteString.copyFrom(new byte[] {0x00, 0x4B}))
+                        .setIndication(true))
+                .build());
+        cases.put("bluetooth_server_notified", Envelope.newBuilder()
+                .setBluetoothServerNotified(BluetoothServerNotified.newBuilder()
+                        .setRequestId(7)
+                        .setOutcome(BluetoothOutcome.BLUETOOTH_OUTCOME_OK))
+                .build());
+        cases.put("bluetooth_link_parameters", Envelope.newBuilder()
+                .setBluetoothLinkParameters(BluetoothLinkParameters.newBuilder()
+                        .setLink(9)
+                        .setIntervalMax(12)
+                        .setLatency(0)
+                        .setTimeout(500))
                 .build());
         cases.put("bluetooth_rfcomm_data", Envelope.newBuilder()
                 .setBluetoothRfcommData(BluetoothRfcommData.newBuilder()
