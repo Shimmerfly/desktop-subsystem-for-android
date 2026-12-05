@@ -37,9 +37,15 @@ pub fn sync(
     stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    clipboard::sync(connector, BUILD, clipboard, changes, &stop, &|line| {
-        note(logger.as_deref(), line)
-    });
+    clipboard::sync(
+        connector,
+        BUILD,
+        clipboard,
+        changes,
+        &stop,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        &|line| note(logger.as_deref(), line),
+    );
 }
 
 /// A message-only window that listens for changes to the user's clipboard, reads its text and

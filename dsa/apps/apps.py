@@ -91,9 +91,22 @@ def pinned_commit(app, android=None):
     return commits[android]
 
 
-def patches(name):
-    """The patches of an app, in the order they apply."""
-    return sorted((HERE / name / "patches").glob("*.patch"))
+def patches(name, android=None):
+    """The patches of an app, in the order they apply: those for every Android version
+    (patches/*.patch), then those for `android` alone (patches/<android>/*.patch). An app whose
+    source differs from one Android version to the next (the Bluetooth module's app, whose GATT
+    server moved from Java to Kotlin in Android 17) keeps its patches per version."""
+    folder = HERE / name / "patches"
+    found = sorted(folder.glob("*.patch"))
+    if android is not None:
+        found += sorted((folder / android).glob("*.patch"))
+    return found
+
+
+def patch_key(name, patch):
+    """How a record names one of an app's patches: its file name, or for a patch of one Android
+    version that version's folder and the file name (android17/0001-...patch)."""
+    return patch.relative_to(HERE / name / "patches").as_posix()
 
 
 def design_files(app):
@@ -130,7 +143,7 @@ def provenance(app, android=None):
         "package": app.get("package"),
         "url": app["url"],
         "commit": pinned_commit(app, android),
-        "patches": {p.name: digest(p) for p in patches(app["name"])},
+        "patches": {patch_key(app["name"], p): digest(p) for p in patches(app["name"], android)},
         "design": {str(target.as_posix()): digest(source) for source, target in design_files(app)},
     }
     if app.get("libraries"):
@@ -143,15 +156,16 @@ def run(*cmd, cwd=None):
     subprocess.run([str(c) for c in cmd], cwd=cwd, check=True)
 
 
-def apply_patches(app, src):
-    """Copies the design files into `src` and applies the app's patches with GNU patch, which
-    works the same whether `src` is a clone of its own or a folder of a larger tree. Each patch
-    is tried first, so a patch that no longer applies stops the build before anything changes."""
+def apply_patches(app, src, android=None):
+    """Copies the design files into `src` and applies the app's patches (those of `android`
+    too) with GNU patch, which works the same whether `src` is a clone of its own or a folder of
+    a larger tree. Each patch is tried first, so a patch that no longer applies stops the build
+    before anything changes."""
     src = Path(src)
     for source, target in design_files(app):
         (src / target).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, src / target)
-    for patch in patches(app["name"]):
+    for patch in patches(app["name"], android):
         for check in (["--dry-run"], []):
             run("patch", "-p1", "--forward", "--batch", "--no-backup-if-mismatch", *check,
                 "-d", src, "-i", patch)
@@ -262,7 +276,7 @@ def patch_tree(name, top, android, release, lock=None):
         if projects[0]["commit"] != commit:
             raise AppsError(f"the tree has {project} at {projects[0]['commit']}, "
                             f"but apps.json pins {commit} for {android}")
-    apply_patches(app, Path(top) / app["build"]["tree_path"])
+    apply_patches(app, Path(top) / app["build"]["tree_path"], android)
     if not is_library(app):
         set_flags(app, top, release)
 
@@ -270,9 +284,11 @@ def patch_tree(name, top, android, release, lock=None):
 def tree_apps(part=None, apps=None):
     """The apps built in the Android tree, for one part of the Framework build: "services" (the
     default apps built there, DocumentsUI, which go with services.jar), "screens" (the system
-    screens, which a runner of their own builds), or every one when `part` is None."""
+    screens, and the apps of the platform's modules DSA patches, the Bluetooth app, which a
+    runner of their own builds), or every one when `part` is None."""
     apps = apps or load()
-    roles = {"services": {"default"}, "screens": {"system"}, None: {"default", "system"}}[part]
+    roles = {"services": {"default"}, "screens": {"system", "module"},
+             None: {"default", "system", "module"}}[part]
     return [a["name"] for a in apps["apps"]
             if a["build"]["kind"] == "aosp" and a.get("role", "default") in roles]
 

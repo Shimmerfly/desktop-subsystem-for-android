@@ -15,7 +15,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 protocol="$(cd "$here/../../protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
-flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
+flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$here/../device_ports")
 protobuf=()
 if [[ -n "${PROTOBUF_PREFIX:-}" ]]; then
     protobuf+=(-I"$PROTOBUF_PREFIX/include" -L"$PROTOBUF_PREFIX/lib" -Wl,-rpath,"$PROTOBUF_PREFIX/lib")
@@ -29,6 +29,7 @@ mkdir -p "$out"
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/../hwcomposer/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/camera_messages.cpp" "$here/src/frame_copy.cpp" "$here/src/stream_config.cpp" \
+    "$here/src/list_follower.cpp" \
     "$here/tests/camera_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/camera_test"
 "$out/camera_test" "$protocol"

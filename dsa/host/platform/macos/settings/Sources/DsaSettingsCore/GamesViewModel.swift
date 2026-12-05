@@ -296,20 +296,12 @@ public final class GamesViewModel: ObservableObject {
         }
     }
 
-    /// Follows the list until the task is cancelled, watching again after `retry` seconds
-    /// whenever the watch ends, as it does when the service restarts.
-    public func watch(retry: Double) async {
-        while !Task.isCancelled {
-            do {
-                try await watchOnce()
-            } catch {
-                // The service is away: the page keeps what it shows, and watches again below.
-            }
-            if Task.isCancelled {
-                return
-            }
-            try? await Task.sleep(nanoseconds: UInt64(retry * 1_000_000_000))
-        }
+    /// Follows the list until the task is cancelled. When the watch ends, as it does when the
+    /// service restarts, it watches again once `news` says a status: the app's one watch of
+    /// the status says one when the service listens again and when Android's state changes,
+    /// so a service that is away wakes nothing here.
+    public func watch(news: AsyncStream<StatusNews>) async {
+        await watchAgainOnStatus(news) { try await self.watchOnce() }
     }
 
     /// Takes the controllers as dsa last reported them. A controller already shown keeps its
@@ -377,27 +369,19 @@ public final class GamesViewModel: ObservableObject {
         }
     }
 
-    /// Follows the controllers until the task is cancelled, watching again after `retry`
-    /// seconds whenever the watch ends, as it does when the service restarts.
-    public func watchControllers(retry: Double) async {
-        while !Task.isCancelled {
-            do {
-                try await watchControllersOnce()
-            } catch {
-                // The service is away: the page keeps what it shows, and watches again below.
-            }
-            if Task.isCancelled {
-                return
-            }
-            try? await Task.sleep(nanoseconds: UInt64(retry * 1_000_000_000))
-        }
+    /// Follows the controllers until the task is cancelled. When the watch ends, as it does
+    /// when the service restarts, it watches again once `news` says a status, so a service
+    /// that is away wakes nothing here.
+    public func watchControllers(news: AsyncStream<StatusNews>) async {
+        await watchAgainOnStatus(news) { try await self.watchControllersOnce() }
     }
 
     /// Follows the apps and the controllers together while the page is shown, until the task
-    /// is cancelled.
-    public func watchPage(retry: Double) async {
-        async let apps: Void = watch(retry: retry)
-        async let pads: Void = watchControllers(retry: retry)
+    /// is cancelled. Each watch hears the status on a stream of its own (`appsNews` and
+    /// `controllersNews`), since a stream has one reader.
+    public func watchPage(appsNews: AsyncStream<StatusNews>, controllersNews: AsyncStream<StatusNews>) async {
+        async let apps: Void = watch(news: appsNews)
+        async let pads: Void = watchControllers(news: controllersNews)
         _ = await (apps, pads)
     }
 

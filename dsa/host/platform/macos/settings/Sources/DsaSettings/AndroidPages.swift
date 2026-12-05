@@ -335,6 +335,7 @@ struct BackgroundPage: View {
 /// shown it watches the placed widgets, so one placed or removed elsewhere shows at once.
 struct WidgetsPage: View {
     @ObservedObject var vm: WidgetsViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -396,7 +397,7 @@ struct WidgetsPage: View {
         .task {
             await vm.refresh()
             // The watch runs dsa as a child process; leaving the page cancels it, which ends dsa.
-            await vm.watch(retry: 5)
+            await vm.watch(news: status.news())
         }
     }
 }
@@ -542,6 +543,7 @@ struct ImportedCertificateRow: View {
 /// Mac reaches Android.
 struct NetworkPage: View {
     @ObservedObject var vm: SettingsViewModel
+    let status: StatusFollower
     @State private var adbPort = ""
 
     var body: some View {
@@ -613,11 +615,12 @@ struct NetworkPage: View {
             await vm.load()
             adbPort = String(vm.adbPort)
             await vm.refreshNetwork()
-            // Where auto-connect stands changes by itself, so it is read again while the page
-            // is shown; the task ends when the page goes away.
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                await vm.pollAdbAutoConnect()
+            // Where auto-connect stands is read again when the watch says the settings changed,
+            // which a move of auto-connect is; the task ends when the page goes away.
+            for await news in status.news() {
+                if case .settings = news {
+                    await vm.pollAdbAutoConnect()
+                }
             }
         }
         .onChange(of: vm.adbPort) { port in adbPort = String(port) }

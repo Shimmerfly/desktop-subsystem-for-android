@@ -496,9 +496,6 @@ pub trait HostClipboard {
 /// How long [`sync`] waits for the service to answer.
 const SYNC_ANSWER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long [`sync`] waits before trying the service again.
-const SYNC_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// Keeps the user's clipboard on a host and their Android's in step until `stop`, over the
 /// service's local API, named `build` there. Every host runs it in the user's session.
 ///
@@ -511,13 +508,16 @@ const SYNC_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 /// whether anything crosses, from the user's clipboard setting.
 ///
 /// A thread of the connection's own waits for Android's clips with no time limit; this
-/// thread, which holds the clipboard, sleeps until a clip from either side rings it.
+/// thread, which holds the clipboard, sleeps until a clip from either side rings it. A
+/// connection that could not be made is tried again when `starts` says the service has begun
+/// listening, so a service that is away wakes nothing.
 pub fn sync(
     mut connector: Box<dyn dsa_transport::Connector>,
     build: &str,
     clipboard: &mut dyn HostClipboard,
     changes: crate::queue::Receiver<Clip>,
     stop: &dsa_transport::Stop,
+    starts: &mut dyn crate::follower::ServiceStarts,
     note: &dyn Fn(&str),
 ) {
     let mut last_error = String::new();
@@ -541,7 +541,16 @@ pub fn sync(
             }
             Err(_) => false,
         };
+    // A connection that just ended is tried again at once: the service may still be there.
+    let mut try_now = true;
     while !stop.is_stopped() {
+        if !try_now {
+            starts.wait(stop);
+            if stop.is_stopped() {
+                return;
+            }
+        }
+        starts.arm();
         let stream = crate::host_api::HostApiClient::connect(&mut *connector, build, SYNC_ANSWER)
             .and_then(|client| client.watch_clipboard())
             .and_then(|stream| {
@@ -559,11 +568,12 @@ pub fn sync(
                 }
                 // What was copied meanwhile is on the clipboard for the next connection.
                 while changes.try_recv().is_ok() {}
-                stop.wait_timeout(SYNC_RETRY);
+                try_now = false;
                 continue;
             }
         };
         last_error.clear();
+        try_now = true;
         if let Some(clip) = clipboard
             .read()
             .filter(|clip| from_android.as_ref() != Some(clip))

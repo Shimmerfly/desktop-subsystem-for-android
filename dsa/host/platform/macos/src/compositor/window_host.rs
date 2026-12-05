@@ -115,8 +115,9 @@ pub fn start_pinned(host_api: &Path, package: &str, id: &str) -> Result<(), Stri
     };
     let mut client = HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)
         .map_err(|e| format!("the DSA service is not running: {e}"))?;
+    let watch = || HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)?.watch_status();
     client
-        .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {})
+        .ensure_running(Duration::from_secs(120), watch, |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     client
         .launch_shortcut(package, id)
@@ -836,9 +837,6 @@ pub struct HostSetup {
     pub shortcut: Option<String>,
 }
 
-/// How often a launch looks at how far Android has got while it starts.
-const START_POLL: Duration = Duration::from_millis(250);
-
 /// Wakes the main thread's [`super::starting_splash::wait_for_event`] when dropped: at the end
 /// of the thread that waits for Android, also when it panics.
 struct WakeMainOnDrop;
@@ -876,7 +874,6 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
                 &mut api,
                 BUILD,
                 dsa_host_core::host_api::APP_START_ANDROID,
-                START_POLL,
                 || {
                     let _ = waiting_tx.send(());
                     super::starting_splash::wake();

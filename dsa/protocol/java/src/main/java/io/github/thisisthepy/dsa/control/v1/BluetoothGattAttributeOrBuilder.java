@@ -59,4 +59,19 @@ public interface BluetoothGattAttributeOrBuilder extends
    * @return The valueHandle.
    */
   int getValueHandle();
+
+  /**
+   * <pre>
+   * In a database the guest serves: the permissions the stack gave a characteristic's value or
+   * a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+   * them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+   * middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+   * signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+   * central for the same protection before it passes a request on.
+   * </pre>
+   *
+   * <code>uint32 permissions = 7;</code>
+   * @return The permissions.
+   */
+  int getPermissions();
 }

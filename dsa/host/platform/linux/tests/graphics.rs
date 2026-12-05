@@ -859,9 +859,13 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
     }
     // The boot may take up to ten minutes; the rest is for the apps and the CTS.
     let boot = Duration::from_secs(600);
-    if let Err(why) = api.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    }) {
+    if let Err(why) = api.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    ) {
         fail(
             format!("Android did not become ready: {why}"),
             &service,

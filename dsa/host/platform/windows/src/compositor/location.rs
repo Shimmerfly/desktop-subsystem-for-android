@@ -5,13 +5,14 @@
 //! applies the user's settings to it as to any desktop app, and shows that location is in use
 //! while it runs. It runs `Windows.Devices.Geolocation.Geolocator` only while the user's
 //! Android wants a location ([`dsa_host_core::location::follow`]), and stops it as soon as
-//! Android wants none.
+//! Android wants none. While the user's location switch keeps it from running, a write to
+//! that switch ([`ConsentWatch`](crate::capability_access::ConsentWatch)) has it tried again.
 
 use dsa_host_core::queue::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dsa_host_core::location::{self, Access, Fix, LocationEvent, LocationProvider};
+use dsa_host_core::location::{self, Access, AccessWatch, Fix, LocationEvent, LocationProvider};
 use dsa_transport::Connector;
 use windows::Devices::Geolocation::{
     AltitudeReferenceSystem, GeolocationAccessStatus, Geolocator, Geoposition, PositionAccuracy,
@@ -37,7 +38,14 @@ pub fn follow(
     let _com = MultithreadedApartment::enter();
     let mut provider = WindowsGeolocator::default();
     let log = |line: &str| note(logger.as_deref(), line);
-    location::follow(&mut *connector, BUILD, &mut provider, &stop, &log);
+    location::follow(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        &mut provider,
+        &stop,
+        &log,
+    );
 }
 
 /// COM for this thread, in the multithreaded apartment, so waiting for an answer from the
@@ -97,6 +105,14 @@ impl LocationProvider for WindowsGeolocator {
                 .RemovePositionChanged(running.position_token);
             let _ = running.geolocator.RemoveStatusChanged(running.status_token);
         }
+    }
+
+    fn watch_access(
+        &mut self,
+        changed: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<AccessWatch, String> {
+        let watch = crate::capability_access::ConsentWatch::start("location", changed)?;
+        Ok(Box::new(watch))
     }
 }
 

@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dsa_transport::Connector;
 
-use crate::host_api::HostApiClient;
+use crate::host_api::{HostApiClient, StatusNews};
 use crate::notifications::Notification;
 use crate::session::SessionState;
 use crate::ui_language::UiLanguage;
@@ -402,16 +402,16 @@ impl CrashNotices {
     }
 }
 
-/// How often [`watch_in_background`] reads the status.
-pub const WATCH_EVERY: Duration = Duration::from_secs(2);
-
-/// Reads the status through `connector` every [`WATCH_EVERY`], from a thread of its own, and
-/// hands `tell` the notice for each crash, and the notice that virtualization is off when the
-/// computer cannot run Android for that reason
-/// ([`crate::start_failure::VirtualizationNotices`]), in the language `language` gives at the
-/// time. It reconnects whenever the service goes away, and runs for as long as the process does.
+/// Follows the status through `connector`, from a thread of its own, and hands `tell` the
+/// notice for each crash, and the notice that virtualization is off when the computer cannot
+/// run Android for that reason ([`crate::start_failure::VirtualizationNotices`]), in the
+/// language `language` gives at the time. The service sends the status when the watch begins
+/// and at each change ([`crate::follower::follow_status`]); the thread sleeps in between. It
+/// reconnects each time `starts` says the service has begun listening again, and runs for as
+/// long as the process does.
 pub fn watch_in_background(
     mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn crate::follower::ServiceStarts>,
     build: String,
     language: Arc<dyn Fn() -> UiLanguage + Send + Sync>,
     tell: Arc<dyn Fn(Notification) + Send + Sync>,
@@ -424,27 +424,22 @@ pub fn watch_in_background(
             // A computer that cannot run Android at all is told the same way, with what to
             // turn on.
             let mut virtualization = crate::start_failure::VirtualizationNotices::new();
-            let mut said = false;
-            loop {
-                let mut client =
-                    match HostApiClient::connect(&mut *connector, &build, Duration::from_secs(5)) {
-                        Ok(client) => {
-                            said = false;
-                            client
-                        }
-                        Err(why) => {
-                            if !said {
-                                log(&format!(
-                                    "a crash of Android is not told until the service answers: \
-                                     {why}"
-                                ));
-                                said = true;
-                            }
-                            thread::sleep(WATCH_EVERY);
-                            continue;
-                        }
+            // Said once each time the service cannot be followed, not at every try.
+            let said = std::cell::Cell::new(false);
+            // Nothing stops the watch: it lasts as long as the process.
+            let forever = dsa_transport::Stop::new();
+            crate::follower::follow_status(
+                &forever,
+                &mut *starts,
+                || {
+                    HostApiClient::connect(&mut *connector, &build, Duration::from_secs(5))
+                        .map_err(|why| why.to_string())
+                },
+                |news| {
+                    let StatusNews::Status(status) = news else {
+                        return;
                     };
-                while let Ok(status) = client.status() {
+                    said.set(false);
                     if let Some(why) = notices.observe(status.state, status.last_reason.as_deref())
                     {
                         log(&format!("Android crashed: {why}; the user is told"));
@@ -460,9 +455,14 @@ pub fn watch_in_background(
                             status.last_reason.as_deref().unwrap_or_default(),
                         ));
                     }
-                    thread::sleep(WATCH_EVERY);
-                }
-                thread::sleep(WATCH_EVERY);
-            }
+                },
+                |why| {
+                    if !said.replace(true) {
+                        log(&format!(
+                            "a crash of Android is not told until the service answers: {why}"
+                        ));
+                    }
+                },
+            );
         })
 }

@@ -71,6 +71,7 @@ file(GLOB_RECURSE AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/*.cpp")
 
 add_executable(dsa-audio
     src/main.cpp
+    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
     src/module.cpp
     src/app_outputs.cpp
     src/stream_out.cpp
@@ -88,7 +89,7 @@ add_executable(dsa-audio
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-audio PRIVATE src)
+target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/dsa/guest/device_ports)
 # Fetched and generated headers, whose warnings are not ours to fix.
 target_include_directories(dsa-audio SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include

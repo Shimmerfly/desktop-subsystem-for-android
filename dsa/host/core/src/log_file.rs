@@ -25,11 +25,6 @@ pub const ROTATE_AT_BYTES: u64 = 32 * 1024 * 1024;
 /// How much a writer writes between two looks at the file's size.
 pub const CHECK_EVERY_BYTES: u64 = 256 * 1024;
 
-/// How often a log that is not written through a [`RotatingLog`] (the service's standard
-/// error, which the system writes through a handle) is looked at, and moved aside with
-/// [`rotate_if_large`] and [`ROTATE_AT_BYTES`] when it is over.
-pub const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// The diagnostics' name for the older copy of a host log named `name` there, such as
 /// `host/dsa-wm.1.log` for `host/dsa-wm.log`.
 pub fn old_copy_name(name: &str) -> String {

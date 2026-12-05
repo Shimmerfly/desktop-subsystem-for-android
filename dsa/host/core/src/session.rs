@@ -104,11 +104,13 @@
 //! a small ring in memory ([`crate::guest_log`]). A one-off dump ([`Session::dump_log`]) and
 //! the guest's diagnostics ([`Session::collect_diagnostics`]) come the same way.
 //!
-//! The documents apps in the guest print come from the agent's print service in pieces, are
-//! put together and checked ([`crate::print`]), and go whole to one
-//! [`Session::watch_print_jobs`] watcher, which prints them on the host. Its outcome
-//! ([`Session::print_result`]) goes back to the guest. A job canceled in the guest, or one the
-//! guest's agent no longer has because it went away, is withdrawn from the watcher.
+//! A print job an app in the guest starts goes to one [`Session::watch_print_jobs`] watcher,
+//! which opens the host's print dialog for it. The dialog asks for the app's document as the
+//! user's choices change ([`Session::lay_out_print_job`]); each document comes from the agent
+//! in pieces, is put together and checked ([`crate::print`]), and goes to the same watcher.
+//! Its outcome ([`Session::print_result`]) goes back to the guest. A job canceled in the
+//! guest, or one the guest's agent no longer has because it went away, is withdrawn from the
+//! watcher.
 //!
 //! The requests of the agent's text-to-speech engine, speech recognition service and spell
 //! checker go to the first [`Session::serve_language`] client, which answers them with the
@@ -119,7 +121,7 @@
 //! the host's Bluetooth ([`crate::bluetooth`]); a request nobody serves fails at once, and a
 //! guest that wants the radio while nobody serves it is told there is none.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -171,7 +173,7 @@ use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
 use crate::power::PowerState;
 use crate::power_hints::PowerHint;
-use crate::print::{self, PrintEvent, PrintJob, PrintOutcome};
+use crate::print::{self, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use crate::root_approval::RootApproval;
 use crate::root_elevation::{AppLevel, Level};
 use crate::share::{ShareOutcome, ShareRequest};
@@ -299,7 +301,7 @@ impl fmt::Display for StopReason {
             }
             StopReason::GuestFromOtherRelease(why) => write!(
                 f,
-                "Android's image was made for another release of DSA, so DSA could not talk                  to it; get the image that matches with `dsa update`
+                "Android's image was made for another release of DSA, so DSA could not talk to it; get the image that matches with `dsa update`
 details: {why}"
             ),
             StopReason::ListenerFailed(why) => {
@@ -526,6 +528,14 @@ pub trait GuestLauncher: Send + 'static {
     /// None by default, and for a launcher whose guest has none.
     fn shared_memory(&self) -> Vec<control::GuestSharedMemory> {
         Vec::new()
+    }
+
+    /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
+    /// PDFs apps print (`crate::print_region`), through which the session lends each print
+    /// layout a slot. None by default, and for a launcher whose guest has no such region: the
+    /// documents then come in pieces.
+    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>> {
+        None
     }
 
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
@@ -766,6 +776,8 @@ enum Command {
     Refresh(RefreshInput),
     /// Whether the host is short of memory changed.
     HostMemoryLow(bool),
+    /// The host started listening on one of the guest's device ports.
+    DevicePortListening(u32),
     /// Which tasks have their window shown changed.
     TasksShown(Vec<i32>),
     /// Which apps start below the title bar, or keep their focus, changed.
@@ -842,12 +854,19 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// Rung at each change the memory report shows besides the state: a new report of the
+    /// guest's memory, the VM's memory set anew, a task opening or ending
+    /// ([`Session::ring_on_memory_change`]).
+    memory_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
     /// from different threads never interleave.
     sender: Mutex<Option<Box<dyn FrameSender>>>,
+    /// What the platform does when the session changes how much of the host's memory it uses:
+    /// asks for a reading of it ([`crate::power::PowerHub::attach`]).
+    memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
@@ -880,7 +899,9 @@ struct Shared {
     notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
     print_watchers: Mutex<Vec<crate::queue::Sender<PrintEvent>>>,
-    /// The guest's print jobs on their way, and those a watcher has.
+    /// Which watcher has each open print job, so its documents reach only that one.
+    print_owners: Mutex<HashMap<u32, crate::queue::Sender<PrintEvent>>>,
+    /// The guest's open print jobs, and the documents arriving for them.
     prints: Mutex<print::Assembler>,
     /// Who answers the address lookups of the guest's apps.
     geocode_watchers: Mutex<Vec<crate::queue::Sender<GeocodeQuery>>>,
@@ -1233,8 +1254,10 @@ impl Shared {
         // Holding the subscriber list across the update means a subscriber sees exactly the
         // changes made after it subscribed, never one from just before.
         let mut subscribers = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let previous;
         {
             let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            previous = status.0;
             status.0 = state;
             if reason.is_some() {
                 status.1 = reason.clone();
@@ -1248,10 +1271,35 @@ impl Shared {
         subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
         drop(subscribers);
         self.state_bells.ring();
+        // Doze and the VM's start and stop change how much memory the guest holds.
+        if let Some(moment) = crate::power::MemoryMoment::for_state_change(previous, state) {
+            self.memory_moment(moment);
+        }
     }
 
+    /// Says that the session changed how much of the host's memory it uses, so the platform
+    /// reads the host's memory.
+    fn memory_moment(&self, moment: crate::power::MemoryMoment) {
+        let hook = self
+            .memory_moments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(moment);
+        }
+    }
+
+    /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
+    /// window manager binds its ports to the VM and hears of a new one at once.
     fn set_vm_id(&self, vm_id: Option<String>) {
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = vm_id;
+        let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
+        if *known == vm_id {
+            return;
+        }
+        *known = vm_id;
+        drop(known);
+        self.state_bells.ring();
     }
 
     /// Forgets why an earlier boot stopped, once a newer one is up and well. Shown beside a
@@ -1259,7 +1307,16 @@ impl Shared {
     /// an update went on reading "was built from a different protocol definition" after the
     /// updated guest had connected.
     fn forget_last_reason(&self) {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+        let forgot = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .take()
+            .is_some();
+        if forgot {
+            self.state_bells.ring();
+        }
     }
 
     fn set_problem(&self, problem: Option<BootProblem>) {
@@ -1271,6 +1328,8 @@ impl Shared {
                 .unwrap_or(now);
             (problem, since)
         });
+        // The problem is part of what a watch of the state is told.
+        self.state_bells.ring();
     }
 
     fn problem(&self) -> Option<BootProblem> {
@@ -1296,10 +1355,18 @@ impl Shared {
             )),
             (memory, _) => memory,
         };
+        drop(kept);
+        self.memory_bells.ring();
     }
 
     fn set_vm_memory_mb(&self, mb: Option<u64>) {
-        *self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner()) = mb;
+        let mut kept = self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *kept != mb;
+        *kept = mb;
+        drop(kept);
+        if changed {
+            self.memory_bells.ring();
+        }
     }
 
     /// Records a task message and hands it to the watchers, unless it changes nothing.
@@ -1314,8 +1381,18 @@ impl Shared {
 
     fn publish_task(&self, event: TaskEvent) {
         let mut hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // A task that opens or ends opens or closes its window, whose process the memory
+        // report counts.
+        let opens_or_ends = match &event {
+            TaskEvent::Updated(task) => !hub.table.has_task(task.task_id),
+            TaskEvent::Removed { task_id } => hub.table.has_task(*task_id),
+            _ => false,
+        };
         if !hub.table.apply(&event) {
             return;
+        }
+        if opens_or_ends {
+            self.memory_bells.ring();
         }
         // A task that outlived the agent which reported it gets its display back.
         let restored = match &event {
@@ -1579,22 +1656,57 @@ impl Shared {
             .retain(|watcher| watcher.send(event).is_ok());
     }
 
-    /// Hands a whole print job to the first watcher still listening, and only to it, so one
-    /// dialog shows for it. False when nobody listens.
-    fn hand_print_job(&self, job: PrintJob) -> bool {
-        let mut delivered = false;
+    /// Hands a print job an app started to the first watcher still listening, and only to it,
+    /// so one dialog shows for it; its documents later go to the same watcher. False when
+    /// nobody listens.
+    fn hand_print_job(&self, request: PrintRequest) -> bool {
+        let job_id = request.job_id;
+        let mut owner = None;
         self.print_watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|watcher| {
-                if delivered {
+                if owner.is_some() {
                     return true;
                 }
-                let sent = watcher.send(PrintEvent::Job(job.clone())).is_ok();
-                delivered = sent;
+                let sent = watcher.send(PrintEvent::Job(request.clone())).is_ok();
+                if sent {
+                    owner = Some(watcher.clone());
+                }
                 sent
             });
-        delivered
+        match owner {
+            Some(owner) => {
+                self.print_owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(job_id, owner);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Passes a document, or a layout the app could not make, to the watcher that has the
+    /// job. False when that watcher is gone.
+    fn tell_print_owner(&self, event: PrintEvent) -> bool {
+        let job_id = event.job_id();
+        let mut owners = self.print_owners.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = owners
+            .get(&job_id)
+            .is_some_and(|owner| owner.send(event).is_ok());
+        if !sent {
+            owners.remove(&job_id);
+        }
+        sent
+    }
+
+    /// The watcher answered the job: its documents are no longer wanted.
+    fn forget_print_owner(&self, job_id: u32) {
+        self.print_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&job_id);
     }
 
     /// Hands a lookup to the first watcher still listening, and only to it. False when nobody
@@ -1617,12 +1729,16 @@ impl Shared {
         handed
     }
 
-    /// Tells every watcher a print job is gone; only the one that has it acts on it.
+    /// Tells the watcher that has a print job that the job is gone, which closes its dialog.
     fn withdraw_print_job(&self, job_id: u32) {
-        self.print_watchers
+        let owner = self
+            .print_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|watcher| watcher.send(PrintEvent::Withdrawn { job_id }).is_ok());
+            .remove(&job_id);
+        if let Some(owner) = owner {
+            let _ = owner.send(PrintEvent::Withdrawn { job_id });
+        }
     }
 
     fn language(&self) -> std::sync::MutexGuard<'_, language::relay::Relay> {
@@ -1718,8 +1834,10 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
+            memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
@@ -1734,6 +1852,7 @@ impl Session {
             rumble_watchers: Mutex::new(Vec::new()),
             notification_watchers: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
+            print_owners: Mutex::new(HashMap::new()),
             prints: Mutex::new(print::Assembler::new()),
             geocode_watchers: Mutex::new(Vec::new()),
             share_watchers: Mutex::new(Vec::new()),
@@ -1830,6 +1949,8 @@ impl Session {
             display_asked: None,
             host_memory_low: false,
             host_memory_pending: false,
+            device_ports: BTreeSet::new(),
+            device_ports_pending: BTreeSet::new(),
             tasks_shown: None,
             tasks_shown_pending: false,
             caption_compat: None,
@@ -1971,8 +2092,22 @@ impl Session {
                 SessionState::Active | SessionState::Dozing
             )
         });
-        match AutoConnectWatcher::start(link, guest_ready, crate::adb_discovery::POLL_INTERVAL) {
+        match AutoConnectWatcher::start(
+            link,
+            guest_ready,
+            crate::adb_discovery::SERVER_LOOK_INTERVAL,
+        ) {
             Ok(watcher) => {
+                // Android's state decides whether it can answer adb: the watcher looks again
+                // when it changes.
+                self.shared.state_bells.add(watcher.bell());
+                // Where auto-connect stands is told on the watches of the state too.
+                let told = Arc::downgrade(&self.shared);
+                watcher.on_change(Box::new(move || {
+                    if let Some(shared) = told.upgrade() {
+                        shared.state_bells.ring();
+                    }
+                }));
                 watcher.set_auto_connect(self.adb_auto_connect.load(Ordering::SeqCst));
                 watcher.set_developer_mode(self.adb_address().map(|address| address.port()));
                 *self.adb_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
@@ -2339,6 +2474,9 @@ impl Session {
                 why: why.to_string(),
                 diagnostics: None,
             });
+            drop(status);
+            // The reason is part of what a watch of the state is told.
+            self.shared.state_bells.ring();
         }
     }
 
@@ -2367,6 +2505,14 @@ impl Session {
     /// and other things at once. A closed bell is let go.
     pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
         self.shared.state_bells.add(bell.clone());
+    }
+
+    /// Rings `bell` at every change the memory report shows from now on: each change of
+    /// state (Doze among them), each report of the guest's memory, each time the VM's memory
+    /// grows or is given back, and each task that opens or ends. A closed bell is let go.
+    pub fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        self.shared.state_bells.add(bell.clone());
+        self.shared.memory_bells.add(bell.clone());
     }
 
     /// Subscribes to state changes from now on.
@@ -2912,6 +3058,25 @@ impl Session {
         let _ = self.commands.send(Command::HostMemoryLow(low));
     }
 
+    /// What to do each time this session changes how much of the host's memory it uses (an
+    /// app's window opens or closes, the guest grows or gives memory back, reports its memory,
+    /// enters or leaves Doze, its VM starts or stops): the power hub asks the platform for a
+    /// reading of the host's memory then.
+    pub(crate) fn on_memory_moment(&self, hook: crate::power::MemoryMomentHook) {
+        *self
+            .shared
+            .memory_moments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// Records that the host has just started listening on the guest's device port `port`.
+    /// The guest's control daemon is told now if it is connected, and each time it connects, so
+    /// a HAL that could not reach the port tries again then rather than on a timer.
+    pub fn device_port_listening(&self, port: u32) {
+        let _ = self.commands.send(Command::DevicePortListening(port));
+    }
+
     /// Records the host's system settings (time zone, languages, regional format, theme and
     /// accent color). The guest's agent is told now if it is there, and each time it connects.
     pub fn set_system_settings(&self, settings: SystemSettings) {
@@ -3090,8 +3255,9 @@ impl Session {
         rx
     }
 
-    /// The documents the guest prints from now on, each whole job to one watcher only, and
-    /// each job withdrawn from the guest. The watch lasts across restarts of the guest.
+    /// The print jobs the guest's apps start from now on, each to one watcher only, which opens
+    /// its print dialog; then the documents its layouts make, and the job's withdrawal. The
+    /// watch lasts across restarts of the guest.
     pub fn watch_print_jobs(&self) -> crate::queue::Receiver<PrintEvent> {
         let (tx, rx) = crate::queue::channel();
         self.shared
@@ -3102,10 +3268,45 @@ impl Session {
         rx
     }
 
-    /// Tells the guest what became of a print job a watcher was given, so it ends the job in
-    /// its print spooler the same way. A job the guest no longer has (it was withdrawn) is
-    /// left alone.
+    /// Asks the app that prints the job `job_id` for its document laid out as `layout`; the
+    /// document comes to the watcher that has the job. A job the guest no longer has (it was
+    /// withdrawn) is left alone.
+    pub fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), SessionError> {
+        let message = self
+            .shared
+            .prints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lay_out(job_id, layout_id, layout);
+        let Some(message) = message else {
+            eprintln!("print: a layout of job {job_id} came after Android let go of it");
+            return Ok(());
+        };
+        self.send(dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::PrintLayout(message)),
+        }))
+    }
+
+    /// The watcher reads the job's document for the layout no more, where it lies in the memory
+    /// the guest shares for print documents: its slot may be lent again. A document it no longer
+    /// holds changes nothing.
+    pub fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        self.shared
+            .prints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(job_id, layout_id);
+    }
+
+    /// Tells the guest what became of a print job a watcher was given, so it ends the job with
+    /// the app the same way. A job the guest no longer has (it was withdrawn) is left alone.
     pub fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), SessionError> {
+        self.shared.forget_print_owner(job_id);
         let guest_id = self
             .shared
             .prints
@@ -4768,6 +4969,9 @@ impl Drop for Session {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        // The session is gone: whoever waits for its next change of state, holding it only
+        // weakly, wakes to find that out.
+        self.shared.state_bells.ring();
     }
 }
 
@@ -5053,6 +5257,11 @@ struct Worker {
     host_memory_low: bool,
     /// Set when that changed while the guest was frozen, so it is told after the thaw.
     host_memory_pending: bool,
+    /// The device ports the host has started listening on, which each control daemon that
+    /// connects is told of.
+    device_ports: BTreeSet<u32>,
+    /// The device ports that started listening while the guest was frozen, told after the thaw.
+    device_ports_pending: BTreeSet<u32>,
     /// The tasks whose window is shown, as last recorded, once the window manager has said.
     tasks_shown: Option<Vec<i32>>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
@@ -5167,6 +5376,7 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
                         Ok(Command::System(input)) => self.system_input(input),
@@ -5203,6 +5413,7 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
                         Ok(Command::System(input)) => self.system_input(input),
@@ -5343,6 +5554,10 @@ impl Worker {
             }
             Command::HostMemoryLow(low) => {
                 self.set_host_memory_low(low);
+                true
+            }
+            Command::DevicePortListening(port) => {
+                self.device_port_listening(port);
                 true
             }
             Command::TasksShown(task_ids) => {
@@ -5552,26 +5767,69 @@ impl Worker {
     fn print_step(&mut self, step: print::Step) {
         match step {
             print::Step::Wait => {}
-            print::Step::Complete(job) => {
-                let job_id = job.job_id;
-                let bytes = job.pdf.len();
-                eprintln!("print: an app sent a document of {bytes} bytes to print");
-                if !self.shared.hand_print_job(job) {
-                    let guest_id = self.prints().answered(job_id);
-                    if let Some(guest_id) = guest_id {
-                        let outcome = PrintOutcome::Failed(
-                            "no desktop session is open to show the print dialog in".into(),
-                        );
-                        self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
-                    }
+            print::Step::Open(request) => {
+                let job_id = request.job_id;
+                eprintln!("print: an app started printing; opening the host's print dialog");
+                if !self.shared.hand_print_job(request) {
+                    self.fail_print_job(
+                        job_id,
+                        "no desktop session is open to show the print dialog in",
+                    );
                 }
             }
-            print::Step::Refuse { guest_id, why } => {
-                eprintln!("print: refused print job {guest_id} from the guest: {why}");
+            print::Step::Document(document) => {
+                let job_id = document.job_id;
+                let bytes = document.pdf.size();
+                let place = if document.pdf.is_shared() {
+                    "in the memory it shares with the host"
+                } else {
+                    "in pieces"
+                };
+                eprintln!(
+                    "print: the app wrote a document of {bytes} bytes for the dialog, {place}"
+                );
+                if !self.shared.tell_print_owner(PrintEvent::Document(document)) {
+                    self.fail_print_job(job_id, "the desktop session that printed it went away");
+                }
+            }
+            print::Step::LayoutFailed {
+                job_id,
+                layout_id,
+                why,
+            } => {
+                eprintln!("print: the app could not lay out job {job_id}: {why}");
+                let event = PrintEvent::LayoutFailed {
+                    job_id,
+                    layout_id,
+                    why,
+                };
+                if !self.shared.tell_print_owner(event) {
+                    self.fail_print_job(job_id, "the desktop session that printed it went away");
+                }
+            }
+            print::Step::Fail {
+                guest_id,
+                job_id,
+                why,
+            } => {
+                eprintln!("print: print job {guest_id} from the guest fails: {why}");
+                if let Some(job_id) = job_id {
+                    self.shared.withdraw_print_job(job_id);
+                }
                 let outcome = PrintOutcome::Failed(why);
                 self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
             }
             print::Step::Withdraw { job_id } => self.shared.withdraw_print_job(job_id),
+        }
+    }
+
+    /// Ends the open print job `job_id` as failed, for `why`, in the guest and on the host.
+    fn fail_print_job(&mut self, job_id: u32, why: &str) {
+        self.shared.withdraw_print_job(job_id);
+        let guest_id = self.prints().answered(job_id);
+        if let Some(guest_id) = guest_id {
+            let outcome = PrintOutcome::Failed(why.into());
+            self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
         }
     }
 
@@ -6175,7 +6433,7 @@ impl Worker {
                 };
                 if !known && command != control::BackgroundAppCommand::Stop {
                     eprintln!(
-                        "background apps: the host acted on an app that does not run in the                          background; ignored"
+                        "background apps: the host acted on an app that does not run in the background; ignored"
                     );
                     return Ok(());
                 }
@@ -6461,6 +6719,11 @@ impl Worker {
             let low = self.host_memory_low;
             self.send_body(Body::HostMemory(control::HostMemory { low }));
         }
+        for port in std::mem::take(&mut self.device_ports_pending) {
+            self.send_body(Body::DevicePortListening(control::DevicePortListening {
+                port,
+            }));
+        }
         if std::mem::take(&mut self.tasks_shown_pending) {
             if let Some(task_ids) = self.tasks_shown.clone() {
                 self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
@@ -6651,6 +6914,20 @@ impl Worker {
             let body = Body::SystemSettings(settings.to_control());
             self.send_body(body);
         }
+    }
+
+    /// Records a device port the host started listening on, and tells the guest's control
+    /// daemon when it is connected. A frozen guest is told after the thaw.
+    fn device_port_listening(&mut self, port: u32) {
+        self.device_ports.insert(port);
+        if self.state() == SessionState::Frozen {
+            self.device_ports_pending.insert(port);
+            return;
+        }
+        eprintln!("devices: the host listens on device port {port}; telling the guest");
+        self.send_body(Body::DevicePortListening(control::DevicePortListening {
+            port,
+        }));
     }
 
     /// Records whether the host is short of memory and tells a guest that can hear it.
@@ -6865,6 +7142,11 @@ impl Worker {
             Ok(()) => {
                 growth.applied();
                 self.shared.set_vm_memory_mb(Some(mb));
+                self.shared.memory_moment(if mb > before {
+                    crate::power::MemoryMoment::GuestGrew
+                } else {
+                    crate::power::MemoryMoment::GuestShrank
+                });
                 // The growth's reason after a colon, so a line that starts as before still
                 // reads as before.
                 let reason = reason.map(|why| format!(": {why}")).unwrap_or_default();
@@ -7232,9 +7514,13 @@ impl Worker {
         let secret = match BootSecret::generate() {
             Ok(secret) => secret,
             Err(why) => {
+                // The host's own random source failed: nothing of the image ran.
                 self.shared.set(
                     SessionState::Stopped,
-                    Some(StopReason::GuestFailedToStart(why)),
+                    Some(StopReason::HostFailed {
+                        why,
+                        diagnostics: None,
+                    }),
                 );
                 return;
             }
@@ -7258,6 +7544,10 @@ impl Worker {
                     crate::start_failure::FailureSide::Host,
                     crate::host_virtualization::with_reading(&why, &reading),
                 )
+            } else if crate::verified_boot::is_not_checked(&why) {
+                // The host could not read the image's files to check them: nothing of the
+                // image ran, and the same image starts once the host can read them.
+                (crate::start_failure::FailureSide::Host, why)
             } else if crate::verified_boot::is_not_verified(&why) {
                 // The host refused the image before running it: the image is to blame, so an
                 // update on trial is rolled back, as for one that fails to boot.
@@ -7464,6 +7754,18 @@ impl Worker {
         for region in self.launcher.shared_memory() {
             self.send_body(Body::GuestSharedMemory(region));
         }
+        // A HAL that found no host on a device port before the daemon connected tries again
+        // when the daemon hears the host listens there.
+        self.device_ports_pending.clear();
+        for port in self.device_ports.clone() {
+            self.send_body(Body::DevicePortListening(control::DevicePortListening {
+                port,
+            }));
+        }
+        // The slots of the memory this boot shares for print documents, which each print layout
+        // is lent one of.
+        let region = self.launcher.print_region();
+        self.prints().set_region(region);
         Taken::Connected
     }
 
@@ -7496,6 +7798,10 @@ impl Worker {
             }
             Command::HostMemoryLow(low) => {
                 self.set_host_memory_low(low);
+                true
+            }
+            Command::DevicePortListening(port) => {
+                self.device_port_listening(port);
                 true
             }
             Command::TasksShown(task_ids) => {
@@ -7826,6 +8132,8 @@ impl Worker {
                 // the user sizes.
                 if update.overlay.is_none() && !self.shared.has_task(update.task_id) {
                     self.window_opens((update.max_width, update.max_height));
+                    self.shared
+                        .memory_moment(crate::power::MemoryMoment::WindowOpened);
                 }
                 let bounds = update.bounds.unwrap_or_default();
                 let orientation = match update.orientation() {
@@ -7891,6 +8199,8 @@ impl Worker {
                 self.shared.publish_task(TaskEvent::Removed {
                     task_id: removed.task_id,
                 });
+                self.shared
+                    .memory_moment(crate::power::MemoryMoment::WindowClosed);
             }
             Some(Body::TaskFrames(frames)) => {
                 self.shared.publish_task(TaskEvent::Frames {
@@ -8002,6 +8312,8 @@ impl Worker {
             Some(Body::GuestMemory(memory)) => {
                 let memory = GuestMemory::from_control(memory);
                 self.shared.set_guest_memory(Some((memory, Instant::now())));
+                self.shared
+                    .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::GuestMemoryPressure(pressure)) => {
                 self.guest_memory_pressure(GuestPressure::from_control(&pressure))
@@ -8175,8 +8487,16 @@ impl Worker {
                 let step = self.prints().start(job);
                 self.print_step(step);
             }
+            Some(Body::PrintDocument(document)) => {
+                let step = self.prints().document(document);
+                self.print_step(step);
+            }
             Some(Body::PrintJobChunk(chunk)) => {
                 let step = self.prints().chunk(chunk);
+                self.print_step(step);
+            }
+            Some(Body::PrintLayoutFailed(failed)) => {
+                let step = self.prints().layout_failed(failed);
                 self.print_step(step);
             }
             Some(Body::PrintJobCancel(cancel)) => {
@@ -8247,6 +8567,7 @@ impl Worker {
             | Some(Body::DisplayRefresh(_))
             | Some(Body::DisplaySize(_))
             | Some(Body::HostMemory(_))
+            | Some(Body::DevicePortListening(_))
             | Some(Body::GuestDiskSpaceQuery(_))
             | Some(Body::GuestDiskReserve(_))
             | Some(Body::HostSleep(_))
@@ -8292,6 +8613,7 @@ impl Worker {
             | Some(Body::ApkChunk(_))
             | Some(Body::CancelInstall(_))
             | Some(Body::PrintJobResult(_))
+            | Some(Body::PrintLayout(_))
             | Some(Body::GeocodeResult(_))
             | Some(Body::ShareResult(_))
             | Some(Body::QueryPackage(_))
@@ -8365,7 +8687,13 @@ impl Worker {
                 | Body::BluetoothRfcommData(_)
                 | Body::BluetoothRfcommClose(_)
                 | Body::BluetoothPair(_)
-                | Body::BluetoothNameRequest(_)),
+                | Body::BluetoothNameRequest(_)
+                | Body::BluetoothConnectCancel(_)
+                | Body::BluetoothAdvertise(_)
+                | Body::BluetoothServe(_)
+                | Body::BluetoothCentralAnswer(_)
+                | Body::BluetoothServerNotify(_)
+                | Body::BluetoothLinkParameters(_)),
             ) => {
                 let replies = self.shared.bluetooth().from_guest(body);
                 for reply in replies {
@@ -8381,7 +8709,10 @@ impl Worker {
             | Some(Body::BluetoothGattValue(_))
             | Some(Body::BluetoothRfcommOpened(_))
             | Some(Body::BluetoothPaired(_))
-            | Some(Body::BluetoothName(_)) => {
+            | Some(Body::BluetoothName(_))
+            | Some(Body::BluetoothCentralRequest(_))
+            | Some(Body::BluetoothCentralGone(_))
+            | Some(Body::BluetoothServerNotified(_)) => {
                 eprintln!("control channel: dropping a Bluetooth message only the host sends");
             }
             Some(Body::SensorList(_))
@@ -8536,6 +8867,9 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
+        // The guest writes no slot any more: the session lets the print documents' memory go,
+        // so the launcher's section closes with the VM and its commit goes back.
+        self.prints().set_region(None);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());

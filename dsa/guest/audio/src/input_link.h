@@ -23,6 +23,7 @@
 
 #include "capture_queue.h"
 #include "input_stream_logic.h"
+#include "port_news.h"
 #include "unique_fd.h"
 
 namespace dsa::audio {
@@ -35,8 +36,11 @@ class InputLink final : public CaptureSource {
 
     // Connects with `connect` (a connected socket, or -1), says Hello and opens the stream.
     // Returns null, with the reason in `error`, when the host does not record.
+    // When the host goes away later, the link connects again once `news` says the host listens
+    // on a device port again.
     static std::unique_ptr<InputLink> open(std::string name, uint32_t framesPerBurst,
-                                           std::function<int()> connect, std::string* error);
+                                           std::function<int()> connect, device_ports::PortNews& news,
+                                           std::string* error);
     ~InputLink() override;
 
     size_t pull(uint8_t* out, size_t frames) override { return mQueue.pull(out, frames); }
@@ -45,7 +49,8 @@ class InputLink final : public CaptureSource {
 
     CaptureStats stats() const { return mQueue.stats(); }
 
-    InputLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect);
+    InputLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect,
+              device_ports::PortNews& news);
 
    private:
     // Opens the stream on `fd`. On the host's refusal or no answer, returns false with the
@@ -60,8 +65,8 @@ class InputLink final : public CaptureSource {
     std::function<int()> mConnect;
     CaptureQueue mQueue;
     std::mutex mLock;
-    std::condition_variable mWake;
-    bool mStopping = false;
+    device_ports::PortNews& mNews;
+    std::atomic<bool> mStopping{false};
     // The socket the thread reads, so closing the link can wake it.
     int mSocket = -1;
     std::thread mThread;

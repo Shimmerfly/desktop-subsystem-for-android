@@ -23,9 +23,11 @@
 //!   dies, the host is told what the others still want, and that none is wanted once none
 //!   of them is left, so it stops its location service.
 //! - The daemon keeps what each process uses of Bluetooth (`BluetoothUse`: the agent while an
-//!   app that uses Bluetooth is open, the Bluetooth HAL while Android's stack runs) and tells
-//!   the host what they use together, again each time it connects, and again when a process
-//!   that used it dies, so the host lets go of its Bluetooth once nothing uses it. The host's
+//!   app uses Bluetooth, the Bluetooth HAL while Android's stack runs and whether it holds
+//!   something for an app) and tells the host what they use together, again each time it
+//!   connects, and again when a process that used it dies, so the host lets go of its
+//!   Bluetooth once nothing uses it. The processes that use Bluetooth hear the same each time
+//!   it changes, so the agent learns from the HAL when the stack holds something. The host's
 //!   Bluetooth messages go only to the processes that use Bluetooth, not to every listener:
 //!   they carry a device's data, which nothing else in the guest reads.
 //! - The agent says it is there (`AgentConnected`); that stops here. The host hears how far the
@@ -37,6 +39,8 @@
 //! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
 //!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
 //!   with it off; the host says when it is on.
+//! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
+//!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders. Its
@@ -223,6 +227,8 @@ struct State {
     location_requests: BTreeMap<i32, u32>,
     /// What each process that uses Bluetooth uses of it, by its process ID, while it does.
     bluetooth_uses: BTreeMap<i32, BluetoothUse>,
+    /// What they use together, as the processes that use Bluetooth were last told.
+    bluetooth_joint: BluetoothUse,
 }
 
 impl State {
@@ -285,12 +291,31 @@ impl State {
         self.bluetooth_uses.len() != before
     }
 
-    /// What the processes use of Bluetooth together, as the frame the host is told.
-    fn bluetooth_used(&self) -> Vec<u8> {
-        let using = BluetoothUse {
+    /// What the processes use of Bluetooth together.
+    fn bluetooth_together(&self) -> BluetoothUse {
+        BluetoothUse {
             radio: self.bluetooth_uses.values().any(|u| u.radio),
             hal: self.bluetooth_uses.values().any(|u| u.hal),
-        };
+            busy: self.bluetooth_uses.values().any(|u| u.busy),
+        }
+    }
+
+    /// Tells the processes that use Bluetooth what they use together when that changed, so
+    /// the agent hears from the HAL that Android's stack holds something for an app.
+    fn tell_bluetooth_users(&mut self) {
+        let together = self.bluetooth_together();
+        if together != self.bluetooth_joint {
+            self.bluetooth_joint = together;
+            let frame = dsa_protocol::encode(&Envelope {
+                body: Some(Body::BluetoothUse(together)),
+            });
+            self.deliver_bluetooth(&frame);
+        }
+    }
+
+    /// What the processes use of Bluetooth together, as the frame the host is told.
+    fn bluetooth_used(&self) -> Vec<u8> {
+        let using = self.bluetooth_together();
         dsa_protocol::encode(&Envelope {
             body: Some(Body::BluetoothUse(using)),
         })
@@ -323,6 +348,8 @@ pub struct Router {
     state: Mutex<State>,
     agent_check: AgentCheck,
     developer_mode: Option<DeveloperModeSwitch>,
+    /// Counts the device ports the host starts listening on, for the HALs that wait on it.
+    device_port: Option<DevicePortSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Serves the shared storage to the host, as the host asks.
@@ -361,6 +388,9 @@ pub struct Router {
 /// Turns the guest's developer mode (adbd) on or off, as the host says.
 type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
+/// Counts a device port the host has just started listening on.
+type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
@@ -398,6 +428,7 @@ impl Router {
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
             developer_mode: None,
+            device_port: None,
             file_sharing: None,
             android_files: None,
             host_certificates: None,
@@ -463,6 +494,13 @@ impl Router {
     /// when they turn it off.
     pub fn on_developer_mode(mut self, switch: impl Fn(bool) + Send + Sync + 'static) -> Router {
         self.developer_mode = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands each device port the host starts listening on to `switch`, which counts it where
+    /// the guest's HALs wait for it.
+    pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
+        self.device_port = Some(Box::new(switch));
         self
     }
 
@@ -802,6 +840,7 @@ impl Router {
         }
         if state.bluetooth_left() {
             let _ = self.to_host.send(state.bluetooth_used());
+            state.tell_bluetooth_users();
         }
     }
 
@@ -871,6 +910,13 @@ impl Router {
         if let Some(Body::DeveloperMode(mode)) = body {
             // For the daemon alone: no client of the channel acts on it.
             self.set_developer_mode(mode.on);
+            return;
+        }
+        if let Some(Body::DevicePortListening(listening)) = &body {
+            // For the daemon alone, like developer mode: the HALs hear of it through the count.
+            if let Some(switch) = &self.device_port {
+                switch(listening.port);
+            }
             return;
         }
         if let Some(Body::AndroidFiles(files)) = &body {
@@ -1200,13 +1246,15 @@ impl Router {
             Some(Body::BluetoothUse(using)) => {
                 // Kept only for a process that listens, so its death can be seen.
                 let listens = state.listeners.iter().any(|s| s.peer == sender);
-                if (using.radio || using.hal) && listens {
+                if (using.radio || using.hal || using.busy) && listens {
                     state.bluetooth_uses.insert(sender.0, using);
                 } else {
                     state.bluetooth_uses.remove(&sender.0);
                 }
-                // The host hears what every process uses together, not this one alone.
+                // The host hears what every process uses together, not this one alone, and so
+                // do the processes that use it.
                 frame = state.bluetooth_used();
+                state.tell_bluetooth_users();
             }
             Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {

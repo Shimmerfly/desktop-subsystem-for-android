@@ -74,7 +74,9 @@ public sealed partial class DsaService
         _ => SessionState.Unknown,
     };
 
-    private static StatusInfo ReadStatus(JsonElement json) => new(
+    /// <summary>The status in <c>dsa status --json</c>'s shape, which each line of
+    /// <c>dsa status --watch</c> has too.</summary>
+    public static StatusInfo ReadStatus(JsonElement json) => new(
         ParseState(OptionalString(json, "state")),
         OptionalString(json, "last_reason"),
         OptionalString(json, "update_notice"),
@@ -452,9 +454,12 @@ public sealed partial class DsaService
         _ => null,
     };
 
-    public async Task<MemoryReport> MemoryAsync()
+    public async Task<MemoryReport> MemoryAsync() => ReadMemory(await RunJsonAsync("memory").ConfigureAwait(true));
+
+    /// <summary>The report in what <c>dsa memory --json</c> prints, or a line of
+    /// <c>dsa memory --watch</c>.</summary>
+    public static MemoryReport ReadMemory(JsonElement json)
     {
-        var json = await RunJsonAsync("memory").ConfigureAwait(true);
         var host = new List<HostProcess>();
         if (json.TryGetProperty("host", out var list) && list.ValueKind == JsonValueKind.Array)
         {

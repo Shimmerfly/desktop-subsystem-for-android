@@ -1,25 +1,25 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The guest's camera provider: the host computer's cameras, as Android's cameras. It asks the
-// host for its cameras when it starts and every few seconds after, and tells the camera
-// service when one comes or goes: plugged in or out, the host's window manager started or
-// stopped, or the user's privacy settings changed on the host.
+// The guest's camera provider: the host computer's cameras, as Android's cameras. It keeps a
+// connection to the host's camera port on which the host sends its cameras when it connects
+// and again each time they change, and tells the camera service when one comes or goes:
+// plugged in or out, the host's window manager started or stopped, or the user's privacy
+// settings changed on the host. It never asks the host again on a timer.
 
 #pragma once
 
 #include <aidl/android/hardware/camera/provider/BnCameraProvider.h>
 #include <aidl/android/hardware/camera/provider/ICameraProviderCallback.h>
 
-#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "camera_messages.h"
+#include "list_follower.h"
 #include "stream_config.h"
 
 namespace dsa::camera {
@@ -39,7 +39,7 @@ class Provider : public provider::BnCameraProvider {
     Provider();
     ~Provider() override;
 
-    // Lists the host's cameras now, then starts following them.
+    // Learns the host's cameras now, then follows them as the host reports their changes.
     void start();
 
     ndk::ScopedAStatus setCallback(const std::shared_ptr<provider::ICameraProviderCallback>& in_callback) override;
@@ -56,17 +56,16 @@ class Provider : public provider::BnCameraProvider {
         const std::vector<provider::CameraIdAndStreamCombination>& in_configs, bool* _aidl_return) override;
 
    private:
-    void refresh();
-    void follow();
+    // Takes the host's cameras now and tells the camera service which came and went.
+    void apply(std::vector<HostCamera> listed);
 
     std::mutex mLock;
-    std::condition_variable mStopping;
-    bool mStopped = false;
     CameraIds mIds;
     // Android ID to host camera, for the cameras present now.
     std::map<std::string, HostCamera> mCameras;
     std::shared_ptr<provider::ICameraProviderCallback> mCallback;
-    std::thread mFollower;
+    // Declared last, so it stops (and its thread ends) before the rest goes.
+    std::unique_ptr<CameraListFollower> mFollower;
 };
 
 }  // namespace dsa::camera

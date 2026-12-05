@@ -2,7 +2,8 @@
 //! Notification Center.
 //!
 //! The window manager watches the user's notifications over the service's local API and posts
-//! each one ([`crate::shell::notifications`]), reconnecting whenever the service restarts. What
+//! each one ([`crate::shell::notifications`]), watching again whenever the service starts
+//! listening again. What
 //! the user does with a banner comes back from the Notification Center: a click or a clearing
 //! of an Android notification goes to the service, which passes it to Android; a click on DSA's
 //! news about an update opens the settings app's Updates page instead, and [Restart now] on
@@ -12,11 +13,15 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::Instant;
+
+use dsa_host_core::follower::ServiceStarts;
+use dsa_host_core::host_api::UNTIL_CLOSED;
+use dsa_host_unix::socket_starts::SocketStarts;
+use dsa_transport::Stop;
 
 use dsa_host_core::compositor::frame_stall::is_recovery_key;
 use dsa_host_core::native_abi::in_user_language;
@@ -61,9 +66,6 @@ fn answer_pin(
         }
     }
 }
-
-/// How long to wait for the service before trying again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// Opens the settings app on its Updates page, through its URL scheme, which reaches it whether
 /// it runs already (in the menu bar) or has to start.
@@ -140,18 +142,125 @@ fn act(
     }
 }
 
-/// Shows the user's notifications until `stop`, from a thread of its own, and asks about each
-/// app's request to pin a shortcut that arrives on `pin_requests`. Without the Notification
-/// Center (a program not run from DSA.app) it says why and shows none, and each pin request
-/// is declined.
+/// What the thread that holds the Notification Center works on, in the order it comes: an
+/// app's request to pin a shortcut, DSA's own news, and what the watch of the user's
+/// notifications says.
+pub enum Work {
+    Pin(PinShortcutRequest),
+    News(Notification),
+    Watched(NotificationEvent),
+    /// The watch ended: Android's notifications shown are news no longer.
+    WatchEnded,
+}
+
+/// Where the manager sends the apps' requests to pin a shortcut.
+#[derive(Clone)]
+pub struct Pins(Sender<Work>);
+
+impl Pins {
+    /// Gives the request back when nobody reads them any more.
+    pub fn send(&self, request: PinShortcutRequest) -> Result<(), Box<Work>> {
+        self.0.send(Work::Pin(request)).map_err(|e| Box::new(e.0))
+    }
+}
+
+/// Where DSA's own news for the Notification Center goes.
+#[derive(Clone)]
+pub struct News(Sender<Work>);
+
+impl News {
+    /// Gives the notice back when nobody reads them any more.
+    pub fn send(&self, notice: Notification) -> Result<(), Box<Work>> {
+        self.0.send(Work::News(notice)).map_err(|e| Box::new(e.0))
+    }
+}
+
+/// The senders for [`show`] and what it reads them from.
+pub fn channels() -> (Pins, News, Receiver<Work>) {
+    let (sender, work) = channel();
+    (Pins(sender.clone()), News(sender), work)
+}
+
+/// Follows the service's watch of the user's notifications until `stop`, handing what it says
+/// to `work`. The watch is waited on with no time limit and the stop closes it; between
+/// watches it waits until the service starts listening (its socket appears), so a service that
+/// is away wakes nothing.
+fn watch(host_api: PathBuf, work: Sender<Work>, stop: Stop) {
+    let mut starts = SocketStarts::new(host_api.clone());
+    let mut warned = false;
+    // A watch that just ended is tried again at once: the service may still be there.
+    let mut try_now = true;
+    while !stop.is_stopped() {
+        if !try_now {
+            starts.wait(&stop);
+            if stop.is_stopped() {
+                break;
+            }
+        }
+        starts.arm();
+        let watched = connect(&host_api)
+            .and_then(|client| client.watch_notifications().map_err(|e| e.to_string()));
+        let mut stream = match watched {
+            Ok(stream) => stream,
+            Err(why) => {
+                if !warned {
+                    log(&format!("notifications wait for the DSA service: {why}"));
+                    warned = true;
+                }
+                try_now = false;
+                continue;
+            }
+        };
+        warned = false;
+        try_now = true;
+        let _closing = match stream.closer() {
+            Ok(closer) => Some(stop.close_on_stop(closer)),
+            Err(why) => {
+                log(&format!(
+                    "the notifications' watch cannot be ended on a stop: {why}"
+                ));
+                None
+            }
+        };
+        loop {
+            match stream.next(UNTIL_CLOSED) {
+                Ok(Some(event)) => {
+                    if work.send(Work::Watched(event)).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    if !stop.is_stopped() {
+                        log(&format!("the notifications' watch ended: {why}"));
+                    }
+                    break;
+                }
+            }
+        }
+        if work.send(Work::WatchEnded).is_err() {
+            return;
+        }
+    }
+    // Wakes the thread that holds the Notification Center, which ends on the stop.
+    let _ = work.send(Work::WatchEnded);
+}
+
+/// Shows the user's notifications until `stop`, and asks about each app's request to pin a
+/// shortcut and shows DSA's own news as they arrive on `work` (from [`channels`]). One thread
+/// holds the Notification Center and sleeps until there is work, or until the oldest pin
+/// question is due to be declined; another follows the service's watch. Without the
+/// Notification Center (a program not run from DSA.app) it says why and shows none, and each
+/// pin request is declined.
 pub fn show(
     host_api: PathBuf,
     icons: PathBuf,
-    stop: Arc<AtomicBool>,
-    pin_requests: Receiver<PinShortcutRequest>,
-    news: Receiver<Notification>,
+    stop: Stop,
+    pins_sender: &Pins,
+    work: Receiver<Work>,
     launcher: Arc<AppLauncher>,
 ) {
+    let watch_sender = pins_sender.0.clone();
     let _ = thread::Builder::new()
         .name("dsa-wm-notifications".into())
         .spawn(move || {
@@ -165,8 +274,10 @@ pub fn show(
                 Err(why) => {
                     log(&format!("notifications are not shown: {why}"));
                     // With nobody to ask, the apps hear no at once.
-                    for request in pin_requests {
-                        answer_pin(&host_api, &launcher, &request, false);
+                    for item in work {
+                        if let Work::Pin(request) = item {
+                            answer_pin(&host_api, &launcher, &request, false);
+                        }
                     }
                     return;
                 }
@@ -179,84 +290,72 @@ pub fn show(
                     .name("dsa-wm-notification-actions".into())
                     .spawn(move || act(host_api, acted, pins, launcher));
             }
-            // Asks about each pin request as it comes, and declines the ones left too long.
-            // DSA's own news that the window manager raises (that Android restarts because
-            // its graphics did not recover) is posted as it comes too; it needs no service.
-            let ask_pins = |center: &NotificationCenter| {
-                while let Ok(notice) = news.try_recv() {
-                    if let Err(why) = center.post(&notice) {
-                        log(&format!("DSA's notice was not shown: {why}"));
-                    }
+            {
+                let (host_api, stop) = (host_api.clone(), stop.clone());
+                let started = thread::Builder::new()
+                    .name("dsa-wm-notification-watch".into())
+                    .spawn(move || watch(host_api, watch_sender, stop));
+                if let Err(why) = started {
+                    log(&format!("could not start the notifications' watch: {why}"));
                 }
-                while let Ok(request) = pin_requests.try_recv() {
-                    match center.ask_pin(&request, crate::ui_language::current()) {
-                        Ok(()) => pins
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .asked(request, std::time::Instant::now()),
-                        Err(why) => {
-                            log(&format!("could not ask about a shortcut to pin: {why}"));
-                            answer_pin(&host_api, &launcher, &request, false);
+            }
+            // Android's notifications shown, to take out when the watch ends.
+            let mut posted: HashSet<String> = HashSet::new();
+            while !stop.is_stopped() {
+                let due = pins.lock().unwrap_or_else(|e| e.into_inner()).next_expiry();
+                let next = match due {
+                    Some(at) => work.recv_timeout(at.saturating_duration_since(Instant::now())),
+                    None => work.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match next {
+                    Ok(Work::News(notice)) => {
+                        if let Err(why) = center.post(&notice) {
+                            log(&format!("DSA's notice was not shown: {why}"));
                         }
                     }
+                    Ok(Work::Pin(request)) => {
+                        match center.ask_pin(&request, crate::ui_language::current()) {
+                            Ok(()) => pins
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .asked(request, Instant::now()),
+                            Err(why) => {
+                                log(&format!("could not ask about a shortcut to pin: {why}"));
+                                answer_pin(&host_api, &launcher, &request, false);
+                            }
+                        }
+                    }
+                    Ok(Work::Watched(NotificationEvent::Posted(notification))) => {
+                        let notification =
+                            in_user_language(notification, crate::ui_language::current());
+                        if let Err(why) = center.post(&notification) {
+                            log(&format!("a notification was not shown: {why}"));
+                        } else if !is_update_key(&notification.key) {
+                            posted.insert(notification.key);
+                        }
+                    }
+                    Ok(Work::Watched(NotificationEvent::Removed { key })) => {
+                        posted.remove(&key);
+                        center.remove(&key);
+                    }
+                    // Android's notifications are news no longer once the service is gone;
+                    // DSA's news about updates stays.
+                    Ok(Work::WatchEnded) => {
+                        for key in posted.drain() {
+                            center.remove(&key);
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
                 let expired = pins
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .expired(std::time::Instant::now());
+                    .expired(Instant::now());
                 for request in expired {
                     center.remove(&crate::shell::pin_shortcuts::identifier(request.request_id));
                     answer_pin(&host_api, &launcher, &request, false);
                 }
-            };
-            let mut warned = false;
-            while !stop.load(Ordering::Relaxed) {
-                let watch = connect(&host_api)
-                    .and_then(|client| client.watch_notifications().map_err(|e| e.to_string()));
-                let mut stream = match watch {
-                    Ok(stream) => stream,
-                    Err(why) => {
-                        if !warned {
-                            log(&format!("notifications wait for the DSA service: {why}"));
-                            warned = true;
-                        }
-                        ask_pins(&center);
-                        thread::sleep(RETRY);
-                        continue;
-                    }
-                };
-                warned = false;
-                // Android's notifications shown, to take out when the watch ends.
-                let mut posted: HashSet<String> = HashSet::new();
-                while !stop.load(Ordering::Relaxed) {
-                    ask_pins(&center);
-                    match stream.next(Duration::from_secs(1)) {
-                        Ok(Some(NotificationEvent::Posted(notification))) => {
-                            let notification =
-                                in_user_language(notification, crate::ui_language::current());
-                            if let Err(why) = center.post(&notification) {
-                                log(&format!("a notification was not shown: {why}"));
-                            } else if !is_update_key(&notification.key) {
-                                posted.insert(notification.key);
-                            }
-                        }
-                        Ok(Some(NotificationEvent::Removed { key })) => {
-                            posted.remove(&key);
-                            center.remove(&key);
-                        }
-                        Ok(None) => {}
-                        Err(why) => {
-                            log(&format!("the notifications' watch ended: {why}"));
-                            break;
-                        }
-                    }
-                }
-                // Android's notifications are news no longer once the service is gone; DSA's
-                // news about updates stays.
-                for key in posted {
-                    center.remove(&key);
-                }
-                thread::sleep(RETRY);
             }
         });
 }

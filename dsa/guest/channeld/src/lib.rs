@@ -45,6 +45,7 @@ pub mod arm_translation;
 pub mod binder;
 pub mod cacerts;
 pub mod data_disk;
+pub mod device_ports;
 pub mod dns_redirect;
 pub mod dns_stub;
 pub mod gamepad;

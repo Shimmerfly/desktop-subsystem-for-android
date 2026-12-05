@@ -154,6 +154,21 @@ pub fn ns_data(bytes: &[u8]) -> Result<Retained<AnyObject>, String> {
     data.ok_or_else(|| "out of memory for a copy of the data".to_string())
 }
 
+/// An `NSData` over `bytes` where they lie, without a copy: the caller keeps them unchanged and
+/// mapped for as long as the `NSData` lives.
+pub fn ns_data_in_place(bytes: &[u8]) -> Result<Retained<AnyObject>, String> {
+    let class = class(c"NSData")?;
+    let data: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            class,
+            dataWithBytesNoCopy: bytes.as_ptr() as *mut c_void,
+            length: bytes.len(),
+            freeWhenDone: objc2::runtime::Bool::NO
+        ]
+    };
+    data.ok_or_else(|| "the document could not be read in place".to_string())
+}
+
 /// The bytes an `NSData` holds.
 // The pointer is an Objective-C object Cocoa handed to a callback, or nil, which is checked;
 // messaging it is how every caller reads it, so the callers are not made unsafe.

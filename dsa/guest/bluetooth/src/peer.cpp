@@ -10,7 +10,6 @@
 // RFCOMM connection on the host.
 
 #include <algorithm>
-#include <random>
 
 #include "controller.h"
 
@@ -294,12 +293,7 @@ uint8_t fcs(const uint8_t* data, size_t size) {
     return static_cast<uint8_t>(0xFF - crc);
 }
 
-Block randomBlock() {
-    static std::mt19937_64 engine{std::random_device{}()};
-    Block block;
-    for (auto& byte : block) byte = static_cast<uint8_t>(engine());
-    return block;
-}
+Block randomBlock() { return secureRandomArray<16>(); }
 
 }  // namespace
 
@@ -320,7 +314,13 @@ void Controller::l2capFrame(Link& link, const Bytes& frame, int64_t nowMs) {
         if (cid == kAttCid) {
             att(link, payload, nowMs);
         } else if (cid == kSmpCid) {
-            smp(link, payload, nowMs);
+            // Where this side plays a remote central, it is the one that pairs
+            // (peripheral.cpp).
+            if (link.peripheral) {
+                centralSmp(link, payload, nowMs);
+            } else {
+                smp(link, payload, nowMs);
+            }
         } else if (cid == kLeSignallingCid) {
             Reader commands(payload);
             leSignalling(link, commands);
@@ -545,6 +545,18 @@ static Bytes typeOfAttribute(const Attribute& attribute) {
 void Controller::att(Link& link, const Bytes& pdu, int64_t nowMs) {
     if (pdu.empty()) return;
     const uint8_t opcode = pdu[0];
+    // Where this side plays a remote central, the stack's GATT server answers this side's
+    // requests and notifies it: those go to the central's side (peripheral.cpp).
+    if (link.peripheral) {
+        if (opcode == kAttNotification || opcode == kAttIndication) {
+            serverValue(link, pdu);
+            return;
+        }
+        if ((opcode & 0x01) != 0) {
+            clientAnswer(link, pdu);
+            return;
+        }
+    }
     if (opcode == kAttConfirmation) {
         link.indicationOut = false;
         sendIndication(link);

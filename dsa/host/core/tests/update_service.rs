@@ -109,7 +109,12 @@ fn fresh_store() -> Arc<ImageStore> {
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("images/16.0.1")).unwrap();
-    Arc::new(ImageStore::open(&root, &first()).unwrap())
+    let store = ImageStore::open(&root, &first()).unwrap();
+    // The installed image has started under this host before, so a trial can go back to it.
+    store
+        .record_schema("16.0.1", dsa_protocol::SCHEMA_HASH_HEX)
+        .unwrap();
+    Arc::new(store)
 }
 
 /// A store as an installer without a bundled image leaves it: the first image is only a

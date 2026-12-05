@@ -302,26 +302,83 @@ mod daemon {
     /// the boot, and the daemon restarts within it, so a late look still sees it.
     #[cfg(target_os = "android")]
     fn watch_boot(router: Arc<Router>) {
-        use std::ffi::{c_char, c_int, CStr};
+        wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
+        say!("Android has finished booting");
+        router.boot_completed();
+    }
+
+    /// Returns once `done` holds for the value of the property `name`, waking only when the
+    /// property changes (or, while it does not exist yet, when any property changes), never on
+    /// a timer.
+    #[cfg(target_os = "android")]
+    fn wait_for_property(name: &std::ffi::CStr, done: impl Fn(&str) -> bool) {
+        use std::ffi::{c_char, c_void};
         extern "C" {
-            fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+            fn __system_property_find(name: *const c_char) -> *const c_void;
+            fn __system_property_serial(info: *const c_void) -> u32;
+            fn __system_property_area_serial() -> u32;
+            fn __system_property_wait(
+                info: *const c_void,
+                old_serial: u32,
+                new_serial: *mut u32,
+                timeout: *const c_void,
+            ) -> bool;
         }
-        /// bionic's `PROP_VALUE_MAX`.
-        const VALUE_MAX: usize = 92;
-        let name = c"vendor.dsa.boot_completed";
+        let text = name.to_string_lossy();
         loop {
-            let mut value = [0 as c_char; VALUE_MAX];
-            // SAFETY: a NUL-terminated name and a buffer of the size bionic writes at most.
-            unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr()) };
-            // SAFETY: bionic leaves a NUL-terminated string there, empty if the property is unset.
-            if unsafe { CStr::from_ptr(value.as_ptr()) }.to_bytes() == b"1" {
-                say!("Android has finished booting");
-                router.boot_completed();
+            // The serial is taken before the value is read, so a change in between still ends
+            // the wait at once. While the property does not exist, its creation changes the
+            // serial of the whole area, which is taken before looking for it.
+            // SAFETY: bionic's property calls, with a NUL-terminated name.
+            let area = unsafe { __system_property_area_serial() };
+            let info = unsafe { __system_property_find(name.as_ptr()) };
+            let serial = if info.is_null() {
+                area
+            } else {
+                // SAFETY: `info` came from bionic and lives as long as the process.
+                unsafe { __system_property_serial(info) }
+            };
+            if done(&read_property(&text)) {
                 return;
             }
-            thread::sleep(std::time::Duration::from_secs(1));
+            let mut changed = 0u32;
+            // SAFETY: a null `info` waits on the area's serial; no timeout waits until a change.
+            unsafe { __system_property_wait(info, serial, &mut changed, std::ptr::null()) };
         }
     }
+
+    /// Counts a device port the host has just started listening on, where the guest's HALs
+    /// wait for it (`dsa_guest_channeld::device_ports`).
+    #[cfg(target_os = "android")]
+    fn count_device_port(port: u32) {
+        use dsa_guest_channeld::device_ports::{next_count, PROPERTY};
+        let value = next_count(&read_property(PROPERTY));
+        match set_property(PROPERTY, &value) {
+            Ok(()) => {
+                say!("the host listens on device port {port}; the HALs may connect ({value})")
+            }
+            Err(why) => say!("could not tell the HALs the host listens on port {port}: {why}"),
+        }
+    }
+
+    /// Gives the count of the host's device ports a value when it has none, so the HALs that
+    /// started before the daemon wait on it rather than on every property.
+    #[cfg(target_os = "android")]
+    fn start_device_port_count() {
+        use dsa_guest_channeld::device_ports::{first_value, PROPERTY};
+        if let Some(value) = first_value(&read_property(PROPERTY)) {
+            if let Err(why) = set_property(PROPERTY, value) {
+                say!("could not start the count of the host's device ports: {why}");
+            }
+        }
+    }
+
+    /// Off Android there is no HAL to tell.
+    #[cfg(not(target_os = "android"))]
+    fn count_device_port(_port: u32) {}
+
+    #[cfg(not(target_os = "android"))]
+    fn start_device_port_count() {}
 
     /// A Linux system other than Android has no such property.
     #[cfg(not(target_os = "android"))]
@@ -452,7 +509,8 @@ mod daemon {
     #[cfg(target_os = "android")]
     fn map_shared_memory(region: &dsa_protocol::control::GuestSharedMemory) {
         use dsa_guest_channeld::shared_memory::{
-            property_value, GraphicsRegions, GRAPHICS_PROPERTY, PROPERTY,
+            print_property_value, property_value, GraphicsRegions, GRAPHICS_PROPERTY,
+            PRINT_PROPERTY, PROPERTY,
         };
         // The graphics memory comes as two regions, which the kernel takes in one value.
         if GraphicsRegions::is_graphics(region) {
@@ -472,6 +530,17 @@ mod daemon {
                         )
                     }
                 }
+            }
+            return;
+        }
+        if let Some(value) = print_property_value(region) {
+            match set_property(PRINT_PROPERTY, &value) {
+                Ok(()) => say!(
+                    "the host shares {} MiB for print documents at {:#x}",
+                    region.length >> 20,
+                    region.guest_physical_address
+                ),
+                Err(why) => say!("print documents come through the control channel: {why}"),
             }
             return;
         }
@@ -1327,9 +1396,21 @@ mod daemon {
     /// reads. init runs it once, early in boot, as KeyMint's user (`dsa-channeld.rc`).
     fn keymint_key() -> i32 {
         use dsa_guest_channeld::keymint_key::{self, Retry};
-        let secret = std::fs::read_to_string(DEFAULT_BOOTCONFIG)
-            .ok()
-            .and_then(|text| secret_from_bootconfig(&text));
+        let bootconfig = std::fs::read_to_string(DEFAULT_BOOTCONFIG).ok();
+        let secret = bootconfig.as_deref().and_then(secret_from_bootconfig);
+        // Before the key file, which KeyMint waits for, so KeyMint finds it when it applies.
+        let upgrade = bootconfig
+            .as_deref()
+            .is_some_and(keymint_key::unlocked_boot_keys_from_bootconfig);
+        let dir = std::path::Path::new(keymint_key::DIR);
+        if let Err(error) = keymint_key::store_unlocked_boot_keys(dir, upgrade) {
+            say!(
+                "KeyMint is not told whether it may upgrade the keys made before the images \
+                 were signed ({error}); it upgrades none"
+            );
+        } else if upgrade {
+            say!("KeyMint may upgrade the keys made before the images were signed");
+        }
         let hello = local_hello(
             Role::Guest,
             concat!("dsa-channeld ", env!("CARGO_PKG_VERSION"), " (keymint)"),
@@ -1342,7 +1423,7 @@ mod daemon {
             &mut connector,
             &hello,
             secret.as_ref(),
-            std::path::Path::new(keymint_key::DIR),
+            dir,
             &Retry::default(),
             &|line: &str| say!("{line}"),
         )
@@ -1578,6 +1659,7 @@ mod daemon {
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .on_developer_mode(switch_adb)
+                .on_device_port(count_device_port)
                 .on_file_sharing(switch_shares)
                 .on_android_files(switch_android_files)
                 .on_host_certificates(install_host_certificates)
@@ -1675,6 +1757,7 @@ mod daemon {
             let router = Arc::clone(&router);
             thread::spawn(move || watch_boot(router));
         }
+        start_device_port_count();
         thread::spawn(name_host_memory_apps);
         let (events, event_rx) = mpsc::channel();
         thread::spawn(move || {

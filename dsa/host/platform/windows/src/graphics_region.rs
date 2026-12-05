@@ -91,13 +91,17 @@ impl GraphicsRegion {
     }
 }
 
-/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures' and the
-/// graphics memory's. `None` when it has neither.
+/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures', the
+/// graphics memory's and the print documents'. `None` when it has none.
 pub fn shared_memory_device(
     pictures: Option<&crate::picture_region::PictureRegion>,
     graphics: Option<&GraphicsRegion>,
+    print: Option<&crate::print_section::PrintRegion>,
 ) -> Option<Value> {
     let mut regions = Vec::new();
+    if let Some(print) = print {
+        regions.push(print.to_hcs_region());
+    }
     if let Some(pictures) = pictures {
         if let Some(entries) = pictures.to_hcs()["Regions"].as_array() {
             regions.extend(entries.iter().cloned());

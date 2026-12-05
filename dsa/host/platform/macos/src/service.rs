@@ -293,6 +293,8 @@ impl Planner {
             network: self.config.network,
             mac_address: Some(mac_address_for(&self.name)),
             listen_ports,
+            // The launcher maps this boot's memory for print documents when it starts the VM.
+            print_memory: None,
         };
         // The user's device identity on this Mac, read again at each start.
         let properties = self
@@ -313,7 +315,9 @@ impl Planner {
                 dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
-            }) + &verified.bootconfig()
+            }) + &verified.bootconfig_for_data(&self.user.disk(), &|line| {
+                eprintln!("{}: {line}", self.name)
+            })
                 // The user's adb public key, so developer mode's adb connects without a prompt
                 // the guest cannot show.
                 + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
@@ -352,7 +356,7 @@ fn relay_port(mut listener: VsockListener, socket: PathBuf, stop: Stop) {
                 // Said once until it works again: a HAL that retries must not fill the log.
                 if !warned {
                     eprintln!(
-                        "relay: the guest's connection is dropped, nothing of this user's                          listens on {} ({why})",
+                        "relay: the guest's connection is dropped, nothing of this user's listens on {} ({why})",
                         socket.display()
                     );
                     warned = true;
@@ -455,7 +459,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         shared.user.boot_dir(),
         Some(shared.user.console_log()),
     )
-    .with_process(shared.process.clone());
+    .with_process(shared.process.clone())
+    .with_print_shared_memory(config.print_shared_memory_mb);
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
     let launcher = match window_manager(config) {

@@ -558,6 +558,19 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// What one line of `dsa memory --watch` says: the report, or why there is none. `None`
+    /// for a line of another kind.
+    pub fn from_watch_line(line: &str) -> Option<Result<Memory, Failure>> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        match value["event"].as_str()? {
+            "memory" => Some(Ok(Memory::read(&value))),
+            "error" | "unreachable" => Some(Err(Failure::from_client(
+                value["reason"].as_str().unwrap_or_default(),
+            ))),
+            _ => None,
+        }
+    }
+
     pub fn read(json: &Value) -> Memory {
         let host = items(json, "host")
             .iter()

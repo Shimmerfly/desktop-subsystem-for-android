@@ -72,10 +72,13 @@ file(GLOB_RECURSE COMMON_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/and
 
 add_executable(dsa-sensors
     src/main.cpp
+    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
     src/sensors_service.cpp
     src/sensor_table.cpp
     src/sensor_messages.cpp
     src/event_queue.cpp
+    src/wake_lock.cpp
+    src/kernel_wake_lock.cpp
     src/host_link.cpp
     ${SENSORS_AIDL_SOURCES}
     ${COMMON_AIDL_SOURCES}
@@ -86,7 +89,7 @@ add_executable(dsa-sensors
 file(GLOB DSA_SENSORS_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 set_source_files_properties(${DSA_SENSORS_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
-target_include_directories(dsa-sensors PRIVATE src)
+target_include_directories(dsa-sensors PRIVATE src ${REPO_DIR}/dsa/guest/device_ports)
 target_include_directories(dsa-sensors SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include
     ${BINDER_NDK}/include_cpp

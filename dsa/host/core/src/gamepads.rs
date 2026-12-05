@@ -543,8 +543,7 @@ pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focu
 /// [`follow_events`].
 pub const POLL: Duration = Duration::from_millis(8);
 
-/// How long [`follow`] waits before trying the service again: no event says when the service
-/// comes back.
+/// How long [`follow_events`] waits before trying the service again.
 const RETRY: Duration = Duration::from_secs(2);
 
 /// How long [`follow`] waits for the service to answer.
@@ -802,9 +801,12 @@ impl Link {
 /// [`POLL`]: every connection, disconnection and change of state, and each rumble effect an app
 /// plays back to the controller's motors, for as long as it lasts. `active` says whether a
 /// window of the user's Android is in front. For a platform that can only read its
-/// controllers; one that hears them uses [`follow_events`].
+/// controllers; one that hears them uses [`follow_events`]. A lost connection is made again
+/// as [`crate::follower::Reconnect`] says, so a service that is away wakes nothing until
+/// `starts` says it listens.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn crate::follower::ServiceStarts,
     build: &str,
     source: &mut dyn GamepadSource,
     active: &dyn Fn() -> bool,
@@ -812,7 +814,8 @@ pub fn follow(
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = crate::follower::Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_gamepads());
         let mut stream = match stream {
@@ -824,7 +827,6 @@ pub fn follow(
                     ));
                     warned = true;
                 }
-                crate::follower::wait(stop, RETRY);
                 continue;
             }
         };
@@ -855,7 +857,7 @@ pub fn follow(
             });
         }
         link.end(&mut |pad, strong, weak| source.rumble(pad, strong, weak));
-        crate::follower::wait(stop, RETRY);
+        reach.ended();
     }
 }
 

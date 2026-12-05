@@ -49,6 +49,41 @@ public enum SensorKind
    * <code>SENSOR_KIND_LIGHT = 4;</code>
    */
   SENSOR_KIND_LIGHT(4),
+  /**
+   * <pre>
+   * The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+   * calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+   * </pre>
+   *
+   * <code>SENSOR_KIND_MAGNETIC_FIELD = 5;</code>
+   */
+  SENSOR_KIND_MAGNETIC_FIELD(5),
+  /**
+   * <pre>
+   * Air pressure, in hectopascals.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_PRESSURE = 6;</code>
+   */
+  SENSOR_KIND_PRESSURE(6),
+  /**
+   * <pre>
+   * The distance to the nearest object, in centimetres. A sensor that only knows near or far
+   * gives 0 for near and its max_range for far.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_PROXIMITY = 7;</code>
+   */
+  SENSOR_KIND_PROXIMITY(7),
+  /**
+   * <pre>
+   * The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+   * flat open, 360 folded all the way back.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_HINGE_ANGLE = 8;</code>
+   */
+  SENSOR_KIND_HINGE_ANGLE(8),
   UNRECOGNIZED(-1),
   ;
 
@@ -88,6 +123,41 @@ public enum SensorKind
    * <code>SENSOR_KIND_LIGHT = 4;</code>
    */
   public static final int SENSOR_KIND_LIGHT_VALUE = 4;
+  /**
+   * <pre>
+   * The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+   * calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+   * </pre>
+   *
+   * <code>SENSOR_KIND_MAGNETIC_FIELD = 5;</code>
+   */
+  public static final int SENSOR_KIND_MAGNETIC_FIELD_VALUE = 5;
+  /**
+   * <pre>
+   * Air pressure, in hectopascals.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_PRESSURE = 6;</code>
+   */
+  public static final int SENSOR_KIND_PRESSURE_VALUE = 6;
+  /**
+   * <pre>
+   * The distance to the nearest object, in centimetres. A sensor that only knows near or far
+   * gives 0 for near and its max_range for far.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_PROXIMITY = 7;</code>
+   */
+  public static final int SENSOR_KIND_PROXIMITY_VALUE = 7;
+  /**
+   * <pre>
+   * The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+   * flat open, 360 folded all the way back.
+   * </pre>
+   *
+   * <code>SENSOR_KIND_HINGE_ANGLE = 8;</code>
+   */
+  public static final int SENSOR_KIND_HINGE_ANGLE_VALUE = 8;
 
 
   @java.lang.Override
@@ -116,6 +186,10 @@ public enum SensorKind
       case 2: return SENSOR_KIND_GYROSCOPE;
       case 3: return SENSOR_KIND_ROTATION_VECTOR;
       case 4: return SENSOR_KIND_LIGHT;
+      case 5: return SENSOR_KIND_MAGNETIC_FIELD;
+      case 6: return SENSOR_KIND_PRESSURE;
+      case 7: return SENSOR_KIND_PROXIMITY;
+      case 8: return SENSOR_KIND_HINGE_ANGLE;
       default: return null;
     }
   }

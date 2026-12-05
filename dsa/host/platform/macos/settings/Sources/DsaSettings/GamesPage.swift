@@ -13,6 +13,7 @@ import SwiftUI
 /// come, go and move, and the list as apps are installed and uninstalled.
 struct GamesPage: View {
     @ObservedObject var vm: GamesViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -72,7 +73,7 @@ struct GamesPage: View {
             await vm.refresh()
             // Each watch runs dsa as a child process; leaving the page cancels them, which ends
             // dsa.
-            await vm.watchPage(retry: 5)
+            await vm.watchPage(appsNews: status.news(), controllersNews: status.news())
         }
         // The list, the picker, the controllers, the key maps and their icons go when the page
         // is left.

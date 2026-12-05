@@ -12,15 +12,16 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::{Ceremony, CeremonyResult, PasskeyEvent};
-use crate::host_api::HostApiClient;
+use crate::follower::{watch_until_ended, Reconnect, ServiceStarts};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::queue::{Bell, Receiver, Sender};
 
 type Hook = Box<dyn Fn() + Send>;
 
@@ -110,31 +111,39 @@ pub struct PasskeyFollowing {
     pub build: &'static str,
     /// How long a request to the service is waited for.
     pub answer: Duration,
-    /// How long to wait before connecting again after the service could not be reached.
-    pub retry: Duration,
-    /// How long the watch waits for the service before it looks for finished ceremonies again.
-    pub poll: Duration,
     /// The name of each ceremony's thread.
     pub thread_name: &'static str,
 }
 
-/// Performs the passkey ceremonies of the user's Android until `stop`. `wait` is how the host
-/// waits out the retry time (it may end early when `stop` is set).
+/// Performs the passkey ceremonies of the user's Android until `stop`.
+///
+/// The watch waits for ceremonies with no time limit, and a ceremony that ends rings the
+/// follower, which then reports it. A lost connection is made again as [`Reconnect`] says, so
+/// a service that is away wakes nothing until `starts` says it listens; what finished meanwhile
+/// is reported once a connection is made. Nothing wakes on a timer.
 pub fn follow_passkeys(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     following: &PasskeyFollowing,
     run: &PasskeyRun,
-    stop: &AtomicBool,
-    wait: &dyn Fn(Duration),
+    stop: &Stop,
     log: &PasskeyLog,
 ) {
-    let (done_tx, done) = mpsc::channel();
+    let bell = Bell::new();
+    let _ringing = stop.close_on_stop(bell.closer());
+    let (done_tx, done) = crate::queue::channel();
+    done.ring(&bell);
     let mut running: HashMap<u64, Arc<Cancel>> = HashMap::new();
     let mut last_error = String::new();
-    while !stop.load(Ordering::Relaxed) {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let watch = HostApiClient::connect(&mut *connector, following.build, following.answer)
-            .and_then(|client| client.watch_passkeys());
-        let mut watch = match watch {
+            .and_then(|client| client.watch_passkeys())
+            .and_then(|watch| {
+                let closer = watch.closer()?;
+                Ok((watch, closer))
+            });
+        let (mut watch, closer) = match watch {
             Ok(watch) => watch,
             Err(error) => {
                 let error = error.to_string();
@@ -142,16 +151,18 @@ pub fn follow_passkeys(
                     log(&format!("passkeys cannot reach the service: {error}"));
                     last_error = error;
                 }
-                report(connector, following, &done, &mut running, log);
-                wait(following.retry);
                 continue;
             }
         };
         last_error.clear();
-        while !stop.load(Ordering::Relaxed) {
-            report(connector, following, &done, &mut running, log);
-            match watch.next(following.poll) {
-                Ok(Some(PasskeyEvent::Ceremony { id, ceremony })) => {
+        let ended = watch_until_ended(
+            stop,
+            &bell,
+            closer,
+            || watch.next(UNTIL_CLOSED).map_err(|e| e.to_string()),
+            |event| match event {
+                None => report(&mut *connector, following, &done, &mut running, log),
+                Some(PasskeyEvent::Ceremony { id, ceremony }) => {
                     let cancel = Arc::new(Cancel::new());
                     running.insert(id, Arc::clone(&cancel));
                     start(
@@ -164,20 +175,19 @@ pub fn follow_passkeys(
                         Arc::clone(log),
                     );
                 }
-                Ok(Some(PasskeyEvent::Withdrawn { id })) => {
+                Some(PasskeyEvent::Withdrawn { id }) => {
                     if let Some(cancel) = running.get(&id) {
                         cancel.withdraw();
                     }
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    log(&format!(
-                        "the passkeys' connection to the service ended: {error}"
-                    ));
-                    break;
-                }
-            }
+            },
+        );
+        if let Some(error) = ended {
+            log(&format!(
+                "the passkeys' connection to the service ended: {error}"
+            ));
         }
+        reach.ended();
     }
     // The follower is ending: what still runs is canceled in the host's prompt.
     for cancel in running.values() {

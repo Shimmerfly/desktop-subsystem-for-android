@@ -1589,6 +1589,21 @@ impl ClientPresence {
         self.last_asked = None;
         std::mem::replace(&mut self.active, false).then_some(PresenceChange::Stop)
     }
+
+    /// When [`poll`](Self::poll) may next say stop, for a watch that sleeps until then and
+    /// not on a timer: `None` while nothing is watched, or while a client listens (only its
+    /// going, which wakes the watch, can start the grace). A client's going should be told
+    /// with one `poll` while it still listened, so the grace starts then.
+    pub fn due(&self, listening: bool) -> Option<Instant> {
+        if !self.active || listening {
+            return None;
+        }
+        Some(
+            self.last_asked
+                .and_then(|at| at.checked_add(self.grace))
+                .unwrap_or_else(Instant::now),
+        )
+    }
 }
 
 /// The least time between two one-off reads of a window's tree for a client that is not an

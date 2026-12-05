@@ -80,8 +80,17 @@ use dsa_host_core::clock_trace::ClockTrace;
 /// service needs again faults back in; nothing a running Android uses is touched, since none
 /// runs.
 ///
+/// The thread sleeps until the session changes state, which the session rings where it
+/// changes it, or until the stop settles; the session rings once more as it goes away.
+///
 /// [`Presence`]: dsa_host_core::android_presence::Presence
 fn trim_while_stopped(session: std::sync::Weak<Session>) {
+    let changed = dsa_host_core::queue::Bell::new();
+    match session.upgrade() {
+        Some(session) => session.ring_on_change(&changed),
+        None => return,
+    }
+    let mut seen = 0;
     let mut presence = dsa_host_core::android_presence::Presence::new();
     loop {
         let Some(session) = session.upgrade() else {
@@ -92,7 +101,7 @@ fn trim_while_stopped(session: std::sync::Weak<Session>) {
         if presence.release_due(Instant::now()) {
             crate::compositor::trim::give_back_minimized();
         }
-        thread::sleep(Duration::from_secs(1));
+        changed.wait_until(&mut seen, presence.release_at());
     }
 }
 
@@ -928,29 +937,45 @@ fn give_back_mapped_pages(
     androids: &dyn UserAndroids,
     root: &crate::paths::MachineRoot,
     build: &str,
-    stop: &AtomicBool,
+    stop: &dsa_transport::Stop,
 ) {
-    use dsa_host_core::direct_mapped::{MappedPagesTrim, MAPPED_PAGES_CHECK};
+    use dsa_host_core::direct_mapped::MappedPagesTrim;
+    use dsa_host_core::tasks::TaskWatch;
     let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
         std::collections::HashMap::new();
     let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut next = Instant::now() + MAPPED_PAGES_CHECK;
-    while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_secs(1));
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + MAPPED_PAGES_CHECK;
+    // What can change how many pages a VM holds rings this: an Android made, starting,
+    // stopping, dozing or waking (its state), an app's window opening or closing (its tasks).
+    // Nothing announces the reads themselves, so the counter is read then, and at the end of
+    // the gap after a give-back while the VM still holds enough to give back.
+    let changed = dsa_host_core::queue::Bell::new();
+    androids.ring_on_change(&changed);
+    let _closing = stop.close_on_stop(changed.closer());
+    let mut tasks: std::collections::HashMap<(String, String), TaskWatch> =
+        std::collections::HashMap::new();
+    let mut seen = 0;
+    loop {
         let mut running = std::collections::HashSet::new();
+        let mut next: Option<Instant> = None;
         for (user, state) in androids.running() {
             if state == dsa_host_core::session::SessionState::Stopped {
                 continue;
             }
-            let Some(vm_id) = androids.android(&user).ok().and_then(|a| a.vm_id()) else {
+            let Ok(android) = androids.android(&user) else {
+                continue;
+            };
+            let Some(vm_id) = android.vm_id() else {
                 continue;
             };
             let key = (user.clone(), vm_id.clone());
             running.insert(key.clone());
+            if let Some(watch) = tasks.get(&key) {
+                // Read only to empty the queue: that the tasks changed is all that matters.
+                let _ = watch.events.try_iter().count();
+            } else if let Some(watch) = android.watch_tasks() {
+                watch.events.ring(&changed);
+                tasks.insert(key.clone(), watch);
+            }
             let pids = crate::host_memory::vm_processes(&vm_id).unwrap_or_default();
             for pid in pids {
                 let Some((_, before)) = crate::host_memory::shared_working_set(pid) else {
@@ -958,35 +983,41 @@ fn give_back_mapped_pages(
                 };
                 let now = Instant::now();
                 let trim = trims.entry(key.clone()).or_default();
-                if !trim.due(now, before) {
-                    continue;
+                let mut held = before;
+                if trim.due(now, before) {
+                    let disks = root.direct_mapped();
+                    let addons = root.user_addon_disk(&user);
+                    match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
+                        Ok(_) => {
+                            let after = crate::host_memory::shared_working_set(pid)
+                                .map_or(before, |(_, shared)| shared);
+                            held = after;
+                            if let Some(line) = trim.gave_back(now, before, after) {
+                                eprintln!("{build}: {user}: {line}");
+                            }
+                        }
+                        Err(why) => {
+                            // Said once a boot; tried again after the gap.
+                            trim.failed(now);
+                            if failed.insert(key.clone()) {
+                                eprintln!(
+                                    "{build}: {user}: direct-mapped: the mapped disks' pages                                      cannot be taken out of the VM's working set ({why}); they                                      stay until Windows is short of memory"
+                                );
+                            }
+                        }
+                    }
                 }
-                let disks = root.direct_mapped();
-                let addons = root.user_addon_disk(&user);
-                match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
-                    Ok(_) => {
-                        let after = crate::host_memory::shared_working_set(pid)
-                            .map_or(before, |(_, shared)| shared);
-                        if let Some(line) = trim.gave_back(now, before, after) {
-                            eprintln!("{build}: {user}: {line}");
-                        }
-                    }
-                    Err(why) => {
-                        // Said once a boot; tried again after the gap.
-                        trim.failed(now);
-                        if failed.insert(key.clone()) {
-                            eprintln!(
-                                "{build}: {user}: direct-mapped: the mapped disks' pages cannot \
-                                 be taken out of the VM's working set ({why}); they stay until \
-                                 Windows is short of memory"
-                            );
-                        }
-                    }
+                if let Some(at) = trim.next_due(now, held) {
+                    next = Some(next.map_or(at, |next| next.min(at)));
                 }
             }
         }
         trims.retain(|key, _| running.contains(key));
         failed.retain(|key| running.contains(key));
+        tasks.retain(|key, _| running.contains(key));
+        if !changed.wait_until(&mut seen, next) {
+            return;
+        }
     }
 }
 
@@ -1045,6 +1076,9 @@ where
         "{build}: serving the local API on \\\\.\\pipe\\{}",
         config.pipe_name
     );
+    // The pipe is there now: a client waiting for the service to start learns of it, and its
+    // connection is answered once the service is ready.
+    crate::scm::report_listening();
     if config.test_package {
         eprintln!(
             "{build}: this is a TEST PACKAGE made to check the installer: its kernel and \
@@ -1150,7 +1184,7 @@ where
     // Every user's Android follows the computer's power.
     let power = Arc::new(PowerHub::new());
     {
-        let (power, stop) = (Arc::clone(&power), Arc::clone(&stop));
+        let (power, stop) = (Arc::clone(&power), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-power".into())
             .spawn(move || crate::power::follow(power, stop))
@@ -1340,8 +1374,11 @@ where
     }
     if config.direct_mapped_images {
         let androids = androids.clone();
-        let (worker_build, stop, root) =
-            (build.to_string(), Arc::clone(&stop), config.machine_root());
+        let (worker_build, stop, root) = (
+            build.to_string(),
+            stop_signal.clone(),
+            config.machine_root(),
+        );
         if let Err(error) = thread::Builder::new()
             .name("dsa-mapped-pages".into())
             .spawn(move || give_back_mapped_pages(&*androids, &root, &worker_build, &stop))

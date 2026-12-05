@@ -31,10 +31,12 @@
 //! does with one on the host goes back with [`HostApiClient::act_on_notification`], on any
 //! connection.
 //!
-//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) receives the
-//! documents apps in the caller's Android print, each whole job to one watcher only, and prints
-//! them on the host. It says what became of each with [`HostApiClient::report_print_job`], on
-//! any connection, and the service passes that to the caller's Android.
+//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) hears each print job
+//! an app in the caller's Android starts, each job to one watcher only, and opens its print
+//! dialog for it. It asks for the app's document with [`HostApiClient::lay_out_print_job`], on
+//! any connection, and the documents come on the watch. It says what became of each job with
+//! [`HostApiClient::report_print_job`], on any connection, and the service passes that to the
+//! caller's Android.
 //!
 //! A client that watches widgets ([`HostApiClient::watch_widgets`]) receives the widgets placed
 //! on the caller's desktop, each with where its window goes, then every frame and change. The
@@ -107,7 +109,10 @@ use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome};
 use crate::notifications::{
     self, Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{self, PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+use crate::print::{
+    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
+    PrintRequest,
+};
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
@@ -221,6 +226,13 @@ pub trait UserAndroid: Send + Sync {
     fn vm_id(&self) -> Option<String> {
         None
     }
+    /// Rings `bell` whenever what [`UserAndroid::state`], [`UserAndroid::last_reason`] or
+    /// [`UserAndroid::vm_id`] says may have changed. The watch of the status waits on it
+    /// instead of asking every so often. Nothing rings it for an Android whose state never
+    /// changes.
+    fn ring_on_status_change(&self, bell: &Bell) {
+        let _ = bell;
+    }
     /// The app tasks of this Android now, and every change to them from now on. `None` when
     /// this Android does not report its tasks.
     fn watch_tasks(&self) -> Option<TaskWatch> {
@@ -251,6 +263,14 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not report its memory".into(),
         ))
+    }
+    /// Rings `bell` whenever what the memory report says of this Android may have changed:
+    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
+    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a request that waits for a new report, wait on it instead of asking every so often. An
+    /// Android that tells nothing more rings it where its state changes.
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        self.ring_on_status_change(bell);
     }
     /// Lets this Android be frozen once it has been in Doze a while (`on`), or never, as the
     /// user's freeze setting says.
@@ -286,6 +306,11 @@ pub trait UserAndroid: Send + Sync {
     /// as the user's setting says.
     fn links_in_android(&self, on: bool) {
         let _ = on;
+    }
+    /// The host has just started listening on this Android's device port `port`, so a HAL in
+    /// it that could not reach the port tries again.
+    fn device_port_listening(&self, port: u32) {
+        let _ = port;
     }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
@@ -368,10 +393,23 @@ pub trait UserAndroid: Send + Sync {
     fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
         None
     }
-    /// The documents this Android prints from now on. `None` when it does not print on the
-    /// host.
+    /// The print jobs this Android's apps start from now on, and their documents. `None` when
+    /// it does not print on the host.
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         None
+    }
+    /// Asks the app that prints one of this Android's print jobs for its document laid out as
+    /// `layout`.
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        let _ = (job_id, layout_id, layout);
+        Err(TaskRequestError::Failed(
+            "this Android does not print on the host".into(),
+        ))
     }
     /// Tells this Android what became of one of its print jobs.
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -379,6 +417,11 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not print on the host".into(),
         ))
+    }
+    /// The client reads a document of one of this Android's print jobs no more, where it lies in
+    /// the memory Android shares for print documents: that memory may carry the next document.
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        let _ = (job_id, layout_id);
     }
     /// The address lookups of this Android's apps from now on. `None` when the host does not
     /// answer them.
@@ -962,6 +1005,9 @@ impl UserAndroid for Session {
     fn vm_id(&self) -> Option<String> {
         Session::vm_id(self)
     }
+    fn ring_on_status_change(&self, bell: &Bell) {
+        Session::ring_on_change(self, bell)
+    }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
     }
@@ -1008,6 +1054,9 @@ impl UserAndroid for Session {
     }
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         Session::request_guest_memory(self).map_err(request_error)
+    }
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        Session::ring_on_memory_change(self, bell)
     }
     fn share_clipboard(&self, on: bool) {
         Session::share_clipboard(self, on)
@@ -1076,6 +1125,9 @@ impl UserAndroid for Session {
     fn links_in_android(&self, on: bool) {
         Session::links_in_android(self, on)
     }
+    fn device_port_listening(&self, port: u32) {
+        Session::device_port_listening(self, port)
+    }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
     }
@@ -1124,8 +1176,19 @@ impl UserAndroid for Session {
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         Some(Session::watch_print_jobs(self))
     }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        Session::lay_out_print_job(self, job_id, layout_id, layout).map_err(request_error)
+    }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        Session::release_print_document(self, job_id, layout_id)
     }
     fn backup(&self) -> Option<Arc<BackupService>> {
         Session::backup(self)
@@ -1369,6 +1432,12 @@ pub trait UserAndroids: Send + Sync {
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         Vec::new()
     }
+    /// Rings `bell` whenever any user's Android changes its state or VM
+    /// ([`UserAndroid::ring_on_status_change`]), and when a user's Android is made, so the
+    /// service's own work that follows every Android sleeps until then.
+    fn ring_on_change(&self, bell: &Bell) {
+        let _ = bell;
+    }
 }
 
 /// The answer to a request to update DSA itself.
@@ -1507,6 +1576,8 @@ pub trait UpdateProgram: Send + Sync {
 pub struct PerUser<F> {
     create: F,
     androids: Mutex<HashMap<String, Arc<dyn UserAndroid>>>,
+    /// The bells of [`UserAndroids::ring_on_change`], given to each Android as it is made.
+    followers: Mutex<Vec<Bell>>,
 }
 
 impl<F> PerUser<F>
@@ -1517,6 +1588,7 @@ where
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
+            followers: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1573,6 +1645,16 @@ where
         }
         let android = (self.create)(user)?;
         androids.insert(user.to_string(), Arc::clone(&android));
+        drop(androids);
+        for bell in self
+            .followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            android.ring_on_status_change(bell);
+            bell.ring();
+        }
         Ok(android)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
@@ -1584,6 +1666,16 @@ where
     }
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         self.snapshot()
+    }
+    fn ring_on_change(&self, bell: &Bell) {
+        // Kept first, so an Android made meanwhile gets it either way.
+        self.followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(bell.clone());
+        for (_, android) in self.snapshot() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 
@@ -2187,14 +2279,21 @@ macro_rules! stream_handles {
 }
 
 stream_handles!(
+    TaskStream,
+    NotificationStream,
     ClipboardStream,
     LanguageServiceStream,
     BluetoothServiceStream,
     LocationStream,
     GeocodeStream,
     ShareStream,
+    PrintStream,
     LinkStream,
     WidgetStream,
+    StatusStream,
+    MemoryStream,
+    PasskeyCeremonyWatch,
+    BackgroundStream,
     crate::app_audio::AppAudioStream
 );
 
@@ -3070,6 +3169,29 @@ pub struct HostApiService {
     key_map_watchers: games::Watchers,
     /// The connections that watch each user's controllers for the Games page.
     gamepad_watchers: games::Watchers,
+    /// Each save of settings, which the watches of the status pass on.
+    settings_saves: Arc<SettingsSaves>,
+}
+
+/// The saves of settings through this service, for the watches of the status: how many there
+/// have been, and the bells of the watches waiting for the next. Every save rings every watch,
+/// since the machine's settings belong to every user; a watch only says that settings were
+/// saved, and its client reads its own again.
+#[derive(Default)]
+struct SettingsSaves {
+    count: std::sync::atomic::AtomicU64,
+    bells: crate::queue::Bells,
+}
+
+impl SettingsSaves {
+    fn saved(&self) {
+        self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.bells.ring();
+    }
+
+    fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -3122,6 +3244,7 @@ impl HostApiService {
             gamepad_hub: crate::gamepads::GamepadHub::default(),
             key_map_watchers: games::Watchers::default(),
             gamepad_watchers: games::Watchers::default(),
+            settings_saves: Arc::new(SettingsSaves::default()),
         }
     }
 
@@ -3414,6 +3537,12 @@ impl HostApiService {
             }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchStatus(_)) = request.body {
+                return self.watch_status(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchMemory(_)) = request.body {
+                return self.watch_memory(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
                 return self.watch_print_jobs(connection, &peer, request.id);
@@ -4470,11 +4599,143 @@ impl HostApiService {
         );
     }
 
+    /// Answers a WatchStatus request, then tells the client the state of its Android, why it
+    /// last stopped and its VM, at once and again each time one of them changes, and that
+    /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
+    /// of that changes: the session rings the stream's bell where it changes state, and a
+    /// save rings it too. The client sends nothing more: anything it sends closes the
+    /// connection, except a frame that cannot be read, which is dropped.
+    fn watch_status(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        // Followed before the first read, so a change made while it is read rings again.
+        android.ring_on_status_change(&bell);
+        let saves = Arc::clone(&self.settings_saves);
+        saves.bells.add(bell.clone());
+        let mut told: Option<StatusNow> = None;
+        let mut saves_told = saves.count();
+        // Where adb auto-connect stands is part of the settings the caller reads.
+        let mut adb_told = self.adb_auto_connect_now(&peer.user);
+        let mut versions_told = self.versions_now(peer);
+        carry_stream(
+            connection,
+            peer,
+            "watches the status",
+            bell,
+            |out| {
+                let now = StatusNow::of(&*android);
+                if told.as_ref() != Some(&now) {
+                    if !out.send(Body::StatusChange(now.to_wire())) {
+                        return false;
+                    }
+                    told = Some(now);
+                }
+                let saved = saves.count();
+                let adb = self.adb_auto_connect_now(&peer.user);
+                if saved != saves_told || adb != adb_told {
+                    if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
+                        return false;
+                    }
+                    saves_told = saved;
+                    adb_told = adb;
+                }
+                let versions = self.versions_now(peer);
+                if versions != versions_told {
+                    if !out.send(Body::AndroidVersionsChanged(
+                        types::AndroidVersionsChanged {},
+                    )) {
+                        return false;
+                    }
+                    versions_told = versions;
+                }
+                true
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the status"),
+        );
+    }
+
+    /// Answers a WatchMemory request, then sends a MemoryChanged each time what GetMemory
+    /// answers may have changed, as the Android rings for it
+    /// ([`UserAndroid::ring_on_memory_change`]): one for the rings that came while the last
+    /// was sent. Nothing is sent, and nothing wakes, while none of it changes. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be
+    /// read, which is dropped.
+    fn watch_memory(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
+        // The first turn is the watch's start, which the client read already.
+        let mut started = false;
+        carry_stream(
+            connection,
+            peer,
+            "watches the memory",
+            bell,
+            |out| {
+                if !std::mem::replace(&mut started, true) {
+                    return true;
+                }
+                out.send(Body::MemoryChanged(types::MemoryChanged {}))
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the memory"),
+        );
+    }
+
+    /// What GetAndroidVersions would answer `peer` now, for the watch of the status to tell
+    /// when it changes; `None` where this service keeps no images or cannot read them.
+    fn versions_now(&self, peer: &Peer) -> Option<types::AndroidVersions> {
+        match self.android_versions(peer, None) {
+            response::Body::AndroidVersions(versions) => Some(versions),
+            _ => None,
+        }
+    }
+
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
-    /// it until the client goes away: each job as its offer and its document in pieces, and
-    /// each job withdrawn. The client sends nothing more: anything it sends closes the
-    /// connection, except a frame that cannot be read, which is dropped. A job that cannot be
-    /// sent fails in Android, so it does not wait for an answer that never comes.
+    /// it until the client goes away: each job an app starts as its offer, each document its
+    /// layouts make (in pieces, or as its place in the memory Android shares for print
+    /// documents), each layout the app could not make, and each job withdrawn. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be read,
+    /// which is dropped. A job whose offer or document cannot be sent fails in Android, so the app
+    /// does not wait for an answer that never comes. Once the watch ends, every document it gave
+    /// in the shared memory is released: a client that went away reads none of them any more.
     fn watch_print_jobs(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
         let watched = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
@@ -4508,33 +4769,63 @@ impl HostApiService {
         }
         let bell = Bell::new();
         watch.ring(&bell);
+        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
         carry_stream(
             connection,
             peer,
             "watches print jobs",
             bell,
             |out| {
-                pass_on(&watch, |event| match event {
-                    PrintEvent::Job(job) => {
-                        let job_id = job.job_id;
-                        if send_print_job(out, &job) {
-                            return true;
+                pass_on(&watch, |event| {
+                    let job_id = event.job_id();
+                    if let PrintEvent::Document(document) = &event {
+                        if document.pdf.is_shared() {
+                            shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((document.job_id, document.layout_id));
                         }
+                    }
+                    let sent = match event {
+                        PrintEvent::Job(request) => {
+                            out.send(Body::PrintJobOffer(types::PrintJobOffer {
+                                job_id: request.job_id,
+                                package_name: request.package_name,
+                                app_label: request.app_label,
+                                document_name: request.document_name,
+                            }))
+                        }
+                        PrintEvent::Document(document) => send_print_document(out, &document),
+                        PrintEvent::LayoutFailed {
+                            job_id,
+                            layout_id,
+                            why,
+                        } => out.send(Body::PrintJobLayoutFailed(types::PrintJobLayoutFailed {
+                            job_id,
+                            layout_id,
+                            message: why,
+                        })),
+                        PrintEvent::Withdrawn { job_id } => {
+                            return out
+                                .send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
+                        }
+                    };
+                    if !sent {
                         let _ = android.print_result(
                             job_id,
                             &PrintOutcome::Failed(
                                 "the desktop session that was to print it went away".into(),
                             ),
                         );
-                        false
                     }
-                    PrintEvent::Withdrawn { job_id } => {
-                        out.send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
-                    }
+                    sent
                 })
             },
             |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
         );
+        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            android.release_print_document(job_id, layout_id);
+        }
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -4690,6 +4981,36 @@ impl HostApiService {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(_)) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Passes a print dialog's layout to the app of the caller's Android that prints the job.
+    fn lay_out_print_job(&self, peer: &Peer, layout: types::LayOutPrintJob) -> response::Body {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let (job_id, layout_id) = (layout.job_id, layout.layout_id);
+        match android.lay_out_print_job(job_id, layout_id, &layout_from_wire(layout)) {
+            Ok(()) => response::Body::Done(types::Done {}),
+            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Releases a document the client read in the memory the caller's Android shares for print
+    /// documents. Answered with Done, also for a document it no longer holds.
+    fn release_print_job_document(
+        &self,
+        peer: &Peer,
+        release: types::ReleasePrintJobDocument,
+    ) -> response::Body {
+        match self.androids.android(&peer.user) {
+            Ok(android) => {
+                android.release_print_document(release.job_id, release.layout_id);
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -6096,10 +6417,14 @@ impl HostApiService {
             Some(request::Body::SetDeviceIdentity(set)) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))
             }
-            Some(request::Body::GetMemory(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::GetMemory(get)) => match self.androids.android(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
-                    let memory = self.memory_of(&peer.user, &*android);
+                    let memory = if get.last_report {
+                        self.last_memory_of(&peer.user, &*android)
+                    } else {
+                        self.memory_of(&peer.user, &*android)
+                    };
                     response::Body::Memory(snapshot_to_wire(&memory))
                 }
             },
@@ -6278,6 +6603,15 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::ReportDevicePort(report)) => {
+                match self.androids.android(&peer.user) {
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                    Ok(android) => {
+                        android.device_port_listening(report.port);
+                        response::Body::Done(types::Done {})
+                    }
+                }
+            }
             Some(request::Body::ListGamepads(_)) => self.gamepads(peer, None),
             Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(peer, Some(set)),
             Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
@@ -6302,6 +6636,10 @@ impl HostApiService {
             }
             Some(request::Body::ActOnNotification(act)) => self.act_on_notification(peer, act),
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
+            Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
+            Some(request::Body::ReleasePrintJobDocument(release)) => {
+                self.release_print_job_document(peer, release)
+            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ReportShare(report)) => self.report_share(peer, report),
             Some(request::Body::SetAppVolume(set)) => self.set_app_volume(peer, set),
@@ -6393,9 +6731,13 @@ impl HostApiService {
                         | request::Body::WatchLinks(_)
                         | request::Body::OpenFile(_)
                         | request::Body::WatchNotifications(_)
+                        | request::Body::WatchStatus(_)
+                        | request::Body::WatchMemory(_)
                         | request::Body::ActOnNotification(_)
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
+                        | request::Body::LayOutPrintJob(_)
+                        | request::Body::ReleasePrintJobDocument(_)
                         | request::Body::ListBackgroundApps(_)
                         | request::Body::WatchBackgroundApps(_)
                         | request::Body::ActOnBackgroundApp(_)
@@ -6443,6 +6785,7 @@ impl HostApiService {
                         | request::Body::WatchPasskeys(_)
                         | request::Body::ReportPasskeyCeremony(_)
                         | request::Body::ReportTouchGestures(_)
+                        | request::Body::ReportDevicePort(_)
                         | request::Body::ReportGraphics(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
@@ -6526,21 +6869,36 @@ impl HostApiService {
         }
     }
 
-    /// The memory of `user`'s Android now. A running Android is asked for a fresh report,
-    /// which is waited for a moment; a slow one leaves the last report in its place.
+    /// What the memory of `user`'s Android is now: the guest's report, after asking it for a
+    /// new one and waiting at most the service's memory wait for it, and the host's processes
+    /// as the platform measures them. The wait ends as soon as the report comes: it sleeps on
+    /// [`UserAndroid::ring_on_memory_change`], not on a timer.
     pub fn memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let before = android.guest_memory().map(|report| report.age);
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
         if android.request_guest_memory().is_ok() {
             let deadline = Instant::now() + self.memory_wait;
-            while Instant::now() < deadline {
+            let mut seen = 0;
+            loop {
                 let now = android.guest_memory().map(|report| report.age);
                 // A report younger than the one before arrived since the request.
-                if now.is_some_and(|age| before.is_none_or(|before| age < before)) {
+                if now.is_some_and(|age| before.is_none_or(|age_before| age < age_before)) {
                     break;
                 }
-                thread::sleep(Duration::from_millis(50));
+                if Instant::now() >= deadline || !bell.wait_until(&mut seen, Some(deadline)) {
+                    break;
+                }
             }
         }
+        // Let go by the Android at its next ring.
+        bell.close();
+        self.last_memory_of(user, android)
+    }
+
+    /// What the memory of `user`'s Android is now, with the guest's last report as it is: what
+    /// a client that follows the watch of the memory reads.
+    pub fn last_memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let vm_id = android.vm_id();
         MemorySnapshot {
             guest: android.guest_memory(),
@@ -7640,6 +7998,7 @@ impl HostApiService {
             if let Err(why) = store.set_app_windows(&peer.user, &replaced) {
                 return error(ErrorCode::Unavailable, why);
             }
+            self.settings_saves.saved();
             eprintln!(
                 "local API: {} changed the window settings of {}",
                 peer.user, set.package_name
@@ -7698,6 +8057,8 @@ impl HostApiService {
                     ChooseError::Store(why) => error(ErrorCode::Unavailable, why),
                 })
                 .inspect(|report| {
+                    // A choice of the version is a setting every watch hears of.
+                    self.settings_saves.saved();
                     eprintln!(
                         "local API: {} chose Android {} (now {}, moving to {})",
                         peer.user,
@@ -8053,6 +8414,8 @@ impl HostApiService {
         }
         match store.set(&peer.user, &wanted) {
             Ok(settings) => {
+                // Saved, whatever follows: the window managers read them again.
+                self.settings_saves.saved();
                 // The caller's Android follows the freeze, clipboard, link and developer mode
                 // settings at once.
                 if let Ok(android) = self.androids.android(&peer.user) {
@@ -8373,6 +8736,85 @@ pub struct Status {
     pub program_update: Option<ProgramProgress>,
 }
 
+/// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
+/// what [`Status`] says, and the runtime ID of its VM while one runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNow {
+    pub state: SessionState,
+    pub last_reason: Option<String>,
+    pub vm_id: Option<String>,
+    /// News about the Android image, as [`Status::update_notice`].
+    pub update_notice: Option<String>,
+    /// What keeps it from being ready, as [`Status::problem`].
+    pub problem: Option<String>,
+    /// Where an update of DSA stands, as [`Status::program_update`].
+    pub program_update: Option<ProgramProgress>,
+}
+
+impl StatusNow {
+    fn of(android: &dyn UserAndroid) -> StatusNow {
+        StatusNow {
+            state: android.state(),
+            last_reason: android.last_reason(),
+            vm_id: android.vm_id(),
+            update_notice: android.update_notice(),
+            problem: android.problem(),
+            program_update: android.program_update(),
+        }
+    }
+
+    /// The status as [`HostApiClient::status`] gives it.
+    pub fn status(&self) -> Status {
+        Status {
+            state: self.state,
+            last_reason: self.last_reason.clone(),
+            update_notice: self.update_notice.clone(),
+            problem: self.problem.clone(),
+            program_update: self.program_update.clone(),
+        }
+    }
+
+    fn to_wire(&self) -> types::StatusChange {
+        types::StatusChange {
+            state: to_wire(self.state) as i32,
+            last_reason: self.last_reason.clone().unwrap_or_default(),
+            vm_id: self.vm_id.clone().unwrap_or_default(),
+            update_notice: self.update_notice.clone().unwrap_or_default(),
+            problem: self.problem.clone().unwrap_or_default(),
+            program_update: self.program_update.as_ref().map(ProgramProgress::to_wire),
+        }
+    }
+
+    fn from_wire(change: types::StatusChange) -> Result<StatusNow, ClientError> {
+        Ok(StatusNow {
+            state: from_wire(change.state).ok_or_else(|| {
+                ClientError::Malformed(format!("unknown session state {}", change.state))
+            })?,
+            last_reason: Some(change.last_reason).filter(|reason| !reason.is_empty()),
+            vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
+            update_notice: Some(change.update_notice).filter(|notice| !notice.is_empty()),
+            problem: Some(change.problem).filter(|problem| !problem.is_empty()),
+            program_update: change
+                .program_update
+                .as_ref()
+                .and_then(ProgramProgress::from_wire),
+        })
+    }
+}
+
+/// What a watch of the status says ([`StatusStream::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusNews {
+    /// The caller's Android as it is now: the first one when the watch begins, then one for
+    /// each change.
+    Status(StatusNow),
+    /// Settings the caller follows were saved, or where adb auto-connect stands changed; it
+    /// reads the ones it uses again.
+    SettingsChanged,
+    /// What [`HostApiClient::android_versions`] answers changed; it asks again.
+    AndroidVersionsChanged,
+}
+
 /// The tasks of the caller's Android as the service reported them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskList {
@@ -8457,25 +8899,36 @@ pub const APP_START_ANDROID: Duration = Duration::from_secs(360);
 /// for. `api` reaches the service, `build` names the caller, and `waiting` is called once when
 /// it has to wait, so the caller can show that something is happening. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once Android is
-/// ready.
+/// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    poll: Duration,
     mut waiting: impl FnMut(),
 ) -> Result<(), String> {
-    let mut client = HostApiClient::connect(api, build, Duration::from_secs(5))
+    let mut client = HostApiClient::connect(&mut *api, build, Duration::from_secs(5))
         .map_err(|e| format!("Android cannot be started: {e}"))?;
     let mut told = false;
+    let watch = || HostApiClient::connect(api, build, Duration::from_secs(5))?.watch_status();
     client
-        .ensure_running(timeout, poll, |_| {
+        .ensure_running(timeout, watch, |_| {
             if !told {
                 told = true;
                 waiting();
             }
         })
         .map_err(|e| format!("Android did not start: {e}"))
+}
+
+/// Tells the service that the caller has just started listening on its Android's device port
+/// `port` (sound, video decoding, sensors, cameras), so a guest HAL that found no host there
+/// connects now. Every host's window manager or device lender calls this right after it binds
+/// a device port, for each VM it binds one for. `api` reaches the service and `build` names
+/// the caller. An error says why the service could not be told; the port serves all the same.
+pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
+    HostApiClient::connect(api, build, Duration::from_secs(5))
+        .and_then(|mut client| client.report_device_port(port))
+        .map_err(|e| format!("the service was not told of device port {port}: {e}"))
 }
 
 /// The client end of the local API.
@@ -8566,6 +9019,14 @@ impl HostApiClient {
         ))
     }
 
+    /// Tells the service that the caller has just started listening on its Android's device
+    /// port `port`, so the guest's HAL for it, if it found no host there, connects now.
+    pub fn report_device_port(&mut self, port: u32) -> Result<(), ClientError> {
+        self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
+            port,
+        }))
+    }
+
     /// Tells the service what the caller's graphics renderer runs on, which the settings then
     /// report; while it is unavailable the service does not start the caller's Android.
     pub fn report_graphics(&mut self, state: &GraphicsState) -> Result<(), ClientError> {
@@ -8604,10 +9065,46 @@ impl HostApiClient {
     /// asks Android for a fresh report first, so this takes a moment.
     pub fn memory(&mut self) -> Result<MemorySnapshot, ClientError> {
         let timeout = self.timeout + MEMORY_WAIT;
-        match self.exchange(request::Body::GetMemory(types::GetMemory {}), timeout)? {
+        self.get_memory(false, timeout)
+    }
+
+    /// How much memory the caller's Android takes, with the guest's last report as it is: what
+    /// a client that follows [`HostApiClient::watch_memory`] reads at each change.
+    pub fn last_memory(&mut self) -> Result<MemorySnapshot, ClientError> {
+        let timeout = self.timeout;
+        self.get_memory(true, timeout)
+    }
+
+    fn get_memory(
+        &mut self,
+        last_report: bool,
+        timeout: Duration,
+    ) -> Result<MemorySnapshot, ClientError> {
+        match self.exchange(
+            request::Body::GetMemory(types::GetMemory { last_report }),
+            timeout,
+        )? {
             response::Body::Memory(memory) => Ok(snapshot_from_wire(memory)),
             _ => Err(ClientError::Malformed(
                 "expected the memory of the caller's Android".into(),
+            )),
+        }
+    }
+
+    /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
+    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
+    /// here on, so the client is used up.
+    pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchMemory(types::WatchMemory {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(MemoryStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the memory is watched".into(),
             )),
         }
     }
@@ -9063,20 +9560,26 @@ impl HostApiClient {
     }
 
     /// Makes sure the caller's Android is ready: starts it when it is stopped, and waits at
-    /// most `timeout` for it to have finished booting with its agent connected, asking every
-    /// `poll`. `waiting` is called once whenever the state it waits through changes, so the
-    /// caller can show progress. A start that fails, or an Android that has stalled, is an error
-    /// carrying the reason the service gives.
+    /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
+    /// called once whenever the state it waits through changes, so the caller can show
+    /// progress. A start that fails, or an Android that has stalled, is an error carrying the
+    /// reason the service gives.
+    ///
+    /// It waits on a watch of the status ([`HostApiClient::watch_status`]) that `watch` opens
+    /// on a connection of its own the first time it has to wait, which tells each change as it
+    /// happens; the time limit bounds that one wait, and nothing asks on a timer.
     pub fn ensure_running(
         &mut self,
         timeout: Duration,
-        poll: Duration,
+        watch: impl FnOnce() -> Result<StatusStream, ClientError>,
         mut waiting: impl FnMut(SessionState),
     ) -> Result<(), ClientError> {
         let deadline = Instant::now() + timeout;
         let mut status = self.status()?;
         let mut started = false;
         let mut last = None;
+        let mut watch = Some(watch);
+        let mut stream: Option<StatusStream> = None;
         loop {
             match status.state {
                 SessionState::Active | SessionState::Dozing | SessionState::Frozen => return Ok(()),
@@ -9107,12 +9610,8 @@ impl HostApiClient {
                 last = Some(status.state);
                 waiting(status.state);
             }
-            if Instant::now() >= deadline {
-                return Err(ClientError::Transport(TransportError::Timeout));
-            }
-            thread::sleep(poll);
             // A start asked for while it was stopping goes in once it has stopped.
-            status = self.status()?;
+            status = next_status(&mut stream, &mut watch, deadline)?;
         }
     }
 
@@ -9716,6 +10215,24 @@ impl HostApiClient {
         }
     }
 
+    /// Watches the state of the caller's Android, why it last stopped and its VM, and the
+    /// saves of settings. The first [`StatusStream::next`] gives the state as it is; each later
+    /// one waits for a change. The connection carries nothing else from here on, so the client
+    /// is used up.
+    pub fn watch_status(mut self) -> Result<StatusStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchStatus(types::WatchStatus {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(StatusStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the status is watched".into(),
+            )),
+        }
+    }
+
     /// Watches the notifications of the caller's Android. The connection carries nothing
     /// else from here on, so the client is used up.
     pub fn watch_notifications(mut self) -> Result<NotificationStream, ClientError> {
@@ -9791,6 +10308,32 @@ impl HostApiClient {
                 "expected the apps that run in the background".into(),
             )),
         }
+    }
+
+    /// Asks the app that prints one of the caller's Android's print jobs for its document laid
+    /// out as `layout`. The document comes on the connection that watches print jobs, with
+    /// `layout_id`.
+    pub fn lay_out_print_job(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::LayOutPrintJob(layout_to_wire(
+            job_id, layout_id, layout,
+        )))
+    }
+
+    /// Tells the caller's Android that the client reads a document it was given in the memory
+    /// Android shares for print documents no more ([`PrintPdf::InRegion`]).
+    pub fn release_print_job_document(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::ReleasePrintJobDocument(
+            types::ReleasePrintJobDocument { job_id, layout_id },
+        ))
     }
 
     /// Tells the caller's Android what became of one of its print jobs.
@@ -10390,11 +10933,14 @@ impl TaskStream {
 
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended, and a new connection is needed for another.
+    /// With [`UNTIL_CLOSED`] it waits until a change comes, the watch ends or its closer is
+    /// used.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<TaskEvent>, ClientError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = wait_limit(timeout).and_then(|limit| Instant::now().checked_add(limit));
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = match self.connection.recv(Some(remaining)) {
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let frame = match self.connection.recv(remaining) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),
@@ -10747,6 +11293,115 @@ impl AccessibilityStream {
         )
         .map_err(ClientError::Transport)
     }
+
+    /// Follows this watch until `turn` says otherwise, `stop` comes, or `bell` is closed.
+    ///
+    /// A thread of the watch's own waits for what Android sends with no time limit, and rings
+    /// `bell` with each. This thread sleeps on `bell` and nothing else: what the window has
+    /// for Android (an action a client asked for, a screen reader that came or went, the task
+    /// the window shows changing) rings it too. Each time it wakes it calls `turn` once with
+    /// `None`, to send what the window has through the [`AccessibilitySender`], then once with
+    /// each thing that came (an `Err` when the connection ended). `deadline` bounds a wait
+    /// that has a time limit of its own, such as a read of the tree for one client; `None`
+    /// waits with no limit. Nothing wakes it on a timer.
+    ///
+    /// Returns the first [`TreeTurn`] other than [`TreeTurn::Wait`], or [`TreeTurn::End`] on the stop or
+    /// the bell closing. An error says the connection cannot be shared between the two
+    /// threads.
+    pub fn follow(
+        mut self,
+        stop: &Stop,
+        bell: &Bell,
+        mut deadline: impl FnMut() -> Option<Instant>,
+        mut turn: impl FnMut(
+            &mut AccessibilitySender,
+            Option<Result<GuestAccessibility, ClientError>>,
+        ) -> TreeTurn,
+    ) -> Result<TreeTurn, ClientError> {
+        let closer = self.connection.closer().map_err(ClientError::Transport)?;
+        let mut sender = AccessibilitySender(StreamSender(
+            self.connection.try_clone_sender().ok_or_else(|| {
+                ClientError::Transport(TransportError::Unsupported(
+                    "this connection cannot send while another thread receives".into(),
+                ))
+            })?,
+        ));
+        let (events, came) = crate::queue::channel::<Result<GuestAccessibility, ClientError>>();
+        came.ring(bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        thread::scope(|scope| {
+            let reading = thread::Builder::new()
+                .name("dsa-accessibility-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match self.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(event)) => {
+                            if events.send(Ok(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(why) => {
+                            let _ = events.send(Err(why));
+                            return;
+                        }
+                    }
+                });
+            if let Err(why) = reading {
+                return Err(ClientError::Malformed(format!(
+                    "the watch's reader did not start: {why}"
+                )));
+            }
+            let mut seen = 0;
+            let ended = 'watching: loop {
+                let next = turn(&mut sender, None);
+                if next != TreeTurn::Wait {
+                    break next;
+                }
+                for item in came.try_iter() {
+                    let next = turn(&mut sender, Some(item));
+                    if next != TreeTurn::Wait {
+                        break 'watching next;
+                    }
+                }
+                if stop.is_stopped() || !bell.wait_until(&mut seen, deadline()) {
+                    break TreeTurn::End;
+                }
+            };
+            // The reader ends with the connection.
+            closer.close();
+            Ok(ended)
+        })
+    }
+}
+
+/// What a watch of a tree does after one of [`AccessibilityStream::follow`]'s turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeTurn {
+    /// Goes on: waits for what comes next.
+    Wait,
+    /// Ends this connection; the caller watches the tree again on a new one.
+    Again,
+    /// Ends the watch.
+    End,
+}
+
+/// Sends on a watch of a tree from the thread that waits on its bell, while the watch's own
+/// thread waits for what Android sends ([`AccessibilityStream::follow`]).
+pub struct AccessibilitySender(StreamSender);
+
+impl AccessibilitySender {
+    /// Asks for an action on a node, as [`AccessibilityStream::perform`] does.
+    pub fn perform(&mut self, action: &ActionRequest) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityAction(action.to_host_api()))
+    }
+
+    /// Says whether a screen reader listens, as [`AccessibilityStream::set_listening`] does.
+    pub fn set_listening(&mut self, listening: bool) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityListening(
+            types::AccessibilityListening { listening },
+        ))
+    }
 }
 
 /// The web links the caller's Android opens, from [`HostApiClient::watch_links`].
@@ -10867,6 +11522,102 @@ impl NotificationStream {
                 body: Some(Body::NotificationRemoved(removed)),
             }) => Ok(Some(NotificationEvent::Removed { key: removed.key })),
             Ok(_) => Err(ClientError::Malformed("expected a notification".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
+/// The state of the caller's Android and every change to it, and the saves of settings, from
+/// [`HostApiClient::watch_status`].
+pub struct StatusStream {
+    connection: Box<dyn Connection>,
+}
+
+impl StatusStream {
+    /// What the service says next, waiting at most `timeout` ([`UNTIL_CLOSED`]: with no
+    /// limit). `Ok(None)` means nothing came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<StatusNews>, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::StatusChange(change)),
+            }) => StatusNow::from_wire(change).map(|now| Some(StatusNews::Status(now))),
+            Ok(Envelope {
+                body: Some(Body::SettingsChanged(_)),
+            }) => Ok(Some(StatusNews::SettingsChanged)),
+            Ok(Envelope {
+                body: Some(Body::AndroidVersionsChanged(_)),
+            }) => Ok(Some(StatusNews::AndroidVersionsChanged)),
+            Ok(_) => Err(ClientError::Malformed("expected a status".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+
+    /// The next status the watch tells (the one it was at when the watch began, then one for
+    /// each change), passing over its other news, or a timeout at `deadline`. A command that
+    /// waits for its Android to start or stop waits here, with its time limit as `deadline`.
+    pub fn next_status(&mut self, deadline: Instant) -> Result<Status, ClientError> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Transport(TransportError::Timeout));
+            }
+            match self.next(left)? {
+                Some(StatusNews::Status(now)) => return Ok(now.status()),
+                Some(_) => {}
+                None => return Err(ClientError::Transport(TransportError::Timeout)),
+            }
+        }
+    }
+}
+
+/// The next status from `stream`, which `open` opens the first time it is needed.
+fn next_status(
+    stream: &mut Option<StatusStream>,
+    open: &mut Option<impl FnOnce() -> Result<StatusStream, ClientError>>,
+    deadline: Instant,
+) -> Result<Status, ClientError> {
+    if stream.is_none() {
+        let open = open
+            .take()
+            .ok_or_else(|| ClientError::Malformed("the watch of the status ended".into()))?;
+        *stream = Some(open()?);
+    }
+    match stream.as_mut() {
+        Some(stream) => stream.next_status(deadline),
+        None => Err(ClientError::Malformed(
+            "the watch of the status ended".into(),
+        )),
+    }
+}
+
+/// Word of changes to the memory of the caller's Android, from
+/// [`HostApiClient::watch_memory`].
+pub struct MemoryStream {
+    connection: Box<dyn Connection>,
+}
+
+impl MemoryStream {
+    /// Waits at most `timeout` ([`UNTIL_CLOSED`]: with no limit) for word that the memory
+    /// changed. `Ok(true)` when it came, `Ok(false)` when nothing came in time; an error means
+    /// the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<bool, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(false),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::MemoryChanged(_)),
+            }) => Ok(true),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected word that the memory changed".into(),
+            )),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
     }
@@ -11051,32 +11802,92 @@ fn frame_to_wire(frame: WidgetFrame) -> Body {
     })
 }
 
-/// Sends a whole print job on a connection that watches them: its offer, then its document
-/// in pieces.
-fn send_print_job(out: &Outbox, job: &PrintJob) -> bool {
-    let offer = types::PrintJobOffer {
-        job_id: job.job_id,
-        package_name: job.package_name.clone(),
-        app_label: job.app_label.clone(),
-        document_name: job.document_name.clone(),
-        size: job.pdf.len() as u64,
-        page_count: job.settings.page_count,
-        copies: job.settings.copies,
-        color: job.settings.color,
-        duplex: job.settings.duplex,
-        landscape: job.settings.landscape,
-        media_width_mils: job.settings.media_width_mils,
-        media_height_mils: job.settings.media_height_mils,
+/// A print layout on the wire, for the job `job_id`.
+fn layout_to_wire(job_id: u32, layout_id: u32, layout: &PrintLayout) -> types::LayOutPrintJob {
+    types::LayOutPrintJob {
+        job_id,
+        layout_id,
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: match layout.duplex {
+            Duplex::None => types::PrintDuplex::None,
+            Duplex::LongEdge => types::PrintDuplex::LongEdge,
+            Duplex::ShortEdge => types::PrintDuplex::ShortEdge,
+        } as i32,
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_to_wire(&layout.pages),
+    }
+}
+
+/// A print layout from the wire.
+fn layout_from_wire(layout: types::LayOutPrintJob) -> PrintLayout {
+    PrintLayout {
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: Duplex::from_wire(layout.duplex),
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_from_wire(&layout.pages),
+    }
+}
+
+fn ranges_to_wire(ranges: &[PageRange]) -> Vec<types::PrintPageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| types::PrintPageRange {
+            first: range.first,
+            last: range.last,
+        })
+        .collect()
+}
+
+fn ranges_from_wire(ranges: &[types::PrintPageRange]) -> Vec<PageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| PageRange::new(range.first, range.last))
+        .collect()
+}
+
+/// Sends a document on a connection that watches print jobs: its header, then its pieces, or
+/// only its header when it lies in the memory Android shares for print documents, where the
+/// client reads it.
+fn send_print_document(out: &Outbox, document: &PrintDocument) -> bool {
+    let (in_region, region_id, region_offset) = match &document.pdf {
+        PrintPdf::InRegion {
+            region_id, offset, ..
+        } => (true, *region_id, *offset),
+        _ => (false, 0, 0),
     };
-    if !out.send(Body::PrintJobOffer(offer)) {
+    let header = types::PrintJobDocument {
+        job_id: document.job_id,
+        layout_id: document.layout_id,
+        size: document.pdf.size(),
+        page_count: document.page_count,
+        written: ranges_to_wire(&document.written),
+        in_region,
+        region_id,
+        region_offset,
+    };
+    if !out.send(Body::PrintJobDocument(header)) {
         return false;
     }
+    if in_region {
+        return true;
+    }
     let mut offset = 0usize;
-    for piece in job.pdf.chunks(print::PIECE_BYTES) {
+    for piece in document.pdf.chunks(print::PIECE_BYTES) {
         let data = Body::PrintJobData(types::PrintJobData {
-            job_id: job.job_id,
+            job_id: document.job_id,
             offset: offset as u64,
             data: piece.to_vec(),
+            layout_id: document.layout_id,
         });
         if !out.send(data) {
             return false;
@@ -11086,9 +11897,9 @@ fn send_print_job(out: &Outbox, job: &PrintJob) -> bool {
     true
 }
 
-/// A print job whose document is still arriving on a [`PrintStream`].
-struct ArrivingJob {
-    offer: types::PrintJobOffer,
+/// A document whose pieces are still arriving on a [`PrintStream`].
+struct ArrivingDocument {
+    header: types::PrintJobDocument,
     pdf: Vec<u8>,
 }
 
@@ -11096,13 +11907,14 @@ struct ArrivingJob {
 /// [`HostApiClient::watch_print_jobs`].
 pub struct PrintStream {
     connection: Box<dyn Connection>,
-    arriving: Option<ArrivingJob>,
+    arriving: Option<ArrivingDocument>,
 }
 
 impl PrintStream {
-    /// The next whole print job or withdrawal, waiting at most `timeout` for each frame.
-    /// `Ok(None)` means nothing whole came in time; an error means the connection has ended
-    /// or the service sent something that is not a print job.
+    /// The next print job, whole document, failed layout or withdrawal, waiting at most
+    /// `timeout` for each frame ([`UNTIL_CLOSED`] for no limit). `Ok(None)` means nothing whole
+    /// came in time; an error means the connection has ended or the service sent something
+    /// that is not about a print job.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
         loop {
             let frame = match self.connection.recv(wait_limit(timeout)) {
@@ -11110,72 +11922,95 @@ impl PrintStream {
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),
             };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::PrintJobOffer(offer)),
-                }) => {
-                    if offer.size == 0 || offer.size > print::MAX_PRINT_BYTES {
-                        return Err(ClientError::Malformed(format!(
-                            "a print job of {} bytes",
-                            offer.size
-                        )));
-                    }
-                    self.arriving = Some(ArrivingJob {
-                        offer,
-                        pdf: Vec::new(),
-                    });
-                }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobData(piece)),
-                }) => {
-                    let Some(arriving) = self.arriving.as_mut() else {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job that was not offered".into(),
-                        ));
-                    };
-                    let received = arriving.pdf.len() as u64;
-                    let end = received + piece.data.len() as u64;
-                    let in_place = piece.job_id == arriving.offer.job_id
-                        && piece.offset == received
-                        && end <= arriving.offer.size;
-                    if !in_place {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job out of place".into(),
-                        ));
-                    }
-                    arriving.pdf.extend_from_slice(&piece.data);
-                    if (arriving.pdf.len() as u64) < arriving.offer.size {
-                        continue;
-                    }
-                    let Some(ArrivingJob { offer, pdf }) = self.arriving.take() else {
-                        continue;
-                    };
-                    return Ok(Some(PrintEvent::Job(PrintJob {
+            let body = match decode(&frame) {
+                Ok(Envelope { body: Some(body) }) => body,
+                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
+                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+            };
+            match body {
+                Body::PrintJobOffer(offer) => {
+                    return Ok(Some(PrintEvent::Job(PrintRequest {
                         job_id: offer.job_id,
                         package_name: offer.package_name,
                         app_label: offer.app_label,
                         document_name: offer.document_name,
-                        settings: PrintSettings {
-                            page_count: offer.page_count,
-                            copies: offer.copies.max(1),
-                            color: offer.color,
-                            duplex: offer.duplex,
-                            landscape: offer.landscape,
-                            media_width_mils: offer.media_width_mils,
-                            media_height_mils: offer.media_height_mils,
-                        },
-                        pdf: Arc::new(pdf),
                     })));
                 }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobWithdrawn(withdrawn)),
-                }) => {
+                Body::PrintJobDocument(header) => {
+                    if header.size == 0 || header.size > print::MAX_PRINT_BYTES {
+                        return Err(ClientError::Malformed(format!(
+                            "a print document of {} bytes",
+                            header.size
+                        )));
+                    }
+                    if header.in_region {
+                        // No pieces follow: the client reads it in its own view of the memory.
+                        self.arriving = None;
+                        return Ok(Some(PrintEvent::Document(PrintDocument {
+                            job_id: header.job_id,
+                            layout_id: header.layout_id,
+                            page_count: header.page_count,
+                            written: ranges_from_wire(&header.written),
+                            pdf: PrintPdf::InRegion {
+                                region_id: header.region_id,
+                                offset: header.region_offset,
+                                size: header.size,
+                            },
+                        })));
+                    }
+                    self.arriving = Some(ArrivingDocument {
+                        header,
+                        pdf: Vec::new(),
+                    });
+                }
+                Body::PrintJobData(piece) => {
+                    let Some(arriving) = self.arriving.as_mut() else {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document that was not announced".into(),
+                        ));
+                    };
+                    let received = arriving.pdf.len() as u64;
+                    let end = received + piece.data.len() as u64;
+                    let in_place = piece.job_id == arriving.header.job_id
+                        && piece.layout_id == arriving.header.layout_id
+                        && piece.offset == received
+                        && end <= arriving.header.size;
+                    if !in_place {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document out of place".into(),
+                        ));
+                    }
+                    if arriving.pdf.is_empty() {
+                        arriving.pdf.reserve_exact(arriving.header.size as usize);
+                    }
+                    arriving.pdf.extend_from_slice(&piece.data);
+                    if (arriving.pdf.len() as u64) < arriving.header.size {
+                        continue;
+                    }
+                    let Some(ArrivingDocument { header, pdf }) = self.arriving.take() else {
+                        continue;
+                    };
+                    return Ok(Some(PrintEvent::Document(PrintDocument {
+                        job_id: header.job_id,
+                        layout_id: header.layout_id,
+                        page_count: header.page_count,
+                        written: ranges_from_wire(&header.written),
+                        pdf: PrintPdf::Bytes(Arc::new(pdf)),
+                    })));
+                }
+                Body::PrintJobLayoutFailed(failed) => {
+                    return Ok(Some(PrintEvent::LayoutFailed {
+                        job_id: failed.job_id,
+                        layout_id: failed.layout_id,
+                        why: failed.message,
+                    }));
+                }
+                Body::PrintJobWithdrawn(withdrawn) => {
                     return Ok(Some(PrintEvent::Withdrawn {
                         job_id: withdrawn.job_id,
                     }));
                 }
-                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
-                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+                _ => return Err(ClientError::Malformed("expected a print job".into())),
             }
         }
     }

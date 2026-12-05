@@ -16,11 +16,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use dsa_host_core::accessibility::NodeAction;
+use dsa_host_core::follower::ServiceStarts;
 use serde::Serialize;
-use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::{Header, Type as MessageType};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::Message;
@@ -45,31 +45,36 @@ const EVENT_WINDOW: &str = "org.a11y.atspi.Event.Window";
 /// An AT-SPI object reference: a bus name and an object path.
 type Reference = (String, OwnedObjectPath);
 
-/// How long to wait before reaching the session bus or the accessibility bus again.
-const RETRY: Duration = Duration::from_secs(5);
-
-/// Whether accessibility is on, which the bus thread waits for.
+/// Whether accessibility is on, which the bus thread waits for, and how many times the
+/// session's word on it came, so the bus thread can wait for the next word.
 #[derive(Default)]
 struct Enabled {
-    on: Mutex<bool>,
+    /// On or off, and how many times it was set.
+    state: Mutex<(bool, u64)>,
     changed: Condvar,
 }
 
 impl Enabled {
     fn set(&self, on: bool) {
-        *self.on.lock().unwrap_or_else(|e| e.into_inner()) = on;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = on;
+        state.1 = state.1.wrapping_add(1);
+        drop(state);
         self.changed.notify_all();
     }
 
-    fn wait(&self) {
-        let mut on = self.on.lock().unwrap_or_else(|e| e.into_inner());
-        while !*on {
-            on = self.changed.wait(on).unwrap_or_else(|e| e.into_inner());
+    /// Waits until accessibility is on and was set since `seen`, and returns how many times
+    /// it was set by then. `None` waits only for it to be on.
+    fn wait(&self, seen: Option<u64>) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.0 || seen == Some(state.1) {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        state.1
     }
 
     fn get(&self) -> bool {
-        *self.on.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
     }
 }
 
@@ -115,72 +120,124 @@ fn read_flag(session: &Connection, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Follows the session's accessibility status for as long as the process runs. While the
+/// session bus can be reached, the status is read again at each `PropertiesChanged` of
+/// `org.a11y.Status` and each time `org.a11y.Bus` gets a new owner (`NameOwnerChanged`, when
+/// the desktop's bus launcher starts again). When the session bus cannot be reached, or its
+/// connection ends, the next try comes once its socket is made again. Nothing waits on a
+/// timer.
 fn follow_status(shared: &Shared, enabled: &Enabled) {
+    let mut starts = crate::compositor::session::session_bus_starts();
+    let never = dsa_transport::Stop::new();
     let mut warned = false;
     loop {
-        let session = match Connection::session() {
-            Ok(session) => session,
-            Err(why) => {
-                if !warned {
-                    shared.log(&format!(
-                        "accessibility: cannot reach the session bus ({why}); screen readers \
-                         cannot read the windows"
-                    ));
-                    warned = true;
-                }
-                thread::sleep(RETRY * 6);
-                continue;
-            }
-        };
-        // The proxy lives as long as its signals are read.
-        let proxy = Proxy::new(&session, A11Y_BUS, A11Y_BUS_PATH, PROPERTIES);
-        let changes = proxy.as_ref().map_err(|e| e.to_string()).and_then(|proxy| {
-            proxy
-                .receive_signal("PropertiesChanged")
-                .map_err(|e| e.to_string())
-        });
-        let changes = match changes {
-            Ok(changes) => changes,
-            Err(why) => {
-                if !warned {
-                    shared.log(&format!(
-                        "accessibility: cannot follow the session's accessibility status: {why}"
-                    ));
-                    warned = true;
-                }
-                thread::sleep(RETRY * 6);
-                continue;
-            }
-        };
-        let apply = || {
-            let on = read_flag(&session, "IsEnabled");
-            let screen_reader = read_flag(&session, "ScreenReaderEnabled");
-            shared.set_screen_reader(screen_reader);
-            let now = on || screen_reader;
-            if now != enabled.get() {
-                shared.log(if now {
-                    "accessibility is on: the windows join the accessibility bus"
-                } else {
-                    "accessibility is off: no window's tree is read from Android"
-                });
-            }
-            if !now {
-                shared.end_watches();
-            }
-            enabled.set(now);
-        };
-        apply();
-        for _ in changes {
-            apply();
+        if let Some(starts) = starts.as_mut() {
+            starts.arm();
         }
-        thread::sleep(RETRY);
+        match follow_session(shared, enabled) {
+            Ok(()) => warned = false,
+            Err(why) => {
+                if !warned {
+                    shared.log(&format!("accessibility: {why}"));
+                    warned = true;
+                }
+            }
+        }
+        // The session bus went away, or cannot be followed: nothing is known of the status.
+        if enabled.get() {
+            enabled.set(false);
+            shared.end_watches();
+        }
+        match starts.as_mut() {
+            Some(starts) => starts.wait(&never),
+            None => {
+                shared.log(
+                    "accessibility: the session bus's socket cannot be watched, so its return \
+                     is not followed",
+                );
+                return;
+            }
+        }
     }
 }
 
+/// Follows the status on the session bus until its connection ends. An error says the bus
+/// cannot be reached, or its signals cannot be followed.
+fn follow_session(shared: &Shared, enabled: &Enabled) -> Result<(), String> {
+    let session = Connection::session().map_err(|why| {
+        format!("cannot reach the session bus ({why}); screen readers cannot read the windows")
+    })?;
+    let status = zbus::MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .sender(A11Y_BUS)
+        .and_then(|rule| rule.path(A11Y_BUS_PATH))
+        .and_then(|rule| rule.interface(PROPERTIES))
+        .and_then(|rule| rule.member("PropertiesChanged"))
+        .map_err(|e| e.to_string())?
+        .build();
+    let owner = zbus::MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .sender("org.freedesktop.DBus")
+        .and_then(|rule| rule.interface("org.freedesktop.DBus"))
+        .and_then(|rule| rule.member("NameOwnerChanged"))
+        .and_then(|rule| rule.arg(0, A11Y_BUS))
+        .map_err(|e| e.to_string())?
+        .build();
+    let follow =
+        |why: zbus::Error| format!("cannot follow the session's accessibility status: {why}");
+    let changes = MessageIterator::for_match_rule(status, &session, None).map_err(follow)?;
+    let owners = MessageIterator::for_match_rule(owner, &session, None).map_err(follow)?;
+    let apply = || {
+        let on = read_flag(&session, "IsEnabled");
+        let screen_reader = read_flag(&session, "ScreenReaderEnabled");
+        shared.set_screen_reader(screen_reader);
+        let now = on || screen_reader;
+        if now != enabled.get() {
+            shared.log(if now {
+                "accessibility is on: the windows join the accessibility bus"
+            } else {
+                "accessibility is off: no window's tree is read from Android"
+            });
+        }
+        if !now {
+            shared.end_watches();
+        }
+        enabled.set(now);
+    };
+    // Read after subscribing, so a change in between is not missed.
+    apply();
+    thread::scope(|scope| {
+        let following = thread::Builder::new()
+            .name("dsa-compositor-a11y-owner".into())
+            .spawn_scoped(scope, || {
+                for _ in owners.flatten() {
+                    apply();
+                }
+            });
+        if let Err(why) = following {
+            shared.log(&format!(
+                "accessibility: a new owner of the session's accessibility bus is not followed: {why}"
+            ));
+        }
+        for _ in changes.flatten() {
+            apply();
+        }
+        // The other stream ends with the connection.
+        let _ = session.clone().close();
+    });
+    Ok(())
+}
+
+/// Serves the accessibility bus while accessibility is on. A connection that ended is tried
+/// again at once, since the bus may be back already; one that could not be made is tried
+/// again at the session's next word on the status (a new owner of `org.a11y.Bus`, or a change
+/// of its flags). Nothing waits on a timer.
 fn serve_while_enabled(shared: &Arc<Shared>, enabled: &Enabled) {
     let mut warned = false;
+    let mut seen = None;
     loop {
-        enabled.wait();
+        let now = enabled.wait(seen);
+        seen = Some(now);
         match connect_accessibility_bus() {
             Ok(bus) => {
                 warned = false;
@@ -188,6 +245,8 @@ fn serve_while_enabled(shared: &Arc<Shared>, enabled: &Enabled) {
                     shared.log(&format!("accessibility: {why}"));
                 }
                 shared.log("accessibility: the accessibility bus went away");
+                // Tried again at once.
+                seen = None;
             }
             Err(why) => {
                 if !warned {
@@ -199,7 +258,6 @@ fn serve_while_enabled(shared: &Arc<Shared>, enabled: &Enabled) {
         shared.set_sink(None);
         shared.set_listeners(false);
         shared.end_watches();
-        thread::sleep(RETRY);
     }
 }
 
@@ -1245,4 +1303,35 @@ fn introspection(interfaces: &[&str]) -> String {
     }
     xml.push_str("</node>\n");
     xml
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Enabled;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn nfr3_the_bus_thread_waits_for_the_sessions_next_word_and_no_timer() {
+        let enabled = Arc::new(Enabled::default());
+        enabled.set(true);
+        // On: the first wait returns at once.
+        let seen = enabled.wait(None);
+        // A wait for the next word sleeps until it comes, however long that is.
+        let waiting = {
+            let enabled = Arc::clone(&enabled);
+            std::thread::spawn(move || enabled.wait(Some(seen)))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiting.is_finished(), "the bus thread woke with no word");
+        // Off and on again (the launcher came back): it wakes once it is on.
+        enabled.set(false);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !waiting.is_finished(),
+            "the bus thread woke while it was off"
+        );
+        enabled.set(true);
+        assert_eq!(waiting.join().unwrap(), seen + 2);
+    }
 }

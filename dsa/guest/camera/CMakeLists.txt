@@ -92,13 +92,15 @@ add_executable(dsa-camera
     src/frame_copy.cpp
     src/graphic_buffer.cpp
     src/host_link.cpp
+    src/list_follower.cpp
     src/camera_messages.cpp
+    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
     ${PLATFORM_SOURCES}
     ${AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsa/graphics/include)
+target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsa/graphics/include ${REPO_DIR}/dsa/guest/device_ports)
 # The shims go first, so they stand in for the platform's headers.
 target_include_directories(dsa-camera SYSTEM BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 target_include_directories(dsa-camera SYSTEM PRIVATE

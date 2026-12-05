@@ -14,7 +14,6 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -24,10 +23,6 @@ use crate::api::Failure;
 use crate::i18n::tr;
 use crate::model::{GameApp, Gamepad, GamepadList, KeyMapEntry};
 use crate::view;
-
-/// How long a watch waits before it starts again after it ended, as it does when the service
-/// restarts.
-const WATCH_RETRY: Duration = Duration::from_secs(5);
 
 /// One controller's row. It stays while the controller stays connected, so its values change
 /// in place and the row the user is looking at, opened or not, is not built again.
@@ -622,27 +617,33 @@ fn picker(shown: &Shown, offered: Vec<GameApp>) {
 /// Follows what `dsa <args>` prints while the page is shown: the watch prints one line each
 /// time what it watches changes, and `on_line` takes each line as it comes. The line is waited
 /// for on a worker, so nothing is checked while nothing changes. A watch that ends, as when
-/// the service restarts, starts again after [`WATCH_RETRY`], and leaving the page ends it.
+/// the service restarts, starts again when the service's watch of the status says a status
+/// (the service listens again, or Android's state changed), not on a timer, and leaving the
+/// page ends it.
 fn watch(root: &gtk::Box, args: &'static [&'static str], on_line: impl Fn(&str) + 'static) {
     let on_line: Rc<dyn Fn(&str)> = Rc::new(on_line);
     let child: Rc<RefCell<Option<std::process::Child>>> = Rc::default();
     // Each start of the watch has its own number; a loop whose number is not the current one
     // stops, so a page shown again does not watch twice.
     let current = Rc::new(Cell::new(0u64));
-    let start = {
-        let (child, current) = (child.clone(), current.clone());
+    // A watch ended on its own and waits for the next status.
+    let waiting = Rc::new(Cell::new(false));
+    let start: Rc<dyn Fn()> = {
+        let (child, current, waiting) = (child.clone(), current.clone(), waiting.clone());
         let root = root.downgrade();
-        move || {
+        Rc::new(move || {
             let number = current.get().wrapping_add(1);
             current.set(number);
-            let (on_line, child, current, root) = (
+            waiting.set(false);
+            let (on_line, child, current, root, waiting) = (
                 on_line.clone(),
                 child.clone(),
                 current.clone(),
                 root.clone(),
+                waiting.clone(),
             );
             glib::spawn_future_local(async move {
-                while current.get() == number && root.upgrade().is_some_and(|r| r.is_mapped()) {
+                if current.get() == number && root.upgrade().is_some_and(|r| r.is_mapped()) {
                     let spawned = Command::new(crate::api::dsa_program())
                         .args(args)
                         .stdin(Stdio::null())
@@ -682,16 +683,30 @@ fn watch(root: &gtk::Box, args: &'static [&'static str], on_line: impl Fn(&str) 
                             }
                         }
                     }
-                    if current.get() != number {
-                        break;
+                    if current.get() == number {
+                        waiting.set(true);
                     }
-                    glib::timeout_future(WATCH_RETRY).await;
                 }
             });
-        }
+        })
     };
-    root.connect_map(move |_| start());
+    {
+        let start = start.clone();
+        root.connect_map(move |_| start());
+    }
+    {
+        let (shown_root, waiting) = (root.downgrade(), waiting.clone());
+        follow_status(root, move |news| {
+            if matches!(news, News::Status(_))
+                && waiting.get()
+                && shown_root.upgrade().is_some_and(|root| root.is_mapped())
+            {
+                start();
+            }
+        });
+    }
     root.connect_unmap(move |_| {
+        waiting.set(false);
         current.set(current.get().wrapping_add(1));
         if let Some(mut process) = child.borrow_mut().take() {
             let _ = process.kill();

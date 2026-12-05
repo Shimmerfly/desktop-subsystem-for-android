@@ -23,22 +23,20 @@
 //!
 //! [`SharedPresence`] is the same rule shared between the threads that feed it and those that
 //! follow it, and [`follow_in_background`] feeds it from the service on a thread of its own,
-//! for a host whose window manager has no status poll of its own.
+//! for a host whose window manager does not follow the status itself.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::host_api::HostApiClient;
+use dsa_transport::Stop;
+
+use crate::host_api::{HostApiClient, StatusNews};
 use crate::session::SessionState;
 
 /// How long Android stays stopped before the renderer ends and what was held for it is
 /// released. A restart of Android stops and starts it within this time.
 pub const STOP_LINGER: Duration = Duration::from_secs(10);
-
-/// How often [`follow_in_background`] asks the service for the session state.
-pub const FOLLOW_EVERY: Duration = Duration::from_millis(250);
 
 /// Where Android is, as far as the host's processes need to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +153,27 @@ impl Presence {
         self.released = true;
         true
     }
+
+    /// When [`release_due`](Self::release_due) next says true, while Android is stopped and
+    /// that stop has not been released yet: the end of the linger. `None` while it runs, while
+    /// nothing is known, and once the stop was released, so a thread that waits for it sleeps
+    /// until the state changes.
+    pub fn release_at(&self) -> Option<Instant> {
+        if self.released || self.probing {
+            return None;
+        }
+        match self.phase {
+            Phase::Stopped {
+                since,
+                after_running,
+            } => Some(if after_running {
+                since + self.linger
+            } else {
+                since
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// A [`Presence`] shared between threads: one feeds it, others wait on it.
@@ -162,6 +181,8 @@ impl Presence {
 pub struct SharedPresence {
     presence: Mutex<Presence>,
     changed: Condvar,
+    /// Rung when Android starts or stops running, or a probe begins or ends.
+    bells: crate::queue::Bells,
 }
 
 impl SharedPresence {
@@ -174,6 +195,7 @@ impl SharedPresence {
         Arc::new(SharedPresence {
             presence: Mutex::new(Presence::with_linger(linger)),
             changed: Condvar::new(),
+            bells: crate::queue::Bells::default(),
         })
     }
 
@@ -181,13 +203,26 @@ impl SharedPresence {
         self.presence.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Rings `bell` each time Android starts or stops running here, and when a probe begins or
+    /// ends: a thread that waits for the stop to settle ([`SharedPresence::release_at`]) wakes
+    /// then, and sleeps otherwise.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.bells.add(bell.clone());
+    }
+
     /// [`Presence::observe`], now.
     pub fn observe(&self, state: Option<SessionState>) {
         let mut presence = self.lock();
-        let before = presence.renderer_wanted(Instant::now());
+        let before = (presence.renderer_wanted(Instant::now()), presence.phase);
         presence.observe(state, Instant::now());
-        if presence.renderer_wanted(Instant::now()) != before {
+        let wanted = presence.renderer_wanted(Instant::now());
+        let phase = presence.phase;
+        drop(presence);
+        if wanted != before.0 {
             self.changed.notify_all();
+        }
+        if phase != before.1 {
+            self.bells.ring();
         }
     }
 
@@ -195,12 +230,19 @@ impl SharedPresence {
     pub fn probe(&self) {
         self.lock().probe();
         self.changed.notify_all();
+        self.bells.ring();
     }
 
     /// [`Presence::probe_done`].
     pub fn probe_done(&self) {
         self.lock().probe_done();
         self.changed.notify_all();
+        self.bells.ring();
+    }
+
+    /// [`Presence::release_at`].
+    pub fn release_at(&self) -> Option<Instant> {
+        self.lock().release_at()
     }
 
     /// [`Presence::renderer_wanted`], now.
@@ -239,33 +281,47 @@ impl SharedPresence {
     }
 }
 
-/// Feeds `presence` with the session state the service reports, every [`FOLLOW_EVERY`], on a
-/// thread of its own until `stop` is set. `connect` opens a connection to the service; one
-/// that fails, or breaks, is opened again on the next round.
+/// Feeds `presence` with the session state the service reports, on a thread of its own until
+/// `stop` comes: the state when the watch of the status begins, and each change the service
+/// sends ([`crate::follower::follow_status`]). The thread sleeps while the state stays.
+/// `connect` opens a connection to the service; while it cannot, or after the watch ended,
+/// it tries again once `starts` says the service has begun listening, and the state stays as
+/// it was.
+///
+/// `read_settings` is called when each watch begins and each time the service says settings
+/// were saved, so a window manager that follows settings of the service reads them then, on
+/// the same connection's news, and never on a timer.
 pub fn follow_in_background(
-    mut connect: impl FnMut() -> Result<HostApiClient, String> + Send + 'static,
+    connect: impl FnMut() -> Result<HostApiClient, String> + Send + 'static,
+    mut starts: Box<dyn crate::follower::ServiceStarts>,
     presence: Arc<SharedPresence>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
+    mut read_settings: impl FnMut() + Send + 'static,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("dsa-android-presence".into())
         .spawn(move || {
-            let mut client: Option<HostApiClient> = None;
-            while !stop.load(Ordering::Relaxed) {
-                if client.is_none() {
-                    client = connect().ok();
-                }
-                let state = match client.as_mut().map(HostApiClient::status) {
-                    Some(Ok(status)) => Some(status.state),
-                    Some(Err(_)) => {
-                        client = None;
-                        None
+            // Whether the next status is the first of a watch.
+            let fresh = std::cell::Cell::new(true);
+            crate::follower::follow_status(
+                &stop,
+                &mut *starts,
+                connect,
+                |news| match news {
+                    StatusNews::Status(now) => {
+                        presence.observe(Some(now.state));
+                        if fresh.replace(false) {
+                            read_settings();
+                        }
                     }
-                    None => None,
-                };
-                presence.observe(state);
-                thread::sleep(FOLLOW_EVERY);
-            }
+                    StatusNews::SettingsChanged => read_settings(),
+                    StatusNews::AndroidVersionsChanged => {}
+                },
+                |_| {
+                    fresh.set(true);
+                    presence.observe(None);
+                },
+            )
         })
 }
 
@@ -277,6 +333,37 @@ mod tests {
 
     fn at(start: Instant, secs: u64) -> Instant {
         start + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn nfr3_the_release_is_due_at_a_known_moment_and_a_change_rings() {
+        let start = Instant::now();
+        let mut presence = Presence::with_linger(LINGER);
+        assert_eq!(presence.release_at(), None, "nothing known yet");
+        presence.observe(Some(SessionState::Active), start);
+        assert_eq!(presence.release_at(), None, "running");
+        presence.observe(Some(SessionState::Stopped), at(start, 2));
+        assert_eq!(
+            presence.release_at(),
+            Some(at(start, 12)),
+            "the end of the linger"
+        );
+        assert!(!presence.release_due(at(start, 11)));
+        assert!(presence.release_due(at(start, 12)));
+        assert_eq!(presence.release_at(), None, "released: nothing to wait for");
+
+        let shared = SharedPresence::with_linger(LINGER);
+        let bell = crate::queue::Bell::new();
+        shared.ring_on_change(&bell);
+        let mut seen = 0;
+        shared.observe(Some(SessionState::Active));
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 1, "a start rings");
+        shared.observe(Some(SessionState::Dozing));
+        shared.observe(None);
+        shared.observe(Some(SessionState::Stopped));
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 2, "only the stop rings again");
     }
 
     #[test]

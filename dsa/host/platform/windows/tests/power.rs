@@ -227,6 +227,76 @@ fn fr10_energy_saver_on_windows_11_24h2_is_battery_saver_in_the_guest() {
 #[test]
 fn nfr3_the_service_hears_this_computers_power_without_reading_it_again() {
     let hub = std::sync::Arc::new(dsa_host_core::power::PowerHub::new());
-    let watch = dsa_host_windows::power::watch_power(hub).expect("the registrations");
+    let watch = dsa_host_windows::power::watch_power(hub, None).expect("the registrations");
     drop(watch);
+}
+
+#[test]
+fn nfr2_each_power_settings_notification_gives_the_value_the_status_read_gave() {
+    use dsa_host_windows::power::{
+        decode_setting, PowerSettings, GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
+        GUID_ENERGY_SAVER_STATUS, GUID_POWER_SAVING_STATUS,
+    };
+    // A laptop on battery at 57%, with the saver as the status read says.
+    let read = |saver: u8| from_system_status(0, 1, 57, saver);
+    let after = |guid: u128, value: u32, read_now: PowerState| {
+        let mut settings = PowerSettings::default();
+        settings.take(decode_setting(&broadcast(guid, value)).expect("a setting this follows"));
+        settings.apply(read_now)
+    };
+    // The power source and the charge: the notification reads the status again, so the
+    // state is the one the status read gives.
+    assert_eq!(after(GUID_ACDC_POWER_SOURCE, 1, read(0)), read(0));
+    assert_eq!(
+        after(GUID_BATTERY_PERCENTAGE_REMAINING, 57, read(0)),
+        read(0)
+    );
+    assert_eq!(
+        after(GUID_ACDC_POWER_SOURCE, 0, from_system_status(1, 8, 57, 0)),
+        from_system_status(1, 8, 57, 0)
+    );
+    // Battery saver before Windows 11 24H2: the same as the status read's flag.
+    assert_eq!(after(GUID_POWER_SAVING_STATUS, 1, read(1)), read(1));
+    assert_eq!(after(GUID_POWER_SAVING_STATUS, 0, read(0)), read(0));
+    // Energy saver from 24H2, whose level the status read's flag does not follow.
+    assert!(after(GUID_ENERGY_SAVER_STATUS, 1, read(0)).power_saver);
+    assert!(after(GUID_ENERGY_SAVER_STATUS, 2, read(0)).power_saver);
+    assert!(!after(GUID_ENERGY_SAVER_STATUS, 0, read(1)).power_saver);
+}
+
+#[cfg(windows)]
+#[test]
+fn nfr2_the_memory_wait_has_no_timeout() {
+    assert_eq!(
+        dsa_host_windows::power::MEMORY_WAIT_TIMEOUT,
+        windows_sys::Win32::System::Threading::INFINITE
+    );
+    assert_eq!(dsa_host_windows::power::MEMORY_WAIT_TIMEOUT, u32::MAX);
+}
+
+#[cfg(windows)]
+#[test]
+fn nfr2_a_moment_ends_the_memory_wait_and_the_stop_ends_it_for_good() {
+    use dsa_host_core::power::{HostMemorySource, MemorySignal, MemoryWake};
+    use std::sync::Arc;
+    let memory = Arc::new(dsa_host_windows::power::WindowsMemory::new().expect("the event"));
+    memory.moment();
+    assert_eq!(memory.wait(MemorySignal::Low), Some(MemoryWake::Moment));
+    let total_and_available = memory.read().expect("this computer's memory");
+    assert!(total_and_available.0 >= total_and_available.1);
+
+    // A wait in progress ends when the stop comes, however long it has waited.
+    let waiting = {
+        let memory = Arc::clone(&memory);
+        std::thread::spawn(move || memory.wait(MemorySignal::Low))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    memory.stop();
+    let ended = waiting.join().unwrap();
+    // A runner whose memory is low by Windows' measure ends the wait with that instead.
+    assert!(
+        ended.is_none() || ended == Some(MemoryWake::Signaled(MemorySignal::Low)),
+        "{ended:?}"
+    );
+    assert_eq!(memory.wait(MemorySignal::Low), None);
 }

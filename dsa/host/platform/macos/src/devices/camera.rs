@@ -3,6 +3,10 @@
 //! A camera delivers bi-planar 4:2:0 video-range buffers (`420v`), which are NV12: the luma
 //! plane and the interleaved chroma plane are copied into one [`Frame`]. A picture the guest
 //! asks for as a still is encoded to JPEG through `NSBitmapImageRep`.
+//!
+//! A camera plugged in or out is heard from AVFoundation's own notifications
+//! (`AVCaptureDeviceWasConnectedNotification`, `AVCaptureDeviceWasDisconnectedNotification`),
+//! which the camera port passes on to the guest; nothing lists the cameras on a timer.
 
 use dsa_host_core::camera::{Facing, Frame};
 
@@ -116,10 +120,11 @@ mod avfoundation {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use dsa_host_core::camera::{Camera, CameraStream, Cameras, Frame, Mode};
+    use block2::RcBlock;
+    use dsa_host_core::camera::{Camera, CameraStream, CameraWatch, Cameras, Frame, Mode};
     use objc2::encode::{Encoding, RefEncode};
     use objc2::msg_send;
     use objc2::rc::{autoreleasepool, Allocated, Retained};
@@ -130,9 +135,78 @@ mod avfoundation {
     use crate::objc::{bytes_of, class, ns_string, string_of};
 
     #[link(name = "AVFoundation", kind = "framework")]
-    extern "C" {}
+    extern "C" {
+        static AVCaptureDeviceWasConnectedNotification: *const AnyObject;
+        static AVCaptureDeviceWasDisconnectedNotification: *const AnyObject;
+    }
     #[link(name = "AppKit", kind = "framework")]
     extern "C" {}
+
+    /// AVFoundation's notifications of a camera plugged in or out, observed on the default
+    /// notification center. The application's run loop delivers them. Dropping it removes the
+    /// observers, which drops the callback.
+    struct CameraNotices {
+        observers: Vec<Retained<AnyObject>>,
+    }
+
+    // SAFETY: NSNotificationCenter is thread safe, and an observer token may be removed from
+    // any thread.
+    unsafe impl Send for CameraNotices {}
+
+    impl CameraNotices {
+        /// # Safety
+        /// Calls into Foundation; the caller holds an autorelease pool.
+        unsafe fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<CameraNotices, String> {
+            // SAFETY: as the caller promises.
+            unsafe {
+                let center: *mut AnyObject =
+                    msg_send![class(c"NSNotificationCenter")?, defaultCenter];
+                if center.is_null() {
+                    return Err("macOS gives no notification center".into());
+                }
+                let mut notices = CameraNotices {
+                    observers: Vec::new(),
+                };
+                for name in [
+                    AVCaptureDeviceWasConnectedNotification,
+                    AVCaptureDeviceWasDisconnectedNotification,
+                ] {
+                    let changed = Arc::clone(&changed);
+                    let block = RcBlock::new(move |_notice: *mut AnyObject| changed());
+                    let observer: *mut AnyObject = msg_send![
+                        center,
+                        addObserverForName: name,
+                        object: std::ptr::null::<AnyObject>(),
+                        queue: std::ptr::null::<AnyObject>(),
+                        usingBlock: &*block
+                    ];
+                    match Retained::retain(observer) {
+                        Some(observer) => notices.observers.push(observer),
+                        None => return Err("macOS did not take the camera observer".into()),
+                    }
+                }
+                Ok(notices)
+            }
+        }
+    }
+
+    impl Drop for CameraNotices {
+        fn drop(&mut self) {
+            let Ok(centers) = class(c"NSNotificationCenter") else {
+                return;
+            };
+            // SAFETY: the default center, and observers it gave.
+            unsafe {
+                let center: *mut AnyObject = msg_send![centers, defaultCenter];
+                if center.is_null() {
+                    return;
+                }
+                for observer in &self.observers {
+                    let _: () = msg_send![center, removeObserver: &**observer];
+                }
+            }
+        }
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -385,6 +459,13 @@ mod avfoundation {
                     })
                     .collect()
             })
+        }
+
+        fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+            let changed: Arc<dyn Fn() + Send + Sync> = Arc::from(changed);
+            // SAFETY: Foundation calls inside this pool.
+            let notices = autoreleasepool(|_| unsafe { CameraNotices::start(changed) })?;
+            Ok(Box::new(notices))
         }
 
         fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String> {

@@ -78,9 +78,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_Touch",
     # The game controllers the user's Android shows its apps as gamepads.
     "Win32_UI_Input_XboxController",
-    # Printing the documents of the user's Android: the print dialog and the printer's jobs.
-    "Win32_UI_Controls_Dialogs",
-    "Win32_Storage_Xps",
 ] }
 # Waiting on the PDF renderer's WinRT operations.
 windows-future = "0.3"
@@ -140,7 +137,7 @@ windows = { version = "0.62", features = [
     # The computer's location, which the user's Android gets as its GNSS location.
     "Devices_Geolocation",
     "Devices_Power",
-    # The computer's motion and light sensors, for the guest's sensors HAL.
+    # The computer's motion, light and environment sensors, for the guest's sensors HAL.
     "Devices_Sensors",
     "Foundation",
     "UI_Notifications",
@@ -151,10 +148,20 @@ windows = { version = "0.62", features = [
     "Gaming_Input",
     # Decoding the PNG frames of the widgets on the desktop.
     "Win32_Graphics_Imaging",
-    # Printing the documents of the user's Android: Windows' PDF renderer reads them.
+    # Printing from the apps of the user's Android: Windows' print dialog and its preview
+    # (Windows.Graphics.Printing through IPrintManagerInterop), Windows' PDF renderer, which
+    # draws each page as Direct2D commands, and Direct2D's print control, which writes them
+    # into the print job as vector XPS.
     "Data_Pdf",
     "Storage",
     "Storage_Streams",
+    "Graphics_Printing",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+    "Win32_Storage_Xps_Printing",
+    "Win32_System_Threading",
+    "Win32_System_WinRT_Pdf",
+    "Win32_System_WinRT_Printing",
     "Win32_System_WinRT",
     # Playing the guest's sound on the default output device (WASAPI).
     "Win32_Media_Audio",

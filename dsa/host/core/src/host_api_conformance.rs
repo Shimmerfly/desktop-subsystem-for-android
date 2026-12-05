@@ -43,7 +43,9 @@ use crate::keys::{keycode, meta, KeyAction, KeyEvent};
 use crate::notifications::{
     Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+use crate::print::{
+    Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
+};
 use crate::session::{BackgroundRequest, SessionState};
 use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::{
@@ -72,6 +74,10 @@ type FakeWidgets = (
 /// An Android that only remembers what it was asked.
 pub struct FakeAndroid {
     state: Mutex<SessionState>,
+    /// Rung at each change of `state`.
+    state_bells: crate::queue::Bells,
+    /// How many times its state was read: a watch of the status reads it each time it wakes.
+    pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
     /// How many times it was asked for the update alerts a desktop has not shown: the watch of
     /// its notifications asks each time it wakes.
@@ -126,6 +132,11 @@ pub struct FakeAndroid {
     /// What became of its print jobs, as the host said, in order.
     pub print_results: Mutex<Vec<(u32, PrintOutcome)>>,
     print_watchers: Mutex<Vec<Sender<PrintEvent>>>,
+    /// The layouts its print dialogs asked for: the job, the layout's number and the layout.
+    pub print_layouts: Mutex<Vec<(u32, u32, PrintLayout)>>,
+    /// The documents in its shared memory that a client said it reads no more: the job and the
+    /// layout's number, in order.
+    pub print_releases: Mutex<Vec<(u32, u32)>>,
     /// The apps that run in the background in it, and who watches them.
     background: Mutex<BackgroundHub>,
     /// What the user did with its apps that run in the background, in order.
@@ -260,9 +271,23 @@ impl FakeAndroid {
             .retain(|(task, watcher)| *task != task_id || watcher.send(message.clone()).is_ok());
     }
 
+    /// Moves to `state`, and rings the watches of the status, as a session does where it
+    /// changes state. Setting the state it has already changes nothing and rings nothing.
+    pub fn set_state(&self, state: SessionState) {
+        let mut now = self.state.lock().unwrap();
+        if *now == state {
+            return;
+        }
+        *now = state;
+        drop(now);
+        self.state_bells.ring();
+    }
+
     pub fn new() -> FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
+            state_bells: crate::queue::Bells::default(),
+            state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
             update_alert_looks: Mutex::new(0),
             requests: Mutex::new(Vec::new()),
@@ -292,6 +317,8 @@ impl FakeAndroid {
             notification_watchers: Mutex::new(Vec::new()),
             print_results: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
+            print_layouts: Mutex::new(Vec::new()),
+            print_releases: Mutex::new(Vec::new()),
             background: Mutex::new(BackgroundHub::default()),
             background_requests: Mutex::new(Vec::new()),
             app_audio: Mutex::new(AppAudioHub::default()),
@@ -373,8 +400,9 @@ impl FakeAndroid {
             .retain(|watcher| watcher.send(event.clone()).is_ok());
     }
 
-    /// Prints as an app in this Android would: hands the job to the first print watcher still
-    /// listening, or withdraws a job from every watcher. False when a job reached nobody.
+    /// Prints as an app in this Android would: hands a job to the first print watcher still
+    /// listening, and a document, a failed layout or a withdrawal to every watcher (only the
+    /// one with the job acts on it). False when a job reached nobody.
     pub fn print(&self, event: PrintEvent) -> bool {
         let mut watchers = self.print_watchers.lock().unwrap();
         match event {
@@ -389,7 +417,9 @@ impl FakeAndroid {
                 });
                 delivered
             }
-            PrintEvent::Withdrawn { .. } => {
+            PrintEvent::Document(_)
+            | PrintEvent::LayoutFailed { .. }
+            | PrintEvent::Withdrawn { .. } => {
                 watchers.retain(|watcher| watcher.send(event.clone()).is_ok());
                 true
             }
@@ -459,19 +489,23 @@ impl Default for FakeAndroid {
 
 impl UserAndroid for FakeAndroid {
     fn state(&self) -> SessionState {
+        *self.state_looks.lock().unwrap() += 1;
         *self.state.lock().unwrap()
     }
     fn last_reason(&self) -> Option<String> {
         (self.state() == SessionState::Stopped).then(|| "stopped on request".into())
     }
     fn start(&self) {
-        *self.state.lock().unwrap() = SessionState::Active;
+        self.set_state(SessionState::Active);
     }
     fn stop(&self) {
-        *self.state.lock().unwrap() = SessionState::Stopped;
+        self.set_state(SessionState::Stopped);
     }
     fn vm_id(&self) -> Option<String> {
         (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
+    }
+    fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
+        self.state_bells.add(bell.clone());
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         let (tx, events) = crate::queue::channel();
@@ -652,6 +686,24 @@ impl UserAndroid for FakeAndroid {
         let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
         Some(rx)
+    }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        self.print_layouts
+            .lock()
+            .unwrap()
+            .push((job_id, layout_id, layout.clone()));
+        Ok(())
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        self.print_releases
+            .lock()
+            .unwrap()
+            .push((job_id, layout_id));
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         // As a session does, it takes an outcome in any state: one for a job it no longer has
@@ -1663,6 +1715,16 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr26_a_print_job_of_the_callers_android_reaches_one_watcher_whole() {
             $crate::host_api_conformance::print_job_reaches_one_watcher(&mut || $make);
+        }
+        #[test]
+        fn fr26_a_print_dialogs_layout_reaches_the_callers_android() {
+            $crate::host_api_conformance::print_layout_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn nfr3_a_print_document_in_shared_memory_crosses_without_pieces() {
+            $crate::host_api_conformance::print_document_in_shared_memory_crosses_without_pieces(
+                &mut || $make,
+            );
         }
         #[test]
         fn fr26_what_became_of_a_print_job_reaches_the_callers_android() {
@@ -5634,26 +5696,55 @@ pub fn notifications_reach_a_watcher(make: MakeLocal<'_>) {
     );
 }
 
-/// A print job with a document of `size` bytes that starts as a PDF does.
-pub fn sample_print_job(job_id: u32, size: usize) -> PrintJob {
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    pdf.extend((0..size.saturating_sub(pdf.len())).map(|i| (i % 251) as u8));
-    PrintJob {
+/// A print job an app started.
+pub fn sample_print_request(job_id: u32) -> PrintRequest {
+    PrintRequest {
         job_id,
         package_name: "com.example.docs".into(),
         app_label: "Docs".into(),
         document_name: "Quarterly report".into(),
-        settings: PrintSettings {
-            page_count: 3,
-            copies: 2,
-            color: true,
-            duplex: true,
-            landscape: false,
-            media_width_mils: 8268,
-            media_height_mils: 11693,
-        },
-        pdf: Arc::new(pdf),
     }
+}
+
+/// A document of `size` bytes that starts as a PDF does, written for the layout `layout_id`.
+pub fn sample_print_document(job_id: u32, layout_id: u32, size: usize) -> PrintDocument {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.extend((0..size.saturating_sub(pdf.len())).map(|i| (i % 251) as u8));
+    PrintDocument {
+        job_id,
+        layout_id,
+        page_count: 3,
+        written: vec![PageRange::new(0, 1)],
+        pdf: Arc::new(pdf).into(),
+    }
+}
+
+/// A layout a print dialog asks for when the user picked A4 in landscape.
+pub fn sample_print_layout() -> PrintLayout {
+    PrintLayout {
+        media_width_mils: 8268,
+        media_height_mils: 11693,
+        landscape: true,
+        color: true,
+        duplex: Duplex::LongEdge,
+        dpi: 600,
+        preview: true,
+        pages: vec![PageRange::new(0, 1)],
+    }
+}
+
+pub fn print_layout_reaches_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let layout = sample_print_layout();
+    connect(&mut *connector)
+        .lay_out_print_job(5, 2, &layout)
+        .expect("asked for the layout");
+    assert_eq!(
+        *androids.of(&user).unwrap().print_layouts.lock().unwrap(),
+        vec![(5, 2, layout)]
+    );
 }
 
 pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
@@ -5668,8 +5759,7 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
         .expect("watching print jobs");
     let android = androids.of(&user).expect("the caller's Android");
     assert_eq!(first.next(Duration::from_millis(50)).unwrap(), None);
-    // Larger than one piece, so it crosses in several.
-    let job = sample_print_job(5, crate::print::PIECE_BYTES * 2 + 17);
+    let job = sample_print_request(5);
     assert!(android.print(PrintEvent::Job(job.clone())));
     assert_eq!(first.next(WAIT).unwrap(), Some(PrintEvent::Job(job)));
     assert_eq!(
@@ -5677,10 +5767,74 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
         None,
         "one dialog per job"
     );
+    // Larger than one piece, so it crosses in several.
+    let document = sample_print_document(5, 2, crate::print::PIECE_BYTES * 2 + 17);
+    android.print(PrintEvent::Document(document.clone()));
+    assert_eq!(
+        first.next(WAIT).unwrap(),
+        Some(PrintEvent::Document(document))
+    );
+    let failed = PrintEvent::LayoutFailed {
+        job_id: 5,
+        layout_id: 3,
+        why: "the app ran out of memory".into(),
+    };
+    android.print(failed.clone());
+    assert_eq!(first.next(WAIT).unwrap(), Some(failed));
     android.print(PrintEvent::Withdrawn { job_id: 5 });
     assert_eq!(
         first.next(WAIT).unwrap(),
         Some(PrintEvent::Withdrawn { job_id: 5 })
+    );
+}
+
+/// A document that lies in the memory Android shares for print documents reaches the watcher as
+/// its place there, with no piece: nothing of it crosses the local API. The client's release
+/// reaches the caller's Android, and a watch that ends releases every such document it gave.
+pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
+    use crate::print::PrintPdf;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut watch = connect(&mut *connector)
+        .watch_print_jobs()
+        .expect("watching print jobs");
+    let android = androids.of(&user).expect("the caller's Android");
+    assert!(android.print(PrintEvent::Job(sample_print_request(5))));
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Job(_))
+    ));
+    let mut document = sample_print_document(5, 2, 10);
+    document.pdf = PrintPdf::InRegion {
+        region_id: 0x5150,
+        offset: 64 * 1024,
+        size: 3 * 1024 * 1024,
+    };
+    android.print(PrintEvent::Document(document.clone()));
+    assert_eq!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Document(document))
+    );
+    // Nothing more came for it: a piece would have been a frame here.
+    android.print(PrintEvent::Withdrawn { job_id: 5 });
+    assert_eq!(
+        watch.next(WAIT).unwrap(),
+        Some(PrintEvent::Withdrawn { job_id: 5 })
+    );
+    connect(&mut *connector)
+        .release_print_job_document(5, 2)
+        .expect("released");
+    assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
+    // The watch ends: the service releases what it gave, a second time changing nothing.
+    drop(watch);
+    let deadline = std::time::Instant::now() + WAIT;
+    while android.print_releases.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        *android.print_releases.lock().unwrap(),
+        vec![(5, 2), (5, 2)]
     );
 }
 

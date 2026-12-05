@@ -22,9 +22,6 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
 
-/// How long to wait before connecting again after the service could not be reached.
-const RETRY: Duration = Duration::from_secs(1);
-
 /// What the window manager asks of the widget windows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowCommand {
@@ -201,10 +198,12 @@ fn send_reports(
 }
 
 /// Shows the widgets of the user's Android until `stop`, reconnecting to the service
-/// whenever the connection ends. `build` is what the window manager calls itself to the
-/// service, and `log` is its log.
+/// whenever the connection ends, as [`crate::follower::Reconnect`] says: a service that is
+/// away wakes nothing until `starts` says it listens. `build` is what the window manager
+/// calls itself to the service, and `log` is its log.
 pub fn sync(
     mut connector: Box<dyn Connector>,
+    starts: &mut dyn crate::follower::ServiceStarts,
     windows: &mut dyn WidgetWindows,
     stop: &Stop,
     build: &str,
@@ -213,7 +212,8 @@ pub fn sync(
     let mut last_error = String::new();
     let mut started_android = false;
     let mut shown: HashSet<i32> = HashSet::new();
-    while !stop.is_stopped() {
+    let mut reach = crate::follower::Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(&mut *connector, build, ANSWER)
             .and_then(|client| client.watch_widgets());
         let requests = HostApiClient::connect(&mut *connector, build, ANSWER);
@@ -225,7 +225,6 @@ pub fn sync(
                     log(&format!("widgets cannot reach the service: {error}"));
                     last_error = error;
                 }
-                stop.wait_timeout(RETRY);
                 continue;
             }
         };
@@ -267,7 +266,6 @@ pub fn sync(
             Ok(split) => split,
             Err(error) => {
                 log(&format!("widgets cannot reach the service: {error}"));
-                stop.wait_timeout(RETRY);
                 continue;
             }
         };
@@ -357,6 +355,7 @@ pub fn sync(
             // The reader ends with the connection.
             closer.close();
         });
+        reach.ended();
     }
     for id in shown {
         windows.command(WindowCommand::Remove(id));

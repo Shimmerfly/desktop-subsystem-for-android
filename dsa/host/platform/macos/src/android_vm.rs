@@ -14,11 +14,17 @@
 //! channel close while an orphaned boot ran on with no host. The launcher reads the console
 //! as it grows ([`ConsoleWatch`]); a kernel panic or a new boot on it counts as the guest
 //! ending, and the VM is stopped at once.
+//!
+//! The session hears of both at once and asks for neither ([`GuestLauncher::notify_exit`]):
+//! the VM's delegate tells it when the VM stops, and a kqueue watch on the console log
+//! (`EVFILT_VNODE`) wakes a thread each time the guest writes to it, which reads what was
+//! written and tells the session when that shows a panic or a new boot.
 
-use dsa_host_core::guest_crash::ConsoleWatch;
+use dsa_host_core::guest_crash::{ConsoleEvent, ConsoleWatch};
+use dsa_host_core::session::GuestExit;
 use dsa_host_core::start_failure::FailureSide;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -111,10 +117,194 @@ pub struct MacVmLauncher {
     boots: u64,
     /// The framework's process that runs the VM, for the memory report.
     process: VmProcess,
-    /// What this boot's console has shown of a kernel crash or a reset in place.
+    /// What this boot's console has shown of a kernel crash or a reset in place, shared with
+    /// the thread that follows the console.
+    console: Arc<Mutex<Console>>,
+    /// The thread that follows this boot's console, while the session listens.
+    console_follow: Option<ConsoleFollow>,
+    /// The VM that reset in place has been stopped.
+    restart_stopped: bool,
+    /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
+    /// none.
+    print_shared_memory_mb: Option<u64>,
+    /// This boot's memory for print documents, as the service maps it.
+    print_region: Option<Arc<dsa_host_unix::shared_region::SharedFileRegion>>,
+}
+
+/// This boot's console as far as it has been read.
+#[derive(Default)]
+struct Console {
     watch: ConsoleWatch,
-    /// How much of this boot's console the watch has read, in bytes.
-    console_read: u64,
+    /// How much of the console the watch has read, in bytes.
+    read: u64,
+}
+
+impl Console {
+    /// Reads what `log` gained since the last look into the watch, and returns what it showed
+    /// of a crash, the first time.
+    fn read(&mut self, log: &Path) -> Option<ConsoleEvent> {
+        let mut file = std::fs::File::open(log).ok()?;
+        file.seek(SeekFrom::Start(self.read)).ok()?;
+        let mut bytes = Vec::new();
+        // At most a few MiB a look, so a flood of output never holds the session up; the rest
+        // is read at the next write or look.
+        file.take(4 << 20).read_to_end(&mut bytes).ok()?;
+        // A multi-byte character cut at the end is read whole next time.
+        let whole = match std::str::from_utf8(&bytes) {
+            Ok(_) => bytes.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(_) => bytes.len(),
+        };
+        self.read += whole as u64;
+        self.watch.feed(&String::from_utf8_lossy(&bytes[..whole]))
+    }
+}
+
+/// The identifier of the user event that ends a [`ConsoleFollow`].
+const FOLLOW_END: usize = 1;
+
+/// A thread that sleeps in `kevent` until the guest writes to the console log, reads what it
+/// wrote, and tells the session when that shows a panic or a new boot. Dropping it ends the
+/// thread at once, through a user event on the same kqueue.
+struct ConsoleFollow {
+    kq: libc::c_int,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn kevent_change(ident: usize, filter: i16, flags: u16, fflags: u32) -> libc::kevent {
+    libc::kevent {
+        ident,
+        filter,
+        flags,
+        fflags,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    }
+}
+
+impl ConsoleFollow {
+    fn start(
+        log: PathBuf,
+        console: Arc<Mutex<Console>>,
+        exit: GuestExit,
+    ) -> Result<ConsoleFollow, String> {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(&log)
+            .map_err(|e| format!("the console log {} cannot be opened: {e}", log.display()))?;
+        // SAFETY: a plain call that returns a new descriptor or -1.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(format!(
+                "no kqueue for the console log: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let changes = [
+            kevent_change(
+                file.as_raw_fd() as usize,
+                libc::EVFILT_VNODE,
+                libc::EV_ADD | libc::EV_CLEAR,
+                libc::NOTE_WRITE | libc::NOTE_EXTEND | libc::NOTE_DELETE | libc::NOTE_RENAME,
+            ),
+            kevent_change(
+                FOLLOW_END,
+                libc::EVFILT_USER,
+                libc::EV_ADD | libc::EV_CLEAR,
+                0,
+            ),
+        ];
+        // SAFETY: two filled changes, no events asked back, on the kqueue just made.
+        let added = unsafe {
+            libc::kevent(
+                kq,
+                changes.as_ptr(),
+                changes.len() as libc::c_int,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if added < 0 {
+            let why = std::io::Error::last_os_error();
+            // SAFETY: the kqueue made above, which nothing else holds.
+            unsafe { libc::close(kq) };
+            return Err(format!("the console log cannot be watched: {why}"));
+        }
+        let thread = std::thread::Builder::new()
+            .name("dsa-vm-console".into())
+            .spawn(move || {
+                // The watch holds the file open for as long as it lasts.
+                let _file = file;
+                let look = || {
+                    let found = console.lock().unwrap_or_else(|e| e.into_inner()).read(&log);
+                    if found.is_some() {
+                        exit.ended();
+                    }
+                };
+                // What was written before the watch was set.
+                look();
+                loop {
+                    // SAFETY: a zeroed kevent is a valid buffer for one event.
+                    let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+                    // SAFETY: waits with no time limit for one event on our kqueue.
+                    let got = unsafe {
+                        libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
+                    };
+                    if got < 0 {
+                        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return;
+                    }
+                    if got == 0 || event.filter == libc::EVFILT_USER {
+                        return;
+                    }
+                    look();
+                    // The log moved aside or went: the next boot writes a new one.
+                    if event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
+                        return;
+                    }
+                }
+            });
+        match thread {
+            Ok(thread) => Ok(ConsoleFollow {
+                kq,
+                thread: Some(thread),
+            }),
+            Err(why) => {
+                // SAFETY: the kqueue made above, which no thread holds.
+                unsafe { libc::close(kq) };
+                Err(format!("the console cannot be followed: {why}"))
+            }
+        }
+    }
+}
+
+impl Drop for ConsoleFollow {
+    fn drop(&mut self) {
+        let end = [kevent_change(
+            FOLLOW_END,
+            libc::EVFILT_USER,
+            0,
+            libc::NOTE_TRIGGER,
+        )];
+        // SAFETY: triggers the user event registered at the start, on our kqueue.
+        unsafe {
+            libc::kevent(
+                self.kq,
+                end.as_ptr(),
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        // SAFETY: the kqueue this follow made; its thread has ended.
+        unsafe { libc::close(self.kq) };
+    }
 }
 
 impl MacVmLauncher {
@@ -136,8 +326,51 @@ impl MacVmLauncher {
             memory: None,
             boots: 0,
             process: VmProcess::default(),
-            watch: ConsoleWatch::new(),
-            console_read: 0,
+            console: Arc::default(),
+            console_follow: None,
+            restart_stopped: false,
+            print_shared_memory_mb: None,
+            print_region: None,
+        }
+    }
+
+    /// The size in MiB of the memory the VM shares for print documents: `None` for the default,
+    /// 0 for none.
+    pub fn with_print_shared_memory(mut self, mb: Option<u64>) -> MacVmLauncher {
+        self.print_shared_memory_mb = mb;
+        self
+    }
+
+    /// Makes this boot's memory for print documents, when this macOS can share it with a VM, and
+    /// says where the service maps it. `None`, with the reason in the log, otherwise.
+    fn make_print_region(&mut self) -> Option<crate::print_region::PrintMemory> {
+        use dsa_host_unix::shared_region::{region_len, RegionPlace, SharedFileRegion};
+        self.print_region = None;
+        let length = region_len(self.print_shared_memory_mb)?;
+        if !crate::print_region::supported() {
+            return None;
+        }
+        // SAFETY: no arguments.
+        let uid = unsafe { libc::geteuid() };
+        match SharedFileRegion::create(
+            &RegionPlace::print_documents(uid),
+            uid,
+            length,
+            dsa_host_core::print_region::write_header,
+        ) {
+            Ok(region) => {
+                use dsa_host_core::video_slots::SharedRegion;
+                let memory = crate::print_region::PrintMemory {
+                    address: region.as_ptr() as usize,
+                    length,
+                };
+                self.print_region = Some(Arc::new(region));
+                Some(memory)
+            }
+            Err(why) => {
+                eprintln!("{}", dsa_host_unix::shared_region::not_made(&why));
+                None
+            }
         }
     }
 
@@ -230,21 +463,22 @@ impl MacVmLauncher {
 
     /// Reads what the console printed since the last look into the watch, and returns what
     /// it showed of a crash, the first time.
-    fn read_console(&mut self) -> Option<dsa_host_core::guest_crash::ConsoleEvent> {
+    fn read_console(&mut self) -> Option<ConsoleEvent> {
         let log = self.console_log.as_ref()?;
-        let mut file = std::fs::File::open(log).ok()?;
-        file.seek(SeekFrom::Start(self.console_read)).ok()?;
-        let mut bytes = Vec::new();
-        // At most a few MiB a look, so a flood of output never holds the session up.
-        file.take(4 << 20).read_to_end(&mut bytes).ok()?;
-        // A multi-byte character cut at the end is read whole next time.
-        let whole = match std::str::from_utf8(&bytes) {
-            Ok(_) => bytes.len(),
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Err(_) => bytes.len(),
-        };
-        self.console_read += whole as u64;
-        self.watch.feed(&String::from_utf8_lossy(&bytes[..whole]))
+        self.console
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read(log)
+    }
+
+    /// What this boot's console showed of a crash, by whoever read it.
+    fn console_event(&self) -> Option<ConsoleEvent> {
+        self.console
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watch
+            .event()
+            .cloned()
     }
 
     /// Keeps the previous boot's console as `<name>.1.log`, so each boot's log starts empty.
@@ -279,9 +513,11 @@ impl GuestLauncher for MacVmLauncher {
         )?;
         plan.vm.initrd = initrd.0.clone();
         plan.vm.console_log = self.console_log.clone();
+        // The last boot's follow ends before its log moves aside.
+        self.console_follow = None;
         self.rotate_console();
-        self.watch = ConsoleWatch::new();
-        self.console_read = 0;
+        *self.console.lock().unwrap_or_else(|e| e.into_inner()) = Console::default();
+        self.restart_stopped = false;
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
         self.data_disk = plan
             .vm
@@ -290,6 +526,7 @@ impl GuestLauncher for MacVmLauncher {
             .find(|disk| !disk.read_only)
             .map(|disk| disk.path.clone());
         self.channels.drain();
+        plan.vm.print_memory = self.make_print_region();
         let before = vm_processes();
         let vm = Arc::new(VirtualMachine::create(&plan.vm, &self.channels)?);
         vm.start()?;
@@ -330,33 +567,72 @@ impl GuestLauncher for MacVmLauncher {
         self.slot.set(None);
         self.process.set(None);
         self.memory = None;
+        self.console_follow = None;
+        // The VM no longer maps it; it goes once the session and the device lender let their
+        // views go too.
+        self.print_region = None;
         Ok(())
     }
 
     fn exited(&mut self) -> Option<String> {
         let vm = self.slot.get()?;
-        if let Some(event) = self.watch.event() {
-            return Some(event.sentence().to_string());
-        }
-        if let Some(ended) = vm.ended() {
-            // A panic printed just before the end is read for the report.
-            let _ = self.read_console();
-            return Some(format!("Android's VM ended by itself ({ended})"));
-        }
-        let event = self.read_console()?;
-        // The boot the VM reset into has no host: it is stopped before it gets further.
-        eprintln!(
-            "lifecycle: {}; stopping the VM that restarted",
-            event.sentence()
-        );
-        if let Err(why) = vm.force_stop() {
-            eprintln!("lifecycle: the VM that restarted by itself did not stop: {why}");
+        let event = match self.console_event() {
+            Some(event) => event,
+            None => {
+                if let Some(ended) = vm.ended() {
+                    // A panic printed just before the end is read for the report.
+                    let _ = self.read_console();
+                    return Some(format!("Android's VM ended by itself ({ended})"));
+                }
+                self.read_console()?
+            }
+        };
+        if !self.restart_stopped {
+            self.restart_stopped = true;
+            // The boot the VM reset into has no host: it is stopped before it gets further.
+            eprintln!(
+                "lifecycle: {}; stopping the VM that restarted",
+                event.sentence()
+            );
+            if let Err(why) = vm.force_stop() {
+                eprintln!("lifecycle: the VM that restarted by itself did not stop: {why}");
+            }
         }
         Some(event.sentence().to_string())
     }
 
+    /// The VM's delegate tells of its stop, and a kqueue watch on the console log of each
+    /// write, which is read then for a panic or a new boot. Without a console log only the
+    /// stop can be told, which is all that can be found then; when the log cannot be watched,
+    /// the session asks instead.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let Some(vm) = self.slot.get() else {
+            return false;
+        };
+        let told = exit.clone();
+        vm.on_end(move || told.ended());
+        self.console_follow = None;
+        let Some(log) = self.console_log.clone() else {
+            return true;
+        };
+        match ConsoleFollow::start(log, Arc::clone(&self.console), exit) {
+            Ok(follow) => {
+                self.console_follow = Some(follow);
+                true
+            }
+            Err(why) => {
+                eprintln!("lifecycle: {why}; the console is read about once a second instead");
+                false
+            }
+        }
+    }
+
     fn crash_console(&mut self) -> Option<String> {
-        self.watch.report()
+        self.console
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watch
+            .report()
     }
 
     /// A start that returned an error never ran the guest: the Virtualization framework
@@ -387,6 +663,18 @@ impl GuestLauncher for MacVmLauncher {
              checked before each start); the user is told every cause"
         );
         dsa_host_core::host_virtualization::HostVirtualization::unknown()
+    }
+
+    /// The service's view of the memory for print documents, once the framework has mapped it
+    /// into the VM. The guest finds the region on its own PCI bus, so the control channel names
+    /// none ([`GuestLauncher::shared_memory`] stays empty).
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let vm = self.slot.get()?;
+        if !vm.print_memory_mapped() {
+            return None;
+        }
+        let region = self.print_region.as_ref()?;
+        Some(Arc::clone(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
     }
 
     fn vm_id(&self) -> Option<String> {

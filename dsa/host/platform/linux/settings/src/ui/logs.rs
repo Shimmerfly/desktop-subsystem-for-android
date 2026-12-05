@@ -5,8 +5,6 @@
 use std::cell::RefCell;
 use std::process::Child;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -19,7 +17,6 @@ use crate::view::{self, LogView};
 
 struct Reading {
     child: Child,
-    lines: mpsc::Receiver<Result<String, Failure>>,
 }
 
 pub fn logs(ctx: &Shared) -> gtk::Widget {
@@ -111,58 +108,22 @@ pub fn logs(ctx: &Shared) -> gtk::Widget {
             }
         })
     };
-    let start = {
-        let (reading, model, stop, banner) =
-            (reading.clone(), model.clone(), stop.clone(), banner.clone());
-        let (priority, redraw) = (priority.clone(), redraw.clone());
-        Rc::new(move || {
-            stop();
-            model.borrow_mut().clear();
-            redraw();
-            let level = view::LOG_PRIORITIES
-                .get(priority.selected() as usize)
-                .copied()
-                .unwrap_or("I");
-            let (sender, lines) = mpsc::channel();
-            match api::spawn_lines(&view::logcat_args(level), sender) {
-                Ok(child) => {
-                    banner.set_revealed(false);
-                    *reading.borrow_mut() = Some(Reading { child, lines });
-                }
-                Err(failure) => {
-                    reveal_banner(
-                        &banner,
-                        &format!(
-                            "{}: {}",
-                            tr("The log cannot be read"),
-                            view::problem_text(&failure).replace('\n', " ")
-                        ),
-                    );
-                }
-            }
-        })
-    };
-
-    // Takes what has come since the last look, a batch at a time, so a busy log does not
-    // redraw for every line.
-    {
-        let (reading, model, list, shown, banner, status) = (
-            reading.clone(),
+    // Takes the lines as they come, a batch at a time (all that queued while the last batch
+    // was drawn), so a busy log does not redraw for every line, and a quiet one wakes nothing.
+    let take_lines = {
+        let (model, list, shown, banner, status, scroll) = (
             model.clone(),
             list.clone(),
             shown.clone(),
             banner.clone(),
             status.clone(),
+            scroll.clone(),
         );
-        let (scroll, root_weak) = (scroll.clone(), root.downgrade());
-        glib::timeout_add_local(Duration::from_millis(200), move || {
-            if root_weak.upgrade().is_none() {
-                return glib::ControlFlow::Break;
-            }
+        Rc::new(move |lines: Vec<Result<String, Failure>>| {
             let mut appended = Vec::new();
-            if let Some(r) = reading.borrow().as_ref() {
+            {
                 let mut model = model.borrow_mut();
-                while let Ok(line) = r.lines.try_recv() {
+                for line in lines {
                     match line {
                         Ok(line) => {
                             if model.add(&line) {
@@ -203,9 +164,56 @@ pub fn logs(ctx: &Shared) -> gtk::Widget {
                 let adjustment = scroll.vadjustment();
                 adjustment.set_value(adjustment.upper());
             }
-            glib::ControlFlow::Continue
-        });
-    }
+        })
+    };
+    // Each reading has its own number, so the lines of one that was replaced are dropped.
+    let current = Rc::new(std::cell::Cell::new(0u64));
+    let start = {
+        let (reading, model, stop, banner) =
+            (reading.clone(), model.clone(), stop.clone(), banner.clone());
+        let (priority, redraw, current) = (priority.clone(), redraw.clone(), current.clone());
+        Rc::new(move || {
+            stop();
+            model.borrow_mut().clear();
+            redraw();
+            let level = view::LOG_PRIORITIES
+                .get(priority.selected() as usize)
+                .copied()
+                .unwrap_or("I");
+            let number = current.get().wrapping_add(1);
+            current.set(number);
+            let sink = {
+                let (current, take_lines) = (current.clone(), take_lines.clone());
+                line_sink(
+                    move |batch| {
+                        if current.get() != number {
+                            return false;
+                        }
+                        take_lines(batch);
+                        true
+                    },
+                    || {},
+                )
+            };
+            match api::spawn_lines(&view::logcat_args(level), sink) {
+                Ok(child) => {
+                    banner.set_revealed(false);
+                    *reading.borrow_mut() = Some(Reading { child });
+                }
+                Err(failure) => {
+                    reveal_banner(
+                        &banner,
+                        &format!(
+                            "{}: {}",
+                            tr("The log cannot be read"),
+                            view::problem_text(&failure).replace('\n', " ")
+                        ),
+                    );
+                }
+            }
+        })
+    };
+
     {
         let (model, redraw) = (model.clone(), redraw.clone());
         filter.connect_search_changed(move |entry| {
