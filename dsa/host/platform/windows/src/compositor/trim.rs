@@ -62,14 +62,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_presence::SharedPresence;
-use dsa_host_core::queue::{Bell, Bells};
-use dsa_transport::Stop;
 use dsa_host_core::compositor::idle_device::{released_line, DeviceRelease, IdleDevice};
 use dsa_host_core::memory::{
     committed_line, gpu_process_memory_line, held_line, GpuMemoryOf, HeldMemory, IdleTrim,
 };
+use dsa_host_core::queue::{Bell, Bells};
 use dsa_host_core::renderer::{renderer_line, RendererProcessMemory};
 use dsa_host_core::video_slots::{give_back_unused_pictures, PicturesGivenBack};
+use dsa_transport::Stop;
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,

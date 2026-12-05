@@ -231,10 +231,7 @@ impl ConsoleFollow {
                 // The watch holds the file open for as long as it lasts.
                 let _file = file;
                 let look = || {
-                    let found = console
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .read(&log);
+                    let found = console.lock().unwrap_or_else(|e| e.into_inner()).read(&log);
                     if found.is_some() {
                         exit.ended();
                     }

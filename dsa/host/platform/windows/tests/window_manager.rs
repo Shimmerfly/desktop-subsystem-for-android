@@ -34,6 +34,8 @@ fn unique_id() -> u32 {
 struct MockAndroid {
     state: std::sync::Mutex<SessionState>,
     vm_id: std::sync::Mutex<Option<String>>,
+    /// Rung at each change, as a session rings the watches of its status.
+    changed: dsa_host_core::queue::Bells,
 }
 
 impl MockAndroid {
@@ -41,12 +43,14 @@ impl MockAndroid {
         MockAndroid {
             state: std::sync::Mutex::new(state),
             vm_id: std::sync::Mutex::new(vm_id),
+            changed: dsa_host_core::queue::Bells::default(),
         }
     }
 
     fn set(&self, state: SessionState, vm_id: Option<String>) {
         *self.state.lock().unwrap() = state;
         *self.vm_id.lock().unwrap() = vm_id;
+        self.changed.ring();
     }
 }
 
@@ -59,13 +63,18 @@ impl UserAndroid for MockAndroid {
     }
     fn start(&self) {
         *self.state.lock().unwrap() = SessionState::Active;
+        self.changed.ring();
     }
     fn stop(&self) {
         *self.state.lock().unwrap() = SessionState::Stopped;
         *self.vm_id.lock().unwrap() = None;
+        self.changed.ring();
     }
     fn vm_id(&self) -> Option<String> {
         self.vm_id.lock().unwrap().clone()
+    }
+    fn ring_on_status_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.changed.add(bell.clone());
     }
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
@@ -154,7 +163,6 @@ fn accepts_graphics_streams_while(state: SessionState) {
 
     let renderer = Arc::new(FakeRenderer::new());
     let config = CompositorConfig {
-        status_poll_interval: Duration::from_millis(20),
         ..Default::default()
     };
 
@@ -264,7 +272,6 @@ fn fr3_compositor_reconnects_when_vm_restarts() {
 
     let renderer = Arc::new(FakeRenderer::new());
     let config = CompositorConfig {
-        status_poll_interval: Duration::from_millis(20),
         ..Default::default()
     };
 

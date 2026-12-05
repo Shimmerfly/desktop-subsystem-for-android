@@ -3093,8 +3093,7 @@ struct SettingsSaves {
 
 impl SettingsSaves {
     fn saved(&self) {
-        self.count
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.bells.ring();
     }
 

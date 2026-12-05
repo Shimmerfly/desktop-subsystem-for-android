@@ -1345,8 +1345,11 @@ where
     }
     if config.direct_mapped_images {
         let androids = androids.clone();
-        let (worker_build, stop, root) =
-            (build.to_string(), stop_signal.clone(), config.machine_root());
+        let (worker_build, stop, root) = (
+            build.to_string(),
+            stop_signal.clone(),
+            config.machine_root(),
+        );
         if let Err(error) = thread::Builder::new()
             .name("dsa-mapped-pages".into())
             .spawn(move || give_back_mapped_pages(&*androids, &root, &worker_build, &stop))

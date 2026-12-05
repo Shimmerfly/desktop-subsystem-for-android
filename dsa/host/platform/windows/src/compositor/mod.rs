@@ -146,7 +146,6 @@ impl Default for CompositorConfig {
 
 /// The Windows user-session compositor.
 pub struct Compositor {
-    config: CompositorConfig,
     renderer: Arc<dyn GraphicsRenderer>,
     tracker: Arc<StreamTracker>,
     vm_id_slot: VmIdSlot,
@@ -339,7 +338,6 @@ impl Compositor {
         });
 
         Compositor {
-            config,
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
@@ -377,6 +375,7 @@ impl Compositor {
     }
 
     /// Creates a compositor using custom connector and listener binding functions for testing.
+    /// The configuration names only the pipe and ports, which those functions stand in for.
     pub fn with_custom_transport(
         config: CompositorConfig,
         renderer: Arc<dyn GraphicsRenderer>,
@@ -384,8 +383,8 @@ impl Compositor {
         bind_command: BindFn,
         bind_process_pipe: BindFn,
     ) -> Compositor {
+        let _ = config;
         Compositor {
-            config,
             renderer,
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
@@ -617,7 +616,9 @@ impl Compositor {
                     let mut client = match connected {
                         Ok(client) => client,
                         Err(why) => {
-                            log(&format!("cannot read the settings the window manager follows: {why}"));
+                            log(&format!(
+                                "cannot read the settings the window manager follows: {why}"
+                            ));
                             return;
                         }
                     };
@@ -702,7 +703,9 @@ impl Compositor {
                             .update(|slot| dsa_host_core::renderer::vm_after_asking(slot, None));
                         observe(None);
                         if !said.replace(true) {
-                            log(&format!("the state of Android cannot be followed for now: {why}"));
+                            log(&format!(
+                                "the state of Android cannot be followed for now: {why}"
+                            ));
                         }
                     },
                 );

@@ -434,7 +434,9 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
                 Ok(apps) => {
                     let _ = settings_events.send(ManagerEvent::AppWindows(apps));
                 }
-                Err(why) => log(&format!("the window settings of apps cannot be read: {why}")),
+                Err(why) => log(&format!(
+                    "the window settings of apps cannot be read: {why}"
+                )),
             },
         ) {
             log(&format!(

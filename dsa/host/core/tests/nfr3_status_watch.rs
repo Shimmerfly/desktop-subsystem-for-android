@@ -70,7 +70,9 @@ fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between()
             vm_id: None,
         }
     );
-    let android = androids.of("alice").expect("the watch made alice's Android");
+    let android = androids
+        .of("alice")
+        .expect("the watch made alice's Android");
 
     // Nothing while nothing changes: no frame, and the stream does not even look.
     let looks = *android.state_looks.lock().unwrap();
@@ -96,10 +98,17 @@ fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between()
     assert_eq!(running.state, SessionState::Active);
     assert_eq!(running.vm_id.as_deref(), Some("fake-vm-id-1234"));
     assert_eq!(running.last_reason, None);
-    assert!(matches!(stream.next(QUIET), Ok(None)), "one change, one frame");
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "one change, one frame"
+    );
 
     // Each later change, in order.
-    for state in [SessionState::Dozing, SessionState::Active, SessionState::Stopped] {
+    for state in [
+        SessionState::Dozing,
+        SessionState::Active,
+        SessionState::Stopped,
+    ] {
         android.set_state(state);
         let now = status(stream.next(WAIT).unwrap());
         assert_eq!(now.state, state);
@@ -107,14 +116,16 @@ fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between()
     }
     // Setting the state it has is no change.
     android.set_state(SessionState::Stopped);
-    assert!(matches!(stream.next(QUIET), Ok(None)), "no change, no frame");
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "no change, no frame"
+    );
 }
 
 #[test]
 fn nfr3_a_save_of_settings_is_told_on_the_watch() {
     let (_service, _androids, connector) = service();
-    let client =
-        HostApiClient::connect(&mut As(connector.clone(), "bob"), "test", WAIT).unwrap();
+    let client = HostApiClient::connect(&mut As(connector.clone(), "bob"), "test", WAIT).unwrap();
     let mut stream = client.watch_status().unwrap();
     status(stream.next(WAIT).unwrap());
     assert!(matches!(stream.next(QUIET), Ok(None)));
@@ -127,8 +138,14 @@ fn nfr3_a_save_of_settings_is_told_on_the_watch() {
             ..AppWindowSettings::default()
         })
         .unwrap();
-    assert_eq!(stream.next(WAIT).unwrap(), Some(StatusNews::SettingsChanged));
-    assert!(matches!(stream.next(QUIET), Ok(None)), "one save, one frame");
+    assert_eq!(
+        stream.next(WAIT).unwrap(),
+        Some(StatusNews::SettingsChanged)
+    );
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "one save, one frame"
+    );
 }
 
 #[test]
@@ -154,7 +171,9 @@ fn nfr3_a_follower_hears_the_state_without_asking_and_ends_at_once_on_stop() {
     };
     let first = status(news.recv_timeout(WAIT).ok());
     assert_eq!(first.state, SessionState::Stopped);
-    let android = androids.of("carol").expect("the watch made carol's Android");
+    let android = androids
+        .of("carol")
+        .expect("the watch made carol's Android");
     android.start();
     assert_eq!(
         status(news.recv_timeout(WAIT).ok()).state,

@@ -344,7 +344,11 @@ mod tests {
         presence.observe(Some(SessionState::Active), start);
         assert_eq!(presence.release_at(), None, "running");
         presence.observe(Some(SessionState::Stopped), at(start, 2));
-        assert_eq!(presence.release_at(), Some(at(start, 12)), "the end of the linger");
+        assert_eq!(
+            presence.release_at(),
+            Some(at(start, 12)),
+            "the end of the linger"
+        );
         assert!(!presence.release_due(at(start, 11)));
         assert!(presence.release_due(at(start, 12)));
         assert_eq!(presence.release_at(), None, "released: nothing to wait for");
