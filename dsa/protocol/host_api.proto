@@ -107,6 +107,29 @@ message UpdateProgram {}
 // Asks for the runtime ID of the caller's Android VM.
 message GetVmId {}
 
+// Asks for the state of the caller's Android and its VM, and for word of every change from
+// then on, so a client follows them without asking again. The service answers Done, then
+// sends a StatusChange with the state as it is, and another each time the state, the last
+// reason or the VM changes; it sends nothing while none of them changes. It also sends
+// SettingsChanged each time settings are saved that the caller follows (its settings, the
+// machine's, or its window settings for apps), so the client reads them again then. From the
+// answer on, the connection carries only these frames from the service; a client that sends
+// anything more on it is disconnected.
+message WatchStatus {}
+
+// The caller's Android as it is now, on a WatchStatus connection.
+message StatusChange {
+  SessionState state = 1;
+  // Why it last stopped, as Status.last_reason says it. Empty when it has not stopped yet.
+  string last_reason = 2;
+  // The runtime ID of its VM, as VmId says it. Empty when the VM is not running.
+  string vm_id = 3;
+}
+
+// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
+// ones it uses again (GetSettings, ListAppWindowSettings).
+message SettingsChanged {}
+
 // Asks for the app tasks of the caller's Android, each of which the compositor shows as one
 // window.
 message ListTasks {}
@@ -3420,6 +3443,7 @@ message Request {
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
     ServeBluetooth serve_bluetooth = 800;
+    WatchStatus watch_status = 820;
   }
 }
 
@@ -3513,5 +3537,7 @@ message Envelope {
     PasskeyCeremonyWithdrawn passkey_ceremony_withdrawn = 641;
     AppAudio app_audio = 660;
     BluetoothServiceFrame bluetooth_service_frame = 800;
+    StatusChange status_change = 820;
+    SettingsChanged settings_changed = 821;
   }
 }
