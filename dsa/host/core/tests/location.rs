@@ -31,6 +31,10 @@ struct Service {
     refuse: Option<(Access, String)>,
     /// Where the running service sends what it reports.
     events: Option<Sender<LocationEvent>>,
+    /// Every start asked for, refused ones too.
+    tried: usize,
+    /// The follower's callback for a change of the permission, while it watches.
+    access: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The host's location service as a test drives it.
@@ -62,6 +66,7 @@ impl LocationProvider for FakeProvider {
         events: Sender<LocationEvent>,
     ) -> Result<(), (Access, String)> {
         let mut service = self.0.lock().unwrap();
+        service.tried += 1;
         if let Some(refusal) = service.refuse.clone() {
             return Err(refusal);
         }
@@ -74,6 +79,23 @@ impl LocationProvider for FakeProvider {
         let mut service = self.0.lock().unwrap();
         service.calls.push(None);
         service.events = None;
+    }
+
+    fn watch_access(
+        &mut self,
+        changed: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<location::AccessWatch, String> {
+        self.0.lock().unwrap().access = Some(Arc::from(changed));
+        Ok(Box::new(Unwatch(self.clone())))
+    }
+}
+
+/// Ends the fake's watch of the permission when the follower drops it.
+struct Unwatch(FakeProvider);
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        (self.0).0.lock().unwrap().access = None;
     }
 }
 
@@ -431,6 +453,70 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
         !fake.running(),
         "the service stops once Android wants no location"
     );
+
+    stop.stop();
+    follower.join().unwrap();
+}
+
+#[test]
+fn fr26_a_refused_location_is_tried_again_when_the_permission_changes_and_never_on_a_timer() {
+    let android = Arc::new(Locating::default());
+    let (mut connector, _service) = locating_service(Arc::clone(&android));
+    let fake = FakeProvider::default();
+    fake.0.lock().unwrap().refuse = Some((Access::Denied, "turned off".into()));
+    let stop = dsa_transport::Stop::new();
+    let follower = {
+        let (mut provider, stop) = (fake.clone(), stop.clone());
+        thread::spawn(move || {
+            let log = |_: &str| {};
+            location::follow(&mut connector, "test", &mut provider, &stop, &log);
+        })
+    };
+
+    android.want(Wanted::every(Duration::from_secs(1)));
+    let deadline = Instant::now() + WAIT;
+    while fake.0.lock().unwrap().access.is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        fake.0.lock().unwrap().access.is_some(),
+        "a refused service watches the permission"
+    );
+    // The first start was refused, and it is tried once more as the watch begins, for a
+    // switch turned in between.
+    let deadline = Instant::now() + WAIT;
+    while fake.0.lock().unwrap().tried < 2 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let tried = fake.0.lock().unwrap().tried;
+    assert_eq!(tried, 2);
+
+    // While the permission stays as it is, nothing tries the service again.
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(fake.0.lock().unwrap().tried, tried);
+    assert!(!fake.running());
+
+    // The user turns location on: the platform says so, and the service starts at once.
+    let changed = {
+        let mut service = fake.0.lock().unwrap();
+        service.refuse = None;
+        service.access.clone().expect("still watching")
+    };
+    changed();
+    let deadline = Instant::now() + WAIT;
+    while !fake.running() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        fake.running(),
+        "the service starts once the permission allows it"
+    );
+    // Running, the permission is no longer watched.
+    let deadline = Instant::now() + WAIT;
+    while fake.0.lock().unwrap().access.is_some() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(fake.0.lock().unwrap().access.is_none());
 
     stop.stop();
     follower.join().unwrap();
