@@ -4411,3 +4411,36 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 소프트웨어 루트 사슬을 받은 Play 서비스가 실제로 BASIC을 주지 않는지(문서로만 판단).
 - ChromeOS ARCVM과 Microsoft WSA(GMS를 따로 넣은 경우)의 판정. 공개 출처를 찾지 못했다.
 - 은행 앱과 게임이 요구하는 판정. 공식 목록이 없다. Google Wallet 매장 결제는 잠금 해제나 미인증 기기에서 동작하지 않는다고 도움말이 적는다.
+
+## R67. polkit이 인증한 관리자 계정을 어디에 남기는가 (FR-35)
+
+2026-12-06. polkit의 소스를 웹에서 읽기만 했다(내려받거나 복제하지 않았다).
+
+### 확인한 버전과 방법
+
+- 저장소: `github.com/polkit-org/polkit`(예전 `gitlab.freedesktop.org/polkit/polkit`).
+- 읽은 태그: 0.105, 0.120, 121, 124, 125, 126, 그리고 2026-12-06의 `main`.
+- 읽은 파일: `src/polkitbackend/polkitbackendinteractiveauthority.c`(인증 결과 처리), `src/polkitbackend/polkitbackendauthority.c`(로그 함수, 121, 126, `main`), `polkitbackendauthority.h`(로그 수준, `main`).
+- 방법: `raw.githubusercontent.com/polkit-org/polkit/<태그>/...`의 파일을 열어 해당 함수를 읽었다. 원문에 줄 번호가 없어 함수 이름으로 적는다.
+
+### 찾은 것
+
+- **polkitd는 인증한 계정을 시스템 로그에 남긴다.** `check_authorization_challenge_cb()`가 인증에 성공하면 `"Operator of %s successfully authenticated as %s to gain ONE-SHOT authorization for action %s for %s [%s] (owned by %s)"`를 남긴다(보관하는 권한이면 `TEMPORARY`). 두 번째 `%s`는 `authenticated_identity`다. 인증 에이전트가 `AuthenticationAgentResponse`로 알려 주고, polkitd가 그 요청에 허용된 계정 목록과 맞춰 본 계정, 곧 암호를 넣은 관리자다. 실패하면 `"Operator of %s FAILED to authenticate ..."`를 남기고, 이 줄에는 계정이 없다.
+- **문구는 확인한 모든 버전에서 같다.** 0.105, 0.120, 121, 124, 125, 126, `main` 모두 위 문구가 있다.
+- **어디에 쓰는가.** `polkit_backend_authority_log()`가 `syslog()`로 쓴다. `openlog("polkitd", LOG_PID, LOG_AUTHPRIV)`로 연 뒤이므로 식별자는 `polkitd`, 시설은 `authpriv`다. journald가 있는 배포판에서는 syslog 소켓을 거쳐 저널에도 들어간다(코드에 저널 API 호출은 없다). 121은 수준 없이 늘 `LOG_NOTICE`로 쓴다. 125와 126은 성공과 실패 모두 `LOG_LEVEL_NOTICE`이고 기본 문턱도 NOTICE라 기본 설정에서 남는다.
+- **`main`에서는 기본으로 남지 않는다.** `main`은 성공 줄을 `LOG_LEVEL_INFO`로 낮췄고 기본 문턱은 `LOG_LEVEL_NOTICE`라, 성공 줄은 버려지고 실패 줄만 남는다. root가 `org.freedesktop.LogControl1`의 `LogLevel`을 `info`로 올리면 남는다(126부터 있는 속성). 126 다음 릴리스부터 해당할 것으로 보인다.
+- **프로그램은 그 계정을 받지 못한다.** `CheckAuthorization`의 응답 `(bba{ss})` 세부에는 `polkit.dismissed`, `polkit.retains_authorization_after_challenge`, `polkit.temporary_authorization_id`, `polkit.result`만 들어가고 인증한 계정은 없다. `EnumerateTemporaryAuthorizations`도 `main`이 안에 두는 `administrator_identity`를 돌려주지 않는다.
+- **관리자 identity 목록을 묻는 API도 없다.** `org.freedesktop.PolicyKit1.Authority`의 메서드(126, `main`) 가운데 `addAdminRule`의 결과를 돌려주는 것은 없다. 그 목록은 인증할 때 세션의 인증 에이전트에게 `BeginAuthentication`의 인자로만 간다.
+
+### DSA가 하는 것
+
+- 세션 사용자가 polkit의 관리자 identity이면 DSA의 두 번째 동작 `io.github.thisisthepy.DSA.root-owner`(`auth_self`)로 묻는다. 본인 인증 하나로 권한과 주인을 함께 확인하고, 세션 사용자를 승인자로 기록한다.
+- 관리자 identity인지는 polkit처럼 규칙 파일(`/etc/polkit-1/rules.d`, `/usr/share/polkit-1/rules.d`, 같은 이름이면 `/etc` 먼저)을 이름 순서로 읽어 판단한다. 0.105는 `/etc/polkit-1/localauthority.conf.d`의 `AdminIdentities`를 쓴다. 첫 `addAdminRule`이 문자열 목록을 그대로 돌려줄 때만 답으로 삼는다. 조건이 있는 규칙처럼 확실히 읽을 수 없으면 관리자가 아닌 것으로 다룬다. 그러면 창이 하나 더 뜰 뿐, 덜 뜨지는 않는다.
+- 관리자가 아니면 `auth_admin`(`io.github.thisisthepy.DSA.root-elevation`)을 묻고, 이어서 같은 `auth_self` 동작으로 주인 확인을 묻는다. 누가 인증했는지는 알 수 없으므로 DSA 로그에 그 시각과 polkit 동작 이름을 남긴다. 관리자는 같은 시각의 `polkitd` 줄(`journalctl -t polkitd` 또는 `/var/log/auth.log`, `/var/log/secure`)에서 계정을 찾는다.
+
+### 확인하지 못한 것
+
+- 실제 Linux 데스크톱(GNOME, KDE의 polkit 에이전트)에서 `auth_self` 창과 `auth_admin` 창이 뜨는 모습과 로그 줄. 이 머신은 Windows라 실행하지 않았다.
+- `authentication_agent_response` 처리부의 세부(호출자가 root인지 보는 것, 계정 목록과 맞추는 것)는 웹 읽기 도구가 요약한 내용이고, 원문을 한 줄씩 옮겨 적지는 않았다.
+- 0.105, 0.120, 124의 `polkitbackendauthority.c`는 열지 않아 syslog 수준을 확인하지 않았다.
+- `main`처럼 성공 줄을 INFO로 남기는 polkit에서 DSA가 할 일(사용자 안내, 또는 다른 방법)은 정하지 않았다. 소유자의 결정이 필요하다.
