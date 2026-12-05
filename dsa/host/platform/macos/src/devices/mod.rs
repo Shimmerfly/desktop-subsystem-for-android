@@ -176,7 +176,7 @@ mod lender {
                 }));
             }
             {
-                let stop = stop.shared_flag();
+                let stop = stop.clone();
                 let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
                 threads.extend(spawn("dsa-mac-volume", &Arc::clone(log), move || {
                     super::system_volume::follow(&volumes, &one, &stop)
