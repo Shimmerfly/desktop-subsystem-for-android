@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// The pages, in the order the sidebar lists them, as the Windows app lists its own.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, memory, apps, background, widgets, display, identity, network, updates, advanced, logs, about
+    case general, memory, apps, background, widgets, games, display, identity, network, updates, advanced, logs, about
 
     var id: String { rawValue }
 
@@ -23,6 +23,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .apps: return "NavApps.Content"
         case .background: return "NavBackground.Content"
         case .widgets: return "NavWidgets.Content"
+        case .games: return "NavGames.Content"
         case .display: return "NavDisplay.Content"
         case .updates: return "NavUpdates.Content"
         case .identity: return "NavIdentity.Content"
@@ -41,6 +42,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .apps: return ("square.grid.2x2", .blue)
         case .background: return ("play.fill", .orange)
         case .widgets: return ("rectangle.3.group", .indigo)
+        case .games: return ("gamecontroller", .purple)
         case .display: return ("display", .blue)
         case .updates: return ("arrow.triangle.2.circlepath", .gray)
         case .identity: return ("person.text.rectangle", .teal)
@@ -172,6 +174,7 @@ struct SettingsWindow: View {
         case .apps: AppsPage(vm: model.apps)
         case .background: BackgroundPage(vm: model.background)
         case .widgets: WidgetsPage(vm: model.widgets)
+        case .games: GamesPage(vm: model.games)
         case .display: DisplayPage(vm: model.settings)
         case .updates: UpdatesPage(vm: model.settings, android: model.android, general: model.general, update: model.programUpdate)
         case .identity: DeviceIdentityPage(vm: model.identity)
