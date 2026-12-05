@@ -548,7 +548,8 @@ impl Compositor {
         let clipboard_thread = self.start_clipboard(&stop);
         let location_thread = self.start_location(&stop);
         let language_thread = self.start_language(&stop);
-        let bluetooth_thread = self.start_bluetooth(&stop);
+        let bluetooth_waker = dsa_host_core::bluetooth::server::Waker::new();
+        let bluetooth_thread = self.start_bluetooth(&stop, &bluetooth_waker);
         let notifications_thread = self.start_notifications(&stop);
         let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&stop);
@@ -777,6 +778,8 @@ impl Compositor {
             thread::sleep(Duration::from_millis(100));
         }
 
+        // The Bluetooth thread sleeps until something happens: it is told to look at the flag.
+        bluetooth_waker.wake();
         task_windows.stop(self.presenter.as_deref());
         let _ = monitor_thread.join();
         let _ = cmd_thread.join();
@@ -1134,17 +1137,22 @@ impl Compositor {
 
     /// Starts lending the computer's Bluetooth to the user's Android, on a thread of its own
     /// that ends with `stop`. Windows' Bluetooth is used only while Android uses Bluetooth.
-    fn start_bluetooth(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_bluetooth(
+        &self,
+        stop: &Arc<AtomicBool>,
+        waker: &dsa_host_core::bluetooth::server::Waker,
+    ) -> Option<thread::JoinHandle<()>> {
         if !self.serve_bluetooth {
             return None;
         }
         let connector = (self.local_api_connector)();
         let stop = Arc::clone(stop);
+        let waker = waker.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
             .name("dsa-wm-bluetooth".into())
-            .spawn(move || bluetooth::serve(connector, stop, logger))
+            .spawn(move || bluetooth::serve(connector, stop, waker, logger))
             .map_err(|e| {
                 note(
                     failed.as_deref(),

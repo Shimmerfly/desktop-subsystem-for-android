@@ -61,7 +61,7 @@ use dsa_protocol::host_api::{
     client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
 };
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Connection, Connector, FrameSender, TransportError};
 
 /// How setting an app's root level went, as [`HostApiClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -2061,12 +2061,69 @@ fn carry_language(
     }
 }
 
-/// How often a connection that serves Bluetooth looks for the Android's next message.
+/// How often a connection that serves Bluetooth looks for the Android's next message, on a
+/// transport that cannot send from a second thread.
 const BLUETOOTH_POLL: Duration = Duration::from_millis(5);
 
 /// Carries the Bluetooth of `android` between it and the client on `connection`, until either
-/// goes away.
+/// goes away. The Android's messages go out from a thread of their own as they come, and this
+/// thread waits for the client's, so nothing wakes while neither says anything.
 fn carry_bluetooth(
+    connection: &mut dyn Connection,
+    peer: &Peer,
+    android: &dyn UserAndroid,
+    served: crate::bluetooth::relay::Served,
+) {
+    let Some(mut sender) = connection.try_clone_sender() else {
+        return carry_bluetooth_polled(connection, peer, android, &served);
+    };
+    let id = served.id;
+    let requests = served.requests;
+    let spawned = thread::Builder::new()
+        .name("dsa-bluetooth-carry".into())
+        .spawn(move || {
+            while let Ok(request) = requests.recv() {
+                let frame = encode(&Envelope {
+                    body: Some(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+                        control: dsa_protocol::encode(&request),
+                    })),
+                });
+                if sender.send(&frame).is_err() {
+                    return;
+                }
+            }
+            // The Android stopped serving this client: the client hears something other than
+            // Bluetooth, ends the connection and serves the Android that comes next.
+            let _ = sender.send(&encode(&Envelope {
+                body: Some(Body::Response(Response {
+                    id: 0,
+                    body: Some(error(
+                        ErrorCode::Unavailable,
+                        "this Android no longer takes Bluetooth from this client".into(),
+                    )),
+                })),
+            }));
+        });
+    if spawned.is_err() {
+        eprintln!(
+            "local API: could not start carrying Bluetooth for {}",
+            peer.user
+        );
+        return;
+    }
+    loop {
+        let frame = match connection.recv(None) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+        if !take_bluetooth_frame(connection, peer, android, id, &frame) {
+            return;
+        }
+    }
+}
+
+/// [`carry_bluetooth`] on a transport that cannot send from a second thread.
+fn carry_bluetooth_polled(
     connection: &mut dyn Connection,
     peer: &Peer,
     android: &dyn UserAndroid,
@@ -2095,40 +2152,54 @@ fn carry_bluetooth(
             Err(TransportError::Timeout) => continue,
             Err(_) => return,
         };
-        let carried = match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::BluetoothServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
-            Ok(_) => {
+        if !take_bluetooth_frame(connection, peer, android, served.id, &frame) {
+            return;
+        }
+    }
+}
+
+/// Passes one frame of the client's to `android`. False when the connection is to close.
+fn take_bluetooth_frame(
+    connection: &mut dyn Connection,
+    peer: &Peer,
+    android: &dyn UserAndroid,
+    server: u64,
+    frame: &[u8],
+) -> bool {
+    let carried = match decode(frame) {
+        Ok(Envelope {
+            body: Some(Body::BluetoothServiceFrame(frame)),
+        }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+        Ok(_) => {
+            eprintln!(
+                "local API: a client of {} sent something other than Bluetooth on a \
+                 connection that serves it; closing its connection",
+                peer.user
+            );
+            connection.close();
+            return false;
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    match carried {
+        Ok(envelope) => {
+            if let Err(why) = android.bluetooth_answer(server, envelope) {
                 eprintln!(
-                    "local API: a client of {} sent something other than Bluetooth on a \
-                     connection that serves it; closing its connection",
+                    "local API: a client of {} sent a Bluetooth message the host never \
+                     sends ({why}); closing its connection",
                     peer.user
                 );
                 connection.close();
-                return;
+                return false;
             }
-            Err(error) => Err(error.to_string()),
-        };
-        match carried {
-            Ok(envelope) => {
-                if let Err(why) = android.bluetooth_answer(served.id, envelope) {
-                    eprintln!(
-                        "local API: a client of {} sent a Bluetooth message the host never \
-                         sends ({why}); closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-            Err(why) => eprintln!(
-                "local API: a client of {} sent an unreadable frame on a connection that serves \
-                 Bluetooth ({why}); dropping it",
-                peer.user
-            ),
         }
+        Err(why) => eprintln!(
+            "local API: a client of {} sent an unreadable frame on a connection that serves \
+             Bluetooth ({why}); dropping it",
+            peer.user
+        ),
     }
+    true
 }
 
 /// How long the service waits for the next piece of an APK a client sends. A client reads the
@@ -4236,14 +4307,15 @@ impl HostApiService {
                 return;
             }
         };
+        let server = served.id;
         let answer = Response {
             id,
             body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_ok() {
-            carry_bluetooth(&mut *connection, peer, &*android, &served);
+            carry_bluetooth(&mut *connection, peer, &*android, served);
         }
-        android.bluetooth_server_gone(served.id);
+        android.bluetooth_server_gone(server);
     }
 
     /// Answers a WatchNotifications request, then passes the notifications of the client's
@@ -10550,11 +10622,30 @@ impl BluetoothServiceStream {
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
         };
-        match decode(&frame) {
+        Self::message(&frame).map(Some)
+    }
+
+    /// The Android's next Bluetooth message, waiting as long as it takes. An error means the
+    /// connection has ended.
+    pub fn wait_next(&mut self) -> Result<control::Envelope, ClientError> {
+        let frame = self.connection.recv(None).map_err(ClientError::Transport)?;
+        Self::message(&frame)
+    }
+
+    /// A second handle that sends the host's messages on this connection, so one thread can
+    /// send while another waits in [`wait_next`](Self::wait_next). `None` when the transport
+    /// cannot share the connection.
+    pub fn sender(&self) -> Option<BluetoothServiceSender> {
+        self.connection
+            .try_clone_sender()
+            .map(|sender| BluetoothServiceSender { sender })
+    }
+
+    fn message(frame: &[u8]) -> Result<control::Envelope, ClientError> {
+        match decode(frame) {
             Ok(Envelope {
                 body: Some(Body::BluetoothServiceFrame(frame)),
             }) => dsa_protocol::decode(&frame.control)
-                .map(Some)
                 .map_err(|error| ClientError::Malformed(error.to_string())),
             Ok(_) => Err(ClientError::Malformed(
                 "expected a Bluetooth message".into(),
@@ -10570,6 +10661,24 @@ impl BluetoothServiceStream {
             control: dsa_protocol::encode(message),
         });
         send(&mut *self.connection, frame).map_err(ClientError::Transport)
+    }
+}
+
+/// The sending half of a [`BluetoothServiceStream`], from
+/// [`BluetoothServiceStream::sender`]. Dropping it leaves the connection open.
+pub struct BluetoothServiceSender {
+    sender: Box<dyn FrameSender>,
+}
+
+impl BluetoothServiceSender {
+    /// Sends a message to the Android, as [`BluetoothServiceStream::send`] does.
+    pub fn send(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        let frame = encode(&Envelope {
+            body: Some(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+                control: dsa_protocol::encode(message),
+            })),
+        });
+        self.sender.send(&frame).map_err(ClientError::Transport)
     }
 }
 

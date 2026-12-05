@@ -12,8 +12,9 @@
 //! The rules that do not depend on the host live here, once, for every platform:
 //!
 //! - Nothing of the host's Bluetooth runs while the guest does not use it. The guest says so
-//!   with `BluetoothUse`: the agent while an app that uses Bluetooth is open (the host then
-//!   watches its adapter and its paired devices), the HAL while Android's stack runs (the host
+//!   with `BluetoothUse`: the agent while an app uses Bluetooth, with a window open or without
+//!   one (the host then watches its adapter and its paired devices), the HAL while Android's
+//!   stack runs (the host
 //!   then serves its requests). The [`HostBluetooth`] is made when use starts and dropped when
 //!   it ends, which stops every scan, connection and watch it had.
 //! - A radio that is off, absent or denied is a state the guest is told, never an error: the
@@ -25,13 +26,20 @@
 //!   subscribes on the host, whose Bluetooth keeps the real descriptor itself.
 //! - Every message from the guest is checked, and a bad one fails that request only; nothing
 //!   the guest sends takes the host down.
+//! - Apps play the low energy peripheral role too. The stack's GATT server database comes as
+//!   the stack numbered it, and is checked and grouped here ([`served_database`]); the host
+//!   publishes it and advertises each of the stack's advertising sets ([`Advertisement`]),
+//!   and every request a remote central makes of it goes back to the stack, which answers it
+//!   ([`CentralRequest`]).
+//! - A connection the stack waits for (a device it reconnects to by itself) waits on the
+//!   host's own reconnection event ([`Wait`]), never on retries, until the stack cancels it.
 //!
 //! Nothing here names a host operating system API.
 
 pub mod relay;
 pub mod server;
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use dsa_protocol::control;
 
@@ -56,6 +64,23 @@ pub const MAX_DEVICES: usize = 256;
 pub const MAX_NAME: usize = 248;
 /// The longest detail text.
 pub const MAX_DETAIL: usize = 512;
+/// The most advertising sets the guest runs at once, as a phone's controller offers.
+pub const MAX_ADVERTISING_SETS: u32 = 16;
+/// The most connections the guest waits for at once (devices the stack reconnects to by
+/// itself). Each waits on the host's reconnection event.
+pub const MAX_WAITS: usize = 8;
+/// The most remote centrals' requests waiting for the guest's answer at once.
+pub const MAX_CENTRAL_REQUESTS: usize = 64;
+
+/// The GAP service (0x1800) and the GATT service (0x1801): the host serves its own, so the
+/// guest's are never published.
+pub const GAP_SERVICE: Uuid = Uuid::from_short(0x1800);
+pub const GATT_SERVICE: Uuid = Uuid::from_short(0x1801);
+
+/// The ATT error a request gets when the guest could not answer it ("unlikely error").
+pub const ATT_UNLIKELY_ERROR: u8 = 0x0e;
+/// The ATT error a request gets when too many wait ("insufficient resources").
+pub const ATT_INSUFFICIENT_RESOURCES: u8 = 0x11;
 
 /// The client characteristic configuration descriptor (0x2902).
 pub const CCCD: Uuid = Uuid::from_short(0x2902);
@@ -296,6 +321,8 @@ pub struct AdapterState {
     pub paired: Vec<HostDevice>,
     /// Why the radio is not on, in words for the logs.
     pub detail: String,
+    /// The adapter can play the low energy peripheral role: advertise and serve GATT.
+    pub peripheral: bool,
 }
 
 impl AdapterState {
@@ -307,6 +334,7 @@ impl AdapterState {
             name: String::new(),
             paired: Vec::new(),
             detail: detail.into(),
+            peripheral: false,
         }
     }
 
@@ -337,6 +365,7 @@ impl AdapterState {
             },
             paired,
             detail: cut(&self.detail, MAX_DETAIL),
+            peripheral: on && self.peripheral,
         }
     }
 }
@@ -659,6 +688,316 @@ fn rfcomm_in(element: &SdpElement, depth: usize) -> Option<u8> {
         .find_map(|child| rfcomm_in(child, depth + 1))
 }
 
+/// The AD structures of advertising data (length, type, data, and so on), as each one's type
+/// and data. A structure that runs past the end, and anything after a zero length, is left
+/// out, as a scanner reads it.
+pub fn ad_sections(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut sections = Vec::new();
+    let mut rest = data;
+    while let Some((&length, after)) = rest.split_first() {
+        let length = usize::from(length);
+        if length == 0 || after.len() < length {
+            break;
+        }
+        sections.push((after[0], after[1..length].to_vec()));
+        rest = &after[length..];
+    }
+    sections
+}
+
+/// The service UUIDs advertising data lists, complete or not, in 16, 32 or 128 bits.
+pub fn advertised_services(sections: &[(u8, Vec<u8>)]) -> Vec<Uuid> {
+    let mut uuids = Vec::new();
+    for (kind, data) in sections {
+        match kind {
+            0x02 | 0x03 => {
+                for pair in data.chunks_exact(2) {
+                    uuids.push(Uuid::from_short(u16::from_le_bytes([pair[0], pair[1]])));
+                }
+            }
+            0x04 | 0x05 => {
+                for quad in data.chunks_exact(4) {
+                    let mut uuid = Uuid::from_short(0);
+                    uuid.0[..4].copy_from_slice(&[quad[3], quad[2], quad[1], quad[0]]);
+                    uuids.push(uuid);
+                }
+            }
+            0x06 | 0x07 => {
+                for wide in data.chunks_exact(16) {
+                    let mut uuid = [0u8; 16];
+                    for (i, byte) in wide.iter().rev().enumerate() {
+                        uuid[i] = *byte;
+                    }
+                    uuids.push(Uuid(uuid));
+                }
+            }
+            _ => {}
+        }
+    }
+    uuids
+}
+
+/// What one of the guest's advertising sets advertises: the data and the scan response as
+/// the stack set them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Advertisement {
+    pub connectable: bool,
+    pub scannable: bool,
+    pub data: Vec<u8>,
+    pub scan_response: Vec<u8>,
+}
+
+impl Advertisement {
+    /// The AD structures of the data and then of the scan response.
+    pub fn sections(&self) -> Vec<(u8, Vec<u8>)> {
+        let mut sections = ad_sections(&self.data);
+        sections.extend(ad_sections(&self.scan_response));
+        sections
+    }
+}
+
+/// A descriptor the guest serves, with the stack's handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedDescriptor {
+    pub uuid: Uuid,
+    pub handle: u16,
+}
+
+/// A characteristic the guest serves, with the stack's handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedCharacteristic {
+    pub uuid: Uuid,
+    pub properties: u8,
+    pub value_handle: u16,
+    /// Its client configuration descriptor's handle, when it has one. The host keeps the
+    /// configuration itself and tells the guest of each central's subscription.
+    pub configuration: Option<u16>,
+    /// Its other descriptors.
+    pub descriptors: Vec<ServedDescriptor>,
+}
+
+/// A service the guest serves, with the stack's handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedService {
+    pub uuid: Uuid,
+    pub primary: bool,
+    pub handle: u16,
+    pub end_handle: u16,
+    pub characteristics: Vec<ServedCharacteristic>,
+}
+
+/// The stack's GATT server database from the attributes the guest sent, in handle order:
+/// each service with its characteristics and their descriptors. The GAP and GATT services are
+/// left out, as the host has its own. A database that is not one (handles out of order or out
+/// of their service, a characteristic outside any service, a descriptor outside any
+/// characteristic) is refused whole, so the host never publishes half of one.
+pub fn served_database(
+    attributes: &[control::BluetoothGattAttribute],
+) -> Result<Vec<ServedService>, String> {
+    use control::BluetoothGattKind as Kind;
+    if attributes.len() > MAX_ATTRIBUTES {
+        return Err(format!("{} attributes", attributes.len()));
+    }
+    let mut services: Vec<ServedService> = Vec::new();
+    let mut last = 0u32;
+    for attribute in attributes {
+        let handle = attribute.handle;
+        if handle == 0 || handle > 0xffff || handle <= last {
+            return Err(format!("handle {handle} is out of order"));
+        }
+        last = handle;
+        let handle = handle as u16;
+        let uuid = Uuid::from_bytes(&attribute.uuid)
+            .ok_or_else(|| format!("handle {handle} has no UUID"))?;
+        match Kind::try_from(attribute.kind) {
+            Ok(Kind::PrimaryService) | Ok(Kind::SecondaryService) => {
+                let end = attribute.end_handle;
+                if end < u32::from(handle) || end > 0xffff {
+                    return Err(format!("service {handle} ends before it starts"));
+                }
+                if let Some(before) = services.last() {
+                    if before.end_handle >= handle {
+                        return Err(format!("service {handle} is inside another"));
+                    }
+                }
+                services.push(ServedService {
+                    uuid,
+                    primary: attribute.kind == Kind::PrimaryService as i32,
+                    handle,
+                    end_handle: end as u16,
+                    characteristics: Vec::new(),
+                });
+            }
+            Ok(Kind::Characteristic) => {
+                let service = services
+                    .last_mut()
+                    .filter(|s| handle <= s.end_handle)
+                    .ok_or_else(|| format!("characteristic {handle} is in no service"))?;
+                let value = attribute.value_handle;
+                if value <= u32::from(handle) || value > u32::from(service.end_handle) {
+                    return Err(format!(
+                        "characteristic {handle} has no value in its service"
+                    ));
+                }
+                if let Some(before) = service.characteristics.last() {
+                    if u32::from(before.value_handle) >= u32::from(handle) {
+                        return Err(format!("characteristic {handle} overlaps another"));
+                    }
+                }
+                last = value;
+                service.characteristics.push(ServedCharacteristic {
+                    uuid,
+                    properties: (attribute.properties & 0xff) as u8,
+                    value_handle: value as u16,
+                    configuration: None,
+                    descriptors: Vec::new(),
+                });
+            }
+            Ok(Kind::Descriptor) => {
+                let service = services
+                    .last_mut()
+                    .filter(|s| handle <= s.end_handle)
+                    .ok_or_else(|| format!("descriptor {handle} is in no service"))?;
+                let characteristic = service
+                    .characteristics
+                    .last_mut()
+                    .ok_or_else(|| format!("descriptor {handle} has no characteristic"))?;
+                if uuid == CCCD {
+                    characteristic.configuration = Some(handle);
+                } else {
+                    characteristic
+                        .descriptors
+                        .push(ServedDescriptor { uuid, handle });
+                }
+            }
+            _ => return Err(format!("handle {handle} is of no kind")),
+        }
+    }
+    services.retain(|s| s.uuid != GAP_SERVICE && s.uuid != GATT_SERVICE);
+    Ok(services)
+}
+
+/// What a remote central asks of an attribute the guest serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CentralAsk {
+    Read {
+        offset: u16,
+    },
+    /// A write; a long one comes in pieces, each at its offset.
+    Write {
+        value: Vec<u8>,
+        offset: u16,
+        with_response: bool,
+    },
+    /// The central turned a characteristic's notifications or indications on or off.
+    Subscribe(Subscription),
+}
+
+/// Answers a central's request: the value read (empty for a write), or the ATT error the stack
+/// answered with. Called once; a write without response is answered by nobody.
+pub type Respond = Box<dyn FnOnce(Result<Vec<u8>, u8>) + Send>;
+
+/// A remote central's request of the database the guest serves.
+pub struct CentralRequest {
+    pub central: Address,
+    pub central_type: AddressType,
+    /// The stack's handle: a characteristic's value, or a descriptor. For a subscription, the
+    /// characteristic's value.
+    pub handle: u16,
+    pub ask: CentralAsk,
+    /// The central's ATT MTU, as the host agreed it.
+    pub mtu: u16,
+    pub respond: Respond,
+}
+
+/// What the host's GATT server reports by itself.
+pub enum ServerEvent {
+    Request(CentralRequest),
+    /// A central disconnected from the host.
+    Gone(Address),
+}
+
+/// Where the host's GATT server hands what it reports. It may be called on any thread.
+pub type ServerSink = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+/// The guest's GATT database, published on the host. Dropping it takes it down.
+pub trait GattServer: Send + Sync {
+    /// Notifies (or indicates) a characteristic's value to one central. Returns once the host
+    /// sent it; an indication, once the central confirmed it.
+    fn notify(
+        &self,
+        central: Address,
+        value_handle: u16,
+        value: &[u8],
+        indication: bool,
+    ) -> Result<(), Failure>;
+}
+
+/// One of the guest's advertising sets, advertised by the host. Dropping it stops it.
+pub trait Advertiser: Send + Sync {}
+
+/// The state of a wait for a device to come in reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitState {
+    Waiting,
+    Arrived,
+    Cancelled,
+}
+
+/// A connection the stack waits for: the platform's reconnection event ends it with
+/// [`Wait::arrive`], the stack's cancel with [`Wait::cancel`]. Nothing wakes while it waits.
+#[derive(Clone)]
+pub struct Wait {
+    state: Arc<(Mutex<WaitState>, Condvar)>,
+}
+
+impl Default for Wait {
+    fn default() -> Wait {
+        Wait::new()
+    }
+}
+
+impl Wait {
+    pub fn new() -> Wait {
+        Wait {
+            state: Arc::new((Mutex::new(WaitState::Waiting), Condvar::new())),
+        }
+    }
+
+    fn set(&self, to: WaitState) {
+        let (state, changed) = &*self.state;
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        if *state == WaitState::Waiting {
+            *state = to;
+            changed.notify_all();
+        }
+    }
+
+    /// The device came in reach.
+    pub fn arrive(&self) {
+        self.set(WaitState::Arrived);
+    }
+
+    /// The stack no longer waits.
+    pub fn cancel(&self) {
+        self.set(WaitState::Cancelled);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        *self.state.0.lock().unwrap_or_else(|e| e.into_inner()) == WaitState::Cancelled
+    }
+
+    /// Blocks until the device arrives (true) or the wait is cancelled (false).
+    pub fn wait(&self) -> bool {
+        let (state, changed) = &*self.state;
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        while *state == WaitState::Waiting {
+            state = changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        *state == WaitState::Arrived
+    }
+}
+
 /// What the host's Bluetooth reports by itself, as it happens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
@@ -744,11 +1083,14 @@ pub trait HostBluetooth: Send + Sync {
     /// Starts reporting the BR/EDR devices the host finds.
     fn start_classic_scan(&self, events: EventSink) -> Result<(), String>;
     fn stop_classic_scan(&self);
-    /// Connects to a low energy device and reads its GATT database.
+    /// Connects to a low energy device and reads its GATT database. With `wait`, a device out
+    /// of reach is waited for, from the host's own reconnection event, until it arrives or the
+    /// wait is cancelled (then the call fails); without it, it fails at once.
     fn connect_le(
         &self,
         address: Address,
         address_type: AddressType,
+        wait: Option<Wait>,
         events: LinkSink,
     ) -> Result<Box<dyn GattLink>, Failure>;
     /// Looks up a BR/EDR device and its RFCOMM services.
@@ -769,6 +1111,20 @@ pub trait HostBluetooth: Send + Sync {
     ) -> Result<(), Failure>;
     /// The name of a BR/EDR device.
     fn name(&self, address: Address) -> Result<String, Failure>;
+    /// Publishes the guest's GATT database, replacing what was published before. Remote
+    /// centrals' requests of it go to `events`.
+    fn serve(
+        &self,
+        services: &[ServedService],
+        events: ServerSink,
+    ) -> Result<Box<dyn GattServer>, String>;
+    /// Advertises one of the guest's advertising sets, with the database last published when
+    /// it is connectable.
+    fn advertise(
+        &self,
+        set: u32,
+        advertisement: &Advertisement,
+    ) -> Result<Box<dyn Advertiser>, String>;
 }
 
 /// `text` cut to at most `max` bytes, on a character boundary.
@@ -802,6 +1158,7 @@ pub fn is_guest_message(body: &control::envelope::Body) -> bool {
         Body::BluetoothUse(_)
             | Body::BluetoothScan(_)
             | Body::BluetoothConnect(_)
+            | Body::BluetoothConnectCancel(_)
             | Body::BluetoothDisconnect(_)
             | Body::BluetoothGattRead(_)
             | Body::BluetoothGattWrite(_)
@@ -810,6 +1167,10 @@ pub fn is_guest_message(body: &control::envelope::Body) -> bool {
             | Body::BluetoothRfcommClose(_)
             | Body::BluetoothPair(_)
             | Body::BluetoothNameRequest(_)
+            | Body::BluetoothAdvertise(_)
+            | Body::BluetoothServe(_)
+            | Body::BluetoothCentralAnswer(_)
+            | Body::BluetoothServerNotify(_)
     )
 }
 
@@ -830,5 +1191,8 @@ pub fn is_host_message(body: &control::envelope::Body) -> bool {
             | Body::BluetoothRfcommClose(_)
             | Body::BluetoothPaired(_)
             | Body::BluetoothName(_)
+            | Body::BluetoothCentralRequest(_)
+            | Body::BluetoothCentralGone(_)
+            | Body::BluetoothServerNotified(_)
     )
 }
