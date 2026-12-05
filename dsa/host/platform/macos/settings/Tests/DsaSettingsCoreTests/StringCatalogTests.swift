@@ -151,7 +151,7 @@ final class StringCatalogTests: XCTestCase {
         // The shared views themselves, and the window around the pages, are not pages.
         let notPages: Set<String> = ["Components", "SettingsWindow", "DsaSettingsApp", "MenuBarIcon", "Shell"]
         // Sheets and the log page are not rows of a grouped form, so they set their own margins.
-        let ownMargins: Set<String> = ["RecoveryKeySheet", "ImportKeySheet", "LogsPage", "LogRow"]
+        let ownMargins: Set<String> = ["RecoveryKeySheet", "ImportKeySheet", "AddGameSheet", "LogsPage", "LogRow"]
         let handStyledNote = try NSRegularExpression(pattern: #"\.font\(\.callout\)\s*\.foregroundStyle\(\.secondary\)"#)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" && !notPages.contains($0.deletingPathExtension().lastPathComponent) }

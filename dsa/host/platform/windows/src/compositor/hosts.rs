@@ -157,6 +157,38 @@ pub fn controllers_reach_android() -> bool {
     )
 }
 
+/// Who is told when whether the game controllers reach Android changes, and what it was told
+/// last.
+static CONTROLLERS_REACH: std::sync::Mutex<Option<(ReachListener, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// What is told whether the game controllers reach Android.
+pub type ReachListener = Box<dyn Fn(bool) + Send>;
+
+/// Tells `listener` whether the game controllers reach Android now, and again each time that
+/// changes, as the task windows' focus changes; `None` stops telling.
+pub fn follow_controllers_reach(listener: Option<ReachListener>) {
+    let mut told = CONTROLLERS_REACH.lock().unwrap_or_else(|e| e.into_inner());
+    *told = listener.map(|listener| {
+        let reach = controllers_reach_android();
+        listener(reach);
+        (listener, reach)
+    });
+}
+
+/// Tells the listener of [`follow_controllers_reach`] when whether the controllers reach
+/// Android has changed.
+fn controllers_reach_changed() {
+    let reach = controllers_reach_android();
+    let mut told = CONTROLLERS_REACH.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((listener, last)) = told.as_mut() {
+        if *last != reach {
+            *last = reach;
+            listener(reach);
+        }
+    }
+}
+
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
@@ -1421,6 +1453,7 @@ impl Manager {
                 .last_focused
                 .is_some_and(|task_id| self.windows.keeps_focus(task_id));
         KEPT_FOCUS.store(kept, Ordering::Relaxed);
+        controllers_reach_changed();
         let front = !self.focused.is_empty();
         if front != self.front {
             self.front = front;

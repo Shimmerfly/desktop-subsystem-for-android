@@ -7,12 +7,15 @@
 //! user's choices and the Games page's rumble test. The key maps are plain settings: the
 //! service keeps them, and the window that shows an app reads its map.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
-use dsa_protocol::host_api::{decode, send};
+use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, Response};
+use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::TransportError;
+use dsa_transport::{Connection, FrameSender, TransportError};
 
 use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
@@ -91,6 +94,7 @@ impl HostApiService {
                 &peer.user,
                 HubCommand::Choices(games.controllers_not_in_android.clone()),
             );
+            self.tell_gamepads(&peer.user);
         }
         let (controllers, watched) = self
             .gamepad_hub
@@ -142,6 +146,8 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
+            self.key_map_watchers
+                .tell(&peer.user, &key_maps_frame(&games.key_maps));
             // Every window of the app reads its map again when the watches of the status say
             // the settings were saved, so none of them reads it on a timer.
             self.settings_saves.saved();
@@ -149,6 +155,227 @@ impl HostApiService {
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
         })
+    }
+
+    /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
+    /// them until the client goes away. The changes are sent by whoever makes them
+    /// ([`Watchers::tell`]); this thread only waits for the client to leave.
+    pub(super) fn watch_key_maps(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let body = self.key_maps(peer, None);
+        let watching = matches!(body, response::Body::KeyMaps(_));
+        self.serve_watch(
+            connection,
+            peer,
+            id,
+            body,
+            watching,
+            &self.key_map_watchers,
+            "key maps",
+        );
+    }
+
+    /// Answers WatchGamepadList with the caller's controllers, then hands the connection the
+    /// list each time it changes until the client goes away: when the user's window manager
+    /// tells the service of them, one starts or stops reading them, or the user's choice
+    /// changes. The window manager tells of a change of state alone at most a few dozen times
+    /// a second ([`crate::gamepads::inventory_due`]).
+    pub(super) fn watch_gamepad_list(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        // The page opens: the user's window manager hears the choices again, and reads its
+        // controllers' batteries again, since a battery the host says nothing of is read only
+        // when someone looks.
+        if let Ok(games) = self.games_of(peer) {
+            self.gamepad_hub.send(
+                &peer.user,
+                HubCommand::Choices(games.controllers_not_in_android),
+            );
+        }
+        let body = self.gamepads(peer, None);
+        let watching = matches!(body, response::Body::Gamepads(_));
+        self.serve_watch(
+            connection,
+            peer,
+            id,
+            body,
+            watching,
+            &self.gamepad_watchers,
+            "controllers",
+        );
+    }
+
+    /// The caller's controllers changed: every connection that watches them hears the list.
+    pub(super) fn tell_gamepads(&self, user: &str) {
+        if !self.gamepad_watchers.watched(user) {
+            return;
+        }
+        let not_in_android = self.controllers_not_in_android(user);
+        let (controllers, watched) = self.gamepad_hub.list(user, &not_in_android);
+        let frame = encode(&Envelope {
+            body: Some(Body::Response(Response {
+                id: 0,
+                body: Some(response::Body::Gamepads(types::Gamepads {
+                    controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
+                    watched,
+                })),
+            })),
+        });
+        self.gamepad_watchers.tell(user, &frame);
+    }
+
+    /// Answers a watch with `body`, then, while `watching`, keeps the connection in `watchers`
+    /// until the client goes away. The changes are sent by whoever makes them; this thread only
+    /// waits for the client to leave.
+    #[allow(clippy::too_many_arguments)]
+    fn serve_watch(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        body: response::Body,
+        watching: bool,
+        watchers: &Watchers,
+        what: &str,
+    ) {
+        if send(
+            &mut *connection,
+            Body::Response(Response {
+                id,
+                body: Some(body),
+            }),
+        )
+        .is_err()
+            || !watching
+        {
+            return;
+        }
+        let Some(sender) = connection.try_clone_sender() else {
+            eprintln!(
+                "local API: the connection of a client of {} cannot be written from another \
+                 thread, so its {what} are not watched",
+                peer.user
+            );
+            connection.close();
+            return;
+        };
+        let watch = watchers.join(&peer.user, sender);
+        // The client sends nothing more: whatever comes, or the connection's end, ends it.
+        let _ = connection.recv(None);
+        watchers.leave(&peer.user, watch);
+    }
+}
+
+/// The frame that tells a watch of the key maps that they are `maps` now.
+fn key_maps_frame(maps: &[KeyMap]) -> Vec<u8> {
+    encode(&Envelope {
+        body: Some(Body::Response(Response {
+            id: 0,
+            body: Some(response::Body::KeyMaps(types::KeyMaps {
+                maps: maps.iter().map(KeyMap::to_wire).collect(),
+            })),
+        })),
+    })
+}
+
+/// The sending half of each connection that watches something of a user's, by user.
+type ByUser = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
+
+/// The connections that watch something of each user's (the key maps, the controllers), each
+/// by the sending half of its connection, so a change goes out from where it is made at once.
+#[derive(Default)]
+pub(super) struct Watchers {
+    users: Mutex<ByUser>,
+    next_id: AtomicU64,
+}
+
+impl Watchers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ByUser> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connection of `user` watches from now on: its ID.
+    pub(super) fn join(&self, user: &str, sender: Box<dyn FrameSender>) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.lock()
+            .entry(user.to_string())
+            .or_default()
+            .push((id, sender));
+        id
+    }
+
+    /// The connection `id` of `user` went away.
+    pub(super) fn leave(&self, user: &str, id: u64) {
+        let mut users = self.lock();
+        if let Some(watchers) = users.get_mut(user) {
+            watchers.retain(|(known, _)| *known != id);
+            if watchers.is_empty() {
+                users.remove(user);
+            }
+        }
+    }
+
+    /// Whether a connection of `user` watches.
+    pub(super) fn watched(&self, user: &str) -> bool {
+        self.lock().contains_key(user)
+    }
+
+    /// Something `user`'s connections watch changed: each hears `frame`. One that cannot be
+    /// written to is dropped.
+    pub(super) fn tell(&self, user: &str, frame: &[u8]) {
+        let mut users = self.lock();
+        let Some(watchers) = users.get_mut(user) else {
+            return;
+        };
+        watchers.retain_mut(|(_, sender)| sender.send(frame).is_ok());
+        if watchers.is_empty() {
+            users.remove(user);
+        }
+    }
+}
+
+/// A connection that carries the caller's key maps as they change, from
+/// [`HostApiClient::watch_key_maps`].
+pub struct KeyMapStream {
+    connection: Box<dyn Connection>,
+}
+
+impl KeyMapStream {
+    /// Every key map of the caller's once one of them changes, waiting as long as it takes.
+    /// An error means the connection has ended, and a new watch is needed.
+    pub fn changed(&mut self) -> Result<Vec<KeyMap>, ClientError> {
+        let frame = self.connection.recv(None).map_err(ClientError::Transport)?;
+        match decode(&frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::Response(Response {
+                        body: Some(body), ..
+                    })),
+            }) => key_maps_of(body),
+            Ok(_) => Err(ClientError::Malformed("expected the key maps".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
+/// A connection that carries the caller's controllers as they change, from
+/// [`HostApiClient::watch_gamepad_list`].
+pub struct GamepadListStream {
+    connection: Box<dyn Connection>,
+}
+
+impl GamepadListStream {
+    /// The controllers once they changed, waiting as long as it takes. An error means the
+    /// connection has ended, and a new watch is needed.
+    pub fn changed(&mut self) -> Result<GamepadList, ClientError> {
+        let frame = self.connection.recv(None).map_err(ClientError::Transport)?;
+        match decode(&frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::Response(Response {
+                        body: Some(body), ..
+                    })),
+            }) => gamepad_list(body),
+            Ok(_) => Err(ClientError::Malformed("expected the controllers".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
     }
 }
 
@@ -189,10 +416,38 @@ impl HostApiClient {
         }))
     }
 
+    /// Watches the caller's controllers for the Games page: the list as it is now, and a
+    /// stream that gives it again each time it changes. The connection carries nothing else
+    /// from here on, so the client is used up.
+    pub fn watch_gamepad_list(mut self) -> Result<(GamepadList, GamepadListStream), ClientError> {
+        let body = request::Body::WatchGamepadList(types::WatchGamepadList {});
+        let list = gamepad_list(self.exchange(body, self.timeout)?)?;
+        Ok((
+            list,
+            GamepadListStream {
+                connection: self.connection,
+            },
+        ))
+    }
+
     /// The caller's key maps, one for each app that has one.
     pub fn key_maps(&mut self) -> Result<Vec<KeyMap>, ClientError> {
         let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
         key_maps_of(self.exchange(body, self.timeout)?)
+    }
+
+    /// Watches the caller's key maps: every map as it is now, and a stream that gives them
+    /// all again each time one changes. The connection carries nothing else from here on, so
+    /// the client is used up.
+    pub fn watch_key_maps(mut self) -> Result<(Vec<KeyMap>, KeyMapStream), ClientError> {
+        let body = request::Body::WatchKeyMaps(types::WatchKeyMaps {});
+        let maps = key_maps_of(self.exchange(body, self.timeout)?)?;
+        Ok((
+            maps,
+            KeyMapStream {
+                connection: self.connection,
+            },
+        ))
     }
 
     /// Replaces the caller's key map for one app, and returns every map as it is then.
@@ -241,11 +496,37 @@ impl GamepadStream {
         .map_err(ClientError::Transport)
     }
 
+    /// A second handle that sends on this connection, so one thread can wait for what the
+    /// service sends ([`GamepadStream::wait`]) while another sends the controllers. `None` when
+    /// the transport cannot send from a second handle.
+    pub fn sender(&self) -> Option<GamepadSender> {
+        self.connection
+            .try_clone_sender()
+            .map(|sender| GamepadSender { sender })
+    }
+
+    /// The next thing the service sends, waiting as long as it takes. An error means the
+    /// connection has ended.
+    pub fn wait(&mut self) -> Result<FromService, ClientError> {
+        loop {
+            if let Some(message) = self.receive_within(None)? {
+                return Ok(message);
+            }
+        }
+    }
+
     /// The next thing the service sends (a rumble effect, the user's choices, the Games page's
     /// test), waiting at most `timeout`. `Ok(None)` means none came in time; an error means the
     /// connection has ended.
     pub fn receive(&mut self, timeout: Duration) -> Result<Option<FromService>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        self.receive_within(Some(timeout))
+    }
+
+    fn receive_within(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<FromService>, ClientError> {
+        let frame = match self.connection.recv(timeout) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -280,6 +561,35 @@ impl GamepadStream {
             )),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
+    }
+}
+
+/// The sending half of a [`GamepadStream`], from [`GamepadStream::sender`].
+pub struct GamepadSender {
+    sender: Box<dyn FrameSender>,
+}
+
+impl GamepadSender {
+    fn send_body(&mut self, body: Body) -> Result<(), ClientError> {
+        let frame = encode(&Envelope { body: Some(body) });
+        self.sender.send(&frame).map_err(ClientError::Transport)
+    }
+
+    /// Passes a change to a controller on, as [`GamepadStream::send`] does.
+    pub fn send(&mut self, event: &crate::gamepads::GamepadEvent) -> Result<(), ClientError> {
+        self.send_body(Body::GamepadEvent(super::gamepad_to_wire(event)))
+    }
+
+    /// Tells the service every controller the window manager sees now, as
+    /// [`GamepadStream::report`] does.
+    pub fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+        self.send_body(Body::GamepadEvent(types::GamepadEvent {
+            event: Some(types::gamepad_event::Event::Inventory(
+                types::GamepadInventory {
+                    controllers: inventory.iter().map(GamepadReport::to_wire).collect(),
+                },
+            )),
+        }))
     }
 }
 

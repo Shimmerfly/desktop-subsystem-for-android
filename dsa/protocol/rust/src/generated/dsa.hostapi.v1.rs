@@ -3678,7 +3678,9 @@ pub struct GamepadInventory {
     pub controllers: ::prost::alloc::vec::Vec<GamepadReport>,
 }
 /// What the user chose for the controllers, sent by the service on a connection that carries
-/// the controllers when it starts and each time the choice changes: the keys of the
+/// the controllers when it starts, each time the choice changes and each time a Games page
+/// starts watching the list (WatchGamepadList), when the window manager reads the controllers'
+/// batteries again: the keys of the
 /// controllers that are not given to Android. A controller Android has is disconnected from it
 /// when its key comes in this list, and connected again when it leaves it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3714,7 +3716,14 @@ pub struct TestGamepadRumble {
     #[prost(uint32, tag = "4")]
     pub duration_ms: u32,
 }
-/// The answer to ListGamepads and SetGamepadAndroid.
+/// Watches the caller's controllers, for the Games page's list and input test. The service
+/// answers Gamepads with the list as it is now, and the connection then carries a Response with
+/// id 0 and Gamepads each time it changes: when the caller's window manager tells of a change,
+/// one starts or stops reading the controllers, or the caller's choice changes. The client sends
+/// nothing more; closing the connection ends the watch.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchGamepadList {}
+/// The answer to ListGamepads, SetGamepadAndroid and WatchGamepadList.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Gamepads {
     #[prost(message, repeated, tag = "1")]
@@ -3785,6 +3794,12 @@ pub struct KeyMaps {
     #[prost(message, repeated, tag = "1")]
     pub maps: ::prost::alloc::vec::Vec<KeyMap>,
 }
+/// Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
+/// the connection then carries a Response with id 0 and KeyMaps each time one of them changes,
+/// so the windows that show an app take its new map without asking again. The client sends
+/// nothing more; closing the connection ends the watch.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchKeyMaps {}
 /// The user's window settings for one app.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppWindowSettings {
@@ -3875,7 +3890,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800, 810, 820, 821"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4097,6 +4112,10 @@ pub mod request {
         ListKeyMaps(super::ListKeyMaps),
         #[prost(message, tag = "764")]
         SetKeyMap(super::SetKeyMap),
+        #[prost(message, tag = "765")]
+        WatchKeyMaps(super::WatchKeyMaps),
+        #[prost(message, tag = "766")]
+        WatchGamepadList(super::WatchGamepadList),
         #[prost(message, tag = "800")]
         ServeBluetooth(super::ServeBluetooth),
         #[prost(message, tag = "810")]

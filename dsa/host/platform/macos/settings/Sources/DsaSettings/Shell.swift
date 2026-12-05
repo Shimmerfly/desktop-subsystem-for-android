@@ -188,6 +188,28 @@ enum Shell {
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
+    /// Asks for a key map file to import; nil when the user cancels.
+    static func askKeyMapToImport() -> String? {
+        let panel = NSOpenPanel()
+        panel.title = T("GamesKeyMap_ImportTitle")
+        panel.message = T("GamesKeyMap_ImportTitle")
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    /// Asks where to export the key map of `package`; nil when the user cancels.
+    static func askKeyMapExportPath(_ package: String) -> String? {
+        let panel = NSSavePanel()
+        panel.title = T("GamesKeyMap_ExportTitle")
+        panel.message = T("GamesKeyMap_ExportTitle")
+        panel.nameFieldStringValue = "\(package).keymap.json"
+        panel.allowedContentTypes = [.json]
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
     /// Opens `url` in the default browser.
     static func open(link: String) {
         if let url = URL(string: link) {

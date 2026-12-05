@@ -1263,8 +1263,8 @@ msgstr "Removido. Os apps do Google ficam no Android até ele reiniciar."
 msgid "Installed: {0}."
 msgstr "Instalado: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "A imagem de {0} precisa ser recriada, então o Android inicia sem os apps do Google. O DSA não conseguiu baixar os pacotes de novo para criá-la e tentará novamente mais tarde. Instale o Google Play de novo para fazer isso agora."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "A imagem de {0} precisa ser recriada, então o Android inicia sem os apps do Google.\nO DSA não conseguiu baixar os pacotes de novo para criá-la e tentará novamente mais tarde.\nInstale o Google Play de novo para fazer isso agora."
 
 msgid "Not installed."
 msgstr "Não instalado."
@@ -1275,8 +1275,8 @@ msgstr "Baixado do projeto LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Serviços do Google Play {0} do pacote LiteGapps para Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nNa próxima vez que o Android iniciar, o DSA baixa de novo os pacotes para este Android e para a próxima versão do Android e pega os serviços do segundo. Instale o Google Play de novo para fazer isso agora.\nAté lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.\nO DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Os serviços do Google Play deste pacote não funcionam neste Android, então o login do Google falha.\nNa próxima vez que o Android iniciar,\no DSA baixa de novo os pacotes para este Android e para a próxima versão do Android e pega os serviços do segundo.\nInstale o Google Play de novo para fazer isso agora.\nAté lá, a imagem continua em uso e, se o DSA não conseguir baixar, tentará novamente mais tarde.\nO DSA não guarda nenhum pacote baixado: ele os exclui assim que a imagem é criada."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Baixando e instalando o Google Play. Isso pode levar vários minutos."
@@ -1878,8 +1878,8 @@ msgstr "O Android para e inicia novamente.\n\nAs janelas dos apps são fechadas.
 msgid "Alternative stores"
 msgstr "Lojas alternativas"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app. O DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário. As lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app.\nO DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário.\nAs lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá."
 
 msgid "Installed, version {0}"
 msgstr "Instalada, versão {0}"
@@ -1890,8 +1890,8 @@ msgstr "Baixando e instalando…"
 msgid "Not installed: {0}"
 msgstr "Não instalada: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos. É liberada quando os apps que a usam fecham."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos.\nÉ liberada quando os apps que a usam fecham."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Memória que nada está usando agora. O Android a devolve ao PC, então ela não ocupa a RAM do PC."
@@ -1949,3 +1949,81 @@ msgstr "Adicionado · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Não foi possível ler ou alterar as configurações de jogos"
+
+msgid "Game controllers"
+msgstr "Controles de jogo"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Controles que o Linux reconhece. Os conectados ao Android vão para o app da janela que você está usando."
+
+msgid "No game controller is connected."
+msgstr "Nenhum controle de jogo está conectado."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Os controles são lidos quando você entra na área de trabalho."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Bateria cerca de {0}%"
+
+msgid "Wired"
+msgstr "Com fio"
+
+msgid "Wireless"
+msgstr "Sem fio"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Conexão desconhecida"
+
+msgid "Connect to Android"
+msgstr "Conectar ao Android"
+
+msgid "Input test"
+msgstr "Teste de entrada"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Botões: {0}\nAnalógico esquerdo {1}, {2} · Analógico direito {3}, {4}\nGatilhos {5}, {6}"
+
+msgid "none"
+msgstr "nenhum"
+
+msgid "Vibrate"
+msgstr "Vibrar"
+
+msgid "Keyboard to touch mapping"
+msgstr "Mapeamento do teclado para toque"
+
+msgid "Key maps"
+msgstr "Mapeamentos de teclas"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Ctrl+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas."
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Export"
+msgstr "Exportar"
+
+msgid "Delete"
+msgstr "Excluir"
+
+msgid "No game has a key map yet."
+msgstr "Nenhum jogo tem mapeamento de teclas ainda."
+
+msgid "{0} controls: {1}"
+msgstr "{0} controles: {1}"
+
+msgid "Export the key map"
+msgstr "Exportar o mapeamento de teclas"
+
+msgid "Import a key map"
+msgstr "Importar um mapeamento de teclas"
+
+msgid "DSA key maps (*.json)"
+msgstr "Mapeamentos de teclas do DSA (*.json)"

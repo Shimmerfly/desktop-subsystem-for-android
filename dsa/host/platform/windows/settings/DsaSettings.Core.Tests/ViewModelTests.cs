@@ -927,6 +927,37 @@ public class ViewModelTests
     }
 
     [Fact]
+    public async Task Fr44_nfr3_a_widgets_watch_that_ended_starts_again_only_on_a_status()
+    {
+        var stream = new ListedStream("{\"event\":\"widgets\",\"widgets\":[" + PlacedClock + "]}");
+        var vm = new WidgetsViewModel(new DsaService(new FakeCli()), new KeyText(), stream);
+        var turns = new StatusTurns();
+        using var stop = new CancellationTokenSource();
+        var watch = vm.WatchAsync(turns, stop.Token);
+        int Count() => stream.Asked.Count(a => a == "widgets watch --json");
+        for (var i = 0; i < 100 && Count() < 1; i++)
+        {
+            await Task.Delay(10);
+        }
+        // The watch ended with the stream; settings and an unreachable service start none,
+        // and no time passing does either.
+        turns.Tell(new StatusNews(StatusNewsKind.Settings));
+        turns.Tell(new StatusNews(StatusNewsKind.Unreachable, Reason: "away"));
+        await Task.Delay(300);
+        Assert.Equal(1, Count());
+        Assert.Equal(new PlacedWidgetRow(3, "Clock", "Clock App", "64,64 180x110"), Assert.Single(vm.Placed));
+        // A status starts it once more.
+        turns.Tell(new StatusNews(StatusNewsKind.Status));
+        for (var i = 0; i < 100 && Count() < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, Count());
+        stop.Cancel();
+        await watch;
+    }
+
+    [Fact]
     public void Fr12_the_preview_cache_drops_the_least_recently_used_beyond_its_bounds()
     {
         var cache = new WidgetPreviewCache(maxEntries: 2, maxBytes: 10);

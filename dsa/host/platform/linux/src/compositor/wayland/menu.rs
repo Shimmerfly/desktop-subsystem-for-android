@@ -43,6 +43,9 @@ use crate::compositor::window_menu::{
 use crate::compositor::x11_pip::MenuInput;
 use crate::shell::png::{self, Rgba};
 use crate::shell::screenshot;
+use dsa_host_core::key_map::{MapEnd, MapShortcut};
+use dsa_host_core::key_map_windows::{EditorMenu, EditorMenuEntry};
+use dsa_host_core::ui_text::key_map::key_map_text;
 
 /// The user data of the menu's surfaces, which no task's window has.
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +98,9 @@ pub struct Menu {
     opened_serial: u32,
     /// The serial of the last press in the menu.
     last_press: Option<u32>,
+    /// The key map editor's menu this is, with what its commands act on; `None` for the
+    /// window menu.
+    editor: Option<EditorMenu>,
 }
 
 impl Menu {
@@ -124,12 +130,24 @@ impl State {
         let text = self.text.as_ref()?;
         let window = self.windows.get(&task_id)?;
         let words = menu_text(self.language);
+        let key_map_words = key_map_text(self.language);
         let maximized = window.model.states.maximized && window.pip.is_none();
         let entries = items(maximized, window.model.resizable, window.multiple_windows);
         let px = f64::from(dsa_host_core::compositor::caption::scaled(TEXT_AT_100, dpi));
         let labels: Vec<Option<Coverage>> = entries
             .iter()
-            .map(|item| label(&words, *item).and_then(|label| text.line(label, px, None)))
+            .map(|item| {
+                // Key mapping carries its shortcut, as the menu draws no column for one.
+                let words = match item {
+                    MenuItem::KeyMapping => Some(format!(
+                        "{}  ({})",
+                        key_map_words.menu_item,
+                        MapShortcut::Edit.keys()
+                    )),
+                    item => label(&words, *item).map(str::to_string),
+                };
+                words.and_then(|label| text.line(&label, px, None))
+            })
             .collect();
         let widths: Vec<u32> = labels
             .iter()
@@ -143,23 +161,92 @@ impl State {
     /// bar), so the caller opens the desktop's window menu instead.
     pub(crate) fn open_menu(&mut self, task_id: i32, place: MenuPlace, serial: u32) -> bool {
         self.close_menu();
-        let Some(seat) = self.seat.clone() else {
-            return false;
-        };
         let Some(window) = self.windows.get(&task_id) else {
             return false;
         };
         if window.pip.is_some() || !window.model.has_caption() {
             return false;
         }
-        let scale = window.model.scale.max(1);
         let dpi = window.model.dpi();
         let Some((layout, labels)) = self.menu_entries(task_id, dpi) else {
+            return false;
+        };
+        self.open_popup(task_id, place, serial, layout, labels, None)
+    }
+
+    /// Opens the key map editor's menu `menu` over `task_id`'s window at `place` (logical
+    /// units of the window), from the press `serial`. Returns false when it cannot be drawn.
+    pub(crate) fn open_editor_menu(
+        &mut self,
+        task_id: i32,
+        menu: EditorMenu,
+        place: MenuPlace,
+        serial: u32,
+    ) -> bool {
+        self.close_menu();
+        let Some(text) = self.text.as_ref() else {
             return false;
         };
         let Some(window) = self.windows.get(&task_id) else {
             return false;
         };
+        let dpi = window.model.dpi();
+        let px = f64::from(dsa_host_core::compositor::caption::scaled(TEXT_AT_100, dpi));
+        let mut entries = Vec::new();
+        let mut labels = Vec::new();
+        for entry in &menu.entries {
+            match entry {
+                EditorMenuEntry::Separator => {
+                    entries.push(MenuItem::Separator);
+                    labels.push(None);
+                }
+                EditorMenuEntry::Item {
+                    command,
+                    label,
+                    checked,
+                    shortcut,
+                } => {
+                    // A chosen setting carries a check mark, and Save its key, as the
+                    // window menu draws no columns.
+                    let mut words = String::new();
+                    if *checked {
+                        words.push_str("\u{2713} ");
+                    }
+                    words.push_str(label);
+                    if let Some(keys) = shortcut {
+                        words.push_str(&format!("  ({keys})"));
+                    }
+                    entries.push(MenuItem::Editor(*command));
+                    labels.push(text.line(&words, px, None));
+                }
+            }
+        }
+        let widths: Vec<u32> = labels
+            .iter()
+            .map(|label: &Option<Coverage>| label.as_ref().map_or(0, |label| label.width))
+            .collect();
+        let layout = MenuLayout::new(entries, &widths, dpi);
+        self.open_popup(task_id, place, serial, layout, labels, Some(menu))
+    }
+
+    fn open_popup(
+        &mut self,
+        task_id: i32,
+        place: MenuPlace,
+        serial: u32,
+        layout: MenuLayout,
+        labels: Vec<Option<Coverage>>,
+        editor: Option<EditorMenu>,
+    ) -> bool {
+        // The menu takes the keyboard and the pointer: the map's touches lift.
+        self.key_map_ended(task_id, MapEnd::SystemLoop);
+        let Some(seat) = self.seat.clone() else {
+            return false;
+        };
+        let Some(window) = self.windows.get(&task_id) else {
+            return false;
+        };
+        let scale = window.model.scale.max(1);
         let (width, height) = (
             layout.width.div_ceil(scale) as i32,
             layout.height.div_ceil(scale) as i32,
@@ -215,6 +302,7 @@ impl State {
             place,
             opened_serial: serial,
             last_press: None,
+            editor,
         });
         true
     }
@@ -259,6 +347,7 @@ impl State {
             place: MenuPlace::At(0, 0),
             opened_serial: self.serial,
             last_press: None,
+            editor: None,
         });
     }
 
@@ -463,7 +552,19 @@ impl State {
         if item == MenuItem::Screenshot {
             self.screenshot(task_id, serial);
         }
+        let editor = self.menu.as_mut().and_then(|menu| menu.editor.take());
         self.close_menu();
+        match (item, editor) {
+            (MenuItem::Editor(command), Some(menu)) => {
+                self.key_map_editor_command(task_id, &menu, command);
+                return;
+            }
+            (MenuItem::KeyMapping, _) => {
+                self.key_map_toggle_editor(task_id);
+                return;
+            }
+            _ => {}
+        }
         // Full screen goes on and off as F11 does, whichever window shows the task.
         if work(item) == WindowWork::FullScreen {
             self.toggle_fullscreen(task_id);
@@ -536,6 +637,8 @@ impl State {
     /// Starts the move or resize the window menu armed `task_id`'s window for, from the press
     /// or touch `serial` at `position` (logical units). Returns whether one was armed.
     pub(crate) fn start_armed(&mut self, task_id: i32, serial: u32, position: (f64, f64)) -> bool {
+        // The desktop takes the pointer for the move or resize: the map's touches lift.
+        self.key_map_ended(task_id, MapEnd::SystemLoop);
         let Some(seat) = self.seat.clone() else {
             return false;
         };
