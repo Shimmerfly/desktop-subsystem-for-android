@@ -198,6 +198,9 @@ pub struct LinuxVmLauncher {
     /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
     /// none.
     print_shared_memory_mb: Option<u64>,
+    /// Whether this start maps the memory for print documents: on, until crosvm refused to start
+    /// with it. The next start tries again.
+    print_this_start: bool,
     /// This boot's memory for print documents, as the service maps it, and where the VM sees it.
     print_region: Option<(
         Arc<dsa_host_unix::shared_region::SharedFileRegion>,
@@ -263,6 +266,7 @@ impl LinuxVmLauncher {
             direct_mapped: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
             print_shared_memory_mb: setup.print_shared_memory_mb,
+            print_this_start: true,
             print_region: None,
         }
     }
@@ -522,6 +526,9 @@ impl LinuxVmLauncher {
     fn make_print_region(&mut self, memory_max_mb: u32) -> Option<crate::crosvm::FileMapping> {
         use dsa_host_unix::shared_region::{region_len, RegionPlace, SharedFileRegion};
         self.print_region = None;
+        if !self.print_this_start {
+            return None;
+        }
         let length = region_len(self.print_shared_memory_mb)?;
         let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let Some(bits) = crate::crosvm::guest_phys_bits(self.arch, &cpuinfo) else {
@@ -813,10 +820,22 @@ impl GuestLauncher for LinuxVmLauncher {
             self.finish(vm);
         }
         self.grow_this_start = self.grow;
+        self.print_this_start = true;
         let mut started = self.start_vm(secret);
         if started.is_err() && self.grow_this_start && self.vmm_tail.contains("guest memory") {
             // A host that cannot map the VM's virtio-mem region: it keeps its starting size.
             self.memory_growth_failed("crosvm could not make the VM's hot-pluggable memory");
+            started = self.start_vm(secret);
+        }
+        if let (Err(why), true) = (&started, self.print_region.is_some()) {
+            // A crosvm or KVM that refuses the file mapping where it was placed: Android starts
+            // without it, and printed documents go through the control channel.
+            eprintln!(
+                "{}: Android did not start with the memory shared for printed documents ({why});                  it starts without it",
+                self.name
+            );
+            self.print_this_start = false;
+            self.print_region = None;
             started = self.start_vm(secret);
         }
         if started.is_err() {
