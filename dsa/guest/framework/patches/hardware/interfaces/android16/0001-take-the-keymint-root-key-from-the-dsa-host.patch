@@ -106,7 +106,7 @@ new file mode 100644
 index 00000000..3f5d9576
 --- /dev/null
 +++ b/security/keymint/aidl/default/ta/host_key.rs
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,414 @@
 +//
 +// Copyright (C) 2026 The Desktop Subsystem for Android Authors
 +//
@@ -143,6 +143,14 @@ index 00000000..3f5d9576
 +//!
 +//! Without the host's key (the file says `none`, is not in the form above, or does not appear in
 +//! time) the service behaves exactly as upstream's: built-in key, empty context, no upgrades.
++//!
++//! The daemon also leaves [`UNLOCKED_BOOT_KEYS_FILE`] beside the key file, before it, when the host
++//! says this boot may upgrade the key blobs made while DSA's images were not yet signed. Those
++//! boots were reported unverified and unlocked, so the blobs are bound to that root of trust, and
++//! a verified, locked boot cannot open them. The TA asks [`RetrieveKeyMaterial::upgrades_unlocked_boot_keys`]
++//! and, only in a verified and locked boot, also tries that root of trust for a blob that does not
++//! open, and has it wrapped again for this boot. The host never says so for data that was once
++//! booted unverified for any other reason.
 +
 +use crate::soft;
 +use kmr_common::{crypto, km_err, Error};
@@ -150,7 +158,7 @@ index 00000000..3f5d9576
 +use log::{error, info, warn};
 +use std::fmt;
 +use std::io::ErrorKind;
-+use std::path::PathBuf;
++use std::path::{Path, PathBuf};
 +use std::sync::OnceLock;
 +use std::time::{Duration, Instant};
 +use zeroize::Zeroize;
@@ -165,6 +173,14 @@ index 00000000..3f5d9576
 +
 +/// How often the file is looked for while it is not there yet.
 +const HOST_KEY_POLL: Duration = Duration::from_millis(50);
++
++/// Where DSA's control daemon says, holding `upgrade\n`, that this boot may upgrade the key blobs
++/// of an unlocked, unverified boot. It is written before [`HOST_KEY_FILE`], so it is there by the
++/// time that one is.
++pub const UNLOCKED_BOOT_KEYS_FILE: &str = "/dev/dsa_keymint/upgrade_unlocked_boot_keys";
++
++/// What [`UNLOCKED_BOOT_KEYS_FILE`] holds when the upgrade is allowed.
++pub const UNLOCKED_BOOT_KEYS_UPGRADE: &[u8] = b"upgrade\n";
 +
 +/// The KEK context of a key blob wrapped under the host's root key. Upstream's blobs have an
 +/// empty context. The version names this way of using the host's key, so that another can be told
@@ -235,6 +251,7 @@ index 00000000..3f5d9576
 +    file: PathBuf,
 +    deadline: Instant,
 +    key: OnceLock<Option<crypto::hmac::Key>>,
++    unlocked_boot_keys: OnceLock<bool>,
 +}
 +
 +impl Default for HostKeys {
@@ -250,9 +267,39 @@ index 00000000..3f5d9576
 +        Self::with_file(HOST_KEY_FILE, HOST_KEY_WAIT)
 +    }
 +
-+    /// Reads the host's key from `file`, waiting at most `wait` from now for it to appear.
++    /// Reads the host's key from `file`, waiting at most `wait` from now for it to appear. The file
++    /// that allows the upgrade of an unlocked boot's key blobs is looked for beside it, under
++    /// [`UNLOCKED_BOOT_KEYS_FILE`]'s name.
 +    pub fn with_file(file: impl Into<PathBuf>, wait: Duration) -> Self {
-+        Self { file: file.into(), deadline: Instant::now() + wait, key: OnceLock::new() }
++        Self {
++            file: file.into(),
++            deadline: Instant::now() + wait,
++            key: OnceLock::new(),
++            unlocked_boot_keys: OnceLock::new(),
++        }
++    }
++
++    /// Whether the daemon left [`UNLOCKED_BOOT_KEYS_FILE`] this boot, holding exactly
++    /// [`UNLOCKED_BOOT_KEYS_UPGRADE`]. Read once, after the key file, which is written after it.
++    fn read_unlocked_boot_keys(&self) -> bool {
++        // Waits for the key file (or gives up on it), so this file is there if it is to be.
++        let _ = self.host_key();
++        let name = Path::new(UNLOCKED_BOOT_KEYS_FILE).file_name().unwrap_or_default();
++        let file = self.file.with_file_name(name);
++        match std::fs::read(&file) {
++            Ok(data) if data == UNLOCKED_BOOT_KEYS_UPGRADE => {
++                info!(
++                    "the DSA host allows this boot to upgrade the key blobs made while its images \
++                     were not yet signed"
++                );
++                true
++            }
++            Ok(_) => {
++                error!("{} is not in its form; no key blob of an unlocked boot is upgraded", file.display());
++                false
++            }
++            Err(_) => false,
++        }
 +    }
 +
 +    /// The host's root key, read the first time the TA needs a root key, and kept for the life of
@@ -339,6 +386,10 @@ index 00000000..3f5d9576
 +    fn kek_context_is_outdated(&self, kek_context: &[u8]) -> Result<bool, Error> {
 +        // A blob under the built-in key is upgraded once the host has given its key.
 +        Ok(kek_context.is_empty() && self.host_key().is_some())
++    }
++
++    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {
++        Ok(*self.unlocked_boot_keys.get_or_init(|| self.read_unlocked_boot_keys()))
 +    }
 +
 +    fn kak(&self) -> Result<crypto::OpaqueOr<crypto::aes::Key>, Error> {
@@ -431,6 +482,24 @@ index 00000000..3f5d9576
 +        // Read once, and kept: the file going away later changes nothing.
 +        std::fs::remove_file(&file).unwrap();
 +        assert_eq!(explicit(keys.root_kek(HOST_KEK_CONTEXT).unwrap()), key_bytes());
++    }
++
++    #[test]
++    fn fr36_unlocked_boot_keys_are_upgraded_only_when_the_host_says_so() {
++        let unlocked = Path::new(UNLOCKED_BOOT_KEYS_FILE).file_name().unwrap();
++        for (contents, allowed) in
++            [(Some(&b"upgrade\n"[..]), true), (Some(&b"upgrade"[..]), false), (None, false)]
++        {
++            let file = file_with(Some(format!("key {KEY_HEX}\n").as_bytes()));
++            let flag = file.with_file_name(unlocked);
++            if let Some(contents) = contents {
++                std::fs::write(&flag, contents).unwrap();
++            }
++            let keys = HostKeys::with_file(&file, Duration::ZERO);
++            assert_eq!(keys.upgrades_unlocked_boot_keys().unwrap(), allowed, "{contents:?}");
++            let _ = std::fs::remove_file(&file);
++            let _ = std::fs::remove_file(&flag);
++        }
 +    }
 +
 +    #[test]

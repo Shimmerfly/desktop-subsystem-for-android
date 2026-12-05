@@ -44,6 +44,54 @@ pub const FILE_NAME: &str = "root_key";
 /// The file being written, renamed over [`FILE_NAME`] once whole.
 const NEW_FILE_NAME: &str = ".root_key.new";
 
+/// The bootconfig key by which the host lets KeyMint upgrade, in a verified boot, the key blobs
+/// made while the images were not yet signed (the host's `UNLOCKED_BOOT_KEYS_BOOTCONFIG`). Its
+/// one value is [`UNLOCKED_BOOT_KEYS_UPGRADE`].
+pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";
+
+/// The value of [`UNLOCKED_BOOT_KEYS_BOOTCONFIG`] that lets KeyMint upgrade them.
+pub const UNLOCKED_BOOT_KEYS_UPGRADE: &str = "upgrade";
+
+/// The file in [`DIR`] that tells KeyMint it may upgrade them: there, holding
+/// `upgrade\n`, only when the host said so this boot. It is written before [`FILE_NAME`], which
+/// KeyMint waits for, so KeyMint finds it whenever it applies. KeyMint reads it only in a boot
+/// that is verified and locked; in any other boot it changes nothing.
+pub const UNLOCKED_BOOT_KEYS_FILE_NAME: &str = "upgrade_unlocked_boot_keys";
+
+/// Whether the boot's bootconfig `text` lets KeyMint upgrade the keys of an unlocked boot.
+pub fn unlocked_boot_keys_from_bootconfig(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            key.trim() == UNLOCKED_BOOT_KEYS_BOOTCONFIG
+                && value.trim().trim_matches('"') == UNLOCKED_BOOT_KEYS_UPGRADE
+        })
+    })
+}
+
+/// Writes [`UNLOCKED_BOOT_KEYS_FILE_NAME`] in `dir` when `upgrade`, and removes one left from
+/// before otherwise (the folder is tmpfs, so normally there is none). Call it before [`store`].
+pub fn store_unlocked_boot_keys(dir: &Path, upgrade: bool) -> std::io::Result<()> {
+    let path = dir.join(UNLOCKED_BOOT_KEYS_FILE_NAME);
+    // Removed first in either case: the file is read-only, so it is made anew, never rewritten.
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    if !upgrade {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o400);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(format!("{UNLOCKED_BOOT_KEYS_UPGRADE}\n").as_bytes())?;
+    file.sync_all()
+}
+
 /// The length of the root key.
 pub const KEY_LEN: usize = 32;
 
