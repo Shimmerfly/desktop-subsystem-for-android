@@ -12,6 +12,12 @@
 //! The host's memory travels the same way: when the host runs short of memory, every running
 //! Android is told, and gives back what it can spare, cached app processes first (see
 //! [`MemoryPressure`]).
+//!
+//! Nothing reads the host's memory on a timer. It is read when the platform's own low and high
+//! memory signals change ([`MemorySignal`]), and at each moment DSA itself changes how much
+//! memory it uses ([`MemoryMoment`]): sessions and the hub name those moments, and the
+//! platform, which alone can read the memory, is asked for a reading then
+//! ([`PowerHub::on_memory_moment`], [`follow_memory`]).
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -118,6 +124,203 @@ impl MemoryPressure {
     }
 }
 
+/// A moment when DSA itself changes how much of the host's memory it uses. The host's memory
+/// is read at each one, so a change DSA makes is weighed at once rather than at a later turn
+/// of a timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryMoment {
+    /// An app's window opened: its app is starting or came back.
+    WindowOpened,
+    /// An app's window closed: its app ends and its memory goes back.
+    WindowClosed,
+    /// The guest was given more memory.
+    GuestGrew,
+    /// The guest gave memory back.
+    GuestShrank,
+    /// The guest reported how much memory it has.
+    GuestMemoryReport,
+    /// The guest went into Doze.
+    DozeEntered,
+    /// The guest left Doze.
+    DozeLeft,
+    /// A guest's VM is starting.
+    VmStarted,
+    /// A guest's VM stopped, and its memory went back.
+    VmStopped,
+    /// The host woke from sleep, after which every program's memory may be elsewhere.
+    HostWoke,
+}
+
+impl MemoryMoment {
+    /// The moment a session's change from `from` to `to` is, if it is one.
+    pub fn for_state_change(
+        from: crate::session::SessionState,
+        to: crate::session::SessionState,
+    ) -> Option<MemoryMoment> {
+        use crate::session::SessionState;
+        if from == to {
+            return None;
+        }
+        match (from, to) {
+            (_, SessionState::Dozing) => Some(MemoryMoment::DozeEntered),
+            (SessionState::Dozing, _) => Some(MemoryMoment::DozeLeft),
+            (_, SessionState::Starting) => Some(MemoryMoment::VmStarted),
+            (_, SessionState::Stopped) => Some(MemoryMoment::VmStopped),
+            _ => None,
+        }
+    }
+}
+
+/// What the platform does at a [`MemoryMoment`]: asks for a reading of the host's memory. It
+/// must not wait for the reading, as it runs on the session's thread.
+pub type MemoryMomentHook = Arc<dyn Fn(MemoryMoment) + Send + Sync>;
+
+/// The platform's own signals about the host's memory, which it waits on. Each is set while
+/// its condition holds, and the two never hold at once: there is a gap between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemorySignal {
+    /// The host's memory is low, by the platform's own measure.
+    Low,
+    /// The host's memory is plentiful again, by the platform's own measure.
+    High,
+}
+
+/// Why the platform's memory wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryWake {
+    /// The signal it waited on is set.
+    Signaled(MemorySignal),
+    /// DSA changed how much memory it uses ([`MemoryMoment`]).
+    Moment,
+    /// Something else woke a thread that may read the memory while it is awake anyway, such as
+    /// a power notification.
+    Other,
+}
+
+/// A wake for another reason reads the host's memory at most this often. Such a wake comes for
+/// something else, and the memory rides along; it is never a reason of its own to read it.
+pub const OTHER_WAKE_READ_GAP: Duration = Duration::from_secs(10);
+
+/// When the host's memory is read, and which of the platform's signals to wait on next.
+///
+/// A set signal stays set while its condition holds, so after reading at the low signal the
+/// wait turns to the high one, and back after that: waiting on a signal that is already set
+/// would wake at once, again and again. The two never hold at once, so the turns never spin.
+/// While the wait is on the high signal the host is short of memory by the platform's measure,
+/// which is well below [`LOW_PERCENT`]; it cannot reach [`CLEAR_PERCENT`] without the high
+/// signal being set, so nothing is missed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryReads {
+    watching: MemorySignal,
+    last_read: Option<Instant>,
+}
+
+impl Default for MemoryReads {
+    fn default() -> MemoryReads {
+        MemoryReads::new()
+    }
+}
+
+impl MemoryReads {
+    pub fn new() -> MemoryReads {
+        MemoryReads {
+            watching: MemorySignal::Low,
+            last_read: None,
+        }
+    }
+
+    /// The signal to wait on next.
+    pub fn watching(&self) -> MemorySignal {
+        self.watching
+    }
+
+    /// Takes in why the wait ended, at `now`, and says whether to read the memory now.
+    pub fn woke(&mut self, wake: MemoryWake, now: Instant) -> bool {
+        let read = match wake {
+            MemoryWake::Signaled(MemorySignal::Low) => {
+                self.watching = MemorySignal::High;
+                true
+            }
+            MemoryWake::Signaled(MemorySignal::High) => {
+                self.watching = MemorySignal::Low;
+                true
+            }
+            MemoryWake::Moment => true,
+            MemoryWake::Other => self
+                .last_read
+                .is_none_or(|at| now.saturating_duration_since(at) >= OTHER_WAKE_READ_GAP),
+        };
+        if read {
+            self.last_read = Some(now);
+        }
+        read
+    }
+}
+
+/// Where the host's memory comes from: the platform's reading, and its wait for the next
+/// reason to read it.
+pub trait HostMemorySource {
+    /// Waits, with no time limit, until `watching` is set, a [`MemoryMoment`] or another wake
+    /// comes; `None` once the follow is to end.
+    fn wait(&self, watching: MemorySignal) -> Option<MemoryWake>;
+    /// The host's physical memory, total and available, in KiB, or `None` when the platform
+    /// cannot say.
+    fn read(&self) -> Option<(u64, u64)>;
+}
+
+/// The host's memory as followed so far: whether it is short ([`MemoryPressure`]) and when to
+/// read it next ([`MemoryReads`]). Shared by the thread that waits and by threads that wake
+/// for something else ([`MemoryWake::Other`]), so they read in turn.
+#[derive(Debug, Default)]
+pub struct MemoryFollow {
+    state: Mutex<(MemoryPressure, MemoryReads)>,
+}
+
+impl MemoryFollow {
+    pub fn new() -> MemoryFollow {
+        MemoryFollow::default()
+    }
+
+    /// The signal to wait on next.
+    pub fn watching(&self) -> MemorySignal {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .watching()
+    }
+
+    /// Takes in why a thread woke, and when the rule says so reads the memory with `read` and
+    /// hands the answer to `hub`. Returns whether it read.
+    pub fn woke(
+        &self,
+        hub: &PowerHub,
+        wake: MemoryWake,
+        now: Instant,
+        read: impl FnOnce() -> Option<(u64, u64)>,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.1.woke(wake, now) {
+            return false;
+        }
+        if let Some((total_kb, available_kb)) = read() {
+            state.0.observe(hub, total_kb, available_kb);
+        }
+        true
+    }
+}
+
+/// Follows the host's memory for `hub` until `source` says to end: reads it once at the start,
+/// then only when [`MemoryReads`] says to, after each wait. The wait has no time limit, so the
+/// thread sleeps while nothing happens.
+pub fn follow_memory(hub: &PowerHub, follow: &MemoryFollow, source: &dyn HostMemorySource) {
+    // The memory as it is now, as the start is a moment of its own.
+    follow.woke(hub, MemoryWake::Moment, Instant::now(), || source.read());
+    while let Some(wake) = source.wait(follow.watching()) {
+        follow.woke(hub, wake, Instant::now(), || source.read());
+    }
+}
+
 /// What the host's platform says about its sleep, from its suspend and resume notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepEvent {
@@ -137,6 +340,10 @@ pub const SLEEP_WAIT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub struct PowerHub {
     inner: Mutex<HubState>,
+    /// What the platform does at a [`MemoryMoment`], once it has said. Shared with every
+    /// attached session, which looks it up at each moment, so a session attached before the
+    /// platform has said still reaches it.
+    moments: Arc<Mutex<Option<MemoryMomentHook>>>,
 }
 
 #[derive(Default)]
@@ -154,6 +361,8 @@ impl PowerHub {
     /// Follows `session` from now on, and hands it the latest state at once. The hub keeps
     /// no session alive: one that is dropped is forgotten.
     pub fn attach(&self, session: &Arc<Session>) {
+        let moments = Arc::clone(&self.moments);
+        session.on_memory_moment(Arc::new(move |moment| ask(&moments, moment)));
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.sessions.push(Arc::downgrade(session));
         if let Some(state) = inner.latest {
@@ -246,11 +455,24 @@ impl PowerHub {
         }
     }
 
-    /// Says that the host woke, its wall clock reading `wall_clock`, to every session.
+    /// Says that the host woke, its wall clock reading `wall_clock`, to every session, and asks
+    /// for a reading of the host's memory.
     pub fn host_woke(&self, wall_clock: SystemTime) {
         for session in self.live_sessions() {
             session.host_woke(wall_clock);
         }
+        self.memory_moment(MemoryMoment::HostWoke);
+    }
+
+    /// What the platform does at each [`MemoryMoment`] from now on: ask for a reading of the
+    /// host's memory, without waiting for it.
+    pub fn on_memory_moment(&self, hook: impl Fn(MemoryMoment) + Send + Sync + 'static) {
+        *self.moments.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+    }
+
+    /// Says that DSA changed how much memory it uses, so the platform reads the host's memory.
+    pub fn memory_moment(&self, moment: MemoryMoment) {
+        ask(&self.moments, moment);
     }
 
     /// The sessions still alive, forgetting those that are not.
@@ -281,6 +503,15 @@ impl PowerHub {
     }
 }
 
+/// Hands `moment` to the platform's hook, if it has given one. The hook runs outside the lock,
+/// so it may take its time without holding up another moment.
+fn ask(moments: &Mutex<Option<MemoryMomentHook>>, moment: MemoryMoment) {
+    let hook = moments.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(hook) = hook {
+        hook(moment);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +524,169 @@ mod tests {
         assert!(pressure.observe(&hub, 1000, 99));
         assert!(pressure.observe(&hub, 1000, 199));
         assert!(!pressure.observe(&hub, 1000, 200));
+    }
+
+    /// A platform whose waits end as `wakes` says, in turn, and whose memory reads as
+    /// `readings` says, in turn (total 1000 KiB, so each reading is the available share in
+    /// tenths of a percent). It records the signal each wait was on and how often it read.
+    struct FakeSource {
+        wakes: Mutex<std::collections::VecDeque<MemoryWake>>,
+        readings: Mutex<std::collections::VecDeque<u64>>,
+        waited_on: Mutex<Vec<MemorySignal>>,
+        reads: Mutex<usize>,
+    }
+
+    impl FakeSource {
+        fn new(wakes: &[MemoryWake], readings: &[u64]) -> FakeSource {
+            FakeSource {
+                wakes: Mutex::new(wakes.iter().copied().collect()),
+                readings: Mutex::new(readings.iter().copied().collect()),
+                waited_on: Mutex::new(Vec::new()),
+                reads: Mutex::new(0),
+            }
+        }
+    }
+
+    impl HostMemorySource for FakeSource {
+        fn wait(&self, watching: MemorySignal) -> Option<MemoryWake> {
+            self.waited_on.lock().unwrap().push(watching);
+            self.wakes.lock().unwrap().pop_front()
+        }
+
+        fn read(&self) -> Option<(u64, u64)> {
+            *self.reads.lock().unwrap() += 1;
+            let available = self.readings.lock().unwrap().pop_front()?;
+            Some((1000, available))
+        }
+    }
+
+    #[test]
+    fn nfr2_a_low_signal_reports_short_without_a_timer() {
+        let hub = PowerHub::new();
+        // Plenty at the start; the platform's low signal comes with 5% available.
+        let source = FakeSource::new(&[MemoryWake::Signaled(MemorySignal::Low)], &[500, 50]);
+        follow_memory(&hub, &MemoryFollow::new(), &source);
+        assert!(hub.memory_low());
+        assert_eq!(
+            *source.reads.lock().unwrap(),
+            2,
+            "once at the start, once at the signal"
+        );
+        // After the low signal the wait turns to the high one, so a low signal that stays set
+        // does not wake the thread again and again.
+        assert_eq!(
+            *source.waited_on.lock().unwrap(),
+            [MemorySignal::Low, MemorySignal::High]
+        );
+    }
+
+    #[test]
+    fn nfr2_reaching_twenty_percent_at_the_next_event_clears() {
+        let hub = PowerHub::new();
+        let source = FakeSource::new(
+            &[
+                MemoryWake::Signaled(MemorySignal::Low),
+                // An app closes: 15% is not yet enough.
+                MemoryWake::Moment,
+                // Another closes: 20% is.
+                MemoryWake::Moment,
+            ],
+            &[500, 50, 150, 200],
+        );
+        let follow = MemoryFollow::new();
+        follow_memory(&hub, &follow, &source);
+        assert!(!hub.memory_low());
+        assert_eq!(*source.reads.lock().unwrap(), 4);
+        // A moment does not turn the wait back to the low signal, which may still be set.
+        assert_eq!(
+            *source.waited_on.lock().unwrap(),
+            [
+                MemorySignal::Low,
+                MemorySignal::High,
+                MemorySignal::High,
+                MemorySignal::High
+            ]
+        );
+    }
+
+    #[test]
+    fn nfr2_the_high_signal_turns_the_wait_back_to_the_low_one() {
+        let mut reads = MemoryReads::new();
+        let now = Instant::now();
+        assert_eq!(reads.watching(), MemorySignal::Low);
+        assert!(reads.woke(MemoryWake::Signaled(MemorySignal::Low), now));
+        assert_eq!(reads.watching(), MemorySignal::High);
+        assert!(reads.woke(MemoryWake::Signaled(MemorySignal::High), now));
+        assert_eq!(reads.watching(), MemorySignal::Low);
+    }
+
+    #[test]
+    fn nfr2_no_reading_happens_on_a_timer() {
+        // The wait has no time limit: the follow reads at its start and after each wake, and
+        // never between them.
+        let hub = PowerHub::new();
+        let source = FakeSource::new(&[MemoryWake::Moment, MemoryWake::Moment], &[500, 500, 500]);
+        follow_memory(&hub, &MemoryFollow::new(), &source);
+        assert_eq!(*source.reads.lock().unwrap(), 3);
+
+        // A wake for something else reads at most once every ten seconds.
+        let mut reads = MemoryReads::new();
+        let start = Instant::now();
+        assert!(reads.woke(MemoryWake::Other, start));
+        assert!(!reads.woke(MemoryWake::Other, start + Duration::from_secs(1)));
+        assert!(!reads.woke(MemoryWake::Other, start + Duration::from_secs(9)));
+        assert!(reads.woke(MemoryWake::Other, start + OTHER_WAKE_READ_GAP));
+        // A moment always reads, and counts as the latest reading.
+        let later = start + Duration::from_secs(30);
+        assert!(reads.woke(MemoryWake::Moment, later));
+        assert!(!reads.woke(MemoryWake::Other, later + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn nfr2_a_wake_for_something_else_reads_through_the_shared_follow() {
+        let hub = PowerHub::new();
+        let follow = MemoryFollow::new();
+        let now = Instant::now();
+        assert!(follow.woke(&hub, MemoryWake::Other, now, || Some((1000, 50))));
+        assert!(hub.memory_low());
+        let mut asked = false;
+        assert!(!follow.woke(&hub, MemoryWake::Other, now, || {
+            asked = true;
+            Some((1000, 500))
+        }));
+        assert!(
+            !asked,
+            "nothing is read within ten seconds of the last reading"
+        );
+    }
+
+    #[test]
+    fn nfr2_doze_and_the_vms_start_and_stop_are_memory_moments() {
+        use crate::session::SessionState::*;
+        let moment = MemoryMoment::for_state_change;
+        assert_eq!(moment(Active, Dozing), Some(MemoryMoment::DozeEntered));
+        assert_eq!(moment(Dozing, Active), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Dozing, Frozen), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Stopped, Starting), Some(MemoryMoment::VmStarted));
+        assert_eq!(moment(Stopping, Stopped), Some(MemoryMoment::VmStopped));
+        assert_eq!(moment(Starting, Active), None);
+        assert_eq!(moment(Active, Active), None);
+    }
+
+    #[test]
+    fn nfr2_the_hosts_waking_asks_for_a_reading() {
+        let hub = PowerHub::new();
+        let moments = Arc::new(Mutex::new(Vec::new()));
+        {
+            let moments = Arc::clone(&moments);
+            hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+        }
+        hub.host_woke(SystemTime::now());
+        hub.memory_moment(MemoryMoment::WindowOpened);
+        assert_eq!(
+            *moments.lock().unwrap(),
+            [MemoryMoment::HostWoke, MemoryMoment::WindowOpened]
+        );
     }
 
     #[test]

@@ -1150,7 +1150,7 @@ where
     // Every user's Android follows the computer's power.
     let power = Arc::new(PowerHub::new());
     {
-        let (power, stop) = (Arc::clone(&power), Arc::clone(&stop));
+        let (power, stop) = (Arc::clone(&power), stop_signal.clone());
         if let Err(error) = thread::Builder::new()
             .name("dsa-power".into())
             .spawn(move || crate::power::follow(power, stop))
