@@ -7875,7 +7875,8 @@ impl Worker {
                 | Body::BluetoothAdvertise(_)
                 | Body::BluetoothServe(_)
                 | Body::BluetoothCentralAnswer(_)
-                | Body::BluetoothServerNotify(_)),
+                | Body::BluetoothServerNotify(_)
+                | Body::BluetoothLinkParameters(_)),
             ) => {
                 let replies = self.shared.bluetooth().from_guest(body);
                 for reply in replies {

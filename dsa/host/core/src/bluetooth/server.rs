@@ -37,8 +37,8 @@ use super::{
     address_text, assign_channels, cut, gatt_table, served_database, AdapterState, Address,
     AddressType, Advertisement, Advertiser, CentralAsk, CentralRequest, EventSink, Failure,
     GattLink, GattServer, GattTable, GattTarget, HandleTarget, HostBluetooth, HostEvent, LinkEvent,
-    LinkSink, Outcome, Radio, Respond, RfcommService, RfcommStream, ServerEvent, ServerSink,
-    StreamEvent, StreamSink, Subscription, Transport, Wait, ATT_INSUFFICIENT_RESOURCES,
+    LinkPreference, LinkSink, Outcome, Radio, Respond, RfcommService, RfcommStream, ServerEvent,
+    ServerSink, StreamEvent, StreamSink, Subscription, Transport, Wait, ATT_INSUFFICIENT_RESOURCES,
     ATT_UNLIKELY_ERROR, MAX_ADVERTISING_DATA, MAX_ADVERTISING_SETS, MAX_CENTRAL_REQUESTS,
     MAX_DETAIL, MAX_LINKS, MAX_NAME, MAX_RFCOMM_PIECE, MAX_STREAMS, MAX_VALUE, MAX_WAITS,
 };
@@ -425,6 +425,25 @@ impl BluetoothBridge {
                 Vec::new()
             }
             Body::BluetoothServerNotify(notify) => self.notify(notify),
+            Body::BluetoothLinkParameters(parameters) => {
+                // In order with the connection's GATT requests, on its thread.
+                if let Some(found) = self.links.get(&parameters.link) {
+                    if let LinkKind::Le { gatt, .. } = &found.kind {
+                        let gatt = Arc::clone(gatt);
+                        let preference = LinkPreference::of_interval(parameters.interval_max);
+                        let log = Arc::clone(&self.log);
+                        let _ = found.jobs.send(Box::new(move || {
+                            if let Err(failure) = gatt.prefer(preference) {
+                                log(&format!(
+                                    "bluetooth: the connection's parameters stay: {}",
+                                    failure.detail
+                                ));
+                            }
+                        }));
+                    }
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }

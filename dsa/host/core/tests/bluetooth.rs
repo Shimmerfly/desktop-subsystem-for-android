@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::bluetooth::relay::{Relay, NOBODY};
 use dsa_host_core::bluetooth::server::{BluetoothBridge, Log, Make};
+use dsa_host_core::bluetooth::LinkPreference;
 use dsa_host_core::bluetooth::{
     ad_sections, advertised_services, assign_channels, gatt_table, served_database, AdapterState,
     Address, AddressType, Advertisement, Advertiser, CentralAsk, CentralRequest, ClassicDevice,
@@ -53,6 +54,7 @@ struct World {
     server_sink: Option<ServerSink>,
     advertised: BTreeMap<u32, Advertisement>,
     notified: Vec<(Address, u16, Vec<u8>, bool)>,
+    preferences: Vec<LinkPreference>,
 }
 
 #[derive(Clone, Default)]
@@ -326,6 +328,10 @@ impl GattLink for Gatt {
             .world()
             .subscriptions
             .push((service, characteristic, subscription));
+        Ok(())
+    }
+    fn prefer(&self, preference: LinkPreference) -> Result<(), Failure> {
+        self.fake.world().preferences.push(preference);
         Ok(())
     }
 }
@@ -1609,4 +1615,35 @@ fn fr26_bluetooth_relay_gives_a_new_client_the_database_and_the_advertisements()
         Body::BluetoothServerNotified(n)
             if n.request_id == 4 && n.outcome == control::BluetoothOutcome::Failed as i32
     )));
+}
+
+#[test]
+fn fr26_bluetooth_an_apps_connection_priority_reaches_the_host() {
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    let connected = connect(
+        &mut bridge,
+        &mut seen,
+        SENSOR,
+        control::BluetoothTransport::Le,
+    );
+    // High priority (7.5 to 15 ms), then low power (100 to 125 ms), as Android asks for them.
+    for interval_max in [12, 100] {
+        seen.extend(bridge.from_guest(Body::BluetoothLinkParameters(
+            control::BluetoothLinkParameters {
+                link: connected.link,
+                interval_max,
+                latency: 0,
+                timeout: 500,
+            },
+        )));
+    }
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.preferences.len() == 2
+    });
+    assert_eq!(
+        fake.world().preferences,
+        vec![LinkPreference::Throughput, LinkPreference::Power]
+    );
+    assert_eq!(LinkPreference::of_interval(40), LinkPreference::Balanced);
 }

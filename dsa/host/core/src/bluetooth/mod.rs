@@ -1061,6 +1061,35 @@ pub trait GattLink: Send + Sync {
         characteristic: usize,
         subscription: Subscription,
     ) -> Result<(), Failure>;
+    /// Asks the host's Bluetooth for connection parameters near what the stack asked for. A
+    /// host whose Bluetooth takes no such wish keeps its own, as this default does.
+    fn prefer(&self, preference: LinkPreference) -> Result<(), Failure> {
+        let _ = preference;
+        Ok(())
+    }
+}
+
+/// What an LE connection's parameters favour, as an app's `requestConnectionPriority` picks
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkPreference {
+    /// Short intervals: high throughput, low latency.
+    Throughput,
+    Balanced,
+    /// Long intervals: low power.
+    Power,
+}
+
+impl LinkPreference {
+    /// The preference the stack's parameters stand for: Android asks for at most 15 ms
+    /// (12 steps of 1.25 ms) for high priority, and at least 100 ms (80 steps) for low power.
+    pub fn of_interval(interval_max: u32) -> LinkPreference {
+        match interval_max {
+            0..=12 => LinkPreference::Throughput,
+            80.. => LinkPreference::Power,
+            _ => LinkPreference::Balanced,
+        }
+    }
 }
 
 /// An RFCOMM connection on the host. Dropping it closes it; nothing reaches its sink after.
@@ -1171,6 +1200,7 @@ pub fn is_guest_message(body: &control::envelope::Body) -> bool {
             | Body::BluetoothServe(_)
             | Body::BluetoothCentralAnswer(_)
             | Body::BluetoothServerNotify(_)
+            | Body::BluetoothLinkParameters(_)
     )
 }
 

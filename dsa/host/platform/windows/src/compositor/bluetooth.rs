@@ -38,9 +38,9 @@ use dsa_host_core::bluetooth::{
     advertised_services, sdp_rfcomm_channel, AdapterState, Address, AddressType, Advertisement,
     Advertiser, CentralAsk, CentralRequest, ClassicDevice, EventSink, Failure, GattCharacteristic,
     GattLink, GattServer, GattService, GattTarget, HostBluetooth, HostDevice, HostEvent, LinkEvent,
-    LinkSink, Outcome, Radio, RfcommService, RfcommStream, ServedService, ServerEvent, ServerSink,
-    StreamEvent, StreamSink, Subscription, Transport, Uuid, Wait, ATT_UNLIKELY_ERROR,
-    PROPERTY_INDICATE, PROPERTY_NOTIFY,
+    LinkPreference, LinkSink, Outcome, Radio, RfcommService, RfcommStream, ServedService,
+    ServerEvent, ServerSink, StreamEvent, StreamSink, Subscription, Transport, Uuid, Wait,
+    ATT_UNLIKELY_ERROR, PROPERTY_INDICATE, PROPERTY_NOTIFY,
 };
 use dsa_host_core::ui_text::bluetooth_pairing::pairing_question_text;
 use dsa_host_core::ui_text::fill;
@@ -63,7 +63,8 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Devices::Bluetooth::Rfcomm::RfcommDeviceService;
 use windows::Devices::Bluetooth::{
     BluetoothAdapter, BluetoothAddressType, BluetoothCacheMode, BluetoothConnectionStatus,
-    BluetoothDevice, BluetoothError, BluetoothLEDevice,
+    BluetoothDevice, BluetoothError, BluetoothLEDevice, BluetoothLEPreferredConnectionParameters,
+    BluetoothLEPreferredConnectionParametersRequest,
 };
 use windows::Devices::Enumeration::{
     DeviceInformation, DeviceInformationCustomPairing, DeviceInformationPairing,
@@ -763,6 +764,7 @@ impl HostBluetooth for WindowsBluetooth {
             objects,
             connection_token,
             events,
+            preference: Mutex::new(None),
         }))
     }
 
@@ -1731,6 +1733,9 @@ struct WindowsGatt {
     objects: Vec<(GattDeviceService, Vec<Held>)>,
     connection_token: Option<i64>,
     events: LinkSink,
+    /// The connection parameters the stack last wished for, which last while their request
+    /// is held.
+    preference: Mutex<Option<BluetoothLEPreferredConnectionParametersRequest>>,
 }
 
 impl WindowsGatt {
@@ -1745,6 +1750,33 @@ impl WindowsGatt {
 impl GattLink for WindowsGatt {
     fn services(&self) -> Vec<GattService> {
         self.services.clone()
+    }
+
+    /// `RequestPreferredConnectionParameters`, which Windows 11 has; on an older Windows the
+    /// connection keeps the parameters Windows picked.
+    fn prefer(&self, preference: LinkPreference) -> Result<(), Failure> {
+        let _com = Apartment::enter();
+        let parameters = match preference {
+            LinkPreference::Throughput => {
+                BluetoothLEPreferredConnectionParameters::ThroughputOptimized()
+            }
+            LinkPreference::Balanced => BluetoothLEPreferredConnectionParameters::Balanced(),
+            LinkPreference::Power => BluetoothLEPreferredConnectionParameters::PowerOptimized(),
+        }
+        .map_err(|e| failed("choosing the connection's parameters", e))?;
+        let request = self
+            .device
+            .RequestPreferredConnectionParameters(&parameters)
+            .map_err(|e| failed("asking for the connection's parameters", e))?;
+        let before = self
+            .preference
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(request);
+        if let Some(before) = before {
+            let _ = before.Close();
+        }
+        Ok(())
     }
 
     fn read(&self, target: GattTarget) -> Result<Vec<u8>, Failure> {
@@ -1904,6 +1936,14 @@ impl Drop for WindowsGatt {
                 }
             }
             let _ = service.Close();
+        }
+        if let Some(request) = self
+            .preference
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = request.Close();
         }
         if let Some(token) = self.connection_token.take() {
             let _ = self.device.RemoveConnectionStatusChanged(token);
