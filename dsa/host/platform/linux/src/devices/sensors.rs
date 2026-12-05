@@ -1,16 +1,30 @@
 //! The computer's sensors for the apps in the guest: the kernel's IIO devices, and
 //! iio-sensor-proxy where the kernel's are not readable.
 //!
-//! A convertible or tablet carries an accelerometer, often a gyroscope, a light sensor and a
-//! fused orientation, which the kernel shows under `/sys/bus/iio/devices`. Each is read in
-//! the units IIO gives once its scale and offset are applied (m/s^2, rad/s, lux, a unit
-//! quaternion), turned by the mount matrix the firmware gives so its axes are the screen's,
-//! and handed on in the host's units, which the core turns into Android's. A sensor is read
-//! only while an app in the guest listens to it.
+//! A convertible or tablet carries an accelerometer, often a gyroscope, a light sensor, a
+//! magnetometer, a fused orientation, sometimes a barometer and, on some convertibles, a hinge
+//! angle sensor, which the kernel shows under `/sys/bus/iio/devices`. Each is read in the
+//! units IIO gives once its scale and offset are applied (m/s^2, rad/s, lux, a unit
+//! quaternion, gauss, kilopascals, radians), turned by the mount matrix the firmware gives so
+//! its axes are the screen's, and handed on in the host's units, which the core turns into
+//! Android's. A sensor is read only while an app in the guest listens to it, at the rate the
+//! app asks for; a hinge, which Android reports only on change, is handed on only when its
+//! angle changes.
 //!
 //! Where iio-sensor-proxy holds the devices (it buffers them, and some drivers then refuse
 //! direct reads), the light level and the accelerometer's orientation come from the proxy
 //! instead: the light in lux, and gravity along the screen edge that points down.
+//!
+//! The proximity sensor comes from iio-sensor-proxy only, as near or far
+//! (`ProximityNear`): IIO's proximity channel has no unit on most sensors, and the proxy
+//! applies the near threshold the device's hardware database gives. It is claimed while an app
+//! listens and its changes come from the proxy's `PropertiesChanged` signal, so nothing is read
+//! between them.
+//!
+//! The kernel's IIO devices raise no event when a value changes: a reading through sysfs is
+//! taken when it is asked for, and the event path IIO has (a triggered buffer on
+//! `/dev/iio:deviceN`) needs root to set up, while this service runs as the user. So the
+//! sensors read from IIO are read at the rate the app asks for, and only while it asks.
 //!
 //! The readings stay on the device's own axes; the core turns them to the screen as the user
 //! sees it, by how the desktop has turned the built-in screen, which [`LinuxSensors`] follows
@@ -35,8 +49,9 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use dsa_host_core::sensors::{
-    HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
-    ScreenOrientationCell, SensorKind, STANDARD_GRAVITY,
+    proximity_cm, HostReading, HostSensorInfo, HostSensors, MagneticAccuracy, ReadingSink,
+    RunningSensor, ScreenOrientation, ScreenOrientationCell, SensorKind, PROXIMITY_FAR_CM,
+    STANDARD_GRAVITY,
 };
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
@@ -53,7 +68,7 @@ const PROXY: &str = "net.hadess.SensorProxy";
 #[derive(Debug, Clone, PartialEq)]
 enum Source {
     /// An IIO device's folder, and the channel prefix (`in_accel`, `in_anglvel`,
-    /// `in_illuminance`, `in_rot_quaternion`).
+    /// `in_illuminance`, `in_rot_quaternion`, `in_magn`, `in_pressure`, `in_angl0`).
     Iio { dir: PathBuf, channel: &'static str },
     /// iio-sensor-proxy.
     Proxy,
@@ -288,7 +303,35 @@ fn channel(kind: SensorKind) -> &'static str {
         SensorKind::Gyroscope => "in_anglvel",
         SensorKind::RotationVector => "in_rot_quaternion",
         SensorKind::Light => "in_illuminance",
+        SensorKind::MagneticField => "in_magn",
+        SensorKind::Pressure => "in_pressure",
+        // Read through iio-sensor-proxy, never from IIO.
+        SensorKind::Proximity => "in_proximity",
+        // The hinge angle sensor names its hinge channel 0, then the screen's and the
+        // keyboard's angles.
+        SensorKind::HingeAngle => "in_angl0",
     }
+}
+
+/// The type's prefix of an indexed channel (`in_angl0` is of type `in_angl`), for the scale
+/// and offset a driver gives once for all its channels of that type.
+fn type_prefix(prefix: &str) -> &str {
+    prefix.trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+/// A channel with one value, in IIO's units: its `_input`, else its `_raw` with its own offset
+/// and scale or its type's.
+fn scalar_value(dir: &Path, prefix: &str) -> Option<f64> {
+    if let Some(input) = read_number(&dir.join(format!("{prefix}_input"))) {
+        return Some(input);
+    }
+    let raw = read_number(&dir.join(format!("{prefix}_raw")))?;
+    let of_type = type_prefix(prefix);
+    let number = |what: &str| {
+        read_number(&dir.join(format!("{prefix}_{what}")))
+            .or_else(|| read_number(&dir.join(format!("{of_type}_{what}"))))
+    };
+    Some((raw + number("offset").unwrap_or(0.0)) * number("scale").unwrap_or(1.0))
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -366,6 +409,31 @@ fn read(
 
 fn read_iio(kind: SensorKind, dir: &Path, prefix: &str) -> Option<HostReading> {
     match kind {
+        SensorKind::MagneticField => {
+            let v = [
+                axis_value(dir, prefix, "x")?,
+                axis_value(dir, prefix, "y")?,
+                axis_value(dir, prefix, "z")?,
+            ];
+            let [x, y, z] = turn(&mount_matrix(dir, prefix), v);
+            // IIO gives gauss; one gauss is 100 microtesla. IIO says nothing of calibration;
+            // the sensor hubs convertibles carry calibrate in their firmware.
+            Some(HostReading::MagneticField {
+                x: x * 100.0,
+                y: y * 100.0,
+                z: z * 100.0,
+                accuracy: MagneticAccuracy::High,
+            })
+        }
+        // IIO gives kilopascals; one is 10 hectopascals.
+        SensorKind::Pressure => Some(HostReading::Pressure {
+            hpa: scalar_value(dir, prefix)? * 10.0,
+        }),
+        // IIO gives radians.
+        SensorKind::HingeAngle => Some(HostReading::HingeAngle {
+            degrees: scalar_value(dir, prefix)?.to_degrees(),
+        }),
+        SensorKind::Proximity => None,
         SensorKind::Accelerometer | SensorKind::Gyroscope => {
             let v = [
                 axis_value(dir, prefix, "x")?,
@@ -447,10 +515,17 @@ fn read_proxy(kind: SensorKind, proxy: &zbus::blocking::Proxy<'_>) -> Option<Hos
 fn iio_sources(kind: SensorKind) -> Vec<Source> {
     let prefix = channel(kind);
     let probe = match kind {
-        SensorKind::Accelerometer | SensorKind::Gyroscope => format!("{prefix}_x_raw"),
-        SensorKind::RotationVector => format!("{prefix}_raw"),
-        SensorKind::Light => format!("{prefix}_raw"),
+        SensorKind::Accelerometer | SensorKind::Gyroscope | SensorKind::MagneticField => {
+            format!("{prefix}_x_raw")
+        }
+        SensorKind::RotationVector
+        | SensorKind::Light
+        | SensorKind::Pressure
+        | SensorKind::HingeAngle => format!("{prefix}_raw"),
+        // Near or far comes from iio-sensor-proxy only.
+        SensorKind::Proximity => return Vec::new(),
     };
+    let has_input = matches!(kind, SensorKind::Light | SensorKind::Pressure);
     let mut found: Vec<PathBuf> = fs::read_dir(IIO_DEVICES)
         .map(|dir| dir.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -458,8 +533,7 @@ fn iio_sources(kind: SensorKind) -> Vec<Source> {
     found
         .into_iter()
         .filter(|dir| {
-            dir.join(&probe).exists()
-                || (kind == SensorKind::Light && dir.join(format!("{prefix}_input")).exists())
+            dir.join(&probe).exists() || (has_input && dir.join(format!("{prefix}_input")).exists())
         })
         .map(|dir| Source::Iio {
             dir,
@@ -472,6 +546,7 @@ fn proxy_has(kind: SensorKind) -> bool {
     let property = match kind {
         SensorKind::Accelerometer => "HasAccelerometer",
         SensorKind::Light => "HasAmbientLight",
+        SensorKind::Proximity => "HasProximity",
         _ => return false,
     };
     let Ok(connection) = Connection::system() else {
@@ -503,7 +578,8 @@ impl HostSensors for LinuxSensors {
             .filter_map(|&kind| {
                 let (source, name) = source_for(kind)?;
                 let min_interval = match (kind, &source) {
-                    (SensorKind::Light, _) | (_, Source::Proxy) => Duration::from_millis(100),
+                    (SensorKind::Light | SensorKind::Pressure | SensorKind::HingeAngle, _)
+                    | (_, Source::Proxy) => Duration::from_millis(100),
                     _ => Duration::from_millis(10),
                 };
                 Some(HostSensorInfo {
@@ -511,6 +587,7 @@ impl HostSensors for LinuxSensors {
                     name,
                     vendor: "Linux IIO".into(),
                     min_interval,
+                    max_range: None,
                 })
             })
             .collect()
@@ -524,6 +601,9 @@ impl HostSensors for LinuxSensors {
     ) -> Result<Box<dyn RunningSensor>, String> {
         let (source, _) =
             source_for(kind).ok_or_else(|| format!("this computer has no {}", kind.name()))?;
+        if kind == SensorKind::Proximity {
+            return start_proxy_proximity(sink);
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let micros = Arc::new(AtomicU64::new(interval.as_micros() as u64));
         let (thread_stop, thread_micros) = (Arc::clone(&stop), Arc::clone(&micros));
@@ -545,9 +625,15 @@ impl HostSensors for LinuxSensors {
                     };
                     let _ = proxy.call::<_, _, ()>(claim, &());
                 }
+                // Android reports a hinge only when its angle changes.
+                let on_change = kind == SensorKind::HingeAngle;
+                let mut last = None;
                 while !thread_stop.load(Ordering::Relaxed) {
                     if let Some(reading) = read(kind, &source, sensor_proxy.as_ref()) {
-                        sink(reading);
+                        if !(on_change && last == Some(reading)) {
+                            last = Some(reading);
+                            sink(reading);
+                        }
                     }
                     let wait = Duration::from_micros(thread_micros.load(Ordering::Relaxed));
                     thread::sleep(wait.max(Duration::from_millis(5)));
@@ -580,6 +666,118 @@ impl HostSensors for LinuxSensors {
                     follow_proxy(&screen);
                 }
             });
+    }
+}
+
+/// What a `PropertiesChanged` signal of iio-sensor-proxy says of its proximity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearChange {
+    /// Near or not, carried by the signal.
+    Now(bool),
+    /// It changed, but the signal does not carry it: it is read.
+    Read,
+    /// The signal is about something else.
+    Nothing,
+}
+
+/// What the `PropertiesChanged` signal of `interface`, with its `changed` and `invalidated`
+/// properties, says of iio-sensor-proxy's proximity.
+pub fn proxy_near_change(
+    interface: &str,
+    changed: &mut HashMap<String, OwnedValue>,
+    invalidated: &[String],
+) -> NearChange {
+    const NAME: &str = "ProximityNear";
+    if interface != PROXY {
+        return NearChange::Nothing;
+    }
+    if let Some(value) = changed.remove(NAME) {
+        return bool::try_from(value).map_or(NearChange::Read, NearChange::Now);
+    }
+    if invalidated.iter().any(|name| name == NAME) {
+        return NearChange::Read;
+    }
+    NearChange::Nothing
+}
+
+/// Near or far, as Android's proximity sensor reports it: 0 cm when near, its far reading
+/// when not.
+pub fn proximity_for_near(near: bool) -> HostReading {
+    HostReading::Proximity {
+        cm: proximity_cm(near, None, PROXIMITY_FAR_CM),
+    }
+}
+
+/// Starts the proximity sensor through iio-sensor-proxy: a connection of its own claims it,
+/// hands on its state now, then each change the proxy signals, on a thread that waits on the
+/// bus and does nothing in between. Stopping closes the connection, which ends the wait and,
+/// as the client is gone, the claim.
+fn start_proxy_proximity(sink: ReadingSink) -> Result<Box<dyn RunningSensor>, String> {
+    let connection =
+        Connection::system().map_err(|e| format!("cannot reach the system bus: {e}"))?;
+    let sensor_proxy = proxy(&connection, PROXY_SERVICE, PROXY_PATH.into(), PROXY)
+        .map_err(|e| format!("cannot reach iio-sensor-proxy: {e}"))?;
+    let properties = proxy(&connection, PROXY_SERVICE, PROXY_PATH.into(), PROPERTIES)
+        .map_err(|e| format!("cannot reach iio-sensor-proxy: {e}"))?;
+    // Subscribed before the claim and the first read, so a change in between is not missed.
+    let changes = properties
+        .receive_signal("PropertiesChanged")
+        .map_err(|e| format!("cannot follow iio-sensor-proxy: {e}"))?;
+    sensor_proxy
+        .call::<_, _, ()>("ClaimProximity", &())
+        .map_err(|e| format!("iio-sensor-proxy did not lend the proximity sensor: {e}"))?;
+    let read = move || sensor_proxy.get_property::<bool>("ProximityNear").ok();
+    if let Some(near) = read() {
+        sink(proximity_for_near(near));
+    }
+    let thread = thread::Builder::new()
+        .name("dsa-sensor-in_proximity".into())
+        .spawn(move || {
+            for message in changes {
+                type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+                let Ok((interface, mut changed, invalidated)) =
+                    message.body().deserialize::<Change>()
+                else {
+                    continue;
+                };
+                let near = match proxy_near_change(&interface, &mut changed, &invalidated) {
+                    NearChange::Now(near) => Some(near),
+                    NearChange::Read => read(),
+                    NearChange::Nothing => None,
+                };
+                if let Some(near) = near {
+                    sink(proximity_for_near(near));
+                }
+            }
+        })
+        .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
+    Ok(Box::new(ProxyProximity {
+        connection: Some(connection),
+        thread: Some(thread),
+    }))
+}
+
+/// The proximity sensor while iio-sensor-proxy lends it.
+struct ProxyProximity {
+    connection: Option<Connection>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RunningSensor for ProxyProximity {
+    /// The proxy reports on change, at no rate a client sets.
+    fn set_interval(&mut self, _interval: Duration) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Drop for ProxyProximity {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            let _ = connection.close();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -749,6 +947,92 @@ mod tests {
         assert_eq!(
             proxy_orientation_change("org.example", &mut named("left-up"), &[]),
             ProxyChange::Nothing
+        );
+    }
+
+    #[test]
+    fn fr26_an_iio_magnetometer_reads_in_microtesla_on_the_screens_axes() {
+        let dir = fake_device(&[
+            ("in_magn_x_raw", "100\n"),
+            ("in_magn_y_raw", "-200\n"),
+            ("in_magn_z_raw", "-400\n"),
+            ("in_magn_scale", "0.001\n"),
+            ("in_magn_mount_matrix", "0, 1, 0; 1, 0, 0; 0, 0, 1\n"),
+            ("name", "magn_3d\n"),
+        ]);
+        let reading = read_iio(SensorKind::MagneticField, &dir, "in_magn").unwrap();
+        let HostReading::MagneticField { x, y, z, accuracy } = reading else {
+            panic!("not a magnetic field: {reading:?}");
+        };
+        // 0.1 gauss is 10 microtesla, after the mount matrix swaps x and y.
+        assert!((x + 20.0).abs() < 1e-6, "{x}");
+        assert!((y - 10.0).abs() < 1e-6, "{y}");
+        assert!((z + 40.0).abs() < 1e-6, "{z}");
+        assert_eq!(accuracy, MagneticAccuracy::High);
+        let android = reading.to_android().unwrap();
+        assert_eq!(android.len(), 4);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_an_iio_barometer_reads_in_hectopascals() {
+        let dir = fake_device(&[("in_pressure_input", "101.325\n"), ("name", "bmp280\n")]);
+        let Some(HostReading::Pressure { hpa }) =
+            read_iio(SensorKind::Pressure, &dir, "in_pressure")
+        else {
+            panic!("no pressure");
+        };
+        assert!((hpa - 1013.25).abs() < 1e-9, "{hpa}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_an_iio_hinge_reads_in_degrees() {
+        // The hinge sensor gives raw values and one scale for all its angle channels.
+        let dir = fake_device(&[
+            ("in_angl0_raw", "15708\n"),
+            ("in_angl1_raw", "0\n"),
+            ("in_angl_scale", "0.0001\n"),
+        ]);
+        let Some(HostReading::HingeAngle { degrees }) =
+            read_iio(SensorKind::HingeAngle, &dir, "in_angl0")
+        else {
+            panic!("no hinge angle");
+        };
+        assert!((degrees - 90.0).abs() < 0.01, "{degrees}");
+        // IIO's proximity has no unit, so it is never read from IIO.
+        assert_eq!(read_iio(SensorKind::Proximity, &dir, "in_proximity"), None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_the_proxys_proximity_reads_near_and_far_in_centimetres() {
+        let near = |value: bool| -> HashMap<String, OwnedValue> {
+            let value = zbus::zvariant::Value::from(value).try_to_owned().unwrap();
+            HashMap::from([("ProximityNear".to_string(), value)])
+        };
+        assert_eq!(
+            proxy_near_change(PROXY, &mut near(true), &[]),
+            NearChange::Now(true)
+        );
+        assert_eq!(
+            proxy_near_change(PROXY, &mut HashMap::new(), &["ProximityNear".to_string()]),
+            NearChange::Read
+        );
+        assert_eq!(
+            proxy_near_change(PROXY, &mut HashMap::new(), &["LightLevel".to_string()]),
+            NearChange::Nothing
+        );
+        assert_eq!(
+            proxy_near_change("org.example", &mut near(true), &[]),
+            NearChange::Nothing
+        );
+        assert_eq!(proximity_for_near(true), HostReading::Proximity { cm: 0.0 });
+        assert_eq!(
+            proximity_for_near(false),
+            HostReading::Proximity {
+                cm: f64::from(PROXIMITY_FAR_CM)
+            }
         );
     }
 
