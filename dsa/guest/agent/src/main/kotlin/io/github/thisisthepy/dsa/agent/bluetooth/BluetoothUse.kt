@@ -162,8 +162,8 @@ class BluetoothUse(
     private val deviceServices = mutableMapOf<Int, Int>()
 
     /**
-     * The same processes, as the binder threads that hear of them see them: a change of any
-     * other process's services wakes nothing.
+     * The same processes, as the threads Android calls with their changes see them, ahead of
+     * the agent's thread: a change of any other process's services wakes nothing.
      */
     private val deviceServicePids = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
@@ -220,11 +220,14 @@ class BluetoothUse(
         port.followState { schedule(0) { adapterChanged() } }
         port.listen(::confirm, { schedule(0) { recheck() } }, { schedule(0) { bondNext() } })
         port.followForegroundServices { pid, uid, types ->
-            // Only a change that can matter wakes the agent's thread: a device service, or a
-            // process that ran one.
-            if (types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0 || deviceServicePids.containsKey(pid)) {
-                schedule(0) { deviceServiceChanged(pid, uid, types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0) }
-            }
+            // Only a change that can matter wakes the agent's thread: a process starting a
+            // device service, or one that ran one stopping it or ending. Which processes run
+            // one is kept here, on the thread Android calls, so an end that comes before the
+            // agent's thread took the start is not lost.
+            if (uid < FIRST_APPLICATION_UID) return@followForegroundServices
+            val running = types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0
+            val changes = if (running) deviceServicePids.put(pid, uid) != uid else deviceServicePids.remove(pid) != null
+            if (changes) schedule(0) { deviceServiceChanged(pid, uid, running) }
         }
         for ((pid, running) in port.foregroundServicesNow()) {
             val (uid, types) = running
@@ -306,7 +309,6 @@ class BluetoothUse(
     private fun deviceServiceChanged(pid: Int, uid: Int, running: Boolean) {
         if (uid < FIRST_APPLICATION_UID) return
         val changedNow = if (running) deviceServices.put(pid, uid) != uid else deviceServices.remove(pid) != null
-        if (running) deviceServicePids[pid] = uid else deviceServicePids.remove(pid)
         if (!changedNow) return
         val now = servingApps()
         if (now == serving) return

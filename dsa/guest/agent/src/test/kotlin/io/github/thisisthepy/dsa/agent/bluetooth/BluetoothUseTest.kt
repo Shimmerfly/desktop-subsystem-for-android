@@ -406,6 +406,18 @@ class BluetoothUseTest {
     }
 
     @Test
+    fun fr26_a_device_service_that_ends_at_once_leaves_bluetooth_off() {
+        use.start()
+        advance(0)
+        // The service starts and its process ends before the agent's thread hears of either.
+        port.servicesChanged!!(801, 10_123, connectedDevice)
+        port.servicesChanged!!(801, 10_123, 0)
+        advance(BluetoothUse.GRACE_MS)
+        assertFalse(use.wanted)
+        assertFalse(port.on)
+    }
+
+    @Test
     fun nfr3_other_processes_foreground_services_wake_nothing() {
         use.start()
         advance(0)
@@ -413,6 +425,8 @@ class BluetoothUseTest {
         // not even handed to the agent's thread.
         port.servicesChanged!!(701, 10_300, mediaPlayback)
         port.servicesChanged!!(702, 10_200, 0)
+        // Nor do the system's own processes.
+        port.servicesChanged!!(704, 1_000, connectedDevice)
         assertTrue(delayed.isEmpty())
         // A device service is, and so is the end of the process that ran it.
         port.servicesChanged!!(703, 10_123, connectedDevice)
