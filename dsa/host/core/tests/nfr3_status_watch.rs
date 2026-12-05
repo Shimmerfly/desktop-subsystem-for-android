@@ -317,3 +317,39 @@ fn nfr3_a_follower_that_cannot_reach_the_service_tries_again_only_when_it_starts
     drop(start);
     follower.join().unwrap();
 }
+
+#[test]
+fn nfr3_the_service_hears_of_every_users_android_changing_and_of_one_made() {
+    use dsa_host_core::host_api::{PerUser, UserAndroids};
+    use dsa_host_core::host_api_conformance::FakeAndroid;
+    use dsa_host_core::queue::Bell;
+    let made: Arc<std::sync::Mutex<Vec<Arc<FakeAndroid>>>> = Arc::default();
+    let androids = {
+        let made = Arc::clone(&made);
+        PerUser::new(move |_: &str| {
+            let android = Arc::new(FakeAndroid::new());
+            made.lock().unwrap().push(Arc::clone(&android));
+            Ok(android as Arc<dyn UserAndroid>)
+        })
+    };
+    let first = androids.android("frank").unwrap();
+    let bell = Bell::new();
+    androids.ring_on_change(&bell);
+    let mut seen = 0;
+    let mut rang = || {
+        let before = seen;
+        bell.wait_until(&mut seen, Some(Instant::now()));
+        seen != before
+    };
+    assert!(!rang(), "nothing changed yet");
+    // A change of an Android made before the bell was given.
+    first.start();
+    assert!(rang(), "a start of an existing Android rang");
+    // An Android made after: its making rings, and so does its change.
+    androids.android("grace").unwrap();
+    assert!(rang(), "a new Android rang");
+    let second = Arc::clone(&made.lock().unwrap()[1]);
+    second.set_state(SessionState::Active);
+    assert!(rang(), "a change of the new Android rang");
+    assert!(!rang(), "and nothing more");
+}

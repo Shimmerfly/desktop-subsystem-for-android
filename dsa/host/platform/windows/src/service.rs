@@ -939,23 +939,43 @@ fn give_back_mapped_pages(
     build: &str,
     stop: &dsa_transport::Stop,
 ) {
-    use dsa_host_core::direct_mapped::{MappedPagesTrim, MAPPED_PAGES_CHECK};
+    use dsa_host_core::direct_mapped::MappedPagesTrim;
+    use dsa_host_core::tasks::TaskWatch;
     let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
         std::collections::HashMap::new();
     let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    // The look itself is the work: nothing announces that a VM read pages of a mapped disk,
-    // so the thread sleeps between looks, and a stop ends the sleep at once.
-    while !stop.wait_timeout(MAPPED_PAGES_CHECK) {
+    // What can change how many pages a VM holds rings this: an Android made, starting,
+    // stopping, dozing or waking (its state), an app's window opening or closing (its tasks).
+    // Nothing announces the reads themselves, so the counter is read then, and at the end of
+    // the gap after a give-back while the VM still holds enough to give back.
+    let changed = dsa_host_core::queue::Bell::new();
+    androids.ring_on_change(&changed);
+    let _closing = stop.close_on_stop(changed.closer());
+    let mut tasks: std::collections::HashMap<(String, String), TaskWatch> =
+        std::collections::HashMap::new();
+    let mut seen = 0;
+    loop {
         let mut running = std::collections::HashSet::new();
+        let mut next: Option<Instant> = None;
         for (user, state) in androids.running() {
             if state == dsa_host_core::session::SessionState::Stopped {
                 continue;
             }
-            let Some(vm_id) = androids.android(&user).ok().and_then(|a| a.vm_id()) else {
+            let Ok(android) = androids.android(&user) else {
+                continue;
+            };
+            let Some(vm_id) = android.vm_id() else {
                 continue;
             };
             let key = (user.clone(), vm_id.clone());
             running.insert(key.clone());
+            if let Some(watch) = tasks.get(&key) {
+                // Read only to empty the queue: that the tasks changed is all that matters.
+                let _ = watch.events.try_iter().count();
+            } else if let Some(watch) = android.watch_tasks() {
+                watch.events.ring(&changed);
+                tasks.insert(key.clone(), watch);
+            }
             let pids = crate::host_memory::vm_processes(&vm_id).unwrap_or_default();
             for pid in pids {
                 let Some((_, before)) = crate::host_memory::shared_working_set(pid) else {
@@ -963,35 +983,41 @@ fn give_back_mapped_pages(
                 };
                 let now = Instant::now();
                 let trim = trims.entry(key.clone()).or_default();
-                if !trim.due(now, before) {
-                    continue;
+                let mut held = before;
+                if trim.due(now, before) {
+                    let disks = root.direct_mapped();
+                    let addons = root.user_addon_disk(&user);
+                    match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
+                        Ok(_) => {
+                            let after = crate::host_memory::shared_working_set(pid)
+                                .map_or(before, |(_, shared)| shared);
+                            held = after;
+                            if let Some(line) = trim.gave_back(now, before, after) {
+                                eprintln!("{build}: {user}: {line}");
+                            }
+                        }
+                        Err(why) => {
+                            // Said once a boot; tried again after the gap.
+                            trim.failed(now);
+                            if failed.insert(key.clone()) {
+                                eprintln!(
+                                    "{build}: {user}: direct-mapped: the mapped disks' pages                                      cannot be taken out of the VM's working set ({why}); they                                      stay until Windows is short of memory"
+                                );
+                            }
+                        }
+                    }
                 }
-                let disks = root.direct_mapped();
-                let addons = root.user_addon_disk(&user);
-                match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
-                    Ok(_) => {
-                        let after = crate::host_memory::shared_working_set(pid)
-                            .map_or(before, |(_, shared)| shared);
-                        if let Some(line) = trim.gave_back(now, before, after) {
-                            eprintln!("{build}: {user}: {line}");
-                        }
-                    }
-                    Err(why) => {
-                        // Said once a boot; tried again after the gap.
-                        trim.failed(now);
-                        if failed.insert(key.clone()) {
-                            eprintln!(
-                                "{build}: {user}: direct-mapped: the mapped disks' pages cannot \
-                                 be taken out of the VM's working set ({why}); they stay until \
-                                 Windows is short of memory"
-                            );
-                        }
-                    }
+                if let Some(at) = trim.next_due(now, held) {
+                    next = Some(next.map_or(at, |next| next.min(at)));
                 }
             }
         }
         trims.retain(|key, _| running.contains(key));
         failed.retain(|key| running.contains(key));
+        tasks.retain(|key, _| running.contains(key));
+        if !changed.wait_until(&mut seen, next) {
+            return;
+        }
     }
 }
 

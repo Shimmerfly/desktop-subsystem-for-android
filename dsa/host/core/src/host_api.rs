@@ -1379,6 +1379,12 @@ pub trait UserAndroids: Send + Sync {
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         Vec::new()
     }
+    /// Rings `bell` whenever any user's Android changes its state or VM
+    /// ([`UserAndroid::ring_on_status_change`]), and when a user's Android is made, so the
+    /// service's own work that follows every Android sleeps until then.
+    fn ring_on_change(&self, bell: &Bell) {
+        let _ = bell;
+    }
 }
 
 /// The answer to a request to update DSA itself.
@@ -1517,6 +1523,8 @@ pub trait UpdateProgram: Send + Sync {
 pub struct PerUser<F> {
     create: F,
     androids: Mutex<HashMap<String, Arc<dyn UserAndroid>>>,
+    /// The bells of [`UserAndroids::ring_on_change`], given to each Android as it is made.
+    followers: Mutex<Vec<Bell>>,
 }
 
 impl<F> PerUser<F>
@@ -1527,6 +1535,7 @@ where
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
+            followers: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1583,6 +1592,16 @@ where
         }
         let android = (self.create)(user)?;
         androids.insert(user.to_string(), Arc::clone(&android));
+        drop(androids);
+        for bell in self
+            .followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            android.ring_on_status_change(bell);
+            bell.ring();
+        }
         Ok(android)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
@@ -1594,6 +1613,16 @@ where
     }
     fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         self.snapshot()
+    }
+    fn ring_on_change(&self, bell: &Bell) {
+        // Kept first, so an Android made meanwhile gets it either way.
+        self.followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(bell.clone());
+        for (_, android) in self.snapshot() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 
