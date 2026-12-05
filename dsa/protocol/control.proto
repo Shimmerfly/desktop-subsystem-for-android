@@ -2381,6 +2381,13 @@ message BluetoothGattAttribute {
   uint32 end_handle = 5;
   // A characteristic's value handle.
   uint32 value_handle = 6;
+  // In a database the guest serves: the permissions the stack gave a characteristic's value or
+  // a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+  // them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+  // middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+  // signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+  // central for the same protection before it passes a request on.
+  uint32 permissions = 7;
 }
 
 // Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
@@ -2555,6 +2562,21 @@ message BluetoothCentralRequest {
   uint32 subscription = 8;
   // The central's ATT MTU, as the host agreed it.
   uint32 mtu = 9;
+  // How the central's connection to the host is protected, as far as the host knows. The HAL
+  // gives the central's connection to the stack the same protection before it makes the
+  // request, as a phone's controller reports a link's encryption, so the stack grants or
+  // refuses an attribute that asks for encryption as a phone would.
+  BluetoothLinkSecurity security = 10;
+}
+
+// The protection of a remote central's connection to the host.
+enum BluetoothLinkSecurity {
+  // Not known to be encrypted.
+  BLUETOOTH_LINK_SECURITY_NONE = 0;
+  // Encrypted with a key from a pairing without protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_ENCRYPTED = 1;
+  // Encrypted with a key from a pairing with protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_AUTHENTICATED = 2;
 }
 
 // Guest to host, from the HAL: the stack's answer to a BluetoothCentralRequest. `att_error` is
