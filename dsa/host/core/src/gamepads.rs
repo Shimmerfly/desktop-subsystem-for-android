@@ -543,9 +543,6 @@ pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focu
 /// [`follow_events`].
 pub const POLL: Duration = Duration::from_millis(8);
 
-/// How long [`follow_events`] waits before trying the service again.
-const RETRY: Duration = Duration::from_secs(2);
-
 /// How long [`follow`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -930,14 +927,18 @@ pub fn pad_signals() -> (PadSignals, PadWaits) {
 /// Carries the host's controllers to the user's Android until `stop` is set, as [`follow`]
 /// does, for a platform that hears its controllers come, go and change: it waits on
 /// what the platform signals and on what the service sends, and wakes on its own only when a
-/// rumble ends or a held report to the Games page is due. `active` is whether the controllers
-/// reach Android at the start; `rumble` runs a controller's motors. What the service sends is
-/// read on a thread of its own while the connection lasts.
+/// rumble ends or a held report to the Games page is due. No controller reaches Android until
+/// the platform signals that they do ([`PadSignals::active`]); `rumble` runs a controller's
+/// motors. What the service sends is
+/// read on a thread of its own while the connection lasts. A lost connection is made again as
+/// [`crate::follower::Reconnect`] says: at once after one that ended, and after a try that
+/// could not reach the service only once `starts` says it listens. What the platform signals
+/// meanwhile is kept, so the latest controllers go out once the service is there.
 pub fn follow_events(
     connect: &mut dyn FnMut() -> Box<dyn Connector>,
+    starts: &mut dyn crate::follower::ServiceStarts,
     build: &str,
     waits: PadWaits,
-    mut active: bool,
     stop: &Stop,
     rumble: &mut dyn FnMut(u32, u16, u16),
     log: &dyn Fn(&str),
@@ -951,8 +952,13 @@ pub fn follow_events(
     };
     let mut warned = false;
     let mut pads: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = Vec::new();
+    let mut active = false;
     let mut connection: u64 = 0;
-    while !stop.is_stopped() {
+    let mut reach = crate::follower::Reconnect::new(starts);
+    while reach.next(stop) {
+        if !take_signals(&waits, &mut pads, &mut active) {
+            return;
+        }
         connection += 1;
         let mut connector = connect();
         let watch = HostApiClient::connect(&mut *connector, build, CONNECT_TIMEOUT)
@@ -991,9 +997,6 @@ pub fn follow_events(
                         "gamepads: cannot give Android the controllers yet: {why}"
                     ));
                     warned = true;
-                }
-                if !wait_out(&waits, &mut pads, &mut active) {
-                    return;
                 }
                 continue;
             }
@@ -1053,29 +1056,24 @@ pub fn follow_events(
             link.expire(Instant::now(), rumble);
         }
         link.end(rumble);
-        if !wait_out(&waits, &mut pads, &mut active) {
-            return;
-        }
+        reach.ended();
     }
 }
 
-/// Waits [`RETRY`] before the service is tried again, keeping what the platform signals
-/// meanwhile, so the latest controllers go out once the service is there. False when the
-/// platform is gone.
-fn wait_out(
+/// Takes what the platform signalled while no connection carried it, so the latest
+/// controllers go out with the next one. False once the owner stopped the carrier.
+fn take_signals(
     waits: &PadWaits,
     pads: &mut Vec<(GamepadInfo, GamepadState, GamepadDetails)>,
     active: &mut bool,
 ) -> bool {
-    let until = Instant::now() + RETRY;
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        match waits.receiver.recv_timeout(left) {
-            Ok(Wake::Signal(PadSignal::Pads(now))) => *pads = now,
-            Ok(Wake::Signal(PadSignal::Active(now))) => *active = now,
-            Ok(Wake::Stopped) => return false,
-            Ok(_) => {}
-            Err(RecvTimeoutError::Timeout) => break,
-            Err(RecvTimeoutError::Disconnected) => return false,
+    for wake in waits.receiver.try_iter() {
+        match wake {
+            Wake::Signal(PadSignal::Pads(now)) => *pads = now,
+            Wake::Signal(PadSignal::Active(now)) => *active = now,
+            Wake::Stopped => return false,
+            // What an earlier connection's reader said.
+            Wake::Service(..) | Wake::Ended(..) => {}
         }
     }
     true

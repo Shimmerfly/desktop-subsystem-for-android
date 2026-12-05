@@ -408,7 +408,12 @@ mod lender {
                 })
             };
             super::front::follow(signals, keeps_focus);
-            let (connect, stop, log) = (Arc::clone(&connect), stop.clone(), Arc::clone(log));
+            let (connect, mut starts, stop, log) = (
+                Arc::clone(&connect),
+                starts(&socket),
+                stop.clone(),
+                Arc::clone(log),
+            );
             threads.extend(spawn("dsa-gamepads", &Arc::clone(&log), move || {
                 let line = move |line: &str| log(line);
                 let mut connector = move || connect();
@@ -417,9 +422,9 @@ mod lender {
                     |pad_id: u32, strong: u16, weak: u16| motors.rumble(pad_id, strong, weak);
                 dsa_host_core::gamepads::follow_events(
                     &mut connector,
+                    &mut *starts,
                     &build("gamepads"),
                     waits,
-                    false,
                     &stop,
                     &mut rumble,
                     &line,

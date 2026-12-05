@@ -147,12 +147,17 @@ pub fn start(
             PostMessageW(wake as HWND, map_changed_message(), 0, 0);
         }
     });
+    let saver = KeyMapSaver::new(api.clone(), BUILD, log.clone());
+    // The watch is made again when the Service Control Manager says the service started.
+    let starts = Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME));
     if let Err(why) = key_map_follow::follow(
-        api.clone(),
+        api,
+        starts,
         BUILD,
         "dsa-app-window-key-map",
         on_maps,
-        log.clone(),
+        saver.clone(),
+        log,
     ) {
         note(
             logger.as_deref(),
@@ -165,7 +170,7 @@ pub fn start(
             package: package.to_string(),
             host: KeyMapWindows::new(ShortcutStyle::Control, text()),
             arrived,
-            saver: KeyMapSaver::new(api, BUILD, log),
+            saver,
             events,
             frame_of,
             overlays: HashMap::new(),

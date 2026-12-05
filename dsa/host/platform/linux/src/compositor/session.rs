@@ -806,16 +806,19 @@ fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSave
     let on_maps = Box::new(move |maps: Vec<dsa_host_core::key_map::KeyMap>| {
         to_main.send(Message::KeyMaps(maps));
     });
+    let saver = KeyMapSaver::new(Arc::clone(&connect), KEY_MAP_BUILD, Arc::clone(&lines));
     if let Err(why) = key_map_follow::follow(
-        Arc::clone(&connect),
+        connect,
+        Box::new(SocketStarts::new(socket_path())),
         KEY_MAP_BUILD,
         "dsa-key-maps",
         on_maps,
-        Arc::clone(&lines),
+        saver.clone(),
+        lines,
     ) {
         log(&format!("key map: cannot watch the maps: {why}"));
     }
-    KeyMapSaver::new(connect, KEY_MAP_BUILD, lines)
+    saver
 }
 
 /// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
@@ -835,9 +838,9 @@ fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
             let stop = dsa_transport::Stop::new();
             dsa_host_core::gamepads::follow_events(
                 &mut connect,
+                &mut SocketStarts::new(socket_path()),
                 BUILD,
                 waits,
-                false,
                 &stop,
                 &mut rumble,
                 &log,

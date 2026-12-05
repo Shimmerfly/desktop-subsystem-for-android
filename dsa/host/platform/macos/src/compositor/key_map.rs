@@ -174,6 +174,10 @@ const MAX_TEXT_SIDE: f64 = 4096.0;
 /// maps on the local API at `host_api` and hands each change to the main thread. The map's
 /// touches go out through `events`, as the windows' own input does.
 pub fn start(package: &str, host_api: PathBuf, events: Sender<InputEvent>) {
+    // The watch is made again when the service's socket appears in its folder.
+    let starts = Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+        host_api.clone(),
+    ));
     let connect: Connect = Arc::new(move || -> Box<dyn Connector> {
         Box::new(UnixLocalConnector {
             path: host_api.clone(),
@@ -181,12 +185,15 @@ pub fn start(package: &str, host_api: PathBuf, events: Sender<InputEvent>) {
     });
     let log: Log = Arc::new(|line: &str| eprintln!("dsa-app-window: {line}"));
     let on_maps = Box::new(|maps: Vec<KeyMap>| on_main(move || maps_arrived(maps)));
+    let saver = KeyMapSaver::new(Arc::clone(&connect), BUILD, Arc::clone(&log));
     if let Err(why) = key_map_follow::follow(
-        Arc::clone(&connect),
+        connect,
+        starts,
         BUILD,
         "dsa-app-window-key-map",
         on_maps,
-        Arc::clone(&log),
+        saver.clone(),
+        log,
     ) {
         eprintln!("dsa-app-window: key map: could not start watching the maps: {why}");
         return;
@@ -196,7 +203,7 @@ pub fn start(package: &str, host_api: PathBuf, events: Sender<InputEvent>) {
         *state.borrow_mut() = Some(State {
             package: package.to_string(),
             host: KeyMapWindows::new(ShortcutStyle::Command, text),
-            saver: KeyMapSaver::new(connect, BUILD, log),
+            saver,
             events,
             windows: HashMap::new(),
             wake_at: None,

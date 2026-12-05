@@ -797,16 +797,18 @@ fn fr44_controllers_a_host_hears_reach_android_and_the_carrier_ends_when_stopped
                 move || -> Box<dyn dsa_transport::Connector> { Box::new(connector.clone()) };
             follow_events(
                 &mut connect,
+                &mut dsa_host_core::follower::NoStarts,
                 "test",
                 waits,
-                true,
                 &stop,
                 &mut |_, _, _| {},
                 &|_: &str| {},
             );
         })
     };
-    // A controller is plugged in: the platform says so, and Android hears it come.
+    // A window of Android is in front, and a controller is plugged in: the platform says so,
+    // and Android hears it come.
+    signals.active(true);
     signals.pads(vec![(
         pad(),
         GamepadState::default(),
@@ -822,4 +824,175 @@ fn fr44_controllers_a_host_hears_reach_android_and_the_carrier_ends_when_stopped
     // The owner stops the carrier: it ends at once, with nothing to wait for.
     stop.stop();
     carrier.join().unwrap();
+}
+
+/// How long a test watches for something that must not happen.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// A service that is away while `away` is set: each try to connect counts in `tries`, and
+/// fails while it is away.
+#[derive(Clone)]
+struct AwayWhile {
+    connector: MemoryLocalConnector,
+    away: Arc<std::sync::atomic::AtomicBool>,
+    tries: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl dsa_transport::Connector for AwayWhile {
+    fn connect(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Box<dyn dsa_transport::Connection>, dsa_transport::TransportError> {
+        use std::sync::atomic::Ordering;
+        self.tries.fetch_add(1, Ordering::SeqCst);
+        if self.away.load(Ordering::SeqCst) {
+            return Err(dsa_transport::TransportError::Closed);
+        }
+        dsa_transport::Connector::connect(&mut self.connector, timeout)
+    }
+}
+
+/// Starts a test sets off by hand: each `wait` returns when the test sends. Once the test lets
+/// go of its end no start comes again, and the wait lasts, as for a service that never starts.
+struct StartsByHand {
+    started: std::sync::mpsc::Receiver<()>,
+}
+
+impl dsa_host_core::follower::ServiceStarts for StartsByHand {
+    fn arm(&mut self) {}
+    fn wait(&mut self, stop: &dsa_transport::Stop) {
+        if self.started.recv().is_err() {
+            stop.wait();
+        }
+    }
+}
+
+#[test]
+fn fr44_nfr3_a_controller_carrier_that_cannot_reach_the_service_tries_again_only_when_it_starts() {
+    use dsa_host_core::gamepads::{follow_events, pad_signals, GamepadDetails};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let android = Arc::new(Following::default());
+    let (connector, _service) = service(Arc::clone(&android));
+    let away = AwayWhile {
+        connector,
+        away: Arc::new(AtomicBool::new(true)),
+        tries: Arc::new(AtomicUsize::new(0)),
+    };
+    let (start, started) = std::sync::mpsc::channel();
+    let (signals, waits) = pad_signals();
+    let stop = dsa_transport::Stop::new();
+    let carrier = {
+        let (stop, away) = (stop.clone(), away.clone());
+        thread::spawn(move || {
+            let mut connect =
+                move || -> Box<dyn dsa_transport::Connector> { Box::new(away.clone()) };
+            follow_events(
+                &mut connect,
+                &mut StartsByHand { started },
+                "test",
+                waits,
+                &stop,
+                &mut |_, _, _| {},
+                &|_: &str| {},
+            );
+        })
+    };
+    // A controller is plugged in while the service is away: nothing reaches it, and the carrier
+    // does not try again on its own.
+    signals.active(true);
+    signals.pads(vec![(
+        pad(),
+        GamepadState::default(),
+        GamepadDetails::of(&pad()),
+    )]);
+    thread::sleep(QUIET);
+    assert_eq!(
+        away.tries.load(Ordering::SeqCst),
+        1,
+        "tried again without a start"
+    );
+    assert!(android.gamepads.lock().unwrap().is_empty());
+
+    // The service starts: one try, and the controller plugged in meanwhile reaches Android.
+    away.away.store(false, Ordering::SeqCst);
+    start.send(()).unwrap();
+    assert_eq!(android.gamepads(1)[0], GamepadEvent::Connected(pad()));
+    assert_eq!(
+        away.tries.load(Ordering::SeqCst),
+        2,
+        "one try for the start"
+    );
+    stop.stop();
+    carrier.join().unwrap();
+}
+
+#[test]
+fn fr44_nfr3_a_window_that_cannot_reach_the_service_watches_the_maps_again_only_when_it_starts() {
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    use dsa_host_core::key_map_follow::{self, Connect, KeyMapSaver, Log};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let android = Arc::new(Following::default());
+    let (connector, _service) = service(android);
+    let away = AwayWhile {
+        connector,
+        away: Arc::new(AtomicBool::new(true)),
+        tries: Arc::new(AtomicUsize::new(0)),
+    };
+    let connect: Connect = {
+        let away = away.clone();
+        Arc::new(move || -> Box<dyn dsa_transport::Connector> { Box::new(away.clone()) })
+    };
+    let log: Log = Arc::new(|_: &str| {});
+    let saver = KeyMapSaver::new(Arc::clone(&connect), "test", Arc::clone(&log));
+    let (start, started) = std::sync::mpsc::channel();
+    let (heard, maps) = std::sync::mpsc::channel();
+    key_map_follow::follow(
+        connect,
+        Box::new(StartsByHand { started }),
+        "test",
+        "test-key-maps",
+        Box::new(move |now: Vec<KeyMap>| {
+            let _ = heard.send(now);
+        }),
+        saver.clone(),
+        log,
+    )
+    .unwrap();
+    // The watch could not be made, and nothing tries it again on a timer.
+    assert!(maps.recv_timeout(QUIET).is_err());
+    assert_eq!(
+        away.tries.load(Ordering::SeqCst),
+        1,
+        "tried again without a start"
+    );
+
+    // The user makes a map on the game meanwhile: it cannot be kept yet, and it waits without
+    // a thread trying it again.
+    let map = KeyMap {
+        package_name: "com.example.game".into(),
+        on: true,
+        controls: vec![KeyControl {
+            keys: vec![dsa_host_core::keys::keycode::SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.5, 0.5)
+        }],
+    };
+    saver.save(map.clone());
+    let deadline = Instant::now() + WAIT;
+    while away.tries.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    thread::sleep(QUIET);
+    assert_eq!(
+        away.tries.load(Ordering::SeqCst),
+        2,
+        "the save was tried more than once"
+    );
+    assert_eq!(saver.waiting(), 1);
+
+    // The service starts: the watch begins, the waiting map is kept, and the watch brings it.
+    away.away.store(false, Ordering::SeqCst);
+    start.send(()).unwrap();
+    assert_eq!(maps.recv_timeout(WAIT).unwrap(), Vec::<KeyMap>::new());
+    assert_eq!(maps.recv_timeout(WAIT).unwrap(), vec![map]);
+    assert_eq!(saver.waiting(), 0);
 }
