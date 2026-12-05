@@ -459,7 +459,12 @@ impl LinuxVmLauncher {
         if zram_disk {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
-        more.push_str(&verified.bootconfig());
+        {
+            let name = &self.name;
+            more.push_str(
+                &verified.bootconfig_for_data(&self.data_disk, &|line| eprintln!("{name}: {line}")),
+            );
+        }
         let text = format!("{}{more}", bootconfig_entry(secret));
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)

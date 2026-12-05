@@ -1,4 +1,10 @@
 //! The first boot of a new image, and going back when it fails.
+//!
+//! Only the guest's own boot decides a trial: the image is given up only when Android ran and
+//! did not finish starting ([`Boot::image_to_blame`]). A start the host could not make (its
+//! disk, hypervisor or memory) leaves the image on trial. And the image goes back only to one
+//! whose Android this host can talk to ([`ImageStore::way_back_problem`]); when there is none,
+//! the new image is kept and the reason it did not start is reported.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,7 +25,8 @@ pub trait Boot {
     ) -> Result<(), String>;
     /// Stops the guest, whatever state it is in.
     fn halt(&mut self);
-    /// Whether the failure [`boot`](Self::boot) just reported says anything about the image.
+    /// Whether the failure [`boot`](Self::boot) just reported says anything about the image:
+    /// true only when the guest ran Android and Android did not finish starting.
     fn image_to_blame(&self) -> bool {
         true
     }
@@ -65,20 +72,31 @@ pub enum Outcome {
         image: InstalledImage,
         reason: String,
     },
+    /// The new image did not boot, for `reason`, but the previous one cannot be gone back to,
+    /// for `no_way_back`: this host could not talk to it. The new image stays current and on
+    /// trial, so the next start tries it again.
+    KeptNoWayBack {
+        image: InstalledImage,
+        reason: String,
+        no_way_back: String,
+    },
 }
 
 /// Starts the current image. A new image on trial that does not boot within `timeout` is
-/// stopped and given up, and the previous image is started instead.
+/// stopped and given up, and the previous image is started instead, when this host can talk
+/// to it.
 pub fn start(
     store: &ImageStore,
     guest: &mut dyn Boot,
     timeout: Duration,
 ) -> Result<Outcome, UpdateError> {
+    let schema = dsa_protocol::SCHEMA_HASH_HEX;
     let state = store.state()?;
     let dir: PathBuf = store.image_dir(&state.current.version);
     match guest.boot(&state.current, &dir, timeout) {
         Ok(()) => {
             store.confirm()?;
+            record_schema(store, &state.current.version, schema);
             Ok(Outcome::Booted {
                 image: state.current,
                 confirmed: state.on_trial,
@@ -89,6 +107,15 @@ pub fn start(
             reason,
         }),
         Err(reason) if state.on_trial => {
+            if let Some(no_way_back) = store.way_back_problem(schema)? {
+                // The guest is left as it is: the image stays, and its own account of the
+                // failed boot is what the user needs.
+                return Ok(Outcome::KeptNoWayBack {
+                    image: state.current,
+                    reason,
+                    no_way_back,
+                });
+            }
             guest.rolling_back(true);
             guest.halt();
             let image = match store.roll_back_because(&reason) {
@@ -108,11 +135,14 @@ pub fn start(
             let booted = guest.boot(&image, &store.image_dir(&image.version), timeout);
             guest.rolling_back(false);
             Ok(match booted {
-                Ok(()) => Outcome::RolledBack {
-                    failed: state.current,
-                    reason,
-                    image,
-                },
+                Ok(()) => {
+                    record_schema(store, &image.version, schema);
+                    Outcome::RolledBack {
+                        failed: state.current,
+                        reason,
+                        image,
+                    }
+                }
                 Err(why) => Outcome::RolledBackNotReady {
                     failed: state.current,
                     reason,
@@ -125,5 +155,16 @@ pub fn start(
             "{} did not boot: {reason}",
             state.current.version
         ))),
+    }
+}
+
+/// Records that `version` talked to this host, saying so in the log when that cannot be kept:
+/// the boot itself succeeded, so it is not failed for it.
+fn record_schema(store: &ImageStore, version: &str, schema: &str) {
+    if let Err(error) = store.record_schema(version, schema) {
+        eprintln!(
+            "update: Android {version} started, but that it talks to this DSA is not recorded: \
+             {error}"
+        );
     }
 }

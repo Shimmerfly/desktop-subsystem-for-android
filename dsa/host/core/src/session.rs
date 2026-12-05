@@ -301,7 +301,7 @@ impl fmt::Display for StopReason {
             }
             StopReason::GuestFromOtherRelease(why) => write!(
                 f,
-                "Android's image was made for another release of DSA, so DSA could not talk                  to it; get the image that matches with `dsa update`
+                "Android's image was made for another release of DSA, so DSA could not talk to it; get the image that matches with `dsa update`
 details: {why}"
             ),
             StopReason::ListenerFailed(why) => {
@@ -6306,7 +6306,7 @@ impl Worker {
                 };
                 if !known && command != control::BackgroundAppCommand::Stop {
                     eprintln!(
-                        "background apps: the host acted on an app that does not run in the                          background; ignored"
+                        "background apps: the host acted on an app that does not run in the background; ignored"
                     );
                     return Ok(());
                 }
@@ -7363,9 +7363,13 @@ impl Worker {
         let secret = match BootSecret::generate() {
             Ok(secret) => secret,
             Err(why) => {
+                // The host's own random source failed: nothing of the image ran.
                 self.shared.set(
                     SessionState::Stopped,
-                    Some(StopReason::GuestFailedToStart(why)),
+                    Some(StopReason::HostFailed {
+                        why,
+                        diagnostics: None,
+                    }),
                 );
                 return;
             }
@@ -7389,6 +7393,10 @@ impl Worker {
                     crate::start_failure::FailureSide::Host,
                     crate::host_virtualization::with_reading(&why, &reading),
                 )
+            } else if crate::verified_boot::is_not_checked(&why) {
+                // The host could not read the image's files to check them: nothing of the
+                // image ran, and the same image starts once the host can read them.
+                (crate::start_failure::FailureSide::Host, why)
             } else if crate::verified_boot::is_not_verified(&why) {
                 // The host refused the image before running it: the image is to blame, so an
                 // update on trial is rolled back, as for one that fails to boot.
