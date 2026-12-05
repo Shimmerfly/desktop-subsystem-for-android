@@ -70,9 +70,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the main loop looks at the window rules' timers.
 const TICK: Duration = Duration::from_millis(16);
 
-/// How often the windows read the user's window settings for apps again.
-const APP_WINDOWS_EVERY: Duration = Duration::from_secs(2);
-
 /// The service's local socket: `DSA_SOCKET` when set, else the system service's.
 pub fn socket_path() -> PathBuf {
     std::env::var_os("DSA_SOCKET")
@@ -189,6 +186,9 @@ enum Message {
         dark: bool,
         accent: u32,
     },
+    /// The user's window settings for apps, and the full screen choices every app follows,
+    /// read when the watch of the status began or the service said settings were saved.
+    AppWindows(dsa_host_core::app_windows::AppWindows),
 }
 
 /// What the widget windows' watch calls itself to the service.
@@ -727,10 +727,16 @@ fn follow_gamepads(active: Arc<AtomicBool>) {
 /// whenever it ends; while Android is stopped none runs. Its frames go to `frames` and
 /// `images`. The renderer runs on the GPU the user's render GPU
 /// setting names, read once now.
+///
+/// Whether Android runs comes from the service's watch of the status, which also says when
+/// settings were saved: the user's window settings for apps are read as each watch begins and
+/// then, and go to the main thread through `to_main` when they changed, so a change made in
+/// the settings app reaches the windows open already.
 fn start_renderer(
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
     waker: Arc<PipeWaker>,
+    to_main: ToMain,
 ) -> Arc<RendererClient> {
     let render_gpu = connect()
         .and_then(|mut client| client.settings().map_err(|error| error.to_string()))
@@ -746,8 +752,26 @@ fn start_renderer(
     // Nothing stops these: they live as long as the compositor.
     let stop = dsa_transport::Stop::new();
     let presence = SharedPresence::new();
-    // This window manager follows no settings of the service while it runs.
-    if let Err(why) = follow_presence(connect, Arc::clone(&presence), stop.clone(), || {}) {
+    let mut known: Option<dsa_host_core::app_windows::AppWindows> = None;
+    let read_app_windows = move || match connect()
+        .and_then(|mut client| client.app_windows().map_err(|error| error.to_string()))
+    {
+        Ok(windows) => {
+            if known.as_ref() != Some(&windows) {
+                known = Some(windows.clone());
+                to_main.send(Message::AppWindows(windows));
+            }
+        }
+        Err(why) => log(&format!(
+            "the window settings of apps cannot be read: {why}"
+        )),
+    };
+    if let Err(why) = follow_presence(
+        connect,
+        Arc::clone(&presence),
+        stop.clone(),
+        read_app_windows,
+    ) {
         log(&format!(
             "graphics: Android's state cannot be followed ({why}); the renderer starts only \
              once"
@@ -983,6 +1007,11 @@ impl Main {
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::AppWindows(windows) => {
+                let mut changes = self.windows.set_app_windows(&windows.apps);
+                changes.extend(self.windows.set_full_screen_defaults(windows.defaults));
+                self.changes(changes);
+            }
             Message::Tasks(events) => {
                 let changes = self.windows.sync(&events);
                 self.guest_changes(changes);
@@ -1372,7 +1401,7 @@ pub fn run() -> Result<(), String> {
         .state
         .takes_gpu_frames()
         .then(|| Arc::new(Mutex::new(Vec::new())));
-    let renderer = start_renderer(frames.clone(), images.clone(), waker);
+    let renderer = start_renderer(frames.clone(), images.clone(), waker, to_main.clone());
     let accessibility = start_accessibility(to_main.clone());
     let (widget_reports, widget_report_receiver) = dsa_host_core::queue::channel();
     show_widgets(to_main.clone(), widget_report_receiver);
@@ -1405,33 +1434,8 @@ pub fn run() -> Result<(), String> {
     };
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     main.windows.watch_frames(main.drawn.clone());
-    // The user's window settings for apps, and the full screen choices every app follows, are
-    // read when the windows start and again now and then, so a change made in the settings
-    // app reaches the windows open already.
-    let mut app_windows_read: Option<(Instant, dsa_host_core::app_windows::AppWindows)> = None;
+    // The user's window settings for apps come as a message (`start_renderer`).
     loop {
-        let due = app_windows_read
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= APP_WINDOWS_EVERY);
-        if due {
-            let read = connect()
-                .ok()
-                .and_then(|mut client| client.app_windows().ok());
-            let known = app_windows_read.take().map(|(_, known)| known);
-            match read {
-                Some(windows) => {
-                    if known.as_ref() != Some(&windows) {
-                        let mut changes = main.windows.set_app_windows(&windows.apps);
-                        changes.extend(main.windows.set_full_screen_defaults(windows.defaults));
-                        main.changes(changes);
-                    }
-                    app_windows_read = Some((Instant::now(), windows));
-                }
-                None => {
-                    app_windows_read = Some((Instant::now(), known.unwrap_or_default()));
-                }
-            }
-        }
         main.desktop.wait(wake_read.as_raw_fd(), TICK)?;
         drain(&wake_read);
         while let Ok(message) = messages.try_recv() {
