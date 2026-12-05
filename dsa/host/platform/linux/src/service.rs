@@ -509,6 +509,8 @@ pub fn create_user_android(
     };
     if let Some(prompt) = prompt {
         let log_user = user.to_string();
+        // No owner keys here: the owner check is polkit's `auth_self`, which polkitd answers
+        // this service directly, so its answer is verified already.
         let mut approval = RootApproval::new(
             user,
             Arc::clone(&store),
