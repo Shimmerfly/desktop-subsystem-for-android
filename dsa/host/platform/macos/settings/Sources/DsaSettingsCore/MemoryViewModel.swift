@@ -13,13 +13,15 @@ public struct MemoryRow: Equatable, Hashable, Sendable {
 public final class MemoryViewModel: ObservableObject {
     private let service: DsaService
     private let text: TextSource
+    private let stream: LogStream?
 
     @Published public private(set) var report: MemoryReport?
     @Published public private(set) var error: String?
 
-    public init(service: DsaService, text: TextSource) {
+    public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
         self.text = text
+        self.stream = stream
     }
 
     /// The page's total: the processes it shows as rows, each as its row shows it. dsa adds it
@@ -143,12 +145,44 @@ public final class MemoryViewModel: ObservableObject {
         }
     }
 
+    /// Asks for a new report, for the page's Refresh button.
     public func refresh() async {
         do {
             report = try await service.memory()
             error = nil
         } catch {
             self.error = Format.problem(text, error)
+        }
+    }
+
+    /// Shows each report `dsa memory --watch` says until the task is cancelled, which ends the
+    /// process. The page runs it while it is seen (`LiveFollow`); it starts no process for a
+    /// refresh and runs no timer of its own.
+    public func follow() async {
+        guard let stream else {
+            return
+        }
+        do {
+            for try await line in stream.lines(DsaService.memoryWatchArgs) {
+                switch DsaService.parseMemoryLine(line) {
+                case .memory(let now):
+                    report = now
+                    error = nil
+                case .error(let why):
+                    error = Format.problem(text, DsaError(.refused, why))
+                case .unreachable(let why):
+                    error = Format.problem(text, DsaError(.serviceUnreachable, why))
+                case nil:
+                    break
+                }
+            }
+            if !Task.isCancelled {
+                error = Format.problem(text, DsaError(.serviceUnreachable, "dsa memory --watch ended"))
+            }
+        } catch {
+            if !Task.isCancelled {
+                self.error = Format.problem(text, error)
+            }
         }
     }
 }

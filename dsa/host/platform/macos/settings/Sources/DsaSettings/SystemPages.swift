@@ -92,7 +92,7 @@ struct MemoryRowView: View {
 struct MemoryPage: View {
     @ObservedObject var vm: MemoryViewModel
     @ObservedObject var settings: SettingsViewModel
-    @State private var live = LiveRefresh()
+    @State private var live = LiveFollow()
     @State private var appeared = false
     @State private var windowVisible = false
 
@@ -162,16 +162,17 @@ struct MemoryPage: View {
         .toolbar {
             Button { Task { await vm.refresh() } } label: { Label(T("MemoryRefreshButton.Content"), systemImage: "arrow.clockwise") }
         }
-        // The numbers are live: read when the page is seen and then once a second while it
-        // stays seen, and not at all while it is left or its window is minimised, hidden or
-        // covered. Nothing tells how much memory a VM uses as it changes.
+        // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
+        // reads the report once a second over one connection and says it when it changed, and
+        // ends the moment the page is left or its window is minimised, hidden or covered.
+        // Nothing tells how much memory a VM uses as it changes.
         .background(WindowVisibility { visible in
             windowVisible = visible
-            live.update(appeared: appeared, windowVisible: visible) { await vm.refresh() }
+            live.update(appeared: appeared, windowVisible: visible) { await vm.follow() }
         })
         .onAppear {
             appeared = true
-            live.update(appeared: true, windowVisible: windowVisible) { await vm.refresh() }
+            live.update(appeared: true, windowVisible: windowVisible) { await vm.follow() }
         }
         .onDisappear {
             appeared = false

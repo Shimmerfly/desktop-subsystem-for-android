@@ -40,7 +40,7 @@ final class AppModel: ObservableObject {
         stores = StoresViewModel(service: service, text: appText)
         widevine = WidevineViewModel(service: service, text: appText)
         backup = BackupViewModel(service: service, text: appText)
-        memory = MemoryViewModel(service: service, text: appText)
+        memory = MemoryViewModel(service: service, text: appText, stream: cli)
         install = InstallViewModel(service: service, text: appText)
         apps = AppsViewModel(service: AppsService(cli: cli), text: appText)
         widgets = WidgetsViewModel(service: service, text: appText, stream: cli)
