@@ -37,8 +37,8 @@ InputLink::InputLink(std::string name, uint32_t framesPerBurst, std::function<in
     : mName(std::move(name)),
       mFramesPerBurst(framesPerBurst),
       mConnect(std::move(connect)),
-      mNews(news),
-      mQueue(kTargetFrames, kMaxFrames) {}
+      mQueue(kTargetFrames, kMaxFrames),
+      mNews(news) {}
 
 std::unique_ptr<InputLink> InputLink::open(std::string name, uint32_t framesPerBurst,
                                            std::function<int()> connect, device_ports::PortNews& news,
