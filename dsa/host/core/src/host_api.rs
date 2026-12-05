@@ -110,7 +110,8 @@ use crate::notifications::{
     self, Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
 use crate::print::{
-    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
+    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
+    PrintRequest,
 };
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
@@ -396,6 +397,11 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not print on the host".into(),
         ))
+    }
+    /// The client reads a document of one of this Android's print jobs no more, where it lies in
+    /// the memory Android shares for print documents: that memory may carry the next document.
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        let _ = (job_id, layout_id);
     }
     /// The address lookups of this Android's apps from now on. `None` when the host does not
     /// answer them.
@@ -1151,6 +1157,9 @@ impl UserAndroid for Session {
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        Session::release_print_document(self, job_id, layout_id)
     }
     fn backup(&self) -> Option<Arc<BackupService>> {
         Session::backup(self)
@@ -4482,10 +4491,12 @@ impl HostApiService {
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
     /// it until the client goes away: each job an app starts as its offer, each document its
-    /// layouts make in pieces, each layout the app could not make, and each job withdrawn. The
-    /// client sends nothing more: anything it sends closes the connection, except a frame that
-    /// cannot be read, which is dropped. A job whose offer or document cannot be sent fails in
-    /// Android, so the app does not wait for an answer that never comes.
+    /// layouts make (in pieces, or as its place in the memory Android shares for print
+    /// documents), each layout the app could not make, and each job withdrawn. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be read,
+    /// which is dropped. A job whose offer or document cannot be sent fails in Android, so the app
+    /// does not wait for an answer that never comes. Once the watch ends, every document it gave
+    /// in the shared memory is released: a client that went away reads none of them any more.
     fn watch_print_jobs(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
         let watched = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
@@ -4519,6 +4530,7 @@ impl HostApiService {
         }
         let bell = Bell::new();
         watch.ring(&bell);
+        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
         carry_stream(
             connection,
             peer,
@@ -4527,6 +4539,14 @@ impl HostApiService {
             |out| {
                 pass_on(&watch, |event| {
                     let job_id = event.job_id();
+                    if let PrintEvent::Document(document) = &event {
+                        if document.pdf.is_shared() {
+                            shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((document.job_id, document.layout_id));
+                        }
+                    }
                     let sent = match event {
                         PrintEvent::Job(request) => {
                             out.send(Body::PrintJobOffer(types::PrintJobOffer {
@@ -4564,6 +4584,9 @@ impl HostApiService {
             },
             |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
         );
+        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            android.release_print_document(job_id, layout_id);
+        }
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -4733,6 +4756,22 @@ impl HostApiService {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Releases a document the client read in the memory the caller's Android shares for print
+    /// documents. Answered with Done, also for a document it no longer holds.
+    fn release_print_job_document(
+        &self,
+        peer: &Peer,
+        release: types::ReleasePrintJobDocument,
+    ) -> response::Body {
+        match self.androids.android(&peer.user) {
+            Ok(android) => {
+                android.release_print_document(release.job_id, release.layout_id);
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -6346,6 +6385,9 @@ impl HostApiService {
             Some(request::Body::ActOnNotification(act)) => self.act_on_notification(peer, act),
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
             Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
+            Some(request::Body::ReleasePrintJobDocument(release)) => {
+                self.release_print_job_document(peer, release)
+            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ReportShare(report)) => self.report_share(peer, report),
             Some(request::Body::SetAppVolume(set)) => self.set_app_volume(peer, set),
@@ -6441,6 +6483,7 @@ impl HostApiService {
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
                         | request::Body::LayOutPrintJob(_)
+                        | request::Body::ReleasePrintJobDocument(_)
                         | request::Body::ListBackgroundApps(_)
                         | request::Body::WatchBackgroundApps(_)
                         | request::Body::ActOnBackgroundApp(_)
@@ -9850,6 +9893,18 @@ impl HostApiClient {
         )))
     }
 
+    /// Tells the caller's Android that the client reads a document it was given in the memory
+    /// Android shares for print documents no more ([`PrintPdf::InRegion`]).
+    pub fn release_print_job_document(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::ReleasePrintJobDocument(
+            types::ReleasePrintJobDocument { job_id, layout_id },
+        ))
+    }
+
     /// Tells the caller's Android what became of one of its print jobs.
     pub fn report_print_job(
         &mut self,
@@ -11161,17 +11216,31 @@ fn ranges_from_wire(ranges: &[types::PrintPageRange]) -> Vec<PageRange> {
         .collect()
 }
 
-/// Sends a document on a connection that watches print jobs: its header, then its pieces.
+/// Sends a document on a connection that watches print jobs: its header, then its pieces, or
+/// only its header when it lies in the memory Android shares for print documents, where the
+/// client reads it.
 fn send_print_document(out: &Outbox, document: &PrintDocument) -> bool {
+    let (in_region, region_id, region_offset) = match &document.pdf {
+        PrintPdf::InRegion {
+            region_id, offset, ..
+        } => (true, *region_id, *offset),
+        _ => (false, 0, 0),
+    };
     let header = types::PrintJobDocument {
         job_id: document.job_id,
         layout_id: document.layout_id,
-        size: document.pdf.len() as u64,
+        size: document.pdf.size(),
         page_count: document.page_count,
         written: ranges_to_wire(&document.written),
+        in_region,
+        region_id,
+        region_offset,
     };
     if !out.send(Body::PrintJobDocument(header)) {
         return false;
+    }
+    if in_region {
+        return true;
     }
     let mut offset = 0usize;
     for piece in document.pdf.chunks(print::PIECE_BYTES) {
@@ -11235,6 +11304,21 @@ impl PrintStream {
                             header.size
                         )));
                     }
+                    if header.in_region {
+                        // No pieces follow: the client reads it in its own view of the memory.
+                        self.arriving = None;
+                        return Ok(Some(PrintEvent::Document(PrintDocument {
+                            job_id: header.job_id,
+                            layout_id: header.layout_id,
+                            page_count: header.page_count,
+                            written: ranges_from_wire(&header.written),
+                            pdf: PrintPdf::InRegion {
+                                region_id: header.region_id,
+                                offset: header.region_offset,
+                                size: header.size,
+                            },
+                        })));
+                    }
                     self.arriving = Some(ArrivingDocument {
                         header,
                         pdf: Vec::new(),
@@ -11272,7 +11356,7 @@ impl PrintStream {
                         layout_id: header.layout_id,
                         page_count: header.page_count,
                         written: ranges_from_wire(&header.written),
-                        pdf: Arc::new(pdf),
+                        pdf: PrintPdf::Bytes(Arc::new(pdf)),
                     })));
                 }
                 Body::PrintJobLayoutFailed(failed) => {

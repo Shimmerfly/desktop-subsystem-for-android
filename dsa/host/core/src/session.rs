@@ -530,6 +530,14 @@ pub trait GuestLauncher: Send + 'static {
         Vec::new()
     }
 
+    /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
+    /// PDFs apps print (`crate::print_region`), through which the session lends each print
+    /// layout a slot. None by default, and for a launcher whose guest has no such region: the
+    /// documents then come in pieces.
+    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>> {
+        None
+    }
+
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
     /// The session asks before it starts the guest, and about once a second while the guest
@@ -3171,6 +3179,17 @@ impl Session {
         }))
     }
 
+    /// The watcher reads the job's document for the layout no more, where it lies in the memory
+    /// the guest shares for print documents: its slot may be lent again. A document it no longer
+    /// holds changes nothing.
+    pub fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        self.shared
+            .prints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(job_id, layout_id);
+    }
+
     /// Tells the guest what became of a print job a watcher was given, so it ends the job with
     /// the app the same way. A job the guest no longer has (it was withdrawn) is left alone.
     pub fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), SessionError> {
@@ -5633,8 +5652,15 @@ impl Worker {
             }
             print::Step::Document(document) => {
                 let job_id = document.job_id;
-                let bytes = document.pdf.len();
-                eprintln!("print: the app wrote a document of {bytes} bytes for the dialog");
+                let bytes = document.pdf.size();
+                let place = if document.pdf.is_shared() {
+                    "in the memory it shares with the host"
+                } else {
+                    "in pieces"
+                };
+                eprintln!(
+                    "print: the app wrote a document of {bytes} bytes for the dialog, {place}"
+                );
                 if !self.shared.tell_print_owner(PrintEvent::Document(document)) {
                     self.fail_print_job(job_id, "the desktop session that printed it went away");
                 }
@@ -7569,6 +7595,10 @@ impl Worker {
         for region in self.launcher.shared_memory() {
             self.send_body(Body::GuestSharedMemory(region));
         }
+        // The slots of the memory this boot shares for print documents, which each print layout
+        // is lent one of.
+        let region = self.launcher.print_region();
+        self.prints().set_region(region);
         Taken::Connected
     }
 

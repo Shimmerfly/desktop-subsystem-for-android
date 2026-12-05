@@ -17,11 +17,19 @@
 //! pieces out of order or past the size, too many jobs at once, or a document that is not a PDF
 //! fail the job, and the host holds no more than the limits here. Nothing a guest sends ends the
 //! session.
+//!
+//! When the guest shares memory with the host for print documents ([`crate::print_region`]),
+//! each layout names a slot of it, the agent reads the app's PDF straight into the slot, and the
+//! document reaches the window manager as its place in that memory ([`PrintPdf::InRegion`]),
+//! which reads it there. Otherwise, or for a document larger than its slot, it comes in pieces.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use dsa_protocol::control;
+
+use crate::print_region::{DocumentSlots, RegionPdf};
+use crate::video_slots::SharedRegion;
 
 /// The largest document the host takes, in bytes. A printed PDF of a few hundred pages with
 /// photos stays well under it; the document is held in memory while its dialog is open.
@@ -112,8 +120,14 @@ pub struct PrintLayout {
 }
 
 impl PrintLayout {
-    /// The guest's message for this layout of the guest's job `guest_id`.
-    pub fn to_control(&self, guest_id: u32, layout_id: u32) -> control::PrintLayout {
+    /// The guest's message for this layout of the guest's job `guest_id`, whose document goes in
+    /// `slot` when there is one.
+    pub fn to_control(
+        &self,
+        guest_id: u32,
+        layout_id: u32,
+        slot: Option<crate::print_region::DocumentSlot>,
+    ) -> control::PrintLayout {
         control::PrintLayout {
             job_id: guest_id,
             layout_id,
@@ -133,6 +147,9 @@ impl PrintLayout {
                     last: range.last,
                 })
                 .collect(),
+            region_id: slot.map_or(0, |slot| slot.region_id),
+            slot_offset: slot.map_or(0, |slot| slot.offset),
+            slot_length: slot.map_or(0, |slot| slot.len),
         }
     }
 }
@@ -158,6 +175,96 @@ impl PrintRequest {
     }
 }
 
+/// A document's PDF, as it travels from the guest to the printer.
+#[derive(Clone)]
+pub enum PrintPdf {
+    /// Its bytes, in this process's memory: it came in pieces.
+    Bytes(Arc<Vec<u8>>),
+    /// It lies in the memory the guest shares with the host for print documents: `size` bytes
+    /// from `offset` of the region whose header carries `region_id`. The service passes this on;
+    /// the window manager reads the document there, in its own view ([`PrintPdf::Mapped`]).
+    InRegion {
+        region_id: u64,
+        offset: u64,
+        size: u64,
+    },
+    /// It lies in this process's view of that memory, and is read there.
+    Mapped(Arc<RegionPdf>),
+}
+
+impl PrintPdf {
+    /// The document's size in bytes.
+    pub fn size(&self) -> u64 {
+        match self {
+            PrintPdf::Bytes(bytes) => bytes.len() as u64,
+            PrintPdf::InRegion { size, .. } => *size,
+            PrintPdf::Mapped(pdf) => pdf.len() as u64,
+        }
+    }
+
+    /// Whether the document lies in the memory shared for print documents.
+    pub fn is_shared(&self) -> bool {
+        !matches!(self, PrintPdf::Bytes(_))
+    }
+}
+
+impl From<Arc<Vec<u8>>> for PrintPdf {
+    fn from(bytes: Arc<Vec<u8>>) -> PrintPdf {
+        PrintPdf::Bytes(bytes)
+    }
+}
+
+/// The document's bytes, where it can be read in this process: none for a document whose place
+/// in the shared memory is not mapped here ([`PrintPdf::InRegion`]).
+impl std::ops::Deref for PrintPdf {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            PrintPdf::Bytes(bytes) => bytes,
+            PrintPdf::InRegion { .. } => &[],
+            PrintPdf::Mapped(pdf) => pdf,
+        }
+    }
+}
+
+impl PartialEq for PrintPdf {
+    fn eq(&self, other: &PrintPdf) -> bool {
+        match (self, other) {
+            (
+                PrintPdf::InRegion {
+                    region_id,
+                    offset,
+                    size,
+                },
+                PrintPdf::InRegion {
+                    region_id: other_id,
+                    offset: other_offset,
+                    size: other_size,
+                },
+            ) => (region_id, offset, size) == (other_id, other_offset, other_size),
+            (PrintPdf::InRegion { .. }, _) | (_, PrintPdf::InRegion { .. }) => false,
+            (a, b) => **a == **b,
+        }
+    }
+}
+
+impl Eq for PrintPdf {}
+
+impl std::fmt::Debug for PrintPdf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PrintPdf::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            PrintPdf::InRegion {
+                region_id,
+                offset,
+                size,
+            } => write!(f, "InRegion({region_id:x}, {size} bytes at {offset})"),
+            PrintPdf::Mapped(pdf) => write!(f, "Mapped({} bytes)", pdf.len()),
+        }
+    }
+}
+
 /// A document the app wrote for one layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrintDocument {
@@ -168,7 +275,7 @@ pub struct PrintDocument {
     /// The pages of the whole document the PDF holds, in order; empty when it holds every page.
     pub written: Vec<PageRange>,
     /// The document, a PDF.
-    pub pdf: Arc<Vec<u8>>,
+    pub pdf: PrintPdf,
 }
 
 impl PrintDocument {
@@ -299,13 +406,19 @@ struct Open {
 
 /// Follows the guest's print jobs from the moment an app starts printing until the host
 /// answers them, puts their documents together from the guest's pieces, and remembers which
-/// guest job each host job is, so layouts and the outcome reach the right one. Platform
-/// neutral; the session owns one and clears it when the guest's connection ends.
+/// guest job each host job is, so layouts and the outcome reach the right one. When the guest
+/// shares memory for print documents, it lends each layout a slot of it and keeps the slots'
+/// owners ([`DocumentSlots`]). Platform neutral; the session owns one and clears it when the
+/// guest's connection ends.
 #[derive(Default)]
 pub struct Assembler {
     /// The open jobs, by the host's number.
     open: HashMap<u32, Open>,
     last_id: u32,
+    /// The slots of the memory the guest shares for print documents, while it shares some.
+    slots: Option<DocumentSlots>,
+    /// The size of each open job's last document, which its next slot is sized from.
+    last_size: HashMap<u32, u64>,
 }
 
 /// Cuts `text` to at most `max` characters.
@@ -324,6 +437,37 @@ fn ranges_from_control(ranges: &[control::PrintPageRange]) -> Vec<PageRange> {
 impl Assembler {
     pub fn new() -> Assembler {
         Assembler::default()
+    }
+
+    /// The memory this boot's guest shares for print documents, or `None` when it shares none.
+    /// Slots of the boot before are forgotten: that guest writes nothing any more. The same
+    /// region again (the control daemon connected again within a boot) keeps its slots, since
+    /// the window manager may still read some.
+    pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>) {
+        if let (Some(slots), Some(region)) = (&self.slots, &region) {
+            if crate::print_region::region_id(region.as_ref()).ok() == Some(slots.id()) {
+                return;
+            }
+        }
+        self.slots = match region.map(DocumentSlots::open) {
+            Some(Ok(slots)) => {
+                eprintln!(
+                    "print: documents go through {} MiB of memory shared with Android",
+                    slots.capacity() >> 20
+                );
+                Some(slots)
+            }
+            Some(Err(why)) => {
+                eprintln!("print: documents go in pieces: {why}");
+                None
+            }
+            None => None,
+        };
+    }
+
+    /// The slots of the shared memory, while the guest shares some.
+    pub fn slots(&self) -> Option<&DocumentSlots> {
+        self.slots.as_ref()
     }
 
     /// The host's number for the guest's job `guest_id`.
@@ -367,19 +511,29 @@ impl Assembler {
     }
 
     /// The host's message asking the guest for a layout of the host's job `job_id`, or `None`
-    /// when the guest no longer has the job.
+    /// when the guest no longer has the job. The layout names a slot of the shared memory for the
+    /// document when one is free.
     pub fn lay_out(
-        &self,
+        &mut self,
         job_id: u32,
         layout_id: u32,
         layout: &PrintLayout,
     ) -> Option<control::PrintLayout> {
-        let open = self.open.get(&job_id)?;
-        Some(layout.to_control(open.guest_id, layout_id))
+        let guest_id = self.open.get(&job_id)?.guest_id;
+        let last = self.last_size.get(&job_id).copied();
+        let slot = self.slots.as_mut().and_then(|slots| {
+            let want = slots.slot_size(last, MAX_PRINT_BYTES);
+            slots.lend(guest_id, layout_id, want)
+        });
+        Some(layout.to_control(guest_id, layout_id, slot))
     }
 
     /// Fails the open job `job_id` for `why`: it is no longer followed.
     fn fail_open(&mut self, job_id: u32, why: String) -> Step {
+        self.last_size.remove(&job_id);
+        if let Some(slots) = self.slots.as_mut() {
+            slots.release_job(job_id);
+        }
         let guest_id = self.open.remove(&job_id).map(|open| open.guest_id);
         match guest_id {
             Some(guest_id) => Step::Fail {
@@ -391,11 +545,22 @@ impl Assembler {
         }
     }
 
-    /// The guest announced a document for a layout.
+    /// The guest announced a document for a layout: in the layout's slot, or in pieces to come.
     pub fn document(&mut self, document: control::PrintDocument) -> Step {
         let Some(job_id) = self.job_of(document.job_id) else {
+            // The job is gone; the guest wrote its slot for nothing.
+            if let Some(slots) = self.slots.as_mut() {
+                slots.returned(document.job_id, document.layout_id);
+            }
             return Step::Wait;
         };
+        if document.in_slot {
+            return self.document_in_slot(job_id, document);
+        }
+        // Pieces follow: the slot, if the layout had one, is the host's again.
+        if let Some(slots) = self.slots.as_mut() {
+            slots.returned(document.job_id, document.layout_id);
+        }
         if document.size == 0 {
             return self.fail_open(job_id, "the app wrote an empty document".into());
         }
@@ -421,6 +586,53 @@ impl Assembler {
             });
         }
         Step::Wait
+    }
+
+    /// The guest says the document lies in the layout's slot: the host keeps the slot, cut to
+    /// the document, and the window manager reads it there.
+    fn document_in_slot(&mut self, job_id: u32, document: control::PrintDocument) -> Step {
+        let Some(slots) = self.slots.as_mut() else {
+            return self.fail_open(
+                job_id,
+                "the app's document lies in shared memory the host did not lend".into(),
+            );
+        };
+        let size = document.size;
+        if size == 0 || size > MAX_PRINT_BYTES {
+            slots.returned(document.job_id, document.layout_id);
+            return self.fail_open(job_id, format!("the app wrote a document of {size} bytes"));
+        }
+        let Some(slot) = slots.keep(document.job_id, document.layout_id, job_id, size) else {
+            return self.fail_open(
+                job_id,
+                format!(
+                    "the app's document of {size} bytes is not in a slot the host lent its layout"
+                ),
+            );
+        };
+        let is_pdf = slots
+            .held_bytes(job_id, document.layout_id, 5)
+            .is_some_and(|start| start == b"%PDF-");
+        if !is_pdf {
+            slots.release(job_id, document.layout_id);
+            return self.fail_open(job_id, "the app's document is not a PDF".into());
+        }
+        if let Some(open) = self.open.get_mut(&job_id) {
+            // A document still arriving in pieces for an older layout is replaced.
+            open.incoming = None;
+        }
+        self.last_size.insert(job_id, size);
+        Step::Document(PrintDocument {
+            job_id,
+            layout_id: document.layout_id,
+            page_count: document.page_count,
+            written: ranges_from_control(&document.written),
+            pdf: PrintPdf::InRegion {
+                region_id: slot.region_id,
+                offset: slot.offset,
+                size,
+            },
+        })
     }
 
     /// One piece of a document came.
@@ -469,17 +681,22 @@ impl Assembler {
         if !done.pdf.starts_with(b"%PDF-") {
             return self.fail_open(job_id, "the app's document is not a PDF".into());
         }
+        self.last_size.insert(job_id, done.size);
         Step::Document(PrintDocument {
             job_id,
             layout_id: done.layout_id,
             page_count: done.page_count,
             written: done.written,
-            pdf: Arc::new(done.pdf),
+            pdf: PrintPdf::Bytes(Arc::new(done.pdf)),
         })
     }
 
-    /// The app could not make the document for a layout.
+    /// The app could not make the document for a layout, or a newer layout replaced it. Either
+    /// way the guest writes the layout's slot no more.
     pub fn layout_failed(&mut self, failed: control::PrintLayoutFailed) -> Step {
+        if let Some(slots) = self.slots.as_mut() {
+            slots.returned(failed.job_id, failed.layout_id);
+        }
         let Some(job_id) = self.job_of(failed.job_id) else {
             return Step::Wait;
         };
@@ -504,11 +721,16 @@ impl Assembler {
         }
     }
 
-    /// The guest canceled a job.
+    /// The guest canceled a job, or ended one the host answered. Either way it writes no slot of
+    /// the job any more.
     pub fn cancel(&mut self, guest_id: u32) -> Step {
+        if let Some(slots) = self.slots.as_mut() {
+            slots.returned_job(guest_id);
+        }
         match self.job_of(guest_id) {
             Some(job_id) => {
                 self.open.remove(&job_id);
+                self.last_size.remove(&job_id);
                 Step::Withdraw { job_id }
             }
             None => Step::Wait,
@@ -516,13 +738,29 @@ impl Assembler {
     }
 
     /// The watcher answered the job: the guest's number for it, or `None` for a job the guest
-    /// no longer has.
+    /// no longer has. Its documents in the shared memory are read no more.
     pub fn answered(&mut self, job_id: u32) -> Option<u32> {
+        if let Some(slots) = self.slots.as_mut() {
+            slots.release_job(job_id);
+        }
+        self.last_size.remove(&job_id);
         self.open.remove(&job_id).map(|open| open.guest_id)
     }
 
-    /// The guest's connection ended: returns the open jobs, which are to be withdrawn.
+    /// The window manager reads the job's document for the layout no more: its slot is free.
+    pub fn release(&mut self, job_id: u32, layout_id: u32) -> bool {
+        self.slots
+            .as_mut()
+            .is_some_and(|slots| slots.release(job_id, layout_id))
+    }
+
+    /// The guest's connection ended: returns the open jobs, which are to be withdrawn. The slots
+    /// lent to the guest are free; those the window manager reads stay held until it lets them go.
     pub fn clear(&mut self) -> Vec<u32> {
+        if let Some(slots) = self.slots.as_mut() {
+            slots.clear_lent();
+        }
+        self.last_size.clear();
         let mut gone: Vec<u32> = self.open.drain().map(|(job, _)| job).collect();
         gone.sort_unstable();
         gone
@@ -549,6 +787,7 @@ mod tests {
             size,
             page_count: 2,
             written: Vec::new(),
+            in_slot: false,
         }
     }
 
@@ -772,7 +1011,7 @@ mod tests {
             layout_id: 1,
             page_count: 6,
             written,
-            pdf: Arc::new(PDF.to_vec()),
+            pdf: Arc::new(PDF.to_vec()).into(),
         }
     }
 
