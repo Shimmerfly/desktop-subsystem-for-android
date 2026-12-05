@@ -1726,12 +1726,16 @@ enum SensorKind : int {
   SENSOR_KIND_GYROSCOPE = 2,
   SENSOR_KIND_ROTATION_VECTOR = 3,
   SENSOR_KIND_LIGHT = 4,
+  SENSOR_KIND_MAGNETIC_FIELD = 5,
+  SENSOR_KIND_PRESSURE = 6,
+  SENSOR_KIND_PROXIMITY = 7,
+  SENSOR_KIND_HINGE_ANGLE = 8,
   SensorKind_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
   SensorKind_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
 };
 bool SensorKind_IsValid(int value);
 constexpr SensorKind SensorKind_MIN = SENSOR_KIND_UNSPECIFIED;
-constexpr SensorKind SensorKind_MAX = SENSOR_KIND_LIGHT;
+constexpr SensorKind SensorKind_MAX = SENSOR_KIND_HINGE_ANGLE;
 constexpr int SensorKind_ARRAYSIZE = SensorKind_MAX + 1;
 
 const std::string& SensorKind_Name(SensorKind value);
