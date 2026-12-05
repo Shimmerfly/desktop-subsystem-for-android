@@ -18,7 +18,7 @@ use std::time::Duration;
 use dsa_transport::{Connector, Stop};
 
 use crate::follower::wait;
-use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::host_api::{ClientError, HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 
 /// Shows the host's print dialog for one job and prints it, and says what became of it. It
@@ -28,8 +28,18 @@ pub type PrintRun = Arc<dyn Fn(Arc<PrintJobLink>) -> PrintOutcome + Send + Sync>
 /// Where a message to the log goes.
 pub type PrintLog = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Makes a connector to the service, for each connection the follower and its jobs open.
-pub type PrintConnect = Arc<dyn Fn() -> Box<dyn Connector> + Send + Sync>;
+/// The connector to the service that the follower and its jobs share; each connection is made
+/// while it is held, and used without it.
+pub type PrintConnect = Arc<Mutex<Box<dyn Connector>>>;
+
+/// A new connection to the service.
+fn client(
+    connect: &PrintConnect,
+    following: &PrintFollowing,
+) -> Result<HostApiClient, ClientError> {
+    let mut connector = connect.lock().unwrap_or_else(|e| e.into_inner());
+    HostApiClient::connect(&mut **connector, following.build, following.answer)
+}
 
 /// Asks Android for a layout of the job: the layout's number and the layout.
 type Ask = Box<dyn Fn(u32, &PrintLayout) -> Result<(), String> + Send + Sync>;
@@ -240,8 +250,7 @@ pub fn follow_print_jobs(
     let links: Links = Arc::new(Mutex::new(HashMap::new()));
     let mut last_error = String::new();
     while !stop.is_stopped() {
-        let mut connector = connect();
-        let stream = HostApiClient::connect(&mut *connector, following.build, following.answer)
+        let stream = client(&connect, following)
             .and_then(|client| client.watch_print_jobs())
             .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
         let (mut stream, closer) = match stream {
@@ -303,8 +312,7 @@ fn job_link(
     let job_id = request.job_id;
     let connect = Arc::clone(connect);
     PrintJobLink::new(request, move |layout_id, layout| {
-        let mut connector = connect();
-        HostApiClient::connect(&mut *connector, following.build, following.answer)
+        client(&connect, following)
             .and_then(|mut client| client.lay_out_print_job(job_id, layout_id, layout))
             .map_err(|error| format!("Android could not be asked for the document: {error}"))
     })
@@ -329,8 +337,7 @@ fn start_job(
     );
     let report_log = Arc::clone(&log);
     let report = move |outcome: PrintOutcome| {
-        let mut connector = connect();
-        let result = HostApiClient::connect(&mut *connector, following.build, following.answer)
+        let result = client(&connect, following)
             .and_then(|mut client| client.report_print_job(job_id, &outcome));
         if let Err(error) = result {
             report_log(&format!(
