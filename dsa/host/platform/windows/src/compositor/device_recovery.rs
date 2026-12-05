@@ -478,6 +478,39 @@ mod tests {
     }
 
     #[test]
+    fn nfr3_a_release_that_found_the_devices_held_is_told_when_the_last_holder_goes() {
+        let (gpu, _, _) = devices();
+        let bell = Bell::new();
+        gpu.ring_on_free(&bell);
+        let mut seen = 0;
+        // Whether the bell rang since the last look, without waiting.
+        let mut rang = || {
+            let before = seen;
+            bell.wait_until(&mut seen, Some(std::time::Instant::now()));
+            seen != before
+        };
+        // Looking at the devices and letting go is no news while no release waits for it.
+        drop(gpu.peek());
+        assert!(!rang());
+        assert!(!gpu.take_freed());
+
+        let (texture, _) = gpu
+            .with_held(|devices| shared_texture(devices).map(|_| Arc::clone(devices)))
+            .unwrap();
+        let copy = Arc::clone(&texture);
+        assert!(!gpu.park(), "a live texture keeps its devices");
+        // One of two holders goes: still held, nothing rings.
+        drop(texture);
+        assert!(!rang());
+        // The last goes: the release is told, once, and goes through.
+        drop(copy);
+        assert!(rang());
+        assert!(gpu.take_freed());
+        assert!(!gpu.take_freed(), "told once");
+        assert!(gpu.park());
+    }
+
+    #[test]
     fn nfr1_lazy_devices_are_made_on_first_use_only() {
         let made = Arc::new(AtomicU32::new(0));
         let count = Arc::clone(&made);
