@@ -162,6 +162,25 @@ fn privileged_apk(path: &str) -> bool {
         && path.to_ascii_lowercase().ends_with(".apk")
 }
 
+/// Whether the image file `path` is a system app's APK, privileged or not: whose manifest is
+/// read for the package verifiers it adds.
+fn system_apk(path: &str) -> bool {
+    PARTITIONS.iter().any(|partition| {
+        ["app", "priv-app"]
+            .iter()
+            .any(|folder| path.starts_with(&format!("{partition}/{folder}/")))
+    }) && path.to_ascii_lowercase().ends_with(".apk")
+}
+
+/// The most required package verifiers Android starts with. The package manager finds them once
+/// at boot (every system app with a receiver for the verification intent and an APK's type)
+/// and stops `system_server`, at every boot, when there are more. Android 16 and 17 both allow
+/// two (`REQUIRED_VERIFIERS_MAX_COUNT` in their `PackageManagerService`).
+pub const REQUIRED_VERIFIERS_MAX: usize = 2;
+/// The required package verifiers the guest image has of its own: DSA's agent, which answers
+/// every install by the computer's install policy.
+pub const GUEST_REQUIRED_VERIFIERS: usize = 1;
+
 /// Whether the image file `path` is a list Android reads `privapp-permissions` from: the XML
 /// files of a partition's `etc/permissions` and `etc/sysconfig`.
 fn permission_list(path: &str) -> bool {
@@ -178,6 +197,8 @@ fn permission_list(path: &str) -> bool {
 struct Permissions {
     /// A privileged app's APK: its package and the permissions it asks for.
     apps: BTreeMap<String, (String, Vec<String>)>,
+    /// A system app's APK: how many package verifier receivers it has.
+    verifiers: BTreeMap<String, usize>,
     /// A permission list's text.
     lists: BTreeMap<String, String>,
     unread: Vec<String>,
@@ -186,7 +207,7 @@ struct Permissions {
 impl Permissions {
     /// Takes note of the image file `path` holding `data`, when the allowlist needs it.
     fn note(&mut self, path: &str, data: &[u8]) {
-        if privileged_apk(path) {
+        if system_apk(path) {
             self.read_apk(path, Cursor::new(data));
         } else if permission_list(path) && data.len() <= MAX_LIST {
             self.lists
@@ -194,20 +215,53 @@ impl Permissions {
         }
     }
 
+    /// Reads the manifest of the system app's APK at `path`: the permissions a privileged app
+    /// asks for, and the package verifiers any system app adds.
     fn read_apk<R: Read + Seek>(&mut self, path: &str, reader: R) {
-        match crate::apk_info::requested_permissions(reader) {
-            Ok(read) => {
+        let privileged = privileged_apk(path);
+        match crate::apk_info::manifest_facts(reader) {
+            Ok(facts) => {
                 self.unread.retain(|unread| unread != path);
-                self.apps.insert(path.to_string(), read);
+                self.verifiers
+                    .insert(path.to_string(), facts.package_verifiers);
+                if privileged {
+                    self.apps
+                        .insert(path.to_string(), (facts.package, facts.permissions));
+                }
             }
             Err(why) => {
-                eprintln!("gapps: {path}: {why}; the allowlist says nothing for it");
-                self.apps.remove(path);
-                if !self.unread.iter().any(|unread| unread == path) {
-                    self.unread.push(path.to_string());
+                self.verifiers.remove(path);
+                if privileged {
+                    eprintln!("gapps: {path}: {why}; the allowlist says nothing for it");
+                    self.apps.remove(path);
+                    if !self.unread.iter().any(|unread| unread == path) {
+                        self.unread.push(path.to_string());
+                    }
                 }
             }
         }
+    }
+
+    /// Refuses an image whose apps would make Android's required package verifiers more than it
+    /// starts with, beside the guest's own: `system_server` would stop at every boot, and
+    /// Android would never start again until Google Play is removed.
+    fn check_verifiers(&self) -> Result<(), String> {
+        let added: usize = self.verifiers.values().sum();
+        if GUEST_REQUIRED_VERIFIERS + added <= REQUIRED_VERIFIERS_MAX {
+            return Ok(());
+        }
+        let apps: Vec<&str> = self
+            .verifiers
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        Err(format!(
+            "the build's apps add {added} package verifiers ({}), and with DSA's own Android \
+             would have more than the {REQUIRED_VERIFIERS_MAX} it starts with, so it would not \
+             start; no image was made",
+            apps.join(", ")
+        ))
     }
 
     /// Adds each partition's allowlist to the image, returning how many permissions they grant.
@@ -302,7 +356,7 @@ struct IntoImage<'a, W: std::io::Write + Seek> {
     kept: Vec<String>,
     left_out: usize,
     permissions: &'a mut Permissions,
-    /// Where a privileged app's APK is copied as it streams past, so its manifest can be read
+    /// Where a system app's APK is copied as it streams past, so its manifest can be read
     /// (an APK's directory is at its end); removed once read.
     scan_path: PathBuf,
     /// The file being copied there: the APK's image path, the copy, and whether it is the
@@ -337,7 +391,7 @@ impl<W: std::io::Write + Seek> TarSink for IntoImage<'_, W> {
             }
             Some(target) => {
                 self.builder.begin_file(&target, size)?;
-                if privileged_apk(&target) {
+                if system_apk(&target) {
                     self.copy_for_scan(&target, false)?;
                 } else if permission_list(&target) && size <= MAX_LIST as u64 {
                     self.list = Some((target.clone(), Vec::new()));
@@ -907,7 +961,7 @@ fn write_image(
         check_services_signer(swap.own.take(), services, target)?;
         for (path, file) in &services.files {
             add_from_disk(&mut builder, path, file)?;
-            if privileged_apk(path) {
+            if system_apk(path) {
                 let read = File::open(file)
                     .map_err(|e| format!("{} cannot be read: {e}", file.display()))?;
                 permissions.read_apk(path, BufReader::new(read));
@@ -939,6 +993,7 @@ fn write_image(
             ));
         }
     }
+    permissions.check_verifiers()?;
     let allowlisted = permissions.write(&mut builder)?;
     let mut out = builder.finish()?;
     out.flush()
@@ -1014,6 +1069,33 @@ pub mod fixture {
             ));
         }
         let manifest = document(&elements);
+        archive(&[("AndroidManifest.xml", &manifest[..])], b"")
+    }
+
+    /// An APK, unsigned, of `package` with one receiver that takes the package verification
+    /// intent for an APK's type, as the Play Store's verifier does.
+    pub fn verifier_apk(package: &str) -> Vec<u8> {
+        use crate::apk_info::{attr, APK_MIME_TYPE, PACKAGE_NEEDS_VERIFICATION};
+        let manifest = document(&[
+            El("manifest", vec![Attr::Str("package", 0, package)], false),
+            El("application", vec![], false),
+            El(
+                "receiver",
+                vec![Attr::Str("name", attr::NAME, ".Verifier")],
+                false,
+            ),
+            El("intent-filter", vec![], false),
+            El(
+                "action",
+                vec![Attr::Str("name", attr::NAME, PACKAGE_NEEDS_VERIFICATION)],
+                true,
+            ),
+            El(
+                "data",
+                vec![Attr::Str("mimeType", attr::MIME_TYPE, APK_MIME_TYPE)],
+                true,
+            ),
+        ]);
         archive(&[("AndroidManifest.xml", &manifest[..])], b"")
     }
 
@@ -1368,6 +1450,69 @@ mod tests {
         assert_eq!(built.allowlisted, 2);
         // The sample's Play Store is no APK, so nothing can be said for it.
         assert_eq!(built.unread, ["product/priv-app/Phonesky/Phonesky.apk"]);
+    }
+
+    #[test]
+    fn fr45_an_image_whose_apps_add_one_package_verifier_is_made() {
+        use super::fixture::{apk, verifier_apk};
+        let gms = apk("com.google.android.gms", &[]);
+        let vending = verifier_apk("com.android.vending");
+        let zip = build(
+            "x86_64",
+            36,
+            &[(GMS, &gms[..]), (VENDING, &vending[..])],
+            &[],
+        );
+        // The Play Store's verifier beside DSA's agent: the two Android starts with.
+        assert!(make(&zip, &X86_36, "one-verifier").is_ok());
+    }
+
+    #[test]
+    fn fr45_an_image_whose_apps_add_two_package_verifiers_is_refused() {
+        use super::fixture::{apk, verifier_apk};
+        let gms = apk("com.google.android.gms", &[]);
+        let vending = verifier_apk("com.android.vending");
+        // A plain system app counts as a privileged one does: Android finds both at boot.
+        let other = verifier_apk("com.example.verifier");
+        const OTHER: &str = "x86_64/36/system/product/app/Other/Other.apk";
+        let zip = build(
+            "x86_64",
+            36,
+            &[
+                (GMS, &gms[..]),
+                (VENDING, &vending[..]),
+                (OTHER, &other[..]),
+            ],
+            &[],
+        );
+        let why = make(&zip, &X86_36, "two-verifiers").unwrap_err();
+        assert!(why.contains("2 package verifiers"), "{why}");
+        assert!(why.contains("product/app/Other/Other.apk"), "{why}");
+        assert!(
+            why.contains("product/priv-app/Phonesky/Phonesky.apk"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn fr45_the_guest_image_has_one_required_verifier_of_its_own() {
+        // The agent is the guest's only app with a receiver for the verification intent, so
+        // the Google image may add one, as the Play Store does, and Android still starts.
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../guest/agent/src/main/AndroidManifest.xml"),
+        )
+        .unwrap();
+        let action = format!(
+            "<action android:name=\"{}\" />",
+            crate::apk_info::PACKAGE_NEEDS_VERIFICATION
+        );
+        assert_eq!(manifest.matches(&action).count(), GUEST_REQUIRED_VERIFIERS);
+        assert!(manifest.contains(&format!(
+            "android:mimeType=\"{}\"",
+            crate::apk_info::APK_MIME_TYPE
+        )));
+        assert_eq!(REQUIRED_VERIFIERS_MAX - GUEST_REQUIRED_VERIFIERS, 1);
     }
 
     #[test]

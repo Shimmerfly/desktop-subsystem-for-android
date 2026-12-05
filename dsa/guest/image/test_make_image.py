@@ -2003,6 +2003,39 @@ class ImageLayoutTests(unittest.TestCase):
                 for setting in ("package_verifier_enable", "verifier_verify_adb_installs"):
                     self.assertNotIn(setting, text, path)
 
+    def test_fr45_the_image_with_google_play_keeps_within_the_required_verifier_limit(self):
+        # The package manager finds its required verifiers once at boot (every system app with
+        # a receiver for PACKAGE_NEEDS_VERIFICATION and the APK type) and stops system_server,
+        # at every boot, when there are more than REQUIRED_VERIFIERS_MAX_COUNT
+        # (PackageManagerService.getRequiredButNotReallyRequiredVerifiersLPr). With Google Play
+        # the Play Store adds its own verifier beside the agent. Each required verifier gets the
+        # broadcast with its own timeout; a refusal from any one ends the install at once, and
+        # the install goes on only once every one has allowed it (PackageVerificationState), so
+        # the agent's refusal ends it whatever Play answers, and Play can neither answer for the
+        # agent nor extend the agent's timeout (verifyPendingInstall, extendTimeout take the
+        # caller's uid). Each release's case: the limit read at the frameworks/base commits the
+        # images are built from (16: 45034f06, 17: 94b4c163).
+        limits = {16: 2, 17: 2}
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        receivers = agent.count('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />')
+        # The host refuses to make a Google image that would pass the limit beside the agent.
+        package = (make_image.REPO / "dsa/host/core/src/gapps/package.rs").read_text()
+        host_limit = int(re.search(r"pub const REQUIRED_VERIFIERS_MAX: usize = (\d+);", package).group(1))
+        host_guest = int(re.search(r"pub const GUEST_REQUIRED_VERIFIERS: usize = (\d+);", package).group(1))
+        self.assertEqual(receivers, 1)
+        self.assertEqual(host_guest, receivers)
+        play_store_verifiers = 1
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertEqual(host_limit, limits[major])
+                self.assertLessEqual(receivers + play_store_verifiers, limits[major])
+        # The agent's receiver takes the APK type, which the boot's search and every install's
+        # broadcast both carry; without it the agent would not be a verifier at all.
+        receiver = agent[agent.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
