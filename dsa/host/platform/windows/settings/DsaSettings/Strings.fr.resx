@@ -2557,6 +2557,33 @@ Utilisez Modifier en tant qu'administrateur, et Windows demandera l'autorisation
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Chaque demande est consignée dans le journal du service avec l'application, l'heure, la décision et la commande.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Qui approuve les demandes root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Un réglage propre à votre compte. Passer à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Un administrateur (par défaut)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Vous seul</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Activer les demandes root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Choisissez qui approuve les demandes root de vos applications Android. Vous pourrez le changer plus tard sur cette page.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Le Contrôle de compte d'utilisateur demande à un administrateur à chaque fois. Si un autre compte approuve, Windows Hello vérifie ensuite qu'il s'agit bien de vous.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>À chaque fois, Windows Hello (ou votre mot de passe Windows) vérifie seulement qu'il s'agit bien de vous. Un administrateur approuve ce choix une fois.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Activer</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Choisissez le niveau de chaque application dans la page Applications. Chaque utilisateur choisit pour les applications de son Android.</value>
   </data>

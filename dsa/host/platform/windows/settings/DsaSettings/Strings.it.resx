@@ -2557,6 +2557,33 @@ Usa Modifica come amministratore e Windows chiederà l'autorizzazione.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Ogni richiesta resta nel log del servizio con l'app, l'ora, se è stata approvata e il comando.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Chi approva le richieste root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Un'impostazione del tuo account. Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Un amministratore (predefinito)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Solo tu</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Attiva le richieste root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Scegli chi approva le richieste root delle tue app Android. Puoi cambiarlo più tardi in questa pagina.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Controllo dell'account utente chiede ogni volta a un amministratore. Se approva un altro account, Windows Hello verifica poi che sei tu.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Ogni volta Windows Hello (o la tua password di Windows) verifica solo che sei tu. Un amministratore approva questa scelta una volta.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Attiva</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Scegli il livello di ogni app nella pagina App. Ogni utente sceglie per le app del proprio Android.</value>
   </data>

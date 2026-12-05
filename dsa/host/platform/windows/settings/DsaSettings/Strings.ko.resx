@@ -2557,6 +2557,33 @@ Android 이미지, 빌드 속성, SELinux는 그대로입니다.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>요청마다 앱, 시각, 승인 여부, 실행한 명령이 서비스 로그에 남습니다.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>루트 권한 요청을 승인하는 사람</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>이 계정만의 설정입니다. 본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>관리자(기본)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>본인만</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>루트 권한 요청 켜기</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Android 앱의 루트 권한 요청을 누가 승인할지 고르세요. 나중에 이 페이지에서 바꿀 수 있습니다.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>요청마다 사용자 계정 컨트롤이 관리자에게 묻습니다. 다른 계정이 승인하면 이어서 Windows Hello로 본인인지 확인합니다.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>요청마다 Windows Hello(또는 Windows 암호)로 본인인지만 확인합니다. 이 선택은 관리자가 한 번 승인합니다.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>켜기</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>앱마다의 수준은 앱 페이지에서 고릅니다. 사용자마다 자기 Android의 앱을 정합니다.</value>
   </data>

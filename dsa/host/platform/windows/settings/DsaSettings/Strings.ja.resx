@@ -2557,6 +2557,33 @@ Android イメージ、そのビルド プロパティ、SELinux はそのまま
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>各要求は、アプリ、時刻、承認されたかどうか、コマンドとともにサービスのログに記録されます。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>root 要求を承認する人</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>このアカウントだけの設定です。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>管理者 (既定)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>本人のみ</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>root 要求をオンにする</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Android アプリの root 要求を誰が承認するかを選んでください。後でこのページで変更できます。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>要求のたびにユーザー アカウント制御が管理者に確認します。別のアカウントが承認した場合は、続けて Windows Hello で本人であることを確認します。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>要求のたびに Windows Hello (または Windows のパスワード) で本人であることだけを確認します。この選択は管理者が 1 回承認します。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>オンにする</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>アプリごとのレベルは [アプリ] ページで選びます。各ユーザーは、自分の Android のアプリについて選びます。</value>
   </data>

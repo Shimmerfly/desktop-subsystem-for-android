@@ -477,6 +477,24 @@
                 <ui:InfoBar Title="{l:Text RootElevationRestartBar.Title}" Message="{l:Text RootElevationRestartBar.Message}"
                             Severity="Informational" IsClosable="False"
                             IsOpen="{Binding RootElevationRestartNeeded, Mode=OneWay}" />
+                <!-- How this account's root requests are approved: an administrator, or only the
+                     account's owner. The account's own choice; switching to the owner takes one
+                     administrator approval, which the service asks for. -->
+                <ui:CardControl Icon="{ui:SymbolIcon Person24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text RootApprovalCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text RootApprovalCard.Description}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ComboBox x:Name="RootApprovalBox" MinWidth="280"
+                              ItemsSource="{Binding RootApprovalChoices, Mode=OneWay}"
+                              DisplayMemberPath="Label"
+                              SelectedIndex="{Binding RootApprovalIndex, Mode=OneWay}"
+                              IsEnabled="{Binding CanChangeRootApproval, Mode=OneWay}"
+                              SelectionChanged="OnRootApprovalChosen"
+                              AutomationProperties.Name="{l:Text RootApprovalCard.Header}" />
+                </ui:CardControl>
                 <ui:CardAction Icon="{ui:SymbolIcon DocumentBulletList24}" Click="OnOpenServiceLogs"
                                AutomationProperties.Name="{l:Text RootLogCard.Header}"
                                AutomationProperties.HelpText="{Binding RootElevationLog, Mode=OneWay}">

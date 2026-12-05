@@ -2557,6 +2557,33 @@ Use Change as administrator, and Windows asks for permission.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Each request is kept in the service log with the app, the time, whether it was approved and the command.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Who approves root requests</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Your own setting. Switching to Only you needs an administrator's approval once; switching back needs none.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>An administrator (default)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Only you</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Turn on root requests</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Choose who approves the root requests of your Android apps. You can change it later on this page.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>User Account Control asks an administrator each time. When another account approves, Windows Hello then checks that it is you.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Windows Hello (or your Windows password) only checks that it is you each time. An administrator approves this choice once.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Turn on</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Choose each app's level on the Apps page. Each user chooses for the apps in their own Android.</value>
   </data>

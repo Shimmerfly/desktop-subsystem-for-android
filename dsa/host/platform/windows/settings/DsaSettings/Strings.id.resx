@@ -2557,6 +2557,33 @@ Gunakan Ubah sebagai administrator, dan Windows akan meminta izin.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Setiap permintaan disimpan di log layanan beserta aplikasi, waktu, status persetujuan, dan perintahnya.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Siapa yang menyetujui permintaan root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Pengaturan akun Anda sendiri. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Administrator (default)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Hanya Anda</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Aktifkan permintaan root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Pilih siapa yang menyetujui permintaan root aplikasi Android Anda. Anda dapat mengubahnya nanti di halaman ini.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Kontrol Akun Pengguna menanyai administrator setiap kali. Jika akun lain yang menyetujui, Windows Hello lalu memeriksa bahwa ini Anda.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Setiap kali, Windows Hello (atau kata sandi Windows Anda) hanya memeriksa bahwa ini Anda. Administrator menyetujui pilihan ini sekali.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Aktifkan</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Pilih tingkat tiap aplikasi di halaman Aplikasi. Setiap pengguna memilih untuk aplikasi di Android miliknya sendiri.</value>
   </data>
