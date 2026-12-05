@@ -221,6 +221,13 @@ pub trait UserAndroid: Send + Sync {
     fn vm_id(&self) -> Option<String> {
         None
     }
+    /// Rings `bell` whenever what [`UserAndroid::state`], [`UserAndroid::last_reason`] or
+    /// [`UserAndroid::vm_id`] says may have changed. The watch of the status waits on it
+    /// instead of asking every so often. Nothing rings it for an Android whose state never
+    /// changes.
+    fn ring_on_status_change(&self, bell: &Bell) {
+        let _ = bell;
+    }
     /// The app tasks of this Android now, and every change to them from now on. `None` when
     /// this Android does not report its tasks.
     fn watch_tasks(&self) -> Option<TaskWatch> {
@@ -961,6 +968,9 @@ impl UserAndroid for Session {
     }
     fn vm_id(&self) -> Option<String> {
         Session::vm_id(self)
+    }
+    fn ring_on_status_change(&self, bell: &Bell) {
+        Session::ring_on_change(self, bell)
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
@@ -2195,6 +2205,7 @@ stream_handles!(
     ShareStream,
     LinkStream,
     WidgetStream,
+    StatusStream,
     crate::app_audio::AppAudioStream
 );
 
@@ -3066,6 +3077,30 @@ pub struct HostApiService {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// The controllers each user's window manager sees, for the Games page.
     gamepad_hub: crate::gamepads::GamepadHub,
+    /// Each save of settings, which the watches of the status pass on.
+    settings_saves: Arc<SettingsSaves>,
+}
+
+/// The saves of settings through this service, for the watches of the status: how many there
+/// have been, and the bells of the watches waiting for the next. Every save rings every watch,
+/// since the machine's settings belong to every user; a watch only says that settings were
+/// saved, and its client reads its own again.
+#[derive(Default)]
+struct SettingsSaves {
+    count: std::sync::atomic::AtomicU64,
+    bells: crate::queue::Bells,
+}
+
+impl SettingsSaves {
+    fn saved(&self) {
+        self.count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.bells.ring();
+    }
+
+    fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -3116,6 +3151,7 @@ impl HostApiService {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
+            settings_saves: Arc::new(SettingsSaves::default()),
         }
     }
 
@@ -3402,6 +3438,9 @@ impl HostApiService {
             }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchStatus(_)) = request.body {
+                return self.watch_status(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
                 return self.watch_print_jobs(connection, &peer, request.id);
@@ -4430,6 +4469,66 @@ impl HostApiService {
                 pass_on(&watch, |event| out.send(notification_to_wire(event)))
             },
             |frame, _| nothing_expected(&frame, peer, "watches notifications"),
+        );
+    }
+
+    /// Answers a WatchStatus request, then tells the client the state of its Android, why it
+    /// last stopped and its VM, at once and again each time one of them changes, and that
+    /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
+    /// of that changes: the session rings the stream's bell where it changes state, and a
+    /// save rings it too. The client sends nothing more: anything it sends closes the
+    /// connection, except a frame that cannot be read, which is dropped.
+    fn watch_status(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        // Followed before the first read, so a change made while it is read rings again.
+        android.ring_on_status_change(&bell);
+        let saves = Arc::clone(&self.settings_saves);
+        saves.bells.add(bell.clone());
+        let mut told: Option<StatusNow> = None;
+        let mut saves_told = saves.count();
+        carry_stream(
+            connection,
+            peer,
+            "watches the status",
+            bell,
+            |out| {
+                let now = StatusNow::of(&*android);
+                if told.as_ref() != Some(&now) {
+                    if !out.send(Body::StatusChange(now.to_wire())) {
+                        return false;
+                    }
+                    told = Some(now);
+                }
+                let saved = saves.count();
+                if saved != saves_told {
+                    if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
+                        return false;
+                    }
+                    saves_told = saved;
+                }
+                true
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the status"),
         );
     }
 
@@ -6356,6 +6455,7 @@ impl HostApiService {
                         | request::Body::WatchLinks(_)
                         | request::Body::OpenFile(_)
                         | request::Body::WatchNotifications(_)
+                        | request::Body::WatchStatus(_)
                         | request::Body::ActOnNotification(_)
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
@@ -7601,6 +7701,7 @@ impl HostApiService {
             if let Err(why) = store.set_app_windows(&peer.user, &replaced) {
                 return error(ErrorCode::Unavailable, why);
             }
+            self.settings_saves.saved();
             eprintln!(
                 "local API: {} changed the window settings of {}",
                 peer.user, set.package_name
@@ -8014,6 +8115,8 @@ impl HostApiService {
         }
         match store.set(&peer.user, &wanted) {
             Ok(settings) => {
+                // Saved, whatever follows: the window managers read them again.
+                self.settings_saves.saved();
                 // The caller's Android follows the freeze, clipboard, link and developer mode
                 // settings at once.
                 if let Ok(android) = self.androids.android(&peer.user) {
@@ -8332,6 +8435,53 @@ pub struct Status {
     pub problem: Option<String>,
     /// Where an update of DSA itself stands, when one is under way or has just ended.
     pub program_update: Option<ProgramProgress>,
+}
+
+/// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
+/// its state, why it last stopped, and the runtime ID of its VM while one runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNow {
+    pub state: SessionState,
+    pub last_reason: Option<String>,
+    pub vm_id: Option<String>,
+}
+
+impl StatusNow {
+    fn of(android: &dyn UserAndroid) -> StatusNow {
+        StatusNow {
+            state: android.state(),
+            last_reason: android.last_reason(),
+            vm_id: android.vm_id(),
+        }
+    }
+
+    fn to_wire(&self) -> types::StatusChange {
+        types::StatusChange {
+            state: to_wire(self.state) as i32,
+            last_reason: self.last_reason.clone().unwrap_or_default(),
+            vm_id: self.vm_id.clone().unwrap_or_default(),
+        }
+    }
+
+    fn from_wire(change: types::StatusChange) -> Result<StatusNow, ClientError> {
+        Ok(StatusNow {
+            state: from_wire(change.state).ok_or_else(|| {
+                ClientError::Malformed(format!("unknown session state {}", change.state))
+            })?,
+            last_reason: Some(change.last_reason).filter(|reason| !reason.is_empty()),
+            vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
+        })
+    }
+}
+
+/// What a watch of the status says ([`StatusStream::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusNews {
+    /// The caller's Android as it is now: the first one when the watch begins, then one for
+    /// each change.
+    Status(StatusNow),
+    /// Settings the caller follows were saved; it reads the ones it uses again.
+    SettingsChanged,
 }
 
 /// The tasks of the caller's Android as the service reported them.
@@ -9677,6 +9827,24 @@ impl HostApiClient {
         }
     }
 
+    /// Watches the state of the caller's Android, why it last stopped and its VM, and the
+    /// saves of settings. The first [`StatusStream::next`] gives the state as it is; each later
+    /// one waits for a change. The connection carries nothing else from here on, so the client
+    /// is used up.
+    pub fn watch_status(mut self) -> Result<StatusStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchStatus(types::WatchStatus {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(StatusStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the status is watched".into(),
+            )),
+        }
+    }
+
     /// Watches the notifications of the caller's Android. The connection carries nothing
     /// else from here on, so the client is used up.
     pub fn watch_notifications(mut self) -> Result<NotificationStream, ClientError> {
@@ -10828,6 +10996,34 @@ impl NotificationStream {
                 body: Some(Body::NotificationRemoved(removed)),
             }) => Ok(Some(NotificationEvent::Removed { key: removed.key })),
             Ok(_) => Err(ClientError::Malformed("expected a notification".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
+/// The state of the caller's Android and every change to it, and the saves of settings, from
+/// [`HostApiClient::watch_status`].
+pub struct StatusStream {
+    connection: Box<dyn Connection>,
+}
+
+impl StatusStream {
+    /// What the service says next, waiting at most `timeout` ([`UNTIL_CLOSED`]: with no
+    /// limit). `Ok(None)` means nothing came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<StatusNews>, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::StatusChange(change)),
+            }) => StatusNow::from_wire(change).map(|now| Some(StatusNews::Status(now))),
+            Ok(Envelope {
+                body: Some(Body::SettingsChanged(_)),
+            }) => Ok(Some(StatusNews::SettingsChanged)),
+            Ok(_) => Err(ClientError::Malformed("expected a status".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
     }

@@ -72,6 +72,10 @@ type FakeWidgets = (
 /// An Android that only remembers what it was asked.
 pub struct FakeAndroid {
     state: Mutex<SessionState>,
+    /// Rung at each change of `state`.
+    state_bells: crate::queue::Bells,
+    /// How many times its state was read: a watch of the status reads it each time it wakes.
+    pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
     /// How many times it was asked for the update alerts a desktop has not shown: the watch of
     /// its notifications asks each time it wakes.
@@ -260,9 +264,23 @@ impl FakeAndroid {
             .retain(|(task, watcher)| *task != task_id || watcher.send(message.clone()).is_ok());
     }
 
+    /// Moves to `state`, and rings the watches of the status, as a session does where it
+    /// changes state. Setting the state it has already changes nothing and rings nothing.
+    pub fn set_state(&self, state: SessionState) {
+        let mut now = self.state.lock().unwrap();
+        if *now == state {
+            return;
+        }
+        *now = state;
+        drop(now);
+        self.state_bells.ring();
+    }
+
     pub fn new() -> FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
+            state_bells: crate::queue::Bells::default(),
+            state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
             update_alert_looks: Mutex::new(0),
             requests: Mutex::new(Vec::new()),
@@ -459,19 +477,23 @@ impl Default for FakeAndroid {
 
 impl UserAndroid for FakeAndroid {
     fn state(&self) -> SessionState {
+        *self.state_looks.lock().unwrap() += 1;
         *self.state.lock().unwrap()
     }
     fn last_reason(&self) -> Option<String> {
         (self.state() == SessionState::Stopped).then(|| "stopped on request".into())
     }
     fn start(&self) {
-        *self.state.lock().unwrap() = SessionState::Active;
+        self.set_state(SessionState::Active);
     }
     fn stop(&self) {
-        *self.state.lock().unwrap() = SessionState::Stopped;
+        self.set_state(SessionState::Stopped);
     }
     fn vm_id(&self) -> Option<String> {
         (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
+    }
+    fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
+        self.state_bells.add(bell.clone());
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         let (tx, events) = crate::queue::channel();

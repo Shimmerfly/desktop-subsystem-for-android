@@ -1,0 +1,221 @@
+//! The watch of the status tells a client the state of its Android and its VM when it begins
+//! and at each change, without the client asking, and sends nothing, and wakes for nothing,
+//! while nothing changes. A save of settings is told on the same watch. The followers that
+//! used to ask every so often (the window managers, the crash watch) take it from there.
+
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dsa_host_core::app_windows::AppWindowSettings;
+use dsa_host_core::host_api::{
+    HostApiClient, HostApiService, ServiceFacts, StatusNews, StatusNow, UserAndroid,
+};
+use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
+use dsa_host_core::session::SessionState;
+use dsa_transport::local::{self, MemoryLocalConnector, Peer};
+use dsa_transport::{Connection, Connector, Stop, TransportError};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// How long each check leaves the watch alone. The loops it replaces asked every 100 ms to
+/// 2 s, so a timer of the stream's own would show within it.
+const QUIET: Duration = Duration::from_millis(600);
+
+struct As(MemoryLocalConnector, &'static str);
+
+impl Connector for As {
+    fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        self.0.connect_as(Peer {
+            user: self.1.into(),
+            administrator: false,
+        })
+    }
+}
+
+fn service() -> (RunningService, Arc<FakeAndroids>, MemoryLocalConnector) {
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let service = HostApiService::new(androids.clone(), "test service").with_settings(
+        Arc::new(dsa_host_core::settings::MemorySettings::default()),
+        ServiceFacts::default(),
+    );
+    (
+        RunningService::start_service(Box::new(listener), service),
+        androids,
+        connector,
+    )
+}
+
+fn status(news: Option<StatusNews>) -> StatusNow {
+    match news {
+        Some(StatusNews::Status(now)) => now,
+        other => panic!("expected the status, got {other:?}"),
+    }
+}
+
+#[test]
+fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between() {
+    let (_service, androids, connector) = service();
+    let client = HostApiClient::connect(&mut As(connector, "alice"), "test", WAIT).unwrap();
+    let mut stream = client.watch_status().unwrap();
+
+    // The state as it is, without asking.
+    let first = status(stream.next(WAIT).unwrap());
+    assert_eq!(
+        first,
+        StatusNow {
+            state: SessionState::Stopped,
+            last_reason: Some("stopped on request".into()),
+            vm_id: None,
+        }
+    );
+    let android = androids.of("alice").expect("the watch made alice's Android");
+
+    // Nothing while nothing changes: no frame, and the stream does not even look.
+    let looks = *android.state_looks.lock().unwrap();
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "the watch said something while nothing changed"
+    );
+    let idle_looks = *android.state_looks.lock().unwrap() - looks;
+    assert_eq!(
+        idle_looks, 0,
+        "an idle watch read the state {idle_looks} times in {QUIET:?}"
+    );
+
+    // A start: the new state and its VM come at once.
+    let started = Instant::now();
+    android.start();
+    let running = status(stream.next(WAIT).unwrap());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the start was told after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(running.state, SessionState::Active);
+    assert_eq!(running.vm_id.as_deref(), Some("fake-vm-id-1234"));
+    assert_eq!(running.last_reason, None);
+    assert!(matches!(stream.next(QUIET), Ok(None)), "one change, one frame");
+
+    // Each later change, in order.
+    for state in [SessionState::Dozing, SessionState::Active, SessionState::Stopped] {
+        android.set_state(state);
+        let now = status(stream.next(WAIT).unwrap());
+        assert_eq!(now.state, state);
+        assert_eq!(now.vm_id.is_some(), state == SessionState::Active);
+    }
+    // Setting the state it has is no change.
+    android.set_state(SessionState::Stopped);
+    assert!(matches!(stream.next(QUIET), Ok(None)), "no change, no frame");
+}
+
+#[test]
+fn nfr3_a_save_of_settings_is_told_on_the_watch() {
+    let (_service, _androids, connector) = service();
+    let client =
+        HostApiClient::connect(&mut As(connector.clone(), "bob"), "test", WAIT).unwrap();
+    let mut stream = client.watch_status().unwrap();
+    status(stream.next(WAIT).unwrap());
+    assert!(matches!(stream.next(QUIET), Ok(None)));
+
+    let mut settings = HostApiClient::connect(&mut As(connector, "bob"), "test", WAIT).unwrap();
+    settings
+        .set_app_window_settings(&AppWindowSettings {
+            package_name: "com.example.app".into(),
+            fixed_size: true,
+            ..AppWindowSettings::default()
+        })
+        .unwrap();
+    assert_eq!(stream.next(WAIT).unwrap(), Some(StatusNews::SettingsChanged));
+    assert!(matches!(stream.next(QUIET), Ok(None)), "one save, one frame");
+}
+
+#[test]
+fn nfr3_a_follower_hears_the_state_without_asking_and_ends_at_once_on_stop() {
+    let (_service, androids, connector) = service();
+    let stop = Stop::new();
+    let (heard, news) = mpsc::channel();
+    let follower = {
+        let stop = stop.clone();
+        let connector = connector.clone();
+        thread::spawn(move || {
+            let mut connector = As(connector, "carol");
+            dsa_host_core::follower::follow_status(
+                &stop,
+                Duration::from_secs(60),
+                || HostApiClient::connect(&mut connector, "test", WAIT).map_err(|e| e.to_string()),
+                |said| {
+                    let _ = heard.send(said);
+                },
+                |why| panic!("the follower lost the service: {why}"),
+            )
+        })
+    };
+    let first = status(news.recv_timeout(WAIT).ok());
+    assert_eq!(first.state, SessionState::Stopped);
+    let android = androids.of("carol").expect("the watch made carol's Android");
+    android.start();
+    assert_eq!(
+        status(news.recv_timeout(WAIT).ok()).state,
+        SessionState::Active
+    );
+    assert!(
+        news.recv_timeout(QUIET).is_err(),
+        "the follower heard something while nothing changed"
+    );
+
+    let stopped = Instant::now();
+    stop.stop();
+    follower.join().unwrap();
+    assert!(
+        stopped.elapsed() < Duration::from_millis(500),
+        "the follower ended {:?} after the stop",
+        stopped.elapsed()
+    );
+}
+
+#[test]
+fn fr4_the_presence_follows_the_watch_and_reads_settings_when_it_begins_and_at_a_save() {
+    use dsa_host_core::android_presence::{follow_in_background, SharedPresence};
+    let (_service, androids, connector) = service();
+    let stop = Stop::new();
+    let presence = SharedPresence::with_linger(Duration::from_secs(60));
+    let (read, reads) = mpsc::channel();
+    let mut connect = As(connector.clone(), "dave");
+    let follower = follow_in_background(
+        move || HostApiClient::connect(&mut connect, "test", WAIT).map_err(|e| e.to_string()),
+        Arc::clone(&presence),
+        stop.clone(),
+        move || {
+            let _ = read.send(());
+        },
+    )
+    .unwrap();
+    reads
+        .recv_timeout(WAIT)
+        .expect("the settings are read as the watch begins");
+    assert!(!presence.renderer_wanted());
+    let android = androids.of("dave").expect("the watch made dave's Android");
+    android.start();
+    assert!(presence.wait_wanted(WAIT), "the start reached the presence");
+    assert!(
+        reads.recv_timeout(QUIET).is_err(),
+        "a change of state is not a reason to read the settings"
+    );
+
+    let mut settings = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
+    settings
+        .set_app_window_settings(&AppWindowSettings {
+            package_name: "com.example.app".into(),
+            fixed_size: true,
+            ..AppWindowSettings::default()
+        })
+        .unwrap();
+    reads
+        .recv_timeout(WAIT)
+        .expect("the settings are read again after a save");
+
+    stop.stop();
+    follower.join().unwrap();
+}

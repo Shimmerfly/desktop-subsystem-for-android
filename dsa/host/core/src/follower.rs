@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use dsa_transport::{Closer, Stop};
 
+use crate::host_api::{HostApiClient, StatusNews, UNTIL_CLOSED};
 use crate::queue::Bell;
 
 /// Where a follower writes the lines it reports.
@@ -59,6 +60,64 @@ pub fn both_ways(
         while inbound() {}
         bell.close();
     });
+}
+
+/// Follows the caller's Android through a watch of its status
+/// ([`crate::host_api::HostApiClient::watch_status`]) until `stop` comes.
+///
+/// `connect` opens a connection to the service. `news` gets everything the watch says: the
+/// state as it is when each watch begins, then each change, and each save of settings.
+/// `lost` gets why the service could not be reached, or why a watch ended; until the next
+/// watch begins nothing is known of the state. Between watches the follower waits `retry`,
+/// which the stop ends at once, since there is no event for a service that comes back.
+/// Otherwise it waits on the watch with no time limit: nothing wakes it but what the service
+/// says, and the stop ends that wait too.
+pub fn follow_status(
+    stop: &Stop,
+    retry: Duration,
+    mut connect: impl FnMut() -> Result<HostApiClient, String>,
+    mut news: impl FnMut(StatusNews),
+    mut lost: impl FnMut(&str),
+) {
+    while !stop.is_stopped() {
+        let watched = connect().and_then(|client| {
+            client
+                .watch_status()
+                .map_err(|error| format!("the status cannot be watched: {error}"))
+        });
+        let mut stream = match watched {
+            Ok(stream) => stream,
+            Err(why) => {
+                lost(&why);
+                wait(stop, retry);
+                continue;
+            }
+        };
+        // Every transport gives a closer; one that did not would hold the stop until the
+        // service closed the watch.
+        let _closing = match stream.closer() {
+            Ok(closer) => Some(stop.close_on_stop(closer)),
+            Err(error) => {
+                lost(&format!(
+                    "the watch of the status cannot be ended on a stop: {error}"
+                ));
+                None
+            }
+        };
+        loop {
+            match stream.next(UNTIL_CLOSED) {
+                Ok(Some(said)) => news(said),
+                Ok(None) => {}
+                Err(error) => {
+                    if !stop.is_stopped() {
+                        lost(&format!("the watch of the status ended: {error}"));
+                    }
+                    break;
+                }
+            }
+        }
+        wait(stop, retry);
+    }
 }
 
 /// Runs `run` on a thread named `name`. A thread that cannot start is logged, and `None`

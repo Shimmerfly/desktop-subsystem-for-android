@@ -1250,8 +1250,16 @@ impl Shared {
         self.state_bells.ring();
     }
 
+    /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
+    /// window manager binds its ports to the VM and hears of a new one at once.
     fn set_vm_id(&self, vm_id: Option<String>) {
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = vm_id;
+        let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
+        if *known == vm_id {
+            return;
+        }
+        *known = vm_id;
+        drop(known);
+        self.state_bells.ring();
     }
 
     /// Forgets why an earlier boot stopped, once a newer one is up and well. Shown beside a
@@ -1259,7 +1267,16 @@ impl Shared {
     /// an update went on reading "was built from a different protocol definition" after the
     /// updated guest had connected.
     fn forget_last_reason(&self) {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+        let forgot = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .take()
+            .is_some();
+        if forgot {
+            self.state_bells.ring();
+        }
     }
 
     fn set_problem(&self, problem: Option<BootProblem>) {
@@ -2339,6 +2356,9 @@ impl Session {
                 why: why.to_string(),
                 diagnostics: None,
             });
+            drop(status);
+            // The reason is part of what a watch of the state is told.
+            self.shared.state_bells.ring();
         }
     }
 
@@ -4768,6 +4788,9 @@ impl Drop for Session {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        // The session is gone: whoever waits for its next change of state, holding it only
+        // weakly, wakes to find that out.
+        self.shared.state_bells.ring();
     }
 }
 

@@ -50,9 +50,6 @@ const TICK: Duration = MANAGER_TICK;
 /// take, so a late window host is let go within a fifth of [`PRESENT_WAIT`] of its deadline.
 /// (The Windows host waits for each answer on the frame's own thread instead.)
 const PRESENT_TICK: Duration = Duration::from_millis(PRESENT_WAIT.as_millis() as u64 / 5);
-/// How often the user's window settings for each app are read again.
-const APP_WINDOWS_EVERY: Duration = Duration::from_secs(30);
-
 /// Where the window manager finds what it serves.
 pub struct Places {
     /// The window hosts' socket.
@@ -287,22 +284,6 @@ fn app_windows(host_api: &Path) -> Result<AppWindows, String> {
     client.app_windows().map_err(|e| e.to_string())
 }
 
-/// Reads the user's window settings for each app now and then.
-fn watch_app_windows(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Arc<AtomicBool>) {
-    let _ = thread::Builder::new()
-        .name("dsa-wm-app-windows".into())
-        .spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(apps) = app_windows(&host_api) {
-                    if events.send(ManagerEvent::AppWindows(apps)).is_err() {
-                        return;
-                    }
-                }
-                thread::sleep(APP_WINDOWS_EVERY);
-            }
-        });
-}
-
 /// Sends the manager's requests to the guest. A request to end a task that does not get
 /// through opens the task's window again.
 fn serve_requests(
@@ -408,26 +389,14 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
             .env
             .push(("DSA_RENDERER".into(), places.renderer.display().to_string()));
     }
+    // Fed below, once the manager's events can carry the app window settings that come with it.
     let presence = SharedPresence::new();
-    {
-        let host_api = places.host_api.clone();
-        if let Err(why) = follow_presence(
-            move || connect(&host_api),
-            Arc::clone(&presence),
-            Arc::clone(&stop),
-        ) {
-            log(&format!(
-                "graphics: Android's state cannot be followed ({why}); the renderer starts \
-                 only once"
-            ));
-        }
-    }
     if let Err(why) = spawn_supervisor_for(
         Box::new(launcher),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         BUILD.to_string(),
         Arc::clone(&stop),
-        presence,
+        Arc::clone(&presence),
     ) {
         log(&format!(
             "graphics: the renderer cannot be started ({why}); task windows open but show no \
@@ -451,7 +420,29 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         drawn.clone(),
     );
     watch_tasks(places.host_api.clone(), events.clone());
-    watch_app_windows(places.host_api.clone(), events.clone(), Arc::clone(&stop));
+    // Whether Android runs, from the service's watch of the status, which also says when the
+    // settings were saved: the app window settings are read when the watch begins and then.
+    {
+        let host_api = places.host_api.clone();
+        let settings_api = places.host_api.clone();
+        let settings_events = events.clone();
+        if let Err(why) = follow_presence(
+            move || connect(&host_api),
+            presence,
+            stop_signal.clone(),
+            move || match app_windows(&settings_api) {
+                Ok(apps) => {
+                    let _ = settings_events.send(ManagerEvent::AppWindows(apps));
+                }
+                Err(why) => log(&format!("the window settings of apps cannot be read: {why}")),
+            },
+        ) {
+            log(&format!(
+                "graphics: Android's state cannot be followed ({why}); the renderer starts \
+                 only once"
+            ));
+        }
+    }
     drop(events);
     let launcher = Arc::new(AppLauncher {
         folder: places.apps.clone(),

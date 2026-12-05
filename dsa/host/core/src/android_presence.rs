@@ -23,22 +23,24 @@
 //!
 //! [`SharedPresence`] is the same rule shared between the threads that feed it and those that
 //! follow it, and [`follow_in_background`] feeds it from the service on a thread of its own,
-//! for a host whose window manager has no status poll of its own.
+//! for a host whose window manager does not follow the status itself.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::host_api::HostApiClient;
+use dsa_transport::Stop;
+
+use crate::host_api::{HostApiClient, StatusNews};
 use crate::session::SessionState;
 
 /// How long Android stays stopped before the renderer ends and what was held for it is
 /// released. A restart of Android stops and starts it within this time.
 pub const STOP_LINGER: Duration = Duration::from_secs(10);
 
-/// How often [`follow_in_background`] asks the service for the session state.
-pub const FOLLOW_EVERY: Duration = Duration::from_millis(250);
+/// How long [`follow_in_background`] waits before it tries the service again, when it could
+/// not be reached or its watch of the status ended.
+pub const RETRY: Duration = Duration::from_secs(1);
 
 /// Where Android is, as far as the host's processes need to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,33 +241,44 @@ impl SharedPresence {
     }
 }
 
-/// Feeds `presence` with the session state the service reports, every [`FOLLOW_EVERY`], on a
-/// thread of its own until `stop` is set. `connect` opens a connection to the service; one
-/// that fails, or breaks, is opened again on the next round.
+/// Feeds `presence` with the session state the service reports, on a thread of its own until
+/// `stop` comes: the state when the watch of the status begins, and each change the service
+/// sends ([`crate::follower::follow_status`]). The thread sleeps while the state stays.
+/// `connect` opens a connection to the service; while it cannot, or after the watch ended,
+/// it tries again after [`RETRY`], and the state stays as it was.
+///
+/// `read_settings` is called when each watch begins and each time the service says settings
+/// were saved, so a window manager that follows settings of the service reads them then, on
+/// the same connection's news, and never on a timer.
 pub fn follow_in_background(
-    mut connect: impl FnMut() -> Result<HostApiClient, String> + Send + 'static,
+    connect: impl FnMut() -> Result<HostApiClient, String> + Send + 'static,
     presence: Arc<SharedPresence>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
+    mut read_settings: impl FnMut() + Send + 'static,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("dsa-android-presence".into())
         .spawn(move || {
-            let mut client: Option<HostApiClient> = None;
-            while !stop.load(Ordering::Relaxed) {
-                if client.is_none() {
-                    client = connect().ok();
-                }
-                let state = match client.as_mut().map(HostApiClient::status) {
-                    Some(Ok(status)) => Some(status.state),
-                    Some(Err(_)) => {
-                        client = None;
-                        None
+            // Whether the next status is the first of a watch.
+            let fresh = std::cell::Cell::new(true);
+            crate::follower::follow_status(
+                &stop,
+                RETRY,
+                connect,
+                |news| match news {
+                    StatusNews::Status(now) => {
+                        presence.observe(Some(now.state));
+                        if fresh.replace(false) {
+                            read_settings();
+                        }
                     }
-                    None => None,
-                };
-                presence.observe(state);
-                thread::sleep(FOLLOW_EVERY);
-            }
+                    StatusNews::SettingsChanged => read_settings(),
+                },
+                |_| {
+                    fresh.set(true);
+                    presence.observe(None);
+                },
+            )
         })
 }
 

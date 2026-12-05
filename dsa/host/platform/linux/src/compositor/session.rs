@@ -743,9 +743,11 @@ fn start_renderer(
     };
     let fds: CurrentFds = Arc::default();
     let client = RendererClient::new(sink, Arc::clone(&fds), render_gpu, Box::new(log));
-    let stop = Arc::new(AtomicBool::new(false));
+    // Nothing stops these: they live as long as the compositor.
+    let stop = dsa_transport::Stop::new();
     let presence = SharedPresence::new();
-    if let Err(why) = follow_presence(connect, Arc::clone(&presence), Arc::clone(&stop)) {
+    // This window manager follows no settings of the service while it runs.
+    if let Err(why) = follow_presence(connect, Arc::clone(&presence), stop.clone(), || {}) {
         log(&format!(
             "graphics: Android's state cannot be followed ({why}); the renderer starts only \
              once"
@@ -755,7 +757,7 @@ fn start_renderer(
         Box::new(UnixLauncher::installed(fds)),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         format!("dsa-compositor {BUILD}"),
-        stop,
+        stop.shared_flag(),
         presence,
     ) {
         log(&format!(

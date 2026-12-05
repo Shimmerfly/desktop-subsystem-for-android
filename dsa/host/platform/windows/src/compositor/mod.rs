@@ -89,7 +89,7 @@ use dsa_host_core::compositor::{
     GraphicsRenderer, GraphicsStreamKind, StreamTracker, GRAPHICS_COMMAND_PORT,
     GRAPHICS_PROCESS_PIPE_PORT,
 };
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::memory::{IdleTrim, IDLE_TRIM_DELAY};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
@@ -108,9 +108,14 @@ use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 
-/// How often the window manager reads the input trace setting again while it runs: a trace
-/// turned off lets go of what it keeps within this.
-const TRACE_SETTING_EVERY: Duration = Duration::from_secs(30);
+/// How long the window manager waits before it tries the service again, when it could not be
+/// reached or its watch of the status ended. There is no event for a service that comes back;
+/// Android is stopped while the service is away, so nothing waits on this but the next start.
+const STATUS_RETRY: Duration = Duration::from_secs(1);
+
+/// How long the window manager waits for the service's answer when it reads the settings it
+/// follows.
+const SETTINGS_ANSWER: Duration = Duration::from_secs(5);
 
 /// Configuration for the user-session compositor.
 #[derive(Debug, Clone)]
@@ -125,8 +130,6 @@ pub struct CompositorConfig {
     pub mutex_name: String,
     /// Optional log folder (defaults to `%LOCALAPPDATA%\DSA\logs`).
     pub log_dir: Option<PathBuf>,
-    /// How often to poll the local API for VM state updates.
-    pub status_poll_interval: Duration,
 }
 
 impl Default for CompositorConfig {
@@ -137,7 +140,6 @@ impl Default for CompositorConfig {
             process_pipe_port: GRAPHICS_PROCESS_PIPE_PORT,
             mutex_name: DEFAULT_MUTEX_NAME.into(),
             log_dir: None,
-            status_poll_interval: Duration::from_millis(100),
         }
     }
 }
@@ -569,79 +571,106 @@ impl Compositor {
         let system_settings_thread = self.start_system_settings(&flag, screen);
         let gamepads_thread = self.start_gamepads(&stop);
 
-        // 1. Monitor thread that tracks the VM ID and state via the local API.
-        let monitor_stop = Arc::clone(&flag);
+        // 1. The thread that follows the service's watch of the status: whether Android runs,
+        // the VM the graphics ports bind to, and the settings the window manager follows (the
+        // input trace, the app window settings), which it reads as each watch begins and again
+        // each time the service says settings were saved. It sleeps while none of that
+        // changes. The monitors are not read here: the system settings' hidden window records
+        // them when Windows announces a display change.
+        let monitor_stop = stop.clone();
         let monitor_slot = self.vm_id_slot.clone();
-        let monitor_connector_factory = (self.local_api_connector)();
-        let poll_interval = self.config.status_poll_interval;
+        let monitor_connector = (self.local_api_connector)();
         let monitor_logger = self.logger.clone();
         let monitor_presence = self.presence.clone();
-        let observe = move |state: Option<SessionState>| {
-            if let Some(presence) = &monitor_presence {
-                presence.observe(state);
-            }
-        };
+        let app_window_events = task_windows.app_window_events.clone();
 
         let monitor_thread = thread::Builder::new()
             .name("dsa-wm-monitor".into())
             .spawn(move || {
-                let mut connector = monitor_connector_factory;
-                let mut client_opt: Option<HostApiClient> = None;
-                let mut monitors = crate::monitors::MonitorWatch::default();
-                let mut trace_asked: Option<Instant> = None;
-
-                while !monitor_stop.load(Ordering::Relaxed) {
-                    // The next start of Android sizes its display from this record.
-                    if let Err(why) = monitors.check() {
-                        if let Some(logger) = &monitor_logger {
-                            logger.log(&why);
-                        }
+                let connector = std::cell::RefCell::new(monitor_connector);
+                let log = |line: &str| {
+                    if let Some(logger) = &monitor_logger {
+                        logger.log(line);
                     }
-                    let client = match client_opt.as_mut() {
-                        Some(c) => c,
-                        None => {
-                            match HostApiClient::connect(
-                                &mut *connector,
-                                "dsa-wm",
-                                Duration::from_secs(1),
-                            ) {
-                                Ok(c) => {
-                                    client_opt = Some(c);
-                                    client_opt.as_mut().expect("client set")
-                                }
-                                Err(_) => {
-                                    // The service cannot be asked: the VM stays as it was.
-                                    observe(None);
-                                    thread::sleep(poll_interval);
-                                    continue;
-                                }
-                            }
+                };
+                let observe = |state: Option<SessionState>| {
+                    if let Some(presence) = &monitor_presence {
+                        presence.observe(state);
+                    }
+                };
+                // Whether the next status is the first of a watch, and whether the service
+                // being away was said already.
+                let fresh = std::cell::Cell::new(true);
+                let said = std::cell::Cell::new(false);
+                let mut last_apps: Option<dsa_host_core::app_windows::AppWindows> = None;
+                let mut read_settings = || {
+                    let connected = HostApiClient::connect(
+                        &mut **connector.borrow_mut(),
+                        "dsa-wm",
+                        SETTINGS_ANSWER,
+                    );
+                    let mut client = match connected {
+                        Ok(client) => client,
+                        Err(why) => {
+                            log(&format!("cannot read the settings the window manager follows: {why}"));
+                            return;
                         }
                     };
-
-                    match client.status() {
-                        Ok(status) => {
-                            observe(Some(status.state));
-                            // The guest renders (surfaceflinger, the boot animation)
-                            // while it boots, before the agent connects, so the
-                            // listeners stay bound whenever the VM is running.
-                            let new_id = if matches!(
-                                status.state,
+                    // The input trace follows its setting while the window manager runs, so
+                    // turning it off lets go of the copy of each window's last frame it keeps
+                    // without a restart.
+                    match client.settings() {
+                        Ok(report) => crate::compositor::log::follow_input_trace_setting(
+                            report.settings.input_trace,
+                        ),
+                        Err(why) => log(&format!("cannot read the input trace setting: {why}")),
+                    }
+                    // A change made in the settings app applies to the next window that opens.
+                    if let Some(events) = &app_window_events {
+                        match client.app_windows() {
+                            Ok(apps) => {
+                                if last_apps.as_ref() != Some(&apps) {
+                                    last_apps = Some(apps.clone());
+                                    let _ = events.send(ManagerEvent::AppWindows(apps));
+                                }
+                            }
+                            Err(why) => {
+                                log(&format!("cannot read the window settings of apps: {why}"))
+                            }
+                        }
+                    }
+                };
+                dsa_host_core::follower::follow_status(
+                    &monitor_stop,
+                    STATUS_RETRY,
+                    || {
+                        HostApiClient::connect(
+                            &mut **connector.borrow_mut(),
+                            "dsa-wm",
+                            Duration::from_secs(1),
+                        )
+                        .map_err(|why| why.to_string())
+                    },
+                    |news| match news {
+                        StatusNews::Status(now) => {
+                            said.set(false);
+                            observe(Some(now.state));
+                            // The guest renders (surfaceflinger, the boot animation) while it
+                            // boots, before the agent connects, so the listeners stay bound
+                            // whenever the VM is running.
+                            let running = matches!(
+                                now.state,
                                 SessionState::Starting
                                     | SessionState::Stalled
                                     | SessionState::Active
                                     | SessionState::Dozing
                                     | SessionState::Frozen
-                            ) {
-                                client
-                                    .vm_id()
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|id_str| id_str.parse::<Guid>().ok())
+                            );
+                            let new_id = if running {
+                                now.vm_id.as_deref().and_then(|id| id.parse::<Guid>().ok())
                             } else {
                                 None
                             };
-
                             let mut changed = false;
                             let new_id = monitor_slot.update(|slot| {
                                 let new_id =
@@ -650,41 +679,28 @@ impl Compositor {
                                 new_id
                             });
                             if changed {
-                                if let Some(logger) = &monitor_logger {
-                                    logger.log(&format!(
-                                        "VM state changed: {:?}, ID: {:?}",
-                                        status.state, new_id
-                                    ));
-                                }
+                                log(&format!(
+                                    "VM state changed: {:?}, ID: {:?}",
+                                    now.state, new_id
+                                ));
+                            }
+                            if fresh.replace(false) {
+                                read_settings();
                             }
                         }
-                        Err(_) => {
-                            client_opt = None;
-                            // No answer is no word about the VM: it stays as it was.
-                            monitor_slot.update(|slot| {
-                                dsa_host_core::renderer::vm_after_asking(slot, None)
-                            });
-                            observe(None);
+                        StatusNews::SettingsChanged => read_settings(),
+                    },
+                    |why| {
+                        fresh.set(true);
+                        // No answer is no word about the VM: it stays as it was.
+                        monitor_slot
+                            .update(|slot| dsa_host_core::renderer::vm_after_asking(slot, None));
+                        observe(None);
+                        if !said.replace(true) {
+                            log(&format!("the state of Android cannot be followed for now: {why}"));
                         }
-                    }
-
-                    // The input trace follows its setting while the window manager runs, so
-                    // turning it off lets go of the copy of each window's last frame it keeps
-                    // without a restart.
-                    if trace_asked.is_none_or(|at| at.elapsed() >= TRACE_SETTING_EVERY) {
-                        trace_asked = Some(Instant::now());
-                        if let Some(client) = client_opt.as_mut() {
-                            match client.settings() {
-                                Ok(report) => crate::compositor::log::follow_input_trace_setting(
-                                    report.settings.input_trace,
-                                ),
-                                Err(_) => client_opt = None,
-                            }
-                        }
-                    }
-
-                    thread::sleep(poll_interval);
-                }
+                    },
+                );
             })
             .expect("spawning compositor monitor thread");
 
@@ -1716,26 +1732,9 @@ impl Compositor {
             .map_err(|e| log(&format!("could not start the watch of tasks: {e}")))
             .ok();
 
-        let settings_events = events_tx.clone();
-        let settings_connector = (self.local_api_connector)();
-        let settings_stop = manager_stop.shared_flag();
-        let settings_logger = self.logger.clone();
-        let app_windows = thread::Builder::new()
-            .name("dsa-wm-app-windows".into())
-            .spawn(move || {
-                tasks::follow_app_windows(
-                    settings_connector,
-                    |apps| settings_events.send(ManagerEvent::AppWindows(apps)).is_ok(),
-                    settings_stop,
-                    settings_logger,
-                )
-            })
-            .map_err(|e| {
-                log(&format!(
-                    "could not start the watch of app window settings: {e}"
-                ))
-            })
-            .ok();
+        // The window settings of apps come from the thread that follows the service's watch
+        // of the status, as each watch begins and whenever settings are saved.
+        let app_window_events = Some(events_tx.clone());
 
         let request_events = events_tx;
         let request_connector = (self.local_api_connector)();
@@ -1763,12 +1762,12 @@ impl Compositor {
                 requester,
                 trimmer,
                 start_menu,
-                app_windows,
                 gestures_thread,
             ]
             .into_iter()
             .flatten()
             .collect(),
+            app_window_events,
         }
     }
 }
@@ -1791,6 +1790,8 @@ struct TaskWindowThreads {
     /// Stops the manager and the listener for the app window hosts.
     stop: Option<Stop>,
     threads: Vec<thread::JoinHandle<()>>,
+    /// Where the window settings of apps go to the manager, while there is one.
+    app_window_events: Option<mpsc::Sender<ManagerEvent>>,
 }
 
 impl TaskWindowThreads {

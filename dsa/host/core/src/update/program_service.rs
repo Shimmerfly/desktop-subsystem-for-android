@@ -242,6 +242,8 @@ pub enum CheckOutcome {
 pub struct ProgramStatus {
     pub notices: UpdateNotices,
     installing: Mutex<Option<String>>,
+    /// Rung when `installing` changes.
+    installing_bells: crate::queue::Bells,
     /// How far the update under way, or the last one, has got.
     progress: Mutex<Option<ProgramProgress>>,
 }
@@ -279,6 +281,11 @@ impl ProgramStatus {
     }
     fn set_installing(&self, version: Option<String>) {
         *self.installing.lock().unwrap_or_else(|e| e.into_inner()) = version;
+        self.installing_bells.ring();
+    }
+    /// Rings `bell` each time setup starts installing or stops.
+    pub fn ring_on_installing(&self, bell: &crate::queue::Bell) {
+        self.installing_bells.add(bell.clone());
     }
 }
 
@@ -1246,6 +1253,11 @@ impl UserAndroid for WithProgramStatus {
     }
     fn vm_id(&self) -> Option<String> {
         self.android.vm_id()
+    }
+    /// The Android's own changes, and setup starting or ending, which `last_reason` says.
+    fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
+        self.android.ring_on_status_change(bell);
+        self.status.ring_on_installing(bell);
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         self.android.watch_tasks()
