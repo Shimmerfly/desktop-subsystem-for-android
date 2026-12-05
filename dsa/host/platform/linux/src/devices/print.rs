@@ -43,7 +43,6 @@ use super::Log;
 static FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-devices print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
     thread_name: "dsa-print-job",
 };
 
@@ -64,10 +63,24 @@ pub trait Printer: Send + Sync {
 
 /// Shows the print dialog for the jobs of the user's Android until `stop`, reconnecting to the
 /// service whenever the connection ends. Each dialog runs on a thread of its own.
-pub fn serve(connector: Box<dyn Connector>, printer: Arc<dyn Printer>, stop: Stop, log: Log) {
+pub fn serve(
+    connector: Box<dyn Connector>,
+    mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
+    printer: Arc<dyn Printer>,
+    stop: Stop,
+    log: Log,
+) {
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+    follow_print_jobs(
+        connect,
+        &mut *starts,
+        &FOLLOWING,
+        &run,
+        &stop,
+        &log,
+        print_regions(),
+    );
 }
 
 /// This user's view of the memory the service made for print documents.

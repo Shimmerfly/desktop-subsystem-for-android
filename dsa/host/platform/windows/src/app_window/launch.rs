@@ -28,7 +28,7 @@ pub const START_ANDROID: Duration = dsa_host_core::host_api::APP_START_ANDROID;
 /// How long the window manager may take to open its pipe once started.
 pub const START_WINDOW_MANAGER: Duration = Duration::from_secs(20);
 
-/// How often the progress of either is looked at.
+/// How often the window manager's pipe is looked for while it starts.
 pub const POLL: Duration = Duration::from_millis(250);
 
 /// The build the window program names itself by on the local API.
@@ -50,14 +50,7 @@ pub fn ensure_android(api: &mut dyn Connector, waiting: impl FnMut()) -> Result<
     if let Err(why) = crate::monitors::record_current() {
         eprintln!("{BUILD}: {why}");
     }
-    ready_android(
-        SplashPurpose::Launch,
-        api,
-        BUILD,
-        START_ANDROID,
-        POLL,
-        waiting,
-    )
+    ready_android(SplashPurpose::Launch, api, BUILD, START_ANDROID, waiting)
 }
 
 /// Plays the boot animation in the waiting window until the user closes it, for the settings
@@ -69,18 +62,11 @@ pub fn preview_boot_animation(
     logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
 ) -> Result<(), String> {
     let mut logger = Some(logger);
-    ready_android(
-        SplashPurpose::Preview,
-        api,
-        BUILD,
-        START_ANDROID,
-        POLL,
-        || {
-            if let Some(logger) = logger.take() {
-                super::starting_splash::run_preview(logger);
-            }
-        },
-    )
+    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, || {
+        if let Some(logger) = logger.take() {
+            super::starting_splash::run_preview(logger);
+        }
+    })
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,

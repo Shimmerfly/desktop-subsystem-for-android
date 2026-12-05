@@ -12,6 +12,9 @@
 //! all, so an Android started with no window process running still gets the last known size.
 //! Without a record the size the image names stays.
 //!
+//! The window manager reads them again only when Windows announces a display change (its
+//! hidden settings window hears it), and records them only when they changed.
+//!
 //! Beside it they record the refresh rate of the fastest monitor, which the service reads
 //! every few seconds while Android runs ([`recorded_refresh`]): the guest's display refreshes
 //! at that rate, or at 60 Hz while energy saver is on. Without that record the guest keeps the
@@ -315,7 +318,8 @@ mod session {
     /// as last recorded.
     type Recorded = (Vec<Monitor>, Option<u32>, u32);
 
-    /// Keeps the record up to date from a loop that runs anyway.
+    /// Keeps the record up to date: called when Windows announces that the monitors may have
+    /// changed, it writes the record only when they did.
     #[derive(Default)]
     pub struct MonitorWatch {
         last: Option<Recorded>,

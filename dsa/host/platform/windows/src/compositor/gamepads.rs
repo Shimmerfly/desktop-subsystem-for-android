@@ -268,6 +268,7 @@ pub fn follow(
     let log = |line: &str| note(logger.as_deref(), line);
     gamepads::follow(
         &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         BUILD,
         &mut pads,
         &controllers_reach_android,

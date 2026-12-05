@@ -962,9 +962,11 @@ pub fn run_main(
             .name("dsa-wm-widgets".into())
             .spawn(move || {
                 let mut panels = MainPanels { reports: received };
+                let mut starts = dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone());
                 let connector = UnixLocalConnector { path: host_api };
                 dsa_host_core::widget_windows::sync(
                     Box::new(connector),
+                    &mut starts,
                     &mut panels,
                     &stop,
                     BUILD,

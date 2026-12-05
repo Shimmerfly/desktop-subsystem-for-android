@@ -282,7 +282,14 @@ pub fn sync(
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log: widget_windows::Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
-    widget_windows::sync(connector, windows, &stop, BUILD, log);
+    widget_windows::sync(
+        connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        windows,
+        &stop,
+        BUILD,
+        log,
+    );
 }
 
 /// The widget windows: Win32 layered windows on a thread of their own, which the watch

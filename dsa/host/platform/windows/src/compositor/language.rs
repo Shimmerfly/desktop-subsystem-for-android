@@ -79,7 +79,14 @@ pub fn serve(
         }),
         spelling: Box::new(|| Box::new(WindowsSpelling::new()) as Box<dyn SpellChecker>),
     };
-    server::serve(&mut *connector, BUILD, backends, &stop, log);
+    server::serve(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        backends,
+        &stop,
+        log,
+    );
 }
 
 /// COM for one of the services' threads, in the multithreaded apartment, for as long as the

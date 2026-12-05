@@ -12,7 +12,12 @@
 //!
 //! The host keeps one `host:track-devices` connection open to the server while it watches.
 //! The server holds it until the server ends, so its end marks the end of that server
-//! instance: a restart is seen even when the new server is up again before the next look.
+//! instance: a restart is seen even when the new server is up again before the next look. The
+//! server also sends its device list on it each time the list changes. A thread waits on the
+//! connection and wakes the watch for each, so while a server runs the host looks only when
+//! something changed: the list, the server's end, developer mode, the setting, or Android's
+//! state. Only while no server runs does it look again after a pause: no operating system
+//! tells when a program starts listening on a loopback port.
 //!
 //! A user who runs `adb disconnect` means it. When DSA was attached as a ready device, the
 //! same server instance still runs, and DSA is gone from its list, the host leaves it alone
@@ -29,9 +34,12 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::queue::Bell;
 
 /// The port the adb server listens on when `ANDROID_ADB_SERVER_PORT` does not name another.
 pub const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
@@ -39,8 +47,10 @@ pub const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
 /// The environment variable adb reads for its server's port.
 pub const ADB_SERVER_PORT_VARIABLE: &str = "ANDROID_ADB_SERVER_PORT";
 
-/// How often the host looks at the adb server. A look is one or two short loopback requests.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long the host waits before it looks for an adb server again while none runs: a look is
+/// one loopback connection that is refused. While a server runs nothing is looked at on a
+/// timer.
+pub const SERVER_LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The mDNS service type adb browses for.
 pub const MDNS_SERVICE_TYPE: &str = "_adb._tcp";
@@ -77,14 +87,65 @@ pub fn mdns_instance_name(port: u16) -> String {
 
 /// One connection to the adb server.
 pub trait AdbServerStream: Read + Write + Send {
-    /// Makes reads return at once with [`io::ErrorKind::WouldBlock`] when nothing has come,
-    /// so the host can see whether the server is still there without waiting on it.
-    fn set_nonblocking(&self, on: bool) -> io::Result<()>;
+    /// A second handle on the same connection, which a thread waits on with no time limit
+    /// while this one is kept to end it.
+    fn waiter(&self) -> io::Result<Box<dyn AdbServerStream>>;
+    /// Ends the connection both ways, so a thread waiting on it returns.
+    fn shutdown(&self);
 }
 
 impl AdbServerStream for TcpStream {
-    fn set_nonblocking(&self, on: bool) -> io::Result<()> {
-        TcpStream::set_nonblocking(self, on)
+    fn waiter(&self) -> io::Result<Box<dyn AdbServerStream>> {
+        let waiter = self.try_clone()?;
+        waiter.set_read_timeout(None)?;
+        Ok(Box::new(waiter))
+    }
+
+    fn shutdown(&self) {
+        let _ = TcpStream::shutdown(self, std::net::Shutdown::Both);
+    }
+}
+
+/// The `host:track-devices` connection of one server instance, and whether it has ended. A
+/// thread of its own waits on it and rings `bell` for each list the server sends and when it
+/// ends.
+struct Instance {
+    stream: Box<dyn AdbServerStream>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Instance {
+    fn follow(stream: Box<dyn AdbServerStream>, bell: &Bell) -> Result<Instance, AdbError> {
+        let mut waiter = stream.waiter()?;
+        let ended = Arc::new(AtomicBool::new(false));
+        let (told, bell) = (Arc::clone(&ended), bell.clone());
+        thread::Builder::new()
+            .name("dsa-adb-track".into())
+            .spawn(move || {
+                let mut buffer = [0u8; 1024];
+                loop {
+                    match waiter.read(&mut buffer) {
+                        // A new device list: what it says is asked for at the next look.
+                        Ok(n) if n > 0 => bell.ring(),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        _ => break,
+                    }
+                }
+                told.store(true, Ordering::SeqCst);
+                bell.ring();
+            })?;
+        Ok(Instance { stream, ended })
+    }
+
+    fn alive(&self) -> bool {
+        !self.ended.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // Ends the thread that waits on it.
+        self.stream.shutdown();
     }
 }
 
@@ -282,7 +343,9 @@ pub struct Wanted {
 pub struct AutoConnect {
     link: AdbServerLink,
     /// The `host:track-devices` connection of the server instance being watched.
-    instance: Option<Box<dyn AdbServerStream>>,
+    instance: Option<Instance>,
+    /// Rung for each device list the server sends and when its instance ends.
+    bell: Bell,
     /// The port DSA asked this server to connect, or saw it list.
     ours: Option<u16>,
     /// The port this server listed as a ready device.
@@ -301,6 +364,7 @@ impl AutoConnect {
         AutoConnect {
             link,
             instance: None,
+            bell: Bell::new(),
             ours: None,
             attached: None,
             stay_away: false,
@@ -315,6 +379,12 @@ impl AutoConnect {
         self.state
     }
 
+    /// Rung each time the watched server sends its device list and when it ends: the moments
+    /// to look again.
+    pub fn bell(&self) -> Bell {
+        self.bell.clone()
+    }
+
     /// Looks at the adb server once and does what `wanted` calls for.
     pub fn look(&mut self, wanted: Wanted) -> AutoConnectState {
         let state = self.decide(wanted);
@@ -326,7 +396,11 @@ impl AutoConnect {
     }
 
     fn decide(&mut self, wanted: Wanted) -> AutoConnectState {
-        if self.instance.is_some() && !self.instance_alive() {
+        if self
+            .instance
+            .as_ref()
+            .is_some_and(|instance| !instance.alive())
+        {
             eprintln!("adb auto-connect: the adb server stopped");
             self.forget_instance();
         }
@@ -435,31 +509,12 @@ impl AutoConnect {
         }
     }
 
-    /// Opens the connection that lasts as long as the server instance.
-    fn track(&self) -> Result<Box<dyn AdbServerStream>, AdbError> {
+    /// Opens the connection that lasts as long as the server instance, and follows it.
+    fn track(&self) -> Result<Instance, AdbError> {
         let mut stream = (self.link)()?;
         send_request(&mut stream, "host:track-devices")?;
         read_status(&mut stream)?;
-        stream.set_nonblocking(true)?;
-        Ok(stream)
-    }
-
-    /// Whether the server instance's tracking connection is still open. What the server sent
-    /// on it (each change of its list) is read and dropped.
-    fn instance_alive(&mut self) -> bool {
-        let Some(tracker) = self.instance.as_mut() else {
-            return false;
-        };
-        let mut buffer = [0u8; 1024];
-        loop {
-            match tracker.read(&mut buffer) {
-                Ok(0) => return false,
-                Ok(_) => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return false,
-            }
-        }
+        Instance::follow(stream, &self.bell)
     }
 
     fn disconnect(&self, port: u16) {
@@ -512,13 +567,18 @@ struct Inputs {
 
 struct WatchShared {
     inputs: Mutex<Inputs>,
-    wake: Condvar,
+    /// Rung by a change of the inputs, by the server's tracking connection, and by whatever
+    /// else changes what a look decides (Android's state, [`AutoConnectWatcher::bell`]).
+    wake: Bell,
     state: Mutex<AutoConnectState>,
+    /// Told each time `state` changes ([`AutoConnectWatcher::on_change`]).
+    #[allow(clippy::type_complexity)]
+    on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
-/// Runs [`AutoConnect`] on a thread of its own, looking every interval and at once when
-/// developer mode or the setting changes. Dropping it detaches DSA as developer mode's end
-/// does, then stops.
+/// Runs [`AutoConnect`] on a thread of its own, looking when something rings its bell: developer
+/// mode or the setting changes, Android's state changes, or the adb server sends its device
+/// list or ends. Dropping it detaches DSA as developer mode's end does, then stops.
 pub struct AutoConnectWatcher {
     shared: Arc<WatchShared>,
     thread: Option<JoinHandle<()>>,
@@ -528,10 +588,13 @@ impl AutoConnectWatcher {
     /// Starts watching through `link`. `guest_ready` says whether the user's Android can answer
     /// adb. It starts with developer mode off and auto-connect on, so nothing is sent until
     /// [`AutoConnectWatcher::set_developer_mode`] gives a port.
+    /// `server_look` is how long it waits before looking for a server again while none runs
+    /// ([`SERVER_LOOK_INTERVAL`]); with a server running it looks only when something rings.
+    /// Whoever knows when `guest_ready` changes rings [`AutoConnectWatcher::bell`] then.
     pub fn start(
         link: AdbServerLink,
         guest_ready: Arc<dyn Fn() -> bool + Send + Sync>,
-        interval: Duration,
+        server_look: Duration,
     ) -> io::Result<AutoConnectWatcher> {
         let shared = Arc::new(WatchShared {
             inputs: Mutex::new(Inputs {
@@ -540,19 +603,25 @@ impl AutoConnectWatcher {
                 stop: false,
                 changed: false,
             }),
-            wake: Condvar::new(),
+            wake: Bell::new(),
             state: Mutex::new(AutoConnectState::Off),
+            on_change: Mutex::new(None),
         });
         let thread = {
             let shared = Arc::clone(&shared);
             thread::Builder::new()
                 .name("dsa-adb-auto-connect".into())
-                .spawn(move || watch(AutoConnect::new(link), guest_ready, interval, shared))?
+                .spawn(move || watch(AutoConnect::new(link), guest_ready, server_look, shared))?
         };
         Ok(AutoConnectWatcher {
             shared,
             thread: Some(thread),
         })
+    }
+
+    /// The bell that makes the watcher look again: rung when what `guest_ready` says changes.
+    pub fn bell(&self) -> Bell {
+        self.shared.wake.clone()
     }
 
     /// Developer mode's port while it is on, `None` when it is off.
@@ -570,11 +639,22 @@ impl AutoConnectWatcher {
         *self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Calls `tell` each time [`state`](Self::state) changes from now on, so whoever shows
+    /// it hears of the change rather than asking.
+    pub fn on_change(&self, tell: Box<dyn Fn() + Send + Sync>) {
+        *self
+            .shared
+            .on_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tell);
+    }
+
     fn change(&self, apply: impl FnOnce(&mut Inputs)) {
         let mut inputs = self.shared.inputs.lock().unwrap_or_else(|e| e.into_inner());
         apply(&mut inputs);
         inputs.changed = true;
-        self.shared.wake.notify_all();
+        drop(inputs);
+        self.shared.wake.ring();
     }
 }
 
@@ -584,15 +664,21 @@ impl Drop for AutoConnectWatcher {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // Whoever rings it on a change lets it go.
+        self.shared.wake.close();
     }
 }
 
 fn watch(
     mut auto: AutoConnect,
     guest_ready: Arc<dyn Fn() -> bool + Send + Sync>,
-    interval: Duration,
+    server_look: Duration,
     shared: Arc<WatchShared>,
 ) {
+    // The server's tracking connection rings the watch's own bell, through a thread that
+    // waits on it; the watch waits on one bell for everything.
+    auto.bell = shared.wake.clone();
+    let mut seen = 0;
     loop {
         let (wanted, stop) = {
             let mut inputs = shared.inputs.lock().unwrap_or_else(|e| e.into_inner());
@@ -621,15 +707,30 @@ fn watch(
             }
         };
         let state = auto.look(wanted);
-        *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        let changed = {
+            let mut known = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *known != state;
+            *known = state;
+            changed
+        };
+        if changed {
+            if let Some(tell) = shared
+                .on_change
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                tell();
+            }
+        }
         if stop {
             return;
         }
-        let inputs = shared.inputs.lock().unwrap_or_else(|e| e.into_inner());
-        if !inputs.changed && !inputs.stop {
-            let _ = shared
-                .wake
-                .wait_timeout_while(inputs, interval, |inputs| !inputs.changed && !inputs.stop);
+        // No event says when an adb server starts listening, so only then is there a pause.
+        let deadline =
+            (state == AutoConnectState::WaitingForServer).then(|| Instant::now() + server_look);
+        if !shared.wake.wait_until(&mut seen, deadline) {
+            return;
         }
     }
 }
@@ -654,6 +755,18 @@ pub mod fake {
         connections: usize,
         /// The state a device connected with `host:connect` is listed in.
         connected_state: String,
+        /// The `host:track-devices` connections, each sent the list again when it changes.
+        trackers: Vec<TcpStream>,
+    }
+
+    impl State {
+        /// Sends the list to every tracking connection, as a real server does on each change.
+        fn tell_trackers(&mut self) {
+            let devices = list(&self.devices);
+            let message = format!("{:04x}{devices}", devices.len());
+            self.trackers
+                .retain_mut(|tracker| tracker.write_all(message.as_bytes()).is_ok());
+        }
     }
 
     /// A fake adb server. It starts running.
@@ -707,6 +820,7 @@ pub mod fake {
             for stream in state.open.drain(..) {
                 let _ = stream.shutdown(Shutdown::Both);
             }
+            state.trackers.clear();
             state.devices.clear();
         }
 
@@ -718,11 +832,9 @@ pub mod fake {
 
         /// Removes a device from the list, as `adb disconnect <serial>` does.
         pub fn forget(&self, serial: &str) {
-            self.state
-                .lock()
-                .unwrap()
-                .devices
-                .retain(|device| device.serial != serial);
+            let mut state = self.state.lock().unwrap();
+            state.devices.retain(|device| device.serial != serial);
+            state.tell_trackers();
         }
 
         /// Lists `serial`, as a user's own `adb connect` does.
@@ -733,6 +845,7 @@ pub mod fake {
                 serial: serial.into(),
                 state: device_state.into(),
             });
+            state.tell_trackers();
         }
 
         /// The state the next devices `host:connect` adds are listed in.
@@ -825,9 +938,12 @@ pub mod fake {
         state_now.requests.push(request.clone());
         if request == "host:track-devices" {
             let devices = list(&state_now.devices);
-            drop(state_now);
             let _ = stream.write_all(b"OKAY");
             let _ = stream.write_all(format!("{:04x}{devices}", devices.len()).as_bytes());
+            if let Ok(tracker) = stream.try_clone() {
+                state_now.trackers.push(tracker);
+            }
+            drop(state_now);
             // Held open until the instance ends.
             let mut sink = [0u8; 64];
             while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
@@ -847,6 +963,7 @@ pub mod fake {
                     serial: serial.into(),
                     state: device_state,
                 });
+                state_now.tell_trackers();
             }
             drop(state_now);
             reply(&mut stream, true, &format!("connected to {serial}"));
@@ -854,6 +971,9 @@ pub mod fake {
             let before = state_now.devices.len();
             state_now.devices.retain(|device| device.serial != serial);
             let removed = state_now.devices.len() != before;
+            if removed {
+                state_now.tell_trackers();
+            }
             drop(state_now);
             if removed {
                 reply(&mut stream, true, &format!("disconnected {serial}"));

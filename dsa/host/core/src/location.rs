@@ -22,7 +22,7 @@ use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 use dsa_transport::{Connector, Stop};
 
-use crate::follower::wait;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::Bell;
 
@@ -470,12 +470,11 @@ impl LocationHub {
 
 /// How long the watcher waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the watcher waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// Gives the location of the host to the caller's Android through the local API until `stop`
 /// is set: runs `provider` while the Android wants locations, and sends what it reports. A
-/// lost connection stops the provider and is made again.
+/// lost connection stops the provider and is made again as [`Reconnect`] says, so a service
+/// that is away wakes nothing until `starts` says it listens.
 ///
 /// A thread of the connection's own waits for the Android's wishes with no time limit; this
 /// thread, which runs the provider, sleeps until a wish, a report or the platform's word that
@@ -483,13 +482,15 @@ const RETRY: Duration = Duration::from_secs(2);
 /// on a timer.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     provider: &mut dyn LocationProvider,
     stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_location())
             .and_then(|stream| {
@@ -505,7 +506,6 @@ pub fn follow(
                     log(&line);
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -586,7 +586,8 @@ pub fn follow(
                         Err(why) => {
                             watch_failed = true;
                             log(&format!(
-                                "location: a change of the location permission cannot be                                  followed, so Android must ask again after it: {why}"
+                                "location: a change of the location permission cannot be \
+                                 followed, so Android must ask again after it: {why}"
                             ));
                         }
                     }
@@ -620,7 +621,7 @@ pub fn follow(
             closer.close();
         });
         drop(bridge);
-        wait(stop, RETRY);
+        reach.ended();
     }
 }
 

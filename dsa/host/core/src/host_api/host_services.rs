@@ -579,21 +579,15 @@ impl HostApiClient {
 
 /// A connection that watches the caller's passkey ceremonies.
 pub struct PasskeyCeremonyWatch {
-    connection: Box<dyn Connection>,
+    pub(super) connection: Box<dyn Connection>,
 }
 
 impl PasskeyCeremonyWatch {
-    /// Ends this watch from another thread: a `next` waiting now returns an error at once,
-    /// and so does every later one.
-    pub fn closer(&self) -> Result<dsa_transport::Closer, ClientError> {
-        self.connection.closer().map_err(ClientError::Transport)
-    }
-
-    /// The next ceremony or withdrawal, waiting at most `timeout`. `Ok(None)` means nothing
-    /// came in time; an error means the connection has ended or the service sent something
-    /// else.
+    /// The next ceremony or withdrawal, waiting at most `timeout`, or with no time limit for
+    /// [`super::UNTIL_CLOSED`]. `Ok(None)` means nothing came in time; an error means the
+    /// connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PasskeyEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(super::wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),

@@ -188,10 +188,6 @@ fn with_super_size(list: &str, bytes: u64) -> String {
         .join(";")
 }
 
-/// How often the host looks at how many pages of the mapped disks the VM's process holds.
-/// The look is one process counter.
-pub const MAPPED_PAGES_CHECK: Duration = Duration::from_secs(10);
-
 /// The pages of the mapped disks the VM's process may hold before the host takes them out of
 /// its working set, in KiB. What Android uses all the time (the code it runs while it dozes)
 /// comes back at once and stays below this, so an idle Android is not given back to every
@@ -245,6 +241,20 @@ impl MappedPagesTrim {
             && self
                 .last
                 .is_none_or(|last| now.saturating_duration_since(last) >= MAPPED_PAGES_GAP)
+    }
+
+    /// When [`due`](Self::due) can next say yes without anything else changing, with the VM's
+    /// process holding `mapped_kb` of the disks' pages: the end of the gap after the last
+    /// give-back, while they are at the floor or above. `None` below the floor, or when it is
+    /// due now: then only something that can change how many pages the VM holds (its state,
+    /// an app's window opening or closing) is a reason to look again.
+    pub fn next_due(&self, now: Instant, mapped_kb: u64) -> Option<Instant> {
+        if mapped_kb < MAPPED_PAGES_FLOOR_KB {
+            return None;
+        }
+        self.last
+            .map(|last| last + MAPPED_PAGES_GAP)
+            .filter(|at| *at > now)
     }
 
     /// Takes in a give-back at `now` that failed: the next try waits [`MAPPED_PAGES_GAP`], as
@@ -308,11 +318,27 @@ mod tests {
         let start = Instant::now();
         let mut trim = MappedPagesTrim::new();
         trim.gave_back(start, 480 << 10, 1 << 10);
-        assert!(!trim.due(start + MAPPED_PAGES_CHECK, 200 << 10));
+        assert!(!trim.due(start + Duration::from_secs(10), 200 << 10));
         assert!(!trim.due(start + MAPPED_PAGES_GAP - Duration::from_secs(1), 200 << 10));
         assert!(trim.due(start + MAPPED_PAGES_GAP, 200 << 10));
         // Below the floor it waits, however long it has been.
         assert!(!trim.due(start + 10 * MAPPED_PAGES_GAP, 17 << 10));
+    }
+
+    #[test]
+    fn nfr3_the_mapped_pages_are_next_due_at_a_known_moment_or_on_a_change() {
+        let start = Instant::now();
+        let mut trim = MappedPagesTrim::new();
+        // Below the floor nothing is due until something changes what the VM holds.
+        assert_eq!(trim.next_due(start, 17 << 10), None);
+        trim.gave_back(start, 480 << 10, 1 << 10);
+        // At the floor or above after a give-back: the end of the gap, and not before.
+        assert_eq!(
+            trim.next_due(start, 200 << 10),
+            Some(start + MAPPED_PAGES_GAP)
+        );
+        assert_eq!(trim.next_due(start, 1 << 10), None);
+        assert_eq!(trim.next_due(start + MAPPED_PAGES_GAP, 200 << 10), None);
     }
 
     #[test]

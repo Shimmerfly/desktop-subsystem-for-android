@@ -290,3 +290,29 @@ fn fr20_ending_the_watcher_detaches_dsa() {
         vec![DISCONNECT]
     );
 }
+
+/// Longer than any test runs: a watcher that needed its timer would never get there.
+const NEVER: Duration = Duration::from_secs(3600);
+
+#[test]
+fn nfr3_with_an_adb_server_running_the_watcher_looks_only_when_something_changes() {
+    let server = FakeAdbServer::start();
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guest_ready = {
+        let ready = std::sync::Arc::clone(&ready);
+        std::sync::Arc::new(move || ready.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let watcher = AutoConnectWatcher::start(server.link(), guest_ready, NEVER).unwrap();
+    watcher.set_developer_mode(Some(PORT));
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForAndroid));
+    // Android became ready: its state's bell makes the watcher look, with no timer.
+    ready.store(true, std::sync::atomic::Ordering::SeqCst);
+    watcher.bell().ring();
+    assert!(wait_for(&watcher, AutoConnectState::Attached));
+    // The user detaches it: the server's new list wakes the watcher.
+    server.forget(SERIAL);
+    assert!(wait_for(&watcher, AutoConnectState::Detached));
+    // The server ends: its tracking connection's end wakes the watcher.
+    server.stop();
+    assert!(wait_for(&watcher, AutoConnectState::WaitingForServer));
+}

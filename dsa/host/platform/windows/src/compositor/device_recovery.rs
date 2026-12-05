@@ -10,9 +10,17 @@
 //! removed (a failed call, or [`Recovering::recover`] asking the device) has them made again,
 //! once however many find it, and each set of devices carries a generation, so whatever was
 //! made on an older set knows it has to be made again on the new one.
+//!
+//! Everything that holds the devices holds them through a [`Held`], which says when the last
+//! holder lets go ([`Recovering::ring_on_free`]): devices that could not be let go of while
+//! something held them are let go of then, not on a timer.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::mem::ManuallyDrop;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+use dsa_host_core::queue::{Bell, Bells};
 
 /// `DXGI_ERROR_DEVICE_REMOVED`: the GPU was reset or taken away.
 pub const DEVICE_REMOVED: i32 = 0x887A_0005_u32 as i32;
@@ -53,6 +61,47 @@ impl Code for windows::core::Error {
     }
 }
 
+/// Who hears that the last holder of the devices let go of them.
+#[derive(Default)]
+struct Freed {
+    /// Set by a [`Recovering::park`] that found the devices held, until a holder lets go:
+    /// only then is a holder letting go news.
+    wanted: AtomicBool,
+    /// Set when it happened, until [`Recovering::take_freed`] reads it.
+    flag: AtomicBool,
+    bells: Bells,
+}
+
+/// The devices as one caller holds them, through [`Recovering::current`] or
+/// [`Recovering::peek`]: what it makes on them keeps the `Arc` of this. When the last holder
+/// lets go and only [`Recovering`] holds the devices, the bells it was given ring.
+pub struct Held<D> {
+    devices: ManuallyDrop<Arc<D>>,
+    freed: Arc<Freed>,
+}
+
+impl<D> Deref for Held<D> {
+    type Target = D;
+    fn deref(&self) -> &D {
+        &self.devices
+    }
+}
+
+impl<D> Drop for Held<D> {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, and never used again.
+        let devices = unsafe { ManuallyDrop::take(&mut self.devices) };
+        let left = Arc::downgrade(&devices);
+        drop(devices);
+        // One left is the one Recovering keeps: nothing else holds them now. Told only while
+        // a release waits for it.
+        if left.strong_count() <= 1 && self.freed.wanted.swap(false, Ordering::SeqCst) {
+            self.freed.flag.store(true, Ordering::SeqCst);
+            self.freed.bells.ring();
+        }
+    }
+}
+
 /// What makes a new set of devices.
 pub type MakeDevices<D> = Box<dyn Fn() -> Result<D, String> + Send + Sync>;
 
@@ -61,6 +110,8 @@ pub type MakeDevices<D> = Box<dyn Fn() -> Result<D, String> + Send + Sync>;
 /// when they are next needed.
 pub struct Recovering<D: Removable> {
     current: Mutex<(Option<Arc<D>>, u64)>,
+    /// Told when the last holder lets go ([`Held`]).
+    freed: Arc<Freed>,
     /// How many of the generations were made because none were made (the first, and each
     /// after [`Recovering::park`]), not because a GPU reset removed them.
     fresh: AtomicU64,
@@ -73,6 +124,7 @@ impl<D: Removable> Recovering<D> {
         let first = make()?;
         Ok(Recovering {
             current: Mutex::new((Some(Arc::new(first)), 1)),
+            freed: Arc::default(),
             fresh: AtomicU64::new(1),
             make,
         })
@@ -82,13 +134,32 @@ impl<D: Removable> Recovering<D> {
     pub fn lazy(make: MakeDevices<D>) -> Recovering<D> {
         Recovering {
             current: Mutex::new((None, 0)),
+            freed: Arc::default(),
             fresh: AtomicU64::new(0),
             make,
         }
     }
 
+    fn held(&self, devices: Arc<D>) -> Arc<Held<D>> {
+        Arc::new(Held {
+            devices: ManuallyDrop::new(devices),
+            freed: Arc::clone(&self.freed),
+        })
+    }
+
+    /// Rings `bell` each time the last holder of the devices lets go of them, so a
+    /// [`park`](Self::park) that found them held is tried again then.
+    pub fn ring_on_free(&self, bell: &Bell) {
+        self.freed.bells.add(bell.clone());
+    }
+
+    /// Whether the last holder let go since the last call.
+    pub fn take_freed(&self) -> bool {
+        self.freed.flag.swap(false, Ordering::SeqCst)
+    }
+
     /// The current devices and their generation, made now when there are none.
-    pub fn current(&self) -> Result<(Arc<D>, u64), String> {
+    pub fn current(&self) -> Result<(Arc<Held<D>>, u64), String> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let devices = match &current.0 {
             Some(devices) => Arc::clone(devices),
@@ -100,36 +171,54 @@ impl<D: Removable> Recovering<D> {
                 made
             }
         };
-        Ok((devices, current.1))
+        let generation = current.1;
+        drop(current);
+        Ok((self.held(devices), generation))
     }
 
     /// The current devices, when there are any; makes none.
-    pub fn peek(&self) -> Option<Arc<D>> {
-        self.current
+    pub fn peek(&self) -> Option<Arc<Held<D>>> {
+        let devices = self
+            .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .0
             .as_ref()
-            .map(Arc::clone)
+            .map(Arc::clone)?;
+        Some(self.held(devices))
     }
 
     /// Lets go of the devices when nothing else holds them, so the driver frees what it keeps
     /// for them. True when they went. The next [`current`](Self::current) makes new ones, of
     /// the next generation.
+    ///
+    /// When something still holds them, the last holder to let go rings the bells given to
+    /// [`ring_on_free`](Self::ring_on_free).
     pub fn park(&self) -> bool {
+        // Wanted before the look, so a holder that lets go during it is not missed.
+        self.freed.wanted.store(true, Ordering::SeqCst);
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         match &current.0 {
             Some(devices) if Arc::strong_count(devices) == 1 => {
                 current.0 = None;
+                self.freed.wanted.store(false, Ordering::SeqCst);
                 true
             }
-            _ => false,
+            Some(_) => false,
+            None => {
+                self.freed.wanted.store(false, Ordering::SeqCst);
+                false
+            }
         }
     }
 
     /// Whether devices are made now.
     pub fn is_made(&self) -> bool {
-        self.peek().is_some()
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .is_some()
     }
 
     /// How many times GPU resets had the devices made again: devices let go of while unused
@@ -184,7 +273,7 @@ impl<D: Removable> Recovering<D> {
     /// ([`park`](Self::park)).
     pub fn with_held<R, E: Code>(
         &self,
-        op: impl Fn(&Arc<D>) -> Result<R, E>,
+        op: impl Fn(&Arc<Held<D>>) -> Result<R, E>,
     ) -> Result<(R, u64), E> {
         let (devices, generation) = self.current().map_err(E::not_made)?;
         match op(&devices) {
@@ -386,6 +475,39 @@ mod tests {
         assert_eq!(gpu.with(shared_texture), Ok((2, 2)));
         assert_eq!(made.load(Ordering::SeqCst), 2);
         assert_eq!(gpu.resets(), 0);
+    }
+
+    #[test]
+    fn nfr3_a_release_that_found_the_devices_held_is_told_when_the_last_holder_goes() {
+        let (gpu, _, _) = devices();
+        let bell = Bell::new();
+        gpu.ring_on_free(&bell);
+        let mut seen = 0;
+        // Whether the bell rang since the last look, without waiting.
+        let mut rang = || {
+            let before = seen;
+            bell.wait_until(&mut seen, Some(std::time::Instant::now()));
+            seen != before
+        };
+        // Looking at the devices and letting go is no news while no release waits for it.
+        drop(gpu.peek());
+        assert!(!rang());
+        assert!(!gpu.take_freed());
+
+        let (texture, _) = gpu
+            .with_held(|devices| shared_texture(devices).map(|_| Arc::clone(devices)))
+            .unwrap();
+        let copy = Arc::clone(&texture);
+        assert!(!gpu.park(), "a live texture keeps its devices");
+        // One of two holders goes: still held, nothing rings.
+        drop(texture);
+        assert!(!rang());
+        // The last goes: the release is told, once, and goes through.
+        drop(copy);
+        assert!(rang());
+        assert!(gpu.take_freed());
+        assert!(!gpu.take_freed(), "told once");
+        assert!(gpu.park());
     }
 
     #[test]

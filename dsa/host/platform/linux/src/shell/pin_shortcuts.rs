@@ -71,6 +71,11 @@ impl Questions {
         self.open.take(id)
     }
 
+    /// When the oldest question will have waited its time, if one is open.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.open.next_expiry()
+    }
+
     /// The questions older than [`ASK_FOR`] at `now`, which are declined and closed.
     pub fn expired(&mut self, now: Instant) -> Vec<(u32, PinShortcutRequest)> {
         self.open.expired(now)

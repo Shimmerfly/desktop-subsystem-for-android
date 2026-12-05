@@ -271,7 +271,14 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
                 spelling: Box::new(move || Box::new(spelling) as Box<dyn SpellChecker>),
             };
             let log: Log = Arc::new(|_: &str| {});
-            server::serve(&mut connector, "test", backends, &stop, log);
+            server::serve(
+                &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
+                "test",
+                backends,
+                &stop,
+                log,
+            );
         })
     };
     let deadline = Instant::now() + WAIT;

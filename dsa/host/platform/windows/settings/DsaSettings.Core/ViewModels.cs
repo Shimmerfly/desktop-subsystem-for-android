@@ -144,8 +144,38 @@ public sealed partial class GeneralViewModel : ObservableObject
     /// setup.</summary>
     public Func<bool>? Updating { get; set; }
 
-    /// <summary>Reads the state again without marking the page busy, as a timer does while
-    /// the page is shown. Does nothing while a start or a stop is under way.</summary>
+    /// <summary>Shows what the watch of the status said (<see cref="StatusWatch"/>): the status
+    /// at once, or that the service cannot be reached. Nothing is asked: the watch says each
+    /// change. Does nothing while a start or a stop is under way, which shows its own
+    /// answer.</summary>
+    public async Task FollowAsync(StatusNews news)
+    {
+        if (_busy)
+        {
+            return;
+        }
+        switch (news.Kind)
+        {
+            case StatusNewsKind.Status when news.Status is { } status:
+                _status = status;
+                _error = null;
+                await UpdateFixPlanAsync().ConfigureAwait(true);
+                break;
+            case StatusNewsKind.Unreachable:
+                _error = Format.Problem(_text,
+                    new DsaException(Dsa.Settings.Core.Problem.ServiceUnreachable, news.Reason ?? ""));
+                break;
+            default:
+                return;
+        }
+        if (!_busy)
+        {
+            ChangedAll();
+        }
+    }
+
+    /// <summary>Reads the state again without marking the page busy. Does nothing while a start
+    /// or a stop is under way.</summary>
     public async Task PollAsync()
     {
         if (_busy)
@@ -569,8 +599,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     public Task SetAdbAutoConnectAsync(bool on) =>
         on == AdbAutoConnect && Loaded ? Task.CompletedTask : ChangeAsync(() => _service.SetAdbAutoConnectAsync(on));
 
-    /// <summary>Reads where auto-connect stands again, as a timer does while the page is shown
-    /// and developer mode is on. Only the state is taken, so a value being typed is kept.</summary>
+    /// <summary>Reads where auto-connect stands again, when the watch of the status says the
+    /// settings changed (auto-connect moving is one such change) while developer mode is on.
+    /// Only the state is taken, so a value being typed is kept.</summary>
     public async Task PollAdbAutoConnectAsync()
     {
         if (_busy || _settings is not { DeveloperMode: true })
@@ -860,9 +891,36 @@ public sealed partial class MemoryViewModel : ObservableObject
 
     private readonly SingleFlight _refresh = new();
 
-    /// <summary>Asks for a new report. A refresh asked for while one runs (the page's timer, its
-    /// Refresh button and its first showing can overlap) joins the one that runs.</summary>
+    /// <summary>Asks for a new report, for the page's Refresh button. A refresh asked for while
+    /// one runs joins the one that runs.</summary>
     public Task RefreshAsync() => _refresh.RunAsync(RefreshOnceAsync);
+
+    /// <summary>Shows each report <c>dsa memory --watch</c> says through
+    /// <paramref name="stream"/> until <paramref name="cancel"/> ends it, calling
+    /// <paramref name="shown"/> after each (<see cref="MemoryWatch"/>). The page runs it while it
+    /// is seen.</summary>
+    public Task FollowAsync(ILogStream stream, Action shown, CancellationToken cancel) =>
+        MemoryWatch.FollowAsync(stream, news =>
+        {
+            switch (news.Kind)
+            {
+                case MemoryNewsKind.Memory:
+                    _report = news.Report;
+                    _error = null;
+                    break;
+                case MemoryNewsKind.Error:
+                    _error = Format.Problem(_text,
+                        new DsaException(Problem.Refused, news.Reason ?? ""));
+                    break;
+                default:
+                    _error = Format.Problem(_text,
+                        new DsaException(Problem.ServiceUnreachable, news.Reason ?? ""));
+                    break;
+            }
+            UpdateRows();
+            ChangedAll();
+            shown();
+        }, cancel);
 
     /// <summary>Lets go of the report and its rows, for a page that is left: the page asks for
     /// a new report each time it is shown. A refresh in progress keeps what it brings.</summary>

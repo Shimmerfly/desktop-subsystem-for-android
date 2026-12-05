@@ -4,7 +4,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dsa_host_windows::pipe::{NamedPipeConnector, NamedPipeListener, DEFAULT_PIPE_SDDL};
+use dsa_host_windows::pipe::{
+    NamedPipeConnector, NamedPipeListener, PipeStarts, DEFAULT_PIPE_SDDL,
+};
 use dsa_transport::local::{LocalListener, PeerIgnoringListener};
 use dsa_transport::{Connector, Listener};
 
@@ -105,4 +107,37 @@ fn pr1_a_pipe_sends_from_a_clone_while_another_thread_receives() {
     assert!(started.elapsed() < Duration::from_secs(1));
     far.send(b"presented").unwrap();
     assert_eq!(reader.join().unwrap().unwrap(), b"presented");
+}
+
+#[test]
+fn nfr3_a_client_waits_for_the_pipe_to_listen_and_not_on_a_timer() {
+    use dsa_host_core::follower::ServiceStarts;
+    use std::time::Instant;
+    let name = fresh_name();
+    let mut starts = PipeStarts::new(&name);
+    let stop = dsa_transport::Stop::new();
+    // No listener: the wait lasts until its deadline, and says nothing came.
+    starts.arm();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    assert!(!starts.wait_until(&stop, deadline));
+    assert!(Instant::now() >= deadline);
+    // A listener that comes ends the wait as it binds the pipe.
+    starts.arm();
+    let binding = {
+        let name = name.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            NamedPipeListener::bind(&name, TEST_SDDL).expect("creating the pipe")
+        })
+    };
+    let started = Instant::now();
+    assert!(starts.wait_until(&stop, started + Duration::from_secs(10)));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let listener = binding.join().unwrap();
+    // While it listens, a client that armed after it was told already tries at once; one
+    // that armed and found it gone waits for the next.
+    drop(listener);
+    starts.arm();
+    let deadline = Instant::now() + Duration::from_millis(200);
+    assert!(!starts.wait_until(&stop, deadline));
 }

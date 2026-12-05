@@ -60,5 +60,12 @@ pub fn follow(
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log = |message: &str| note(logger.as_deref(), message);
-    dsa_host_core::links::follow(&mut *connector, BUILD, opener, &stop, &log);
+    dsa_host_core::links::follow(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        opener,
+        &stop,
+        &log,
+    );
 }

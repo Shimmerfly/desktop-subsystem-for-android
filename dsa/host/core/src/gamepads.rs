@@ -540,9 +540,6 @@ pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focu
 /// How often [`follow`] reads the controllers: a little faster than a game's frames.
 pub const POLL: Duration = Duration::from_millis(8);
 
-/// How long [`follow`] waits before trying the service again.
-const RETRY: Duration = Duration::from_secs(2);
-
 /// How long [`follow`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -584,9 +581,12 @@ pub fn changes(
 /// Carries the host's controllers to the user's Android until `stop` is set: every
 /// connection, disconnection and change of state, and each rumble effect an app plays back to
 /// the controller's motors, for as long as it lasts. `active` says whether a window of the
-/// user's Android is in front.
+/// user's Android is in front. A lost connection is made again as
+/// [`crate::follower::Reconnect`] says, so a service that is away wakes nothing until `starts`
+/// says it listens.
 pub fn follow(
     connector: &mut dyn Connector,
+    starts: &mut dyn crate::follower::ServiceStarts,
     build: &str,
     source: &mut dyn GamepadSource,
     active: &dyn Fn() -> bool,
@@ -594,7 +594,8 @@ pub fn follow(
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = crate::follower::Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_gamepads());
         let mut stream = match stream {
@@ -606,7 +607,6 @@ pub fn follow(
                     ));
                     warned = true;
                 }
-                crate::follower::wait(stop, RETRY);
                 continue;
             }
         };
@@ -726,7 +726,7 @@ pub fn follow(
         for (pad_id, _) in rumbling {
             source.rumble(pad_id, 0, 0);
         }
-        crate::follower::wait(stop, RETRY);
+        reach.ended();
     }
 }
 

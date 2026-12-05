@@ -41,8 +41,8 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenEventW, OpenProcess, OpenProcessToken,
+    OpenThreadToken, ResetEvent, SetEvent, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -434,6 +434,8 @@ pub struct NamedPipeListener {
     pending: Option<OwnedHandle>,
     /// Set by the listener's closer: the accept waiting now ends, and so does every later one.
     stop: Arc<StopEvent>,
+    /// The event that says the pipe listens ([`PipeStarts`]), set while the listener lives.
+    listening: Option<OwnedHandle>,
 }
 
 // SAFETY: the descriptor is only read, and the handles are kernel handles.
@@ -471,9 +473,12 @@ impl NamedPipeListener {
             first: true,
             pending: None,
             stop,
+            listening: None,
         };
         // Create the first instance now, so the name is ours from the start.
         listener.pending = Some(listener.create_instance()?);
+        // Then say so, for a client that waits for the pipe to listen.
+        listener.listening = announce_listening(name);
         Ok(listener)
     }
 
@@ -510,8 +515,150 @@ impl NamedPipeListener {
 
 impl Drop for NamedPipeListener {
     fn drop(&mut self) {
+        if let Some(listening) = &self.listening {
+            // SAFETY: an event this listener opened; it no longer listens.
+            unsafe { ResetEvent(listening.0) };
+        }
         // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
         unsafe { LocalFree(self.descriptor as HLOCAL) };
+    }
+}
+
+/// `SYNCHRONIZE` and `EVENT_MODIFY_STATE`: what a client needs of the listening event, to
+/// wait for it and to clear it before a try.
+const LISTENING_EVENT_ACCESS: u32 = 0x0010_0000 | 0x0002;
+
+/// The name of the event that says the pipe `name` listens, in `scope` (`Global` or `Local`).
+fn listening_event_name(scope: &str, name: &str) -> Vec<u16> {
+    // An object name takes no backslash past its namespace.
+    wide(&format!(
+        r"{scope}\dsa-pipe-listening-{}",
+        name.replace('\\', "_")
+    ))
+}
+
+/// Sets the event that says the pipe `name` now listens, and keeps it open. A named pipe gives
+/// no notice when it is created (`WaitNamedPipe` returns at once for a name that does not
+/// exist), so a client that could not reach the pipe waits for this event instead of trying
+/// again on a timer. The service creates it in the global namespace, so every user's session
+/// sees it; a listener that may not (one run by a user, as a test is) creates it in its own
+/// session. `None` when neither can be made: a client then hears of the pipe some other way.
+fn announce_listening(name: &str) -> Option<OwnedHandle> {
+    // SYSTEM and administrators may do anything with it; signed-in users may wait for it and
+    // clear it before they try the pipe.
+    let sddl = wide("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100002;;;IU)(A;;0x100002;;;AU)");
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: if made != 0 {
+            descriptor
+        } else {
+            std::ptr::null_mut()
+        },
+        bInheritHandle: 0,
+    };
+    let event = ["Global", "Local"].iter().find_map(|scope| {
+        let name = listening_event_name(scope, name);
+        // SAFETY: valid attributes and a NUL-terminated name; manual reset, so it stays set
+        // for every client until one clears it before its own try.
+        let event = unsafe { CreateEventW(&attributes, 1, 0, name.as_ptr()) };
+        (!event.is_null()).then_some(OwnedHandle(event))
+    });
+    if made != 0 {
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(descriptor as HLOCAL) };
+    }
+    let event = event?;
+    // SAFETY: an event just opened.
+    unsafe { SetEvent(event.0) };
+    Some(event)
+}
+
+/// What tells a client that the pipe `name` has begun listening: the event its listener sets
+/// once the pipe is made ([`NamedPipeListener::bind`]). For a client of a pipe other than the
+/// installed service's, whose start the Service Control Manager tells instead
+/// ([`crate::scm::ServiceStartWatch`]): a service run in a console, or a test's.
+pub struct PipeStarts {
+    name: String,
+    event: Option<OwnedHandle>,
+}
+
+impl PipeStarts {
+    pub fn new(name: &str) -> PipeStarts {
+        PipeStarts {
+            name: name.to_string(),
+            event: None,
+        }
+    }
+
+    /// The listening event, where a listener of the same standing makes it: the global one if
+    /// it is there, or if this process may make it (as a listener of its standing would), else
+    /// this session's. One made here is the one the listener sets when it comes.
+    fn open(&self) -> Option<OwnedHandle> {
+        let global = listening_event_name("Global", &self.name);
+        // SAFETY: a NUL-terminated name; the access a waiter needs.
+        let event = unsafe { OpenEventW(LISTENING_EVENT_ACCESS, 0, global.as_ptr()) };
+        if !event.is_null() {
+            return Some(OwnedHandle(event));
+        }
+        ["Global", "Local"].iter().find_map(|scope| {
+            let name = listening_event_name(scope, &self.name);
+            // SAFETY: a NUL-terminated name; opens the event a listener made, or makes it for
+            // the listener to set.
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+            (!event.is_null()).then_some(OwnedHandle(event))
+        })
+    }
+
+    /// Waits for the listening event, the stop, or `deadline` (never, when `None`). True when
+    /// the pipe may listen now.
+    fn wait_for(&mut self, stop: &dsa_transport::Stop, deadline: Option<Instant>) -> bool {
+        let wait_out = |stop: &dsa_transport::Stop| match deadline {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if !left.is_zero() {
+                    stop.wait_timeout(left);
+                }
+            }
+            None => stop.wait(),
+        };
+        let (Some(event), Ok(stopped)) = (&self.event, StopEvent::new()) else {
+            wait_out(stop);
+            return false;
+        };
+        let _closing = stop.close_on_stop(stopped.closer());
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        matches!(stopped.wait_with(event.0, left), Ok(Woken::Signalled))
+    }
+}
+
+impl dsa_host_core::follower::ServiceStarts for PipeStarts {
+    fn arm(&mut self) {
+        if self.event.is_none() {
+            self.event = self.open();
+        }
+        if let Some(event) = &self.event {
+            // Cleared before the try: a listener that comes after it sets it again.
+            // SAFETY: an event this value opened with the right to clear it.
+            unsafe { ResetEvent(event.0) };
+        }
+    }
+
+    fn wait(&mut self, stop: &dsa_transport::Stop) {
+        self.wait_for(stop, None);
+    }
+
+    fn wait_until(&mut self, stop: &dsa_transport::Stop, deadline: Instant) -> bool {
+        self.wait_for(stop, Some(deadline))
     }
 }
 

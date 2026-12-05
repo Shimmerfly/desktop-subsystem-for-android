@@ -8036,6 +8036,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
             };
             geocode::serve(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test geocoder",
                 &mut geocoder,
                 &stop,
@@ -8222,6 +8223,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
             let mut ui = FakeShareUi { seen };
             dsa_host_core::share::serve(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test share",
                 &mut ui,
                 &spool,

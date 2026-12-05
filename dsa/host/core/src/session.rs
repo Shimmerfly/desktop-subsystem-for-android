@@ -854,6 +854,10 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// Rung at each change the memory report shows besides the state: a new report of the
+    /// guest's memory, the VM's memory set anew, a task opening or ending
+    /// ([`Session::ring_on_memory_change`]).
+    memory_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
@@ -1286,8 +1290,16 @@ impl Shared {
         }
     }
 
+    /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
+    /// window manager binds its ports to the VM and hears of a new one at once.
     fn set_vm_id(&self, vm_id: Option<String>) {
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = vm_id;
+        let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
+        if *known == vm_id {
+            return;
+        }
+        *known = vm_id;
+        drop(known);
+        self.state_bells.ring();
     }
 
     /// Forgets why an earlier boot stopped, once a newer one is up and well. Shown beside a
@@ -1295,7 +1307,16 @@ impl Shared {
     /// an update went on reading "was built from a different protocol definition" after the
     /// updated guest had connected.
     fn forget_last_reason(&self) {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+        let forgot = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .take()
+            .is_some();
+        if forgot {
+            self.state_bells.ring();
+        }
     }
 
     fn set_problem(&self, problem: Option<BootProblem>) {
@@ -1307,6 +1328,8 @@ impl Shared {
                 .unwrap_or(now);
             (problem, since)
         });
+        // The problem is part of what a watch of the state is told.
+        self.state_bells.ring();
     }
 
     fn problem(&self) -> Option<BootProblem> {
@@ -1332,10 +1355,18 @@ impl Shared {
             )),
             (memory, _) => memory,
         };
+        drop(kept);
+        self.memory_bells.ring();
     }
 
     fn set_vm_memory_mb(&self, mb: Option<u64>) {
-        *self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner()) = mb;
+        let mut kept = self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *kept != mb;
+        *kept = mb;
+        drop(kept);
+        if changed {
+            self.memory_bells.ring();
+        }
     }
 
     /// Records a task message and hands it to the watchers, unless it changes nothing.
@@ -1350,8 +1381,18 @@ impl Shared {
 
     fn publish_task(&self, event: TaskEvent) {
         let mut hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // A task that opens or ends opens or closes its window, whose process the memory
+        // report counts.
+        let opens_or_ends = match &event {
+            TaskEvent::Updated(task) => !hub.table.has_task(task.task_id),
+            TaskEvent::Removed { task_id } => hub.table.has_task(*task_id),
+            _ => false,
+        };
         if !hub.table.apply(&event) {
             return;
+        }
+        if opens_or_ends {
+            self.memory_bells.ring();
         }
         // A task that outlived the agent which reported it gets its display back.
         let restored = match &event {
@@ -1793,6 +1834,7 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
             memory_moments: Mutex::new(None),
@@ -2050,8 +2092,22 @@ impl Session {
                 SessionState::Active | SessionState::Dozing
             )
         });
-        match AutoConnectWatcher::start(link, guest_ready, crate::adb_discovery::POLL_INTERVAL) {
+        match AutoConnectWatcher::start(
+            link,
+            guest_ready,
+            crate::adb_discovery::SERVER_LOOK_INTERVAL,
+        ) {
             Ok(watcher) => {
+                // Android's state decides whether it can answer adb: the watcher looks again
+                // when it changes.
+                self.shared.state_bells.add(watcher.bell());
+                // Where auto-connect stands is told on the watches of the state too.
+                let told = Arc::downgrade(&self.shared);
+                watcher.on_change(Box::new(move || {
+                    if let Some(shared) = told.upgrade() {
+                        shared.state_bells.ring();
+                    }
+                }));
                 watcher.set_auto_connect(self.adb_auto_connect.load(Ordering::SeqCst));
                 watcher.set_developer_mode(self.adb_address().map(|address| address.port()));
                 *self.adb_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
@@ -2418,6 +2474,9 @@ impl Session {
                 why: why.to_string(),
                 diagnostics: None,
             });
+            drop(status);
+            // The reason is part of what a watch of the state is told.
+            self.shared.state_bells.ring();
         }
     }
 
@@ -2446,6 +2505,14 @@ impl Session {
     /// and other things at once. A closed bell is let go.
     pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
         self.shared.state_bells.add(bell.clone());
+    }
+
+    /// Rings `bell` at every change the memory report shows from now on: each change of
+    /// state (Doze among them), each report of the guest's memory, each time the VM's memory
+    /// grows or is given back, and each task that opens or ends. A closed bell is let go.
+    pub fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        self.shared.state_bells.add(bell.clone());
+        self.shared.memory_bells.add(bell.clone());
     }
 
     /// Subscribes to state changes from now on.
@@ -4902,6 +4969,9 @@ impl Drop for Session {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        // The session is gone: whoever waits for its next change of state, holding it only
+        // weakly, wakes to find that out.
+        self.shared.state_bells.ring();
     }
 }
 

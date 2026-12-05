@@ -10,12 +10,12 @@ namespace Dsa.Settings.Pages;
 /// (automatic updates, the release channel, installing now).</summary>
 public partial class UpdatesPage : Page
 {
-    /// <summary>Follows an image download while the page is shown.</summary>
-    private readonly DispatcherTimer _androidTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    /// <summary>Says the update failed if the service is still away when
+    /// <see cref="ProgramUpdateViewModel.RestartLimit"/> has passed: one deadline, set when the
+    /// service goes away during an update, not a look every so often.</summary>
+    private readonly DispatcherTimer _notBack = new() { Interval = ProgramUpdateViewModel.RestartLimit };
 
-    /// <summary>Follows an update of DSA while the page is shown, across the service's
-    /// restart.</summary>
-    private readonly DispatcherTimer _programTimer = new() { Interval = TimeSpan.FromSeconds(1.5) };
+    private StatusNews? _away;
 
     private static SettingsViewModel ViewModel => App.Settings;
 
@@ -33,9 +33,41 @@ public partial class UpdatesPage : Page
         // The gate follows the update; the button inside it follows the settings.
         UpdateNowGate.DataContext = ProgramUpdate;
         UpdateNowButton.DataContext = ViewModel;
-        _androidTimer.Tick += PollingTimers.Once(Android.RefreshAsync);
-        _programTimer.Tick += PollingTimers.Once(ProgramUpdate.PollAsync);
-        PollingTimers.Attach(this, _androidTimer, _programTimer);
+        // The image's update and DSA's own follow the watch: the Android versions are read
+        // again when it says they changed, and the update of DSA takes the status it says.
+        var android = StatusFollow.Once(_ => Android.RefreshAsync());
+        StatusFollow.Attach(this, async news =>
+        {
+            switch (news.Kind)
+            {
+                case StatusNewsKind.AndroidVersions:
+                    android(news);
+                    break;
+                case StatusNewsKind.Status:
+                    _notBack.Stop();
+                    ProgramUpdate.Follow(news);
+                    // The image's news is part of the status.
+                    await App.General.FollowAsync(news);
+                    ShowNotice();
+                    break;
+                case StatusNewsKind.Unreachable:
+                    ProgramUpdate.Follow(news);
+                    if (ProgramUpdate.Away && !_notBack.IsEnabled)
+                    {
+                        _away = news;
+                        _notBack.Start();
+                    }
+                    break;
+            }
+        });
+        _notBack.Tick += (_, _) =>
+        {
+            _notBack.Stop();
+            if (_away is not null)
+            {
+                ProgramUpdate.Follow(_away);
+            }
+        };
         Loaded += async (_, _) =>
         {
             ProgramUpdate.CameBack += OnServiceBack;
@@ -43,12 +75,22 @@ public partial class UpdatesPage : Page
             await Task.WhenAll(ViewModel.LoadAsync(), Android.LoadAsync());
             await ShowNoticeAsync();
         };
-        Unloaded += (_, _) => ProgramUpdate.CameBack -= OnServiceBack;
+        Unloaded += (_, _) =>
+        {
+            ProgramUpdate.CameBack -= OnServiceBack;
+            _notBack.Stop();
+        };
     }
 
     private async Task ShowNoticeAsync()
     {
         await App.General.PollAsync();
+        ShowNotice();
+    }
+
+    /// <summary>Shows the image's news the status said last.</summary>
+    private void ShowNotice()
+    {
         NoticeBar.Message = App.General.UpdateNotice;
         NoticeBar.IsOpen = App.General.HasUpdateNotice;
     }

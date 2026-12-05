@@ -194,6 +194,7 @@ pub mod settings;
 pub mod share;
 pub mod start_button;
 pub mod start_failure;
+pub mod still_frames;
 pub mod system_settings;
 pub mod tasks;
 pub mod text_edit;

@@ -4,7 +4,8 @@
 //!
 //! The text size is the size of the body text style (`NSFont.preferredFontForTextStyle:`)
 //! over its default of 13 points, which the accessibility text size changes; 100% when it
-//! cannot be read.
+//! cannot be read. macOS posts no notice when that setting changes, so its preference files
+//! are watched instead (`prefs_watch`).
 
 use dsa_host_core::system_settings::SystemSettings;
 
@@ -116,121 +117,242 @@ pub fn system_settings(mac: &MacSettings) -> SystemSettings {
     .checked()
 }
 
-/// The folders whose entries change when a setting Android follows changes: the user's
-/// preferences in `home`, which `cfprefsd` writes anew (a new file renamed over the old) when
-/// a domain changes, the per-computer ones beside them, and `/private/etc`, where the time
-/// zone is the `localtime` link that is replaced when it changes. macOS posts notices of these
-/// changes to the distributed notification center of a run loop the settings thread does not
-/// run, so their folders are watched instead (kqueue): nothing is read on a timer.
-pub fn settings_folders(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let mut folders = vec![std::path::PathBuf::from("/private/etc")];
-    if let Some(home) = home {
-        let preferences = home.join("Library").join("Preferences");
-        folders.push(preferences.join("ByHost"));
-        folders.push(preferences);
-    }
-    folders
-}
-
 #[cfg(target_os = "macos")]
 pub use source::MacSettingsSource;
 
 #[cfg(target_os = "macos")]
 mod source {
-    use std::time::{Duration, Instant};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use dsa_host_core::system_settings::{SystemSettings, SystemSettingsSource};
+    use dsa_transport::Closer;
     use objc2::msg_send;
-    use objc2::rc::autoreleasepool;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::AnyObject;
 
     use super::{system_settings, MacSettings};
+    use crate::devices::prefs_watch::{text_size_preference_files, PrefsWatch};
     use crate::objc::{class, ns_string, string_of};
 
-    /// A kqueue that wakes when an entry of a watched folder is added, removed or renamed.
-    struct FolderWatch {
-        queue: std::os::fd::OwnedFd,
-        _folders: Vec<std::os::fd::OwnedFd>,
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: CFTypeRef;
+        static kCFLocaleCurrentLocaleDidChangeNotification: CFTypeRef;
+        static kCFTimeZoneSystemTimeZoneDidChangeNotification: CFTypeRef;
+        fn CFRunLoopGetCurrent() -> CFTypeRef;
+        fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, after_source: u8) -> i32;
+        fn CFRunLoopWakeUp(run_loop: CFTypeRef);
+        fn CFRunLoopSourceCreate(
+            allocator: CFTypeRef,
+            order: isize,
+            context: *mut SourceContext,
+        ) -> CFTypeRef;
+        fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+        fn CFRunLoopSourceSignal(source: CFTypeRef);
+        fn CFRunLoopSourceInvalidate(source: CFTypeRef);
+        fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+        fn CFRelease(object: CFTypeRef);
+        fn CFNotificationCenterGetLocalCenter() -> CFTypeRef;
+        fn CFNotificationCenterGetDistributedCenter() -> CFTypeRef;
+        fn CFNotificationCenterAddObserver(
+            center: CFTypeRef,
+            observer: *const c_void,
+            callback: extern "C" fn(CFTypeRef, *mut c_void, CFTypeRef, CFTypeRef, CFTypeRef),
+            name: CFTypeRef,
+            object: CFTypeRef,
+            suspension: isize,
+        );
+        fn CFNotificationCenterRemoveEveryObserver(center: CFTypeRef, observer: *const c_void);
+        fn CFFileDescriptorCreate(
+            allocator: CFTypeRef,
+            fd: i32,
+            close_on_invalidate: u8,
+            callout: extern "C" fn(CFTypeRef, usize, *mut c_void),
+            context: *const FileDescriptorContext,
+        ) -> CFTypeRef;
+        fn CFFileDescriptorEnableCallBacks(descriptor: CFTypeRef, types: usize);
+        fn CFFileDescriptorCreateRunLoopSource(
+            allocator: CFTypeRef,
+            descriptor: CFTypeRef,
+            order: isize,
+        ) -> CFTypeRef;
+        fn CFFileDescriptorInvalidate(descriptor: CFTypeRef);
     }
 
-    impl FolderWatch {
-        /// Watches every folder of `paths` that can be opened; nothing when none can.
-        fn open(paths: &[std::path::PathBuf]) -> Option<FolderWatch> {
-            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-            use std::os::unix::ffi::OsStrExt;
-            // SAFETY: a new kqueue; the result is checked.
-            let queue = unsafe { libc::kqueue() };
-            if queue < 0 {
-                return None;
-            }
-            // SAFETY: a fresh descriptor nothing else owns.
-            let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-            let mut folders = Vec::new();
-            for path in paths {
-                let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-                    continue;
-                };
-                // SAFETY: a NUL-terminated path; opened for events only, never read.
-                let fd = unsafe { libc::open(name.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
-                if fd < 0 {
-                    continue;
-                }
-                // SAFETY: a fresh descriptor nothing else owns.
-                let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-                let change = libc::kevent {
-                    ident: fd.as_raw_fd() as libc::uintptr_t,
-                    filter: libc::EVFILT_VNODE,
-                    flags: libc::EV_ADD | libc::EV_CLEAR,
-                    fflags: libc::NOTE_WRITE
-                        | libc::NOTE_DELETE
-                        | libc::NOTE_RENAME
-                        | libc::NOTE_ATTRIB
-                        | libc::NOTE_EXTEND,
-                    data: 0,
-                    udata: std::ptr::null_mut(),
-                };
-                // SAFETY: one change for a live queue and folder, no events read back.
-                let added = unsafe {
-                    libc::kevent(
-                        queue.as_raw_fd(),
-                        &change,
-                        1,
-                        std::ptr::null_mut(),
-                        0,
-                        std::ptr::null(),
-                    )
-                };
-                if added == 0 {
-                    folders.push(fd);
-                }
-            }
-            (!folders.is_empty()).then_some(FolderWatch {
-                queue,
-                _folders: folders,
-            })
-        }
+    /// `CFFileDescriptorContext`, version 0: only `info` is used.
+    #[repr(C)]
+    struct FileDescriptorContext {
+        version: isize,
+        info: *mut c_void,
+        retain: *const c_void,
+        release: *const c_void,
+        copy_description: *const c_void,
+    }
 
-        /// Waits at most `timeout` for a watched folder to change. True when one did.
-        fn wait(&self, timeout: Duration) -> bool {
-            use std::os::fd::AsRawFd;
-            let limit = libc::timespec {
-                tv_sec: timeout.as_secs().min(i64::MAX as u64) as libc::time_t,
-                tv_nsec: timeout.subsec_nanos() as libc::c_long,
+    /// `kCFFileDescriptorReadCallBack`.
+    const READ_CALLBACK: usize = 1;
+
+    /// The text size's preference files, watched on the settings thread's run loop.
+    struct PrefsWatched {
+        watch: PrefsWatch,
+        changed: Arc<AtomicBool>,
+    }
+
+    extern "C" fn prefs_readable(descriptor: CFTypeRef, _types: usize, info: *mut c_void) {
+        // SAFETY: the info is the boxed watch the source keeps until it invalidates the
+        // descriptor, and the callback runs on the thread that owns both.
+        let watched = unsafe { &mut *(info as *mut PrefsWatched) };
+        if watched.watch.take() {
+            watched.changed.store(true, Ordering::SeqCst);
+        }
+        // Read callbacks are one-shot (CFFileDescriptor reference): enabled again for the next.
+        // SAFETY: the descriptor this callback was made for, still valid while it runs.
+        unsafe { CFFileDescriptorEnableCallBacks(descriptor, READ_CALLBACK) };
+    }
+
+    /// The watch's descriptor and run loop source, and the watch itself, which they point at.
+    struct PrefsOnRunLoop {
+        descriptor: CFTypeRef,
+        source: CFTypeRef,
+        _watched: Box<PrefsWatched>,
+    }
+
+    impl PrefsOnRunLoop {
+        /// Puts `watch` on this thread's run loop; `None` if Core Foundation refuses it.
+        fn new(watch: PrefsWatch, changed: Arc<AtomicBool>) -> Option<PrefsOnRunLoop> {
+            let mut watched = Box::new(PrefsWatched { watch, changed });
+            let context = FileDescriptorContext {
+                version: 0,
+                info: &mut *watched as *mut PrefsWatched as *mut c_void,
+                retain: std::ptr::null(),
+                release: std::ptr::null(),
+                copy_description: std::ptr::null(),
             };
-            // SAFETY: a zeroed event of the right type for the kernel to fill.
-            let mut events: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
-            // SAFETY: the queue is live and the buffer holds the count given.
-            let got = unsafe {
-                libc::kevent(
-                    self.queue.as_raw_fd(),
+            // SAFETY: the queue's descriptor, which the watch keeps open and closes itself
+            // (so not closed on invalidation); the context is copied by the call and its info
+            // lives in the box kept beside the descriptor.
+            unsafe {
+                let descriptor = CFFileDescriptorCreate(
                     std::ptr::null(),
+                    watched.watch.fd(),
                     0,
-                    events.as_mut_ptr(),
-                    events.len() as libc::c_int,
-                    &limit,
-                )
-            };
-            got > 0
+                    prefs_readable,
+                    &context,
+                );
+                if descriptor.is_null() {
+                    return None;
+                }
+                let source = CFFileDescriptorCreateRunLoopSource(std::ptr::null(), descriptor, 0);
+                if source.is_null() {
+                    CFFileDescriptorInvalidate(descriptor);
+                    CFRelease(descriptor);
+                    return None;
+                }
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+                CFFileDescriptorEnableCallBacks(descriptor, READ_CALLBACK);
+                Some(PrefsOnRunLoop {
+                    descriptor,
+                    source,
+                    _watched: watched,
+                })
+            }
+        }
+    }
+
+    impl Drop for PrefsOnRunLoop {
+        fn drop(&mut self) {
+            // SAFETY: made by `new`; invalidated before the box its info points at goes.
+            unsafe {
+                CFRunLoopSourceInvalidate(self.source);
+                CFRelease(self.source);
+                CFFileDescriptorInvalidate(self.descriptor);
+                CFRelease(self.descriptor);
+            }
+        }
+    }
+
+    /// `CFRunLoopSourceContext`, version 0: only `perform` is used.
+    #[repr(C)]
+    struct SourceContext {
+        version: isize,
+        info: *mut c_void,
+        retain: *const c_void,
+        release: *const c_void,
+        copy_description: *const c_void,
+        equal: *const c_void,
+        hash: *const c_void,
+        schedule: *const c_void,
+        cancel: *const c_void,
+        perform: extern "C" fn(*mut c_void),
+    }
+
+    extern "C" fn woken(_info: *mut c_void) {
+        // The run loop returns after this source; the wait sees why from the flags.
+    }
+
+    /// `CFNotificationSuspensionBehaviorDeliverImmediately`.
+    const DELIVER_IMMEDIATELY: isize = 4;
+
+    /// The distributed notices macOS posts when the user changes a setting the guest follows:
+    /// the appearance (light or dark), the accent and highlight colors, the preferred
+    /// languages, and the date and time formats (the 24-hour clock, the first day of the
+    /// week). The current locale's and the time zone's changes come as Core Foundation's own
+    /// notices on the local center.
+    const DISTRIBUTED: [&str; 5] = [
+        "AppleInterfaceThemeChangedNotification",
+        "AppleColorPreferencesChangedNotification",
+        "AppleLanguagePreferencesChangedNotification",
+        "AppleDatePreferencesChangedNotification",
+        "AppleTimePreferencesChangedNotification",
+    ];
+
+    extern "C" fn heard(
+        _center: CFTypeRef,
+        observer: *mut c_void,
+        _name: CFTypeRef,
+        _object: CFTypeRef,
+        _info: CFTypeRef,
+    ) {
+        // SAFETY: the observer is the flag the source keeps alive while it is registered.
+        let changed = unsafe { &*(observer as *const AtomicBool) };
+        changed.store(true, Ordering::SeqCst);
+    }
+
+    /// The settings thread's run loop and the source a waker on another thread signals. The
+    /// source also keeps the run loop from having nothing to run, so a wait never returns at
+    /// once for want of sources.
+    struct RunLoop {
+        run_loop: CFTypeRef,
+        source: CFTypeRef,
+    }
+
+    // SAFETY: a run loop source may be signalled, and a run loop woken, from any thread; both
+    // references are retained for as long as this value lives.
+    unsafe impl Send for RunLoop {}
+    unsafe impl Sync for RunLoop {}
+
+    impl RunLoop {
+        fn wake(&self) {
+            // SAFETY: the retained source and run loop.
+            unsafe {
+                CFRunLoopSourceSignal(self.source);
+                CFRunLoopWakeUp(self.run_loop);
+            }
+        }
+    }
+
+    impl Drop for RunLoop {
+        fn drop(&mut self) {
+            // SAFETY: made and retained when this value was made.
+            unsafe {
+                CFRunLoopSourceInvalidate(self.source);
+                CFRelease(self.source);
+                CFRelease(self.run_loop);
+            }
         }
     }
 
@@ -301,64 +423,134 @@ mod source {
         mac
     }
 
-    /// Reads the Mac's settings for the platform-neutral settings bridge, and waits for their
-    /// folders to change.
+    /// Reads the Mac's settings for the platform-neutral settings bridge, and hears macOS
+    /// announce their changes on the run loop of the thread that made it, which must also
+    /// wait on it.
     pub struct MacSettingsSource {
-        last: Option<SystemSettings>,
-        watch: Option<FolderWatch>,
-    }
-
-    impl Default for MacSettingsSource {
-        fn default() -> MacSettingsSource {
-            MacSettingsSource::new()
-        }
+        changed: Arc<AtomicBool>,
+        /// Set by the waker before it signals the run loop.
+        woken: Arc<AtomicBool>,
+        run_loop: Arc<RunLoop>,
+        /// The notice names, kept while they are registered.
+        _names: Vec<Retained<AnyObject>>,
+        /// The text size's preference files: macOS posts no notice for that setting.
+        _prefs: Option<PrefsOnRunLoop>,
     }
 
     impl MacSettingsSource {
         pub fn new() -> MacSettingsSource {
-            let watch = FolderWatch::open(&super::settings_folders(
-                std::env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .as_deref(),
-            ));
-            if watch.is_none() {
-                eprintln!(
-                    "settings: the preference folders cannot be watched; Android hears of a \
-                     change to the Mac's settings when they are next sent"
+            let changed = Arc::new(AtomicBool::new(false));
+            let observer = Arc::as_ptr(&changed) as *const c_void;
+            let names: Vec<Retained<AnyObject>> =
+                DISTRIBUTED.iter().map(|name| ns_string(name)).collect();
+            // SAFETY: the centers are Core Foundation's own; the observer is the flag this
+            // source keeps until it removes the observer on drop, and the names (NSString is a
+            // CFString) live as long. The run loop is this thread's, retained here.
+            let run_loop = unsafe {
+                let local = CFNotificationCenterGetLocalCenter();
+                for name in [
+                    kCFLocaleCurrentLocaleDidChangeNotification,
+                    kCFTimeZoneSystemTimeZoneDidChangeNotification,
+                ] {
+                    CFNotificationCenterAddObserver(
+                        local,
+                        observer,
+                        heard,
+                        name,
+                        std::ptr::null(),
+                        DELIVER_IMMEDIATELY,
+                    );
+                }
+                let distributed = CFNotificationCenterGetDistributedCenter();
+                for name in &names {
+                    CFNotificationCenterAddObserver(
+                        distributed,
+                        observer,
+                        heard,
+                        Retained::as_ptr(name) as CFTypeRef,
+                        std::ptr::null(),
+                        DELIVER_IMMEDIATELY,
+                    );
+                }
+                let run_loop = CFRetain(CFRunLoopGetCurrent());
+                let mut context = SourceContext {
+                    version: 0,
+                    info: std::ptr::null_mut(),
+                    retain: std::ptr::null(),
+                    release: std::ptr::null(),
+                    copy_description: std::ptr::null(),
+                    equal: std::ptr::null(),
+                    hash: std::ptr::null(),
+                    schedule: std::ptr::null(),
+                    cancel: std::ptr::null(),
+                    perform: woken,
+                };
+                // The context is copied by the call.
+                let source = CFRunLoopSourceCreate(std::ptr::null(), 0, &mut context);
+                CFRunLoopAddSource(run_loop, source, kCFRunLoopDefaultMode);
+                RunLoop { run_loop, source }
+            };
+            let prefs = std::env::var_os("HOME")
+                .map(|home| text_size_preference_files(std::path::Path::new(&home)))
+                .and_then(|files| PrefsWatch::new(files).ok())
+                .and_then(|watch| PrefsOnRunLoop::new(watch, Arc::clone(&changed)));
+            MacSettingsSource {
+                changed,
+                woken: Arc::new(AtomicBool::new(false)),
+                run_loop: Arc::new(run_loop),
+                _names: names,
+                _prefs: prefs,
+            }
+        }
+    }
+
+    impl Drop for MacSettingsSource {
+        fn drop(&mut self) {
+            let observer = Arc::as_ptr(&self.changed) as *const c_void;
+            // SAFETY: the observer this source registered on both centers.
+            unsafe {
+                CFNotificationCenterRemoveEveryObserver(
+                    CFNotificationCenterGetLocalCenter(),
+                    observer,
+                );
+                CFNotificationCenterRemoveEveryObserver(
+                    CFNotificationCenterGetDistributedCenter(),
+                    observer,
                 );
             }
-            MacSettingsSource { last: None, watch }
         }
     }
 
     impl SystemSettingsSource for MacSettingsSource {
         fn read(&mut self) -> SystemSettings {
-            let settings = autoreleasepool(|_| system_settings(&unsafe { read_mac() }));
-            self.last = Some(settings.clone());
-            settings
+            autoreleasepool(|_| system_settings(&unsafe { read_mac() }))
         }
 
-        fn wait_for_change(&mut self, timeout: Duration) -> bool {
-            let until = Instant::now() + timeout;
+        /// Runs this thread's run loop, with no time limit, until macOS posts one of the
+        /// notices or the waker stops it.
+        fn wait_for_change(&mut self) -> bool {
             loop {
-                let left = until.saturating_duration_since(Instant::now());
-                let changed = match &self.watch {
-                    Some(watch) => watch.wait(left),
-                    None => {
-                        std::thread::sleep(left);
-                        false
-                    }
-                };
-                if !changed {
-                    return false;
-                }
-                // Another domain's file may have changed: only a change to what Android
-                // follows counts.
-                let now = autoreleasepool(|_| system_settings(&unsafe { read_mac() }));
-                if self.last.as_ref() != Some(&now) {
+                // SAFETY: this thread's run loop, in the default mode, returning after each
+                // notice it handles. The time is a bound the run loop needs, not a wake-up.
+                let ended = unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e10, 1) };
+                if self.changed.swap(false, Ordering::SeqCst) {
                     return true;
                 }
+                // `kCFRunLoopRunHandledSource` with no notice: the waker's source; any other
+                // end (stopped, or finished for want of sources) is no notice either.
+                if ended != 4 || self.woken.swap(false, Ordering::SeqCst) {
+                    return false;
+                }
             }
+        }
+
+        fn waker(&self) -> Closer {
+            let (run_loop, woken) = (Arc::clone(&self.run_loop), Arc::clone(&self.woken));
+            // A signal while the run loop does not run is handled by its next run, at once.
+            Closer::new(move || {
+                woken.store(true, Ordering::SeqCst);
+                run_loop.wake();
+            })
         }
     }
 }
@@ -366,20 +558,6 @@ mod source {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fr26_the_settings_wake_on_their_folders_changing_not_a_timer() {
-        let home = std::path::Path::new("/Users/ann");
-        let folders = settings_folders(Some(home));
-        // The time zone's link, and every preference domain, the global one with them.
-        assert!(folders.contains(&std::path::PathBuf::from("/private/etc")));
-        assert!(folders.contains(&home.join("Library/Preferences")));
-        assert!(folders.contains(&home.join("Library/Preferences/ByHost")));
-        assert_eq!(
-            settings_folders(None),
-            vec![std::path::PathBuf::from("/private/etc")]
-        );
-    }
 
     #[test]
     fn fr30_locale_identifiers_read_as_language_tags() {

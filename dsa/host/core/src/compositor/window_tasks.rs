@@ -18,12 +18,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::window_hosts::ToHost;
 use crate::drag::DragOut;
 use crate::input::InputEvent;
+use crate::queue::{Bell, Bells};
 
 /// The task each window shows, by window ID, where it is not the task the window opened for.
 /// Cloning it shares it.
 #[derive(Debug, Clone, Default)]
 pub struct WindowTasks {
     shown: Arc<Mutex<BTreeMap<i32, i32>>>,
+    /// Rung when a window comes to show another task, for the threads that follow it.
+    changes: Arc<Bells>,
 }
 
 impl WindowTasks {
@@ -44,10 +47,16 @@ impl WindowTasks {
                 shown_task_id,
             } => {
                 let mut shown = self.lock();
+                let before = shown.get(task_id).copied();
                 if task_id == shown_task_id {
                     shown.remove(task_id);
                 } else {
                     shown.insert(*task_id, *shown_task_id);
+                }
+                let changed = shown.get(task_id).copied() != before;
+                drop(shown);
+                if changed {
+                    self.changes.ring();
                 }
             }
             ToHost::Close { task_id } => {
@@ -55,6 +64,13 @@ impl WindowTasks {
             }
             _ => {}
         }
+    }
+
+    /// Rings `bell` each time a window comes to show another task, so a thread that follows
+    /// the task a window shows (its accessibility watch) waits for that and not on a timer. A
+    /// closed bell is let go.
+    pub fn ring_on_change(&self, bell: &Bell) {
+        self.changes.add(bell.clone());
     }
 
     /// The task window `window` shows.
@@ -164,5 +180,33 @@ mod tests {
         // A later window that opens for task 9 is task 9's.
         assert_eq!(tasks.task_of(9), 9);
         assert_eq!(tasks.input(key(9)).task_id(), 9);
+    }
+
+    #[test]
+    fn nfr3_a_window_that_shows_another_task_rings_its_followers_once() {
+        let tasks = WindowTasks::new();
+        let bell = Bell::new();
+        tasks.clone().ring_on_change(&bell);
+        let mut seen = 0;
+        tasks.follow(&ToHost::ShownTask {
+            task_id: 9,
+            shown_task_id: 14,
+        });
+        assert!(bell.wait_until(&mut seen, Some(std::time::Instant::now())));
+        assert_eq!(seen, 1, "the change rang once");
+        // The same task again changes nothing, and rings nothing.
+        tasks.follow(&ToHost::ShownTask {
+            task_id: 9,
+            shown_task_id: 14,
+        });
+        bell.wait_until(&mut seen, Some(std::time::Instant::now()));
+        assert_eq!(seen, 1, "a message that changed nothing rang");
+        // A bell that was closed is let go.
+        bell.close();
+        tasks.follow(&ToHost::ShownTask {
+            task_id: 9,
+            shown_task_id: 9,
+        });
+        assert_eq!(tasks.task_of(9), 9);
     }
 }

@@ -93,7 +93,7 @@ impl SplashPurpose {
 
 /// Readies Android for a waiting window opened for `purpose`, then has `waiting` show it when
 /// it has to wait. For a launch, the service at `api` is asked to start the user's Android when
-/// it is stopped, and this waits at most `timeout` for it, asking every `poll`; `waiting` is
+/// it is stopped, and this waits at most `timeout` for it on a watch of the status; `waiting` is
 /// called once when it has to wait. The preview starts nothing and asks the service nothing:
 /// `waiting` is called at once and `api` is never connected.
 pub fn ready_android(
@@ -101,14 +101,13 @@ pub fn ready_android(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    poll: Duration,
     mut waiting: impl FnMut(),
 ) -> Result<(), String> {
     if !purpose.starts_android() {
         waiting();
         return Ok(());
     }
-    crate::host_api::ensure_android_for_app(api, build, timeout, poll, waiting)
+    crate::host_api::ensure_android_for_app(api, build, timeout, waiting)
 }
 
 /// The frame a waiting window shows first, for either purpose: the animation's frame at the
@@ -494,7 +493,7 @@ mod tests {
         assert_eq!(purpose, SplashPurpose::Preview);
         let mut api = RecordingApi::default();
         let mut shown = 0;
-        let ready = ready_android(purpose, &mut api, "test", ms(1000), ms(10), || shown += 1);
+        let ready = ready_android(purpose, &mut api, "test", ms(1000), || shown += 1);
         assert_eq!(ready, Ok(()));
         assert_eq!(shown, 1, "the preview's window opens at once");
         assert_eq!(
@@ -505,7 +504,7 @@ mod tests {
         let launch = SplashPurpose::of(&args(&["--package", "com.example.notes"]));
         assert_eq!(launch, SplashPurpose::Launch);
         let mut api = RecordingApi::default();
-        let ready = ready_android(launch, &mut api, "test", ms(1000), ms(10), || {});
+        let ready = ready_android(launch, &mut api, "test", ms(1000), || {});
         assert!(ready.is_err());
         assert!(
             api.connections > 0,

@@ -1112,6 +1112,15 @@ impl UserAndroid for UpdatingAndroid {
     fn vm_id(&self) -> Option<String> {
         UserAndroid::vm_id(&*self.session)
     }
+    /// What `state` and `last_reason` read besides the session: a rollback, which shows as a
+    /// start, and the images (an image put in place raises an alert, and so does the boot
+    /// that tried it, which also records it with the restart).
+    fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
+        self.session.ring_on_change(bell);
+        self.rollback.ring_on(bell);
+        self.image_restart.ring_on(bell);
+        self.notices.alerts().ring_on(bell);
+    }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         UserAndroid::watch_tasks(&*self.session)
     }
