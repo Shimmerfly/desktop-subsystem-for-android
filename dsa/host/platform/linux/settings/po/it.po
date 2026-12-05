@@ -2041,3 +2041,9 @@ msgstr "Un amministratore (predefinito)"
 
 msgid "Only you"
 msgstr "Solo tu"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit non registra l'amministratore che approva"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "Il polkit di questo PC non registra quale amministratore ha approvato una richiesta di root. Per registrarlo, abbassa il livello di log di polkit a INFO, che vale fino al riavvio di polkit: {0}"

@@ -309,3 +309,93 @@ pub fn owner_check_text_for(words: &AskedWords) -> String {
     }
     text
 }
+
+/// The command, run as root, that lowers polkit's log level to INFO, so polkit records which
+/// administrator approved. It holds until polkit restarts.
+pub const POLKIT_INFO_COMMAND: &str = "sudo busctl set-property org.freedesktop.PolicyKit1 \
+                                       /org/freedesktop/LogControl1 org.freedesktop.LogControl1 \
+                                       LogLevel s info";
+
+/// The notice a Linux host shows beside its root setting when the computer's polkit records
+/// the approving administrator only at the INFO level, below its default threshold: what is
+/// missing, and how to turn the record on (`{command}`, [`POLKIT_INFO_COMMAND`]), in
+/// `language`.
+pub fn approver_unrecorded_words(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::English => {
+            "This PC's polkit does not record which administrator approved a root request. To \
+             record it, lower polkit's log level to INFO, which holds until polkit restarts: \
+             {command}"
+        }
+        UiLanguage::Korean => {
+            "이 PC의 polkit은 루트 요청을 승인한 관리자를 기록하지 않습니다. 기록하려면 polkit의 \
+             로그 수준을 INFO로 낮추세요. polkit이 다시 시작할 때까지 유지됩니다: {command}"
+        }
+        UiLanguage::Japanese => {
+            "この PC の polkit は、root の要求を承認した管理者を記録しません。記録するには、\
+             polkit のログ レベルを INFO に下げてください。polkit が再起動するまで有効です: \
+             {command}"
+        }
+        UiLanguage::ChineseSimplified => {
+            "此电脑的 polkit 不会记录批准 root 请求的管理员。要记录它，请将 polkit 的日志级别\
+             降低到 INFO，此设置在 polkit 重新启动前有效：{command}"
+        }
+        UiLanguage::ChineseTraditional => {
+            "這部電腦的 polkit 不會記錄核准 root 要求的系統管理員。若要記錄，請將 polkit 的記錄\
+             層級降低為 INFO，此設定在 polkit 重新啟動前有效：{command}"
+        }
+        UiLanguage::Spanish => {
+            "El polkit de este equipo no registra qué administrador aprobó una solicitud de \
+             root. Para registrarlo, baje el nivel de registro de polkit a INFO, lo que dura \
+             hasta que polkit se reinicie: {command}"
+        }
+        UiLanguage::French => {
+            "Le polkit de ce PC n'enregistre pas l'administrateur qui a approuvé une demande \
+             root. Pour l'enregistrer, abaissez le niveau de journalisation de polkit à INFO, ce \
+             qui dure jusqu'au redémarrage de polkit\u{a0}: {command}"
+        }
+        UiLanguage::German => {
+            "Das polkit dieses PCs zeichnet nicht auf, welcher Administrator eine root-Anfrage \
+             genehmigt hat. Um es aufzuzeichnen, senken Sie die Protokollstufe von polkit auf \
+             INFO; das gilt bis zum Neustart von polkit: {command}"
+        }
+        UiLanguage::PortugueseBrazil => {
+            "O polkit deste PC não registra qual administrador aprovou uma solicitação de root. \
+             Para registrar, reduza o nível de log do polkit para INFO, o que vale até o polkit \
+             reiniciar: {command}"
+        }
+        UiLanguage::Russian => {
+            "polkit на этом компьютере не записывает, какой администратор одобрил запрос root. \
+             Чтобы записывать это, понизьте уровень журнала polkit до INFO; это действует до \
+             перезапуска polkit: {command}"
+        }
+        UiLanguage::Italian => {
+            "Il polkit di questo PC non registra quale amministratore ha approvato una richiesta \
+             di root. Per registrarlo, abbassa il livello di log di polkit a INFO, che vale fino \
+             al riavvio di polkit: {command}"
+        }
+        UiLanguage::Vietnamese => {
+            "polkit trên PC này không ghi lại quản trị viên đã phê duyệt yêu cầu root. Để ghi \
+             lại, hãy hạ mức nhật ký của polkit xuống INFO, có hiệu lực cho đến khi polkit khởi \
+             động lại: {command}"
+        }
+        UiLanguage::Indonesian => {
+            "polkit di PC ini tidak mencatat administrator mana yang menyetujui permintaan root. \
+             Untuk mencatatnya, turunkan tingkat log polkit ke INFO, yang berlaku hingga polkit \
+             dimulai ulang: {command}"
+        }
+        UiLanguage::Turkish => {
+            "Bu bilgisayarın polkit'i bir root isteğini hangi yöneticinin onayladığını \
+             kaydetmez. Kaydetmek için polkit'in günlük düzeyini INFO'ya düşürün; bu, polkit \
+             yeniden başlayana kadar geçerlidir: {command}"
+        }
+    }
+}
+
+/// [`approver_unrecorded_words`] with the command filled in.
+pub fn approver_unrecorded_notice(language: UiLanguage) -> String {
+    fill(
+        approver_unrecorded_words(language),
+        &[("command", POLKIT_INFO_COMMAND)],
+    )
+}

@@ -2041,3 +2041,9 @@ msgstr "系統管理員 (預設)"
 
 msgid "Only you"
 msgstr "僅限本人"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit 不會記錄核准的系統管理員"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "這部電腦的 polkit 不會記錄核准 root 要求的系統管理員。若要記錄，請將 polkit 的記錄層級降低為 INFO，此設定在 polkit 重新啟動前有效：{0}"

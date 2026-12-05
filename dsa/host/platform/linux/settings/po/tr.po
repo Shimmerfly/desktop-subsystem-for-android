@@ -2041,3 +2041,9 @@ msgstr "Bir yönetici (varsayılan)"
 
 msgid "Only you"
 msgstr "Yalnızca siz"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit onaylayan yöneticiyi kaydetmez"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "Bu bilgisayarın polkit'i bir root isteğini hangi yöneticinin onayladığını kaydetmez. Kaydetmek için polkit'in günlük düzeyini INFO'ya düşürün; bu, polkit yeniden başlayana kadar geçerlidir: {0}"

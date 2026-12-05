@@ -2041,3 +2041,9 @@ msgstr "Администратор (по умолчанию)"
 
 msgid "Only you"
 msgstr "Только вы"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit не записывает одобрившего администратора"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit на этом компьютере не записывает, какой администратор одобрил запрос root. Чтобы записывать это, понизьте уровень журнала polkit до INFO; это действует до перезапуска polkit: {0}"

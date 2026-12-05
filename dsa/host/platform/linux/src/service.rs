@@ -855,6 +855,9 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     if let Some(source) = android_version {
         service = service.with_android_version(source);
     }
+    // Whether this computer's polkit records the administrator who approved a root request:
+    // read from polkit when the service starts and again when polkit is upgraded.
+    service = service.with_approver_record(crate::polkit_record::follow());
     // Google Play, for a user who asks: downloaded from LiteGapps, or the mirror the
     // configuration names, and made ready in the service's own folder.
     let mut gapps = dsa_host_core::gapps::Source::new(

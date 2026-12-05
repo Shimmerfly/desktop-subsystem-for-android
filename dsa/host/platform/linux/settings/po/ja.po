@@ -2041,3 +2041,9 @@ msgstr "管理者 (既定)"
 
 msgid "Only you"
 msgstr "本人のみ"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit は承認した管理者を記録しません"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "この PC の polkit は、root の要求を承認した管理者を記録しません。記録するには、polkit のログ レベルを INFO に下げてください。polkit が再起動するまで有効です: {0}"

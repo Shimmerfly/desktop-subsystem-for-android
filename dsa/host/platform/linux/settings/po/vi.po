@@ -2041,3 +2041,9 @@ msgstr "Quản trị viên (mặc định)"
 
 msgid "Only you"
 msgstr "Chỉ bạn"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit không ghi lại quản trị viên đã phê duyệt"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit trên PC này không ghi lại quản trị viên đã phê duyệt yêu cầu root. Để ghi lại, hãy hạ mức nhật ký của polkit xuống INFO, có hiệu lực cho đến khi polkit khởi động lại: {0}"

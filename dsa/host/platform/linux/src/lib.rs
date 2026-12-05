@@ -75,6 +75,7 @@ pub mod network;
 pub mod package_updates;
 #[cfg(target_os = "linux")]
 pub mod performance;
+pub mod polkit_record;
 #[cfg(target_os = "linux")]
 pub mod renderer;
 pub mod root_approval;

@@ -310,6 +310,10 @@ pub struct Settings {
     /// and a check that it is you when another account gave it) or "owner" (only that check).
     /// "admin" from a service that does not say.
     pub root_approval: String,
+    /// Whether this computer's polkit keeps no record of the administrator who approved a
+    /// root request at its default log level, as the service read it from polkit. False from a
+    /// service that does not say.
+    pub root_approver_unrecorded: bool,
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. On by default; it applies at once.
     pub host_certificates: bool,
@@ -433,6 +437,7 @@ impl Settings {
                 "" => "admin".to_string(),
                 mode => mode.to_string(),
             },
+            root_approver_unrecorded: flag(json, "root_approver_unrecorded", false),
             host_certificates: flag(json, "host_certificates", true),
             app_fullscreen: FullScreenPlace::read_or(
                 json["app_fullscreen"].as_str().unwrap_or_default(),

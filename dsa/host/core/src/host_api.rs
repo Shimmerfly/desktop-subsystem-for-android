@@ -2530,6 +2530,11 @@ pub struct ServiceFacts {
 /// service runs, so the service asks each time a client reads the settings.
 pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// Says whether the computer's authorization service, at its default settings, keeps no record
+/// of which administrator approved a root request (polkit after 126 on Linux). The platform
+/// keeps the answer up to date from the system's own events; this only reads it.
+pub type ApproverRecordSource = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The settings as the service reported them, with what it says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsReport {
@@ -2553,6 +2558,11 @@ pub struct SettingsReport {
     /// How the caller's root requests are approved: "admin" or "owner". Empty from a service
     /// that does not report it.
     pub root_approval: String,
+    /// Whether the computer's authorization service, at its default settings, keeps no record
+    /// of which administrator approved a root request, so a client says so and how to turn the
+    /// record on (`ui_text::root_approval::approver_unrecorded_notice`). Only a Linux service
+    /// sets it.
+    pub root_approver_unrecorded: bool,
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
@@ -3118,6 +3128,9 @@ pub struct HostApiService {
     program: Option<Arc<dyn UpdateProgram>>,
     settings: Option<(Arc<dyn SettingsStore>, ServiceFacts)>,
     android_version: Option<AndroidVersionSource>,
+    /// Says whether the computer's authorization service keeps no record of the approving
+    /// administrator at its default settings; reported with the settings.
+    root_approver_unrecorded: Option<ApproverRecordSource>,
     /// Reports each user's network with the settings.
     network: Option<NetworkSource>,
     hello: types::Hello,
@@ -3227,6 +3240,7 @@ impl HostApiService {
             program: None,
             settings: None,
             android_version: None,
+            root_approver_unrecorded: None,
             network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
@@ -3392,6 +3406,20 @@ impl HostApiService {
     pub fn with_android_version(mut self, source: AndroidVersionSource) -> HostApiService {
         self.android_version = Some(source);
         self
+    }
+
+    /// Reports with the settings whether the computer's authorization service keeps no
+    /// record of the approving administrator, as `source` says.
+    pub fn with_approver_record(mut self, source: ApproverRecordSource) -> HostApiService {
+        self.root_approver_unrecorded = Some(source);
+        self
+    }
+
+    /// Whether the approving administrator goes unrecorded, as the platform last found it.
+    fn approver_unrecorded_now(&self) -> bool {
+        self.root_approver_unrecorded
+            .as_ref()
+            .is_some_and(|source| source())
     }
 
     /// Reports each user's network, as `source` gives it, with the settings.
@@ -8274,6 +8302,7 @@ impl HostApiService {
                     .unwrap_or_default()
                     .code()
                     .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8613,6 +8642,7 @@ impl HostApiService {
                     .unwrap_or_default()
                     .code()
                     .to_string();
+                wire.root_approver_unrecorded = self.approver_unrecorded_now();
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8702,6 +8732,7 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         graphics_detail: String::new(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
@@ -8765,6 +8796,7 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
         graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
         adb_shell_root: settings.adb_shell_root,
         root_approval: settings.root_approval,
+        root_approver_unrecorded: settings.root_approver_unrecorded,
         imported_certificates: settings
             .imported_certificates
             .into_iter()

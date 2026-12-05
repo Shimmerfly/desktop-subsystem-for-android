@@ -2041,3 +2041,9 @@ msgstr "Administrator (default)"
 
 msgid "Only you"
 msgstr "Hanya Anda"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit tidak mencatat administrator yang menyetujui"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "polkit di PC ini tidak mencatat administrator mana yang menyetujui permintaan root. Untuk mencatatnya, turunkan tingkat log polkit ke INFO, yang berlaku hingga polkit dimulai ulang: {0}"
