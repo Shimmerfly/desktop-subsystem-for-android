@@ -587,3 +587,79 @@ pub fn start_program(command: &[&str]) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("{program}: {e}"))
 }
+
+/// What the service's watch of the status says, for the pages that follow it
+/// ([`follow_status`]).
+pub enum News {
+    /// The status as it is: when a watch begins, and at each change.
+    Status(crate::model::Status),
+    /// Settings were saved, or where adb auto-connect stands moved.
+    Settings,
+    /// The Android versions changed.
+    AndroidVersions,
+    /// The service cannot be reached until it starts listening again.
+    Unreachable,
+}
+
+/// A page's widget and what it does with the news, while the widget lives.
+type Follower = (glib::WeakRef<gtk::Widget>, Rc<dyn Fn(&News)>);
+
+thread_local! {
+    static FOLLOWERS: RefCell<Vec<Follower>> = RefCell::default();
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Tells `told`, on the main thread, what the service's watch of the status says, for as long
+/// as `widget` lives. One thread follows the watch for the whole app, started by the first
+/// page that follows it (`dsa_cli::follow_status_json`): it says the status at once and again
+/// at each change, and waits for the service to start listening between watches, so no page
+/// asks on a timer.
+pub fn follow_status(widget: &impl IsA<gtk::Widget>, told: impl Fn(&News) + 'static) {
+    FOLLOWERS.with(|followers| {
+        followers.borrow_mut().push((
+            widget.upcast_ref::<gtk::Widget>().downgrade(),
+            Rc::new(told),
+        ))
+    });
+    if WATCHING.replace(true) {
+        return;
+    }
+    let context = glib::MainContext::default();
+    let started = std::thread::Builder::new()
+        .name("dsa-settings-watch".into())
+        .spawn(move || {
+            let mut connector = match dsa_cli::connector(None) {
+                Ok(connector) => connector,
+                Err(why) => {
+                    let line = serde_json::json!({ "event": "unreachable", "reason": why });
+                    context.invoke(move || tell(&line));
+                    return;
+                }
+            };
+            dsa_cli::follow_status_json(None, &mut *connector, |line| {
+                context.invoke(move || tell(&line));
+            });
+        });
+    if started.is_err() {
+        WATCHING.set(false);
+    }
+}
+
+/// Hands one line of the watch to every page that follows it.
+fn tell(line: &serde_json::Value) {
+    let news = match line["event"].as_str() {
+        Some("status") => News::Status(crate::model::Status::read(line)),
+        Some("settings") => News::Settings,
+        Some("android_versions") => News::AndroidVersions,
+        Some("unreachable") => News::Unreachable,
+        _ => return,
+    };
+    let followers: Vec<Rc<dyn Fn(&News)>> = FOLLOWERS.with(|followers| {
+        let mut followers = followers.borrow_mut();
+        followers.retain(|(widget, _)| widget.upgrade().is_some());
+        followers.iter().map(|(_, told)| Rc::clone(told)).collect()
+    });
+    for told in followers {
+        told(&news);
+    }
+}

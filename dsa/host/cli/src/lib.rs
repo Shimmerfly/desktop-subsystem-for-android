@@ -6719,25 +6719,38 @@ pub fn run_with_starter(
     }
 }
 
-/// `dsa status --watch`: prints one JSON line for the status when each watch begins and at
-/// each change (`"event": "status"`, with what `dsa status --json` prints and `vm_id`), one
-/// when settings were saved or adb auto-connect moved (`"event": "settings"`), one when the
-/// Android versions changed (`"event": "android_versions"`), and one when the service cannot
-/// be reached (`"event": "unreachable"`, with `reason`). Between watches it waits for the
-/// service to start listening; nothing in it runs on a timer. It never starts the service,
-/// and ends the process once its output is closed.
+/// `dsa status --watch`: prints each line [`follow_status_json`] gives, and ends the process
+/// once its output is closed.
 fn watch_status(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
     use std::io::Write;
-    let say = |line: Value| {
+    follow_status_json(invocation.endpoint.as_deref(), connector, |line| {
         let mut out = std::io::stdout().lock();
         if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             // Whoever read the lines has gone.
             std::process::exit(0);
         }
-    };
-    let mut starts = service_starts(invocation.endpoint.as_deref());
+    });
+    std::process::exit(0)
+}
+
+/// Follows the service at the platform's usual place, or at `endpoint`, through `connector`,
+/// and hands `said` one JSON value for each thing its watch of the status says, for as long as
+/// the process runs: the status when each watch begins and at each change
+/// (`"event": "status"`, with what `dsa status --json` prints and `vm_id`), a save of settings
+/// or a move of adb auto-connect (`"event": "settings"`), a change of the Android versions
+/// (`"event": "android_versions"`), and that the service cannot be reached
+/// (`"event": "unreachable"`, with `reason`). Between watches it waits for the service to
+/// start listening; nothing in it runs on a timer, and it never starts the service. The Linux
+/// settings app runs it on a thread of its own; `dsa status --watch` prints it.
+pub fn follow_status_json(
+    endpoint: Option<&str>,
+    connector: &mut dyn Connector,
+    mut said: impl FnMut(Value),
+) {
+    let mut starts = service_starts(endpoint);
     let forever = dsa_transport::Stop::new();
     let connector = std::cell::RefCell::new(connector);
+    let said = std::cell::RefCell::new(&mut said);
     dsa_host_core::follower::follow_status(
         &forever,
         &mut *starts,
@@ -6745,24 +6758,26 @@ fn watch_status(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
             HostApiClient::connect(*connector.borrow_mut(), &build(), Duration::from_secs(10))
                 .map_err(|why| why.to_string())
         },
-        |news| match news {
-            StatusNews::Status(now) => {
-                let mut line = status_json(&now.status());
-                line["event"] = "status".into();
-                line["vm_id"] = now.vm_id.into();
-                say(line);
-            }
-            StatusNews::SettingsChanged => say(json!({ "event": "settings" })),
-            StatusNews::AndroidVersionsChanged => say(json!({ "event": "android_versions" })),
+        |news| {
+            let line = match news {
+                StatusNews::Status(now) => {
+                    let mut line = status_json(&now.status());
+                    line["event"] = "status".into();
+                    line["vm_id"] = now.vm_id.into();
+                    line
+                }
+                StatusNews::SettingsChanged => json!({ "event": "settings" }),
+                StatusNews::AndroidVersionsChanged => json!({ "event": "android_versions" }),
+            };
+            (*said.borrow_mut())(line);
         },
-        |why| say(json!({ "event": "unreachable", "reason": why })),
+        |why| (*said.borrow_mut())(json!({ "event": "unreachable", "reason": why })),
     );
-    std::process::exit(0)
 }
 
 /// What tells `dsa status --watch` that the service at the platform's usual place, or at
 /// `endpoint`, has begun listening.
-fn service_starts(endpoint: Option<&str>) -> Box<dyn dsa_host_core::follower::ServiceStarts> {
+pub fn service_starts(endpoint: Option<&str>) -> Box<dyn dsa_host_core::follower::ServiceStarts> {
     #[cfg(windows)]
     {
         let _ = endpoint;

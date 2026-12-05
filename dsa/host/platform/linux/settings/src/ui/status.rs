@@ -136,6 +136,19 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
             filled.set(true);
         })
     };
+    // The state as the service's watch says it, at once and at each change; nothing is asked
+    // on a timer.
+    {
+        let show = show.clone();
+        follow_status(&page.root, move |news| match news {
+            News::Status(status) => show(Ok(status.clone())),
+            News::Unreachable => show(Err(crate::api::Failure::new(
+                crate::api::Problem::ServiceUnreachable,
+                "cannot reach the DSA service",
+            ))),
+            _ => {}
+        });
+    }
     let busy = {
         let (start, stop, freeze) = (start.clone(), stop.clone(), freeze.clone());
         move || {
@@ -751,18 +764,14 @@ fn android_groups(ctx: &Shared, page: &Rc<Page>, image: &adw::PreferencesGroup) 
         let show = show.clone();
         request(ctx, |c| c.android_version(), move |r| show(r));
     }
-    // A download moves on by itself, so the version is read again every few seconds while
-    // the page is shown.
-    {
+    // The version is read again when the service says the Android versions changed (an image
+    // downloaded or put in place, a trial boot ended, a restart that waits), not on a timer.
+    if let Some(row) = watched_row.upgrade() {
         let ctx = ctx.clone();
-        let row = watched_row;
         let asking = Rc::new(std::cell::Cell::new(false));
-        gtk::glib::timeout_add_seconds_local(3, move || {
-            let Some(row) = row.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            if !row.is_mapped() || asking.get() {
-                return gtk::glib::ControlFlow::Continue;
+        follow_status(&row, move |news| {
+            if !matches!(news, News::AndroidVersions) || asking.get() {
+                return;
             }
             asking.set(true);
             let (show, asking) = (show.clone(), asking.clone());
@@ -776,7 +785,6 @@ fn android_groups(ctx: &Shared, page: &Rc<Page>, image: &adw::PreferencesGroup) 
                     }
                 },
             );
-            gtk::glib::ControlFlow::Continue
         });
     }
 }
@@ -870,7 +878,7 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
     // Android first (what runs, its update, the version choice), then DSA itself.
     android_groups(ctx, &page, &image);
     page.add(&program);
-    program_progress(ctx, &program);
+    program_progress(&program);
 
     {
         let page = page.clone();
@@ -905,9 +913,9 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
 
 /// An update of DSA while it runs, in `program`: the phase, the version and a line asking not
 /// to close DSA or start Android apps, with a moving progress bar, across the service's
-/// restart; then how it ended. The running service is asked every 1.5 seconds while the page
-/// is shown, never starting the service, so a service being replaced is not started again.
-fn program_progress(ctx: &Shared, program: &adw::PreferencesGroup) {
+/// restart; then how it ended. It follows the service's watch of the status, which never
+/// starts the service, so a service being replaced is not started again.
+fn program_progress(program: &adw::PreferencesGroup) {
     let progress_row = action_row("", "");
     progress_row.set_subtitle_lines(0);
     let bar = gtk::ProgressBar::builder()
@@ -923,20 +931,36 @@ fn program_progress(ctx: &Shared, program: &adw::PreferencesGroup) {
     program.add(&progress_row);
     program.add(&ended_row);
 
-    // The bar moves on its own while it is shown: the phase says what is happening, not how
-    // far it is.
-    {
-        let bar = bar.downgrade();
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
-            let Some(bar) = bar.upgrade() else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            if bar.is_mapped() {
-                bar.pulse();
+    // The bar moves on its own while an update runs: the phase says what is happening, not how
+    // far it is. Its animation runs only then, and only while the bar is on screen.
+    let pulsing: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::default();
+    let pulse = {
+        let (bar, pulsing) = (bar.downgrade(), pulsing.clone());
+        Rc::new(move |on: bool| {
+            if !on {
+                if let Some(source) = pulsing.borrow_mut().take() {
+                    source.remove();
+                }
+                return;
             }
-            gtk::glib::ControlFlow::Continue
-        });
-    }
+            if pulsing.borrow().is_some() {
+                return;
+            }
+            let bar = bar.clone();
+            *pulsing.borrow_mut() = Some(gtk::glib::timeout_add_local(
+                std::time::Duration::from_millis(150),
+                move || {
+                    let Some(bar) = bar.upgrade() else {
+                        return gtk::glib::ControlFlow::Break;
+                    };
+                    if bar.is_mapped() {
+                        bar.pulse();
+                    }
+                    gtk::glib::ControlFlow::Continue
+                },
+            ));
+        })
+    };
     let follower: Rc<RefCell<view::ProgramUpdateFollower>> = Rc::default();
     let show = {
         let (follower, progress_row) = (follower.clone(), progress_row.clone());
@@ -968,32 +992,48 @@ fn program_progress(ctx: &Shared, program: &adw::PreferencesGroup) {
             }
         })
     };
-    let ctx = ctx.clone();
-    let watched = program.downgrade();
-    let asking = Rc::new(std::cell::Cell::new(false));
-    let poll = move || {
-        let Some(group) = watched.upgrade() else {
-            return gtk::glib::ControlFlow::Break;
+    // The status the service's watch says carries where an update stands, so nothing is asked;
+    // a service that went away during the update is given one deadline, after which the page
+    // says it did not come back.
+    let deadline_set = Rc::new(std::cell::Cell::new(false));
+    follow_status(program, move |news| {
+        let away = crate::api::Failure::new(crate::api::Problem::ServiceUnreachable, "");
+        let said = match news {
+            News::Status(status) => Ok(status),
+            News::Unreachable => Err(&away),
+            _ => return,
         };
-        if !group.is_mapped() || asking.get() {
-            return gtk::glib::ControlFlow::Continue;
+        let mut followed = follower.borrow_mut();
+        followed.polled(said, std::time::Instant::now());
+        let in_progress = followed.in_progress();
+        drop(followed);
+        show();
+        pulse(in_progress);
+        if said.is_err() && in_progress && !deadline_set.replace(true) {
+            let (follower, show, deadline_set, pulse) = (
+                follower.clone(),
+                show.clone(),
+                deadline_set.clone(),
+                pulse.clone(),
+            );
+            gtk::glib::timeout_add_local_once(
+                view::PROGRAM_RESTART_LIMIT + std::time::Duration::from_secs(1),
+                move || {
+                    deadline_set.set(false);
+                    let away =
+                        crate::api::Failure::new(crate::api::Problem::ServiceUnreachable, "");
+                    let mut followed = follower.borrow_mut();
+                    if followed.in_progress() {
+                        followed.polled(Err(&away), std::time::Instant::now());
+                    }
+                    let in_progress = followed.in_progress();
+                    drop(followed);
+                    show();
+                    pulse(in_progress);
+                },
+            );
         }
-        asking.set(true);
-        let (follower, show, asking) = (follower.clone(), show.clone(), asking.clone());
-        request(
-            &ctx,
-            |c| c.running_status(),
-            move |r| {
-                asking.set(false);
-                follower
-                    .borrow_mut()
-                    .polled(r.as_ref(), std::time::Instant::now());
-                show();
-            },
-        );
-        gtk::glib::ControlFlow::Continue
-    };
-    gtk::glib::timeout_add_local(std::time::Duration::from_millis(1500), poll);
+    });
 }
 
 /// Plays the boot animation in a window of its own through the compositor, which starts
