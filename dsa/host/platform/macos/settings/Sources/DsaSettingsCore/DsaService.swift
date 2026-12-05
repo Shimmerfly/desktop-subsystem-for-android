@@ -105,6 +105,7 @@ public final class DsaService {
         s.adbAutoConnect = json.bool("adb_auto_connect", missing: true)
         s.adbAutoConnectState = AdbAutoConnectState.read(json.optionalString("adb_auto_connect_state"))
         s.rootElevation = json.bool("root_elevation")
+        s.rootApproval = json.optionalString("root_approval").flatMap { $0.isEmpty ? nil : $0 } ?? "admin"
         s.imageAutoRestart = json.bool("image_auto_restart", missing: true)
         s.hostCertificates = json.bool("host_certificates", missing: true)
         s.importedCertificates = json["imported_certificates"].items.filter(\.isObject).map(readImportedCertificate)
@@ -181,6 +182,9 @@ public final class DsaService {
     /// Lets apps in Android ask for root through an administrator's approval, or not. Only an
     /// administrator changes it; it applies from the next start of Android.
     public func setRootElevation(_ on: Bool) async throws -> SettingsInfo { try await set("root-elevation", onOff(on)) }
+    /// How this account's root requests are approved: "admin" or "owner". Switching to "owner"
+    /// waits for one administrator approval, which the service asks for; switching back needs none.
+    public func setRootApproval(_ mode: String) async throws -> SettingsInfo { try await set("root-approval", mode) }
     /// Sets the most memory the user's Android may grow to, in MiB; 0 is automatic.
     public func setMemoryLimit(_ mb: Int) async throws -> SettingsInfo { try await set("memory-limit", mb == 0 ? "auto" : String(mb)) }
 

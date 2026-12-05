@@ -68006,6 +68006,362 @@
           }
         }
       }
+    },
+    "RootApprovalCard.Header": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wer Root-Anfragen genehmigt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Who approves root requests"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quién aprueba las solicitudes de root"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qui approuve les demandes root"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siapa yang menyetujui permintaan root"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chi approva le richieste root"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "root 要求を承認する人"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "루트 권한 요청을 승인하는 사람"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quem aprova as solicitações de root"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кто одобряет запросы root"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Root isteklerini kim onaylar"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ai phê duyệt yêu cầu root"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由谁批准 root 请求"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由誰核准 root 要求"
+          }
+        }
+      }
+    },
+    "RootApprovalCard.Description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Einstellung Ihres Kontos. Ein Administrator genehmigt jede Anfrage, und hat ein anderes Konto genehmigt, folgt Touch ID oder Ihr Anmeldepasswort. Mit Nur Sie prüft nur Touch ID oder Ihr Anmeldepasswort, dass Sie es sind. Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your own setting. An administrator approves each request, and Touch ID or your login password follows when another account approved. With Only you, Touch ID or your login password alone checks that it is you. Switching to Only you needs an administrator's approval once; switching back needs none."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es una opción de su cuenta. Un administrador aprueba cada solicitud y, si aprueba otra cuenta, después Touch ID o su contraseña de inicio de sesión. Con Solo usted, Touch ID o su contraseña de inicio de sesión solo comprueban que es usted. Cambiar a Solo usted requiere la aprobación de un administrador una vez; volver atrás no la requiere."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un réglage propre à votre compte. Un administrateur approuve chaque demande, puis Touch ID ou votre mot de passe de session si un autre compte a approuvé. Avec Vous seul, Touch ID ou votre mot de passe de session vérifie seulement qu'il s'agit bien de vous. Passer à Vous seul demande une fois l'approbation d'un administrateur ; revenir en arrière n'en demande aucune."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pengaturan akun Anda sendiri. Administrator menyetujui setiap permintaan, lalu Touch ID atau kata sandi masuk jika akun lain yang menyetujui. Dengan Hanya Anda, Touch ID atau kata sandi masuk hanya memeriksa bahwa ini Anda. Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un'impostazione del tuo account. Un amministratore approva ogni richiesta e, se approva un altro account, poi Touch ID o la password di login. Con Solo tu, Touch ID o la password di login verificano solo che sei tu. Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントだけの設定です。要求のたびに管理者が承認し、別のアカウントが承認した場合は続けて Touch ID かログインパスワードで確認します。本人のみでは、Touch ID かログインパスワードで本人であることだけを確認します。本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 계정만의 설정입니다. 요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 Touch ID나 로그인 암호로 확인합니다. 본인만이면 Touch ID나 로그인 암호로 본인인지만 확인합니다. 본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uma configuração da sua conta. Um administrador aprova cada solicitação e, se outra conta aprovar, depois o Touch ID ou sua senha de início de sessão. Com Só você, o Touch ID ou sua senha de início de sessão só confirmam que é você. Mudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройка вашей учётной записи. Каждый запрос одобряет администратор, а если одобрила другая учётная запись, затем Touch ID или пароль входа. В режиме «Только вы» Touch ID или пароль входа только проверяют, что это вы. Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hesabınıza ait bir ayar. Her isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından Touch ID veya giriş parolanız gelir. Yalnızca siz seçeneğinde Touch ID veya giriş parolanız yalnızca siz olduğunuzu doğrular. Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cài đặt riêng của tài khoản bạn. Quản trị viên phê duyệt mỗi yêu cầu, và nếu tài khoản khác phê duyệt thì tiếp theo là Touch ID hoặc mật khẩu đăng nhập. Với Chỉ bạn, Touch ID hoặc mật khẩu đăng nhập chỉ xác minh đó là bạn. Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是你自己的设置。每次请求都由管理员批准，如果是其他帐户批准，随后用触控 ID 或登录密码验证。选择仅限本人时，只用触控 ID 或登录密码验证是你本人。切换为仅限本人需要管理员批准一次，切换回来则不需要。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這是您自己的設定。每次要求都由系統管理員核准，如果是其他帳戶核准，接著用 Touch ID 或登入密碼驗證。選擇僅限本人時，只用 Touch ID 或登入密碼驗證是您本人。切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
+          }
+        }
+      }
+    },
+    "RootApproval_Admin": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Administrator (Standard)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An administrator (default)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un administrador (predeterminado)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un administrateur (par défaut)"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Administrator (default)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un amministratore (predefinito)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理者 (既定)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "관리자(기본)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um administrador (padrão)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Администратор (по умолчанию)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir yönetici (varsayılan)"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quản trị viên (mặc định)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理员 (默认)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統管理員 (預設)"
+          }
+        }
+      }
+    },
+    "RootApproval_Owner": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur Sie"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only you"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo usted"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous seul"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hanya Anda"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo tu"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本人のみ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "본인만"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Só você"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Только вы"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca siz"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chỉ bạn"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限本人"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅限本人"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

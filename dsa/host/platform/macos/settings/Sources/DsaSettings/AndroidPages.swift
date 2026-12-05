@@ -736,6 +736,18 @@ struct AdvancedPage: View {
                 if vm.rootElevationRestartNeeded {
                     Banner(kind: .info, title: T("RootElevationRestartBar.Title"), message: T("RootElevationRestartBar.Message"))
                 }
+                // Who approves this account's root requests: an administrator, or only the
+                // account's owner. Switching to the owner takes one administrator approval.
+                Picker(T("RootApprovalCard.Header"), selection: Binding(
+                    get: { vm.rootApprovalIndex },
+                    set: { index in Task { await vm.setRootApproval(index) } })) {
+                    ForEach(Array(vm.rootApprovalChoices.enumerated()), id: \.offset) { item in
+                        Text(item.element).tag(item.offset)
+                    }
+                }
+                .help(T("RootApprovalCard.Description"))
+                .disabled(!vm.canChangeRootApproval)
+                Note(text: T("RootApprovalCard.Description"))
                 LinkRow(title: T("RootLogCard.Header"), detail: vm.rootElevationLog) {
                     Shell.open(folder: Shell.serviceLogFolder(vm.logDir))
                 }

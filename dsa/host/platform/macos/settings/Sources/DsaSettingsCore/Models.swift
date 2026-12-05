@@ -260,6 +260,9 @@ public struct SettingsInfo: Equatable, Sendable {
     /// Whether apps in Android may ask for root through an administrator's approval. The
     /// computer's setting, off by default; it applies from the next start of Android.
     public var rootElevation = false
+    /// How this account's root requests are approved: "admin" (an administrator's approval,
+    /// and a check that it is you when another account gave it) or "owner" (only that check).
+    public var rootApproval = "admin"
     /// Whether Android restarts by itself into an Android image the service downloaded. On by
     /// default; off, the image is used the next time the user starts Android.
     public var imageAutoRestart = true
