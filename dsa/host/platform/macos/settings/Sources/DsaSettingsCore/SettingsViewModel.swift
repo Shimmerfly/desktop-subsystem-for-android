@@ -68,6 +68,9 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public var developerMode: Bool { settings?.developerMode ?? false }
+    /// Developer mode, auto-connect and the adb port change only while the organization's
+    /// policy does not decide developer mode.
+    public var canChangeDeveloperMode: Bool { canChange && !developerModeManaged }
     public var adbPort: Int { settings?.adbPort ?? SettingsInfo.defaultAdbPort }
     public var adbConnect: String { settings?.adbConnect ?? "adb connect 127.0.0.1:\(SettingsInfo.defaultAdbPort)" }
     /// Whether developer mode's port is attached to this Mac's adb server by itself, so adb and
@@ -236,11 +239,12 @@ public final class SettingsViewModel: ObservableObject {
     /// Whether apps in Android may ask for root through an administrator's approval. Off by
     /// default.
     public var rootElevation: Bool { settings?.rootElevation ?? false }
-    /// The switch moves only for an administrator: it applies to every user of this Mac.
-    public var canChangeRootElevation: Bool { canChange && isAdministrator }
+    /// The switch moves only for an administrator: it applies to every user of this Mac. It
+    /// does not move at all while the organization's policy decides it.
+    public var canChangeRootElevation: Bool { canChange && isAdministrator && !rootElevationManaged }
     /// Whether the switch can be changed only as an administrator, so the page says why it
     /// does not move and offers to change it as one.
-    public var rootElevationNeedsAdministrator: Bool { canChange && !isAdministrator }
+    public var rootElevationNeedsAdministrator: Bool { canChange && !isAdministrator && !rootElevationManaged }
     /// Whether the switch differs from what it was when the app first read it. The change
     /// applies from the next start of Android, which the page says.
     public var rootElevationRestartNeeded: Bool {
@@ -269,7 +273,7 @@ public final class SettingsViewModel: ObservableObject {
     public var rootApproval: String { settings?.rootApproval ?? "admin" }
     public var rootApprovalIndex: Int { rootApproval == "owner" ? 1 : 0 }
     /// The mode is this account's own, so any user changes it while root elevation is on.
-    public var canChangeRootApproval: Bool { canChange && rootElevation }
+    public var canChangeRootApproval: Bool { canChange && rootElevation && !rootApprovalManaged }
 
     /// Switches this account's approval mode to the one at `index`.
     public func setRootApproval(_ index: Int) async {
@@ -278,6 +282,151 @@ public final class SettingsViewModel: ObservableObject {
         }
         let mode = Self.rootApprovals[index]
         await change { try await service.setRootApproval(mode) }
+    }
+
+    // MARK: Management
+
+    /// Whether the organization's policy decides the setting `name` (its dsa name, such as
+    /// "install-policy"), so the page locks its control and says who decides it.
+    public func isManaged(_ name: String) -> Bool { settings?.managed.contains(name) ?? false }
+
+    public var installPolicyManaged: Bool { isManaged("install-policy") }
+    public var installAllowlistManaged: Bool { isManaged("install-allowlist") }
+    public var rootElevationManaged: Bool { isManaged("root-elevation") }
+    public var rootApprovalManaged: Bool { isManaged("root-approval") }
+    /// Developer mode and the adb settings under it.
+    public var developerModeManaged: Bool { isManaged("developer-mode") }
+
+    /// Whether the organization lets the alternative stores and microG be installed.
+    public var alternativeStoresAllowed: Bool { settings?.alternativeStoresAllowed ?? true }
+    /// Whether the organization lets Google Play be installed.
+    public var googlePlayAllowed: Bool { settings?.googlePlayAllowed ?? true }
+
+    /// The three install modes, from the freest to the strictest, as dsa names them.
+    public static let installPolicies = ["open", "no-sideload", "allowlist"]
+    /// Their names, in the same order.
+    public var installPolicyChoices: [String] {
+        [text.get("InstallPolicy_Open"), text.get("InstallPolicy_NoSideload"), text.get("InstallPolicy_Allowlist")]
+    }
+    /// What each mode lets through, one line each, in the same order.
+    public var installPolicyDescriptions: [String] {
+        [text.get("InstallPolicy_OpenDescription"), text.get("InstallPolicy_NoSideloadDescription"),
+         text.get("InstallPolicy_AllowlistDescription")]
+    }
+    /// The mode as the service keeps it: "open" unless someone chose otherwise.
+    public var installPolicy: String { settings?.installPolicy ?? "open" }
+    /// Where the mode is in `installPolicies`; a mode this app does not know reads as open.
+    public var installPolicyIndex: Int { SettingsViewModel.installPolicies.firstIndex(of: installPolicy) ?? 0 }
+    /// What the chosen mode lets through.
+    public var installPolicyDescription: String { installPolicyDescriptions[installPolicyIndex] }
+
+    /// The allowlist entries, as the service keeps them.
+    public var installAllowlist: [String] { settings?.installAllowlist ?? [] }
+    public var hasInstallAllowlist: Bool { !installAllowlist.isEmpty }
+
+    public var canChangeInstallPolicy: Bool { canChange && !installPolicyManaged }
+    public var canChangeInstallAllowlist: Bool { canChange && !installAllowlistManaged }
+
+    /// Whether a change of the install mode or the allowlist is under way. A freer mode or a
+    /// new entry waits for an administrator's approval, which can take minutes.
+    @Published public private(set) var isChangingInstallPolicy = false
+    /// Why the last change of the install mode or the allowlist was refused, in dsa's words.
+    @Published public private(set) var installPolicyError: String?
+
+    /// Reads an allowlist entry as typed: the certificate's SHA-256 (64 hex digits, with or
+    /// without the colons keytool and apksigner print), then optionally a space and the
+    /// package. Gives the entry as it is sent (the digits in lower case without colons, then
+    /// the package), or nil when it does not read.
+    public nonisolated static func allowlistEntry(_ typed: String) -> String? {
+        let words = typed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard (1...2).contains(words.count) else {
+            return nil
+        }
+        let digits = words[0].filter { $0 != ":" }.lowercased()
+        guard digits.count == 64, digits.allSatisfy(\.isHexDigit), digits.allSatisfy(\.isASCII) else {
+            return nil
+        }
+        // Colons, where there are any, sit between every pair of digits, as the tools print them.
+        if words[0].contains(":") {
+            let pairs = words[0].split(separator: ":", omittingEmptySubsequences: false)
+            guard pairs.count == 32, pairs.allSatisfy({ $0.count == 2 }) else {
+                return nil
+            }
+        }
+        guard words.count == 2 else {
+            return digits
+        }
+        let package = words[1]
+        let parts = package.split(separator: ".", omittingEmptySubsequences: false)
+        guard package.count <= 255,
+              parts.allSatisfy({ part in
+                  !part.isEmpty && part.allSatisfy { c in c.isASCII && (c.isLetter || c.isNumber || c == "_") }
+              }) else {
+            return nil
+        }
+        return "\(digits) \(package)"
+    }
+
+    /// Chooses the install mode at `index` in `installPolicies`. A freer mode waits for an
+    /// administrator's approval, which the service asks for.
+    public func setInstallPolicy(_ index: Int) async {
+        guard SettingsViewModel.installPolicies.indices.contains(index), canChangeInstallPolicy else {
+            return
+        }
+        let mode = SettingsViewModel.installPolicies[index]
+        if mode == installPolicy {
+            return
+        }
+        await changeInstallPolicy { try await service.setInstallPolicy(mode) }
+    }
+
+    /// Adds the typed entry to the allowlist. An entry that does not read is not sent, and
+    /// the section says what it takes. Gives whether the entry was added.
+    @discardableResult
+    public func addAllowlistEntry(_ typed: String) async -> Bool {
+        guard canChangeInstallAllowlist else {
+            return false
+        }
+        guard let entry = SettingsViewModel.allowlistEntry(typed) else {
+            installPolicyError = text.get("InstallAllowlist_Invalid")
+            return false
+        }
+        if installAllowlist.contains(entry) {
+            installPolicyError = nil
+            return true
+        }
+        return await changeInstallPolicy { try await service.addInstallAllowlistEntry(entry) }
+    }
+
+    /// Takes `entry`, as the allowlist shows it, off the allowlist.
+    public func removeAllowlistEntry(_ entry: String) async {
+        guard canChangeInstallAllowlist, installAllowlist.contains(entry) else {
+            return
+        }
+        await changeInstallPolicy { try await service.removeInstallAllowlistEntry(entry) }
+    }
+
+    /// Runs a change of the install mode or the allowlist. A refusal (a managed setting, an
+    /// approval not given) keeps what the service last reported and shows dsa's reason.
+    @discardableResult
+    private func changeInstallPolicy(_ work: () async throws -> SettingsInfo) async -> Bool {
+        isBusy = true
+        isChangingInstallPolicy = true
+        installPolicyError = nil
+        var changed = false
+        do {
+            settings = try await work()
+            changed = true
+        } catch let dsa as DsaError where dsa.problem == .refused {
+            // The service's own words: which setting the organization manages, or why the
+            // approval was not given.
+            installPolicyError = dsa.detail
+        } catch {
+            installPolicyError = Format.problem(text, error)
+        }
+        isChangingInstallPolicy = false
+        isBusy = false
+        return changed
     }
 
     // MARK: Network
@@ -462,14 +611,15 @@ public final class SettingsViewModel: ObservableObject {
         await change { try await service.setAdbAutoConnect(on) }
     }
 
-    /// Reads where auto-connect stands again, as the page does every few seconds while it is
-    /// shown and developer mode is on. Only the state is taken, so a port being typed is kept.
-    public func pollAdbAutoConnect() async {
-        guard !isBusy, let kept = settings, kept.developerMode else { return }
+    /// Reads the settings again when the watch of the status says they changed: a save from
+    /// another window or the command line, a move of adb auto-connect, or a change of the
+    /// organization's policy, which locks or unlocks what it decides. Nothing runs on a timer.
+    /// A change under way answers with the settings itself, so this waits for none.
+    public func followSettings() async {
+        guard !isBusy, loaded else { return }
         guard let now = try? await service.settings() else { return }
-        guard !isBusy, var current = settings, now.adbAutoConnectState != current.adbAutoConnectState else { return }
-        current.adbAutoConnectState = now.adbAutoConnectState
-        settings = current
+        guard !isBusy else { return }
+        settings = now
     }
 
     /// Picks the loopback port adb connects to. Text that is not a port from 1 to 65535

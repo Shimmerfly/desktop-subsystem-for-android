@@ -588,9 +588,12 @@ struct NetworkPage: View {
             }
             Section(heading: T("DeveloperHeader.Text")) {
                 SwitchRow(title: T("DeveloperModeCard.Header"), detail: T("DeveloperModeCard.Description"),
-                          isOn: vm.developerMode, enabled: vm.canChange, set: { await vm.setDeveloperMode($0) })
+                          isOn: vm.developerMode, enabled: vm.canChangeDeveloperMode, set: { await vm.setDeveloperMode($0) })
+                if vm.developerModeManaged {
+                    ManagedNote()
+                }
                 SwitchRow(title: T("AdbAutoConnectCard.Header"), detail: T("AdbAutoConnectCard.Description"),
-                          isOn: vm.adbAutoConnect, enabled: vm.canChange, set: { await vm.setAdbAutoConnect($0) })
+                          isOn: vm.adbAutoConnect, enabled: vm.canChangeDeveloperMode, set: { await vm.setAdbAutoConnect($0) })
                 Note(text: vm.adbAutoConnectStateText)
                 LabeledContent {
                     HStack {
@@ -606,7 +609,7 @@ struct NetworkPage: View {
                         .accessibilityLabel(T("AdbPortLabel.Text"))
                         .frame(width: 90)
                         .onSubmit { Task { await vm.setAdbPort(adbPort) } }
-                        .disabled(!vm.canChange)
+                        .disabled(!vm.canChangeDeveloperMode)
                 }
             }
         }
@@ -615,11 +618,12 @@ struct NetworkPage: View {
             await vm.load()
             adbPort = String(vm.adbPort)
             await vm.refreshNetwork()
-            // Where auto-connect stands is read again when the watch says the settings changed,
-            // which a move of auto-connect is; the task ends when the page goes away.
+            // The settings are read again when the watch says they changed, which a move of
+            // auto-connect and a change of the organization's policy are; the task ends when the
+            // page goes away.
             for await news in status.news() {
                 if case .settings = news {
-                    await vm.pollAdbAutoConnect()
+                    await vm.followSettings()
                 }
             }
         }
@@ -628,13 +632,15 @@ struct NetworkPage: View {
 }
 
 /// Advanced: the clipboard, file sharing, links, freezing, the app data backup, resetting the
-/// data, ARM apps, the traces, the logs and the command line.
+/// data, ARM apps, the stores, root access, management (how apps may be installed), the
+/// traces, the logs and the command line.
 struct AdvancedPage: View {
     @ObservedObject var vm: SettingsViewModel
     @ObservedObject var gapps: GappsViewModel
     @ObservedObject var stores: StoresViewModel
     @ObservedObject var widevine: WidevineViewModel
     @ObservedObject var backup: BackupViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -719,8 +725,8 @@ struct AdvancedPage: View {
                     }
                 }
             }
-            GappsSection(vm: gapps)
-            StoresSection(vm: stores)
+            GappsSection(vm: gapps, allowed: vm.googlePlayAllowed)
+            StoresSection(vm: stores, allowed: vm.alternativeStoresAllowed)
             WidevineSection(vm: widevine)
             Section(heading: T("RootHeader.Text")) {
                 AdministratorSwitchRow(
@@ -728,6 +734,9 @@ struct AdvancedPage: View {
                     isOn: vm.rootElevation, canChange: vm.canChangeRootElevation,
                     needsAdministrator: vm.rootElevationNeedsAdministrator, set: { await vm.setRootElevation($0) }) {
                     Task { await changeAsAdministrator(vm, ["settings", "set", "root-elevation", vm.rootElevation ? "off" : "on"]) }
+                }
+                if vm.rootElevationManaged {
+                    ManagedNote()
                 }
                 // Why the switch does not move for this user.
                 if vm.rootElevationNeedsAdministrator {
@@ -747,12 +756,16 @@ struct AdvancedPage: View {
                 }
                 .help(T("RootApprovalCard.Description"))
                 .disabled(!vm.canChangeRootApproval)
+                if vm.rootApprovalManaged {
+                    ManagedNote()
+                }
                 Note(text: T("RootApprovalCard.Description"))
                 LinkRow(title: T("RootLogCard.Header"), detail: vm.rootElevationLog) {
                     Shell.open(folder: Shell.serviceLogFolder(vm.logDir))
                 }
                 Note(text: T("RootNote.Text"))
             }
+            ManagementSection(vm: vm)
             Section(heading: T("DiagnosticsHeader.Text")) {
                 AdministratorSwitchRow(
                     title: T("InputTraceCard.Header"), detail: T("InputTraceCard.Description"), isOn: vm.inputTrace,
@@ -782,7 +795,133 @@ struct AdvancedPage: View {
             }
         }
         .settingsPage()
-        .task { await vm.load() }
+        .task {
+            await vm.load()
+            // What the organization's policy decides, and the install mode and allowlist, are
+            // read again when the watch says the settings changed; the task ends when the page
+            // goes away.
+            for await news in status.news() {
+                if case .settings = news {
+                    await vm.followSettings()
+                }
+            }
+        }
+    }
+}
+
+/// Management: how apps may be installed in Android (the install mode and the allowlist of
+/// signing certificates). A change that loosens it waits for an administrator's approval,
+/// which the service asks for; one that tightens it does not. Whatever the organization's
+/// policy decides is locked and says so.
+struct ManagementSection: View {
+    @ObservedObject var vm: SettingsViewModel
+    @State private var newEntry = ""
+
+    var body: some View {
+        Section(heading: T("ManagementHeader.Text")) {
+            Note(text: T("ManagementCard.Description"))
+            if let error = vm.installPolicyError {
+                Banner(kind: .error, title: T("ManagementErrorBar.Title"), message: error)
+            }
+            if vm.isChangingInstallPolicy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                        .accessibilityHidden(true)
+                    Note(text: T("ManagementWaiting.Text"))
+                }
+                .accessibilityElement(children: .combine)
+            }
+            // The three modes, each with the line that says what it lets through.
+            Picker(selection: Binding(
+                get: { vm.installPolicyIndex },
+                set: { index in Task { await vm.setInstallPolicy(index) } })) {
+                ForEach(Array(vm.installPolicyChoices.enumerated()), id: \.offset) { item in
+                    RowLabel(title: item.element, detail: vm.installPolicyDescriptions[item.offset])
+                        .tag(item.offset)
+                        .accessibilityLabel(item.element)
+                        .accessibilityHint(vm.installPolicyDescriptions[item.offset])
+                }
+            } label: {
+                RowLabel(title: T("InstallPolicyCard.Header"), detail: T("InstallPolicyCard.Description"))
+            }
+            .pickerStyle(.radioGroup)
+            .disabled(!vm.canChangeInstallPolicy)
+            .accessibilityLabel(T("InstallPolicyCard.Header"))
+            if vm.installPolicyManaged {
+                ManagedNote()
+            }
+            RowLabel(title: T("InstallAllowlistCard.Header"), detail: T("InstallAllowlistCard.Description"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if vm.installAllowlistManaged {
+                ManagedNote()
+            }
+            if !vm.hasInstallAllowlist {
+                Note(text: T("InstallAllowlistEmpty.Text"))
+            }
+            ForEach(vm.installAllowlist, id: \.self) { entry in
+                AllowlistEntryRow(entry: entry, enabled: vm.canChangeInstallAllowlist) {
+                    Task { await vm.removeAllowlistEntry(entry) }
+                }
+            }
+            LabeledContent {
+                HStack {
+                    TextField("", text: $newEntry, prompt: Text(T("InstallAllowlistAddPrompt.Text")))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minWidth: 280)
+                        .accessibilityLabel(T("InstallAllowlistAddCard.Header"))
+                        .onSubmit { add() }
+                    Button(T("InstallAllowlistAddButton.Content")) { add() }
+                        .disabled(!vm.canChangeInstallAllowlist || newEntry.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityLabel(AccessibleText.itemName(appText, label: T("InstallAllowlistAddButton.Content"),
+                                                                    item: T("InstallAllowlistCard.Header")))
+                }
+                .disabled(!vm.canChangeInstallAllowlist)
+            } label: {
+                RowLabel(title: T("InstallAllowlistAddCard.Header"), detail: T("InstallAllowlistAddCard.Description"))
+            }
+        }
+    }
+
+    /// Sends the typed entry; the field empties once the service has it.
+    @MainActor private func add() {
+        let typed = newEntry
+        Task {
+            if await vm.addAllowlistEntry(typed) {
+                newEntry = ""
+            }
+        }
+    }
+}
+
+/// One allowlist entry: the package it is limited to (or that any package may use it), the
+/// certificate's SHA-256 under it, and the button that takes it off the list.
+struct AllowlistEntryRow: View {
+    let entry: String
+    let enabled: Bool
+    let remove: () -> Void
+
+    private var parts: (sha256: String, package: String?) {
+        let words = entry.split(separator: " ", maxSplits: 1).map(String.init)
+        return (words.first ?? entry, words.count > 1 ? words[1] : nil)
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(parts.package ?? T("InstallAllowlistAnyPackage.Text"))
+                Text(parts.sha256)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button(T("InstallAllowlistRemoveButton.Content"), action: remove)
+                .disabled(!enabled)
+                .accessibilityLabel(AccessibleText.itemName(appText, label: T("InstallAllowlistRemoveButton.Content"),
+                                                            item: parts.package ?? parts.sha256))
+        }
     }
 }
 

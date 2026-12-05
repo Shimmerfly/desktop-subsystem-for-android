@@ -272,6 +272,20 @@ public struct SettingsInfo: Equatable, Sendable {
     /// The root certificates the service found added to this Mac's trust settings, whether or
     /// not Android trusts them now.
     public var importedCertificates: [ImportedCertificate] = []
+    /// How apps may be installed in Android: "open" (anything), "no-sideload" (only through an
+    /// installed store, or signed by a certificate on the allowlist) or "allowlist" (only
+    /// signed by a certificate on the allowlist). Open unless someone chose otherwise.
+    public var installPolicy = "open"
+    /// The allowlist as the service keeps it: each entry a certificate's SHA-256 in hex, then
+    /// a space and a package when the entry names one.
+    public var installAllowlist: [String] = []
+    /// The settings the organization's policy decides on this computer, by their dsa names
+    /// ("install-policy", "root-elevation" and so on). They cannot be changed here.
+    public var managed: [String] = []
+    /// Whether the organization lets the alternative stores and microG be installed.
+    public var alternativeStoresAllowed = true
+    /// Whether the organization lets Google Play be installed.
+    public var googlePlayAllowed = true
 
     public init() {}
 
@@ -440,6 +454,16 @@ public struct InstallReport: Equatable, Sendable {
     public var status: String
     public var package: String?
     public var detail: String
+}
+
+/// What an APK says of itself before it is installed, and whether the computer's install
+/// policy refuses it.
+public struct ApkPolicyCheck: Equatable, Sendable {
+    /// The app's name, when the APK gives one.
+    public var label: String?
+    public var package: String
+    /// Why the install policy refuses the app, in dsa's words; nil when it is allowed.
+    public var refusedByPolicy: String?
 }
 
 /// A widget an app in Android offers. Sizes are in device-independent pixels.
