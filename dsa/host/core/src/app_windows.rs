@@ -449,6 +449,11 @@ pub struct AppWindowSettings {
     /// ([`FullScreenDefaults::top_edge_reveal`], through [`top_edge_reveals`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_edge_reveal: Option<bool>,
+    /// Whether the user added the app to the Games page's list ("Add app"), which otherwise
+    /// holds only the games ([`crate::games::game_apps`]). It stays, across restarts of DSA,
+    /// until the user removes the app from the list. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_games_list: bool,
 }
 
 /// The apps that start below the title bar unless the user chose otherwise. None for now:
@@ -490,6 +495,7 @@ impl AppWindowSettings {
             && self.below_title_bar.is_none()
             && !self.keep_focus
             && self.top_edge_reveal.is_none()
+            && !self.in_games_list
     }
 
     /// Checks the settings, as a client sent them: the package must be an Android package
@@ -530,6 +536,7 @@ impl AppWindowSettings {
             .then_some(app.below_title_bar),
             keep_focus: app.keep_focus,
             top_edge_reveal: top_edge_reveal_from_wire(app.top_edge_reveal),
+            in_games_list: app.in_games_list,
         }
     }
 
@@ -547,6 +554,7 @@ impl AppWindowSettings {
             below_title_bar: starts_below_title_bar(&self.package_name, Some(self)),
             keep_focus: self.keep_focus,
             top_edge_reveal: top_edge_reveal_to_wire(self.top_edge_reveal),
+            in_games_list: self.in_games_list,
         }
     }
 }

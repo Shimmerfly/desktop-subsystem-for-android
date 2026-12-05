@@ -1907,3 +1907,45 @@ msgstr "核心及其驅動程式預留的大型緩衝區，用於圖形等。不
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "核心為每個處理器核心各保留一份的資料。大小在 Android 啟動時確定。"
+
+msgid "Games"
+msgstr "遊戲"
+
+msgid "Game convenience"
+msgstr "遊戲便利性"
+
+msgid "Keep game focus"
+msgstr "保持遊戲焦點"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "清單會顯示遊戲和你用「新增應用程式」加入的應用程式。\n下方開啟的應用程式在你點選其他視窗時仍會繼續執行，失去焦點就會暫停的遊戲也會繼續。\n按鍵和文字輸入仍只會傳送到你正在使用的視窗。"
+
+msgid "Add app"
+msgstr "新增應用程式"
+
+msgid "Select all"
+msgstr "全選"
+
+msgid "Add"
+msgstr "新增"
+
+msgid "Choose the apps to add"
+msgstr "選擇要新增的應用程式"
+
+msgid "Every installed app is on the list already."
+msgstr "所有已安裝的應用程式都已在清單中。"
+
+msgid "No app matches the search."
+msgstr "沒有符合搜尋的應用程式。"
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android 中沒有安裝遊戲。可以用「新增應用程式」把其他應用程式加入清單。"
+
+msgid "Game · {0}"
+msgstr "遊戲 · {0}"
+
+msgid "Added · {0}"
+msgstr "已新增 · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "無法讀取或變更遊戲設定"

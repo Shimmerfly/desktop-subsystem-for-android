@@ -1911,3 +1911,45 @@ msgstr "커널과 드라이버가 따로 잡아 두는 큰 버퍼입니다. 그�
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "커널이 프로세서 코어마다 하나씩 두는 데이터입니다. 크기는 Android가 시작할 때 정해집니다."
+
+msgid "Games"
+msgstr "게임"
+
+msgid "Game convenience"
+msgstr "게임 편의성"
+
+msgid "Keep game focus"
+msgstr "게임 포커스 유지"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "목록에는 게임과 앱 추가로 넣은 앱이 보입니다.\n아래에서 켠 앱은 다른 창을 눌러도 계속 실행되어, 포커스를 잃으면 멈추는 게임도 계속 돕니다.\n키 입력과 글자 입력은 지금처럼 사용 중인 창에만 갑니다."
+
+msgid "Add app"
+msgstr "앱 추가"
+
+msgid "Select all"
+msgstr "전체 선택"
+
+msgid "Add"
+msgstr "추가"
+
+msgid "Choose the apps to add"
+msgstr "추가할 앱을 고르세요"
+
+msgid "Every installed app is on the list already."
+msgstr "설치된 앱이 모두 이미 목록에 있습니다."
+
+msgid "No app matches the search."
+msgstr "검색과 맞는 앱이 없습니다."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android에 설치된 게임이 없습니다. 다른 앱은 앱 추가로 목록에 넣을 수 있습니다."
+
+msgid "Game · {0}"
+msgstr "게임 · {0}"
+
+msgid "Added · {0}"
+msgstr "추가함 · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "게임 설정을 읽거나 바꾸지 못했습니다"

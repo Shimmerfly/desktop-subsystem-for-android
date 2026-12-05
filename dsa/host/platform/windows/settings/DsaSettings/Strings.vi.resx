@@ -2789,17 +2789,45 @@ Hãy lấy bản dựng x86_64 hoặc arm64-v8a của ứng dụng.</value>
     <value>Giữ tiêu điểm trò chơi</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Ứng dụng được bật bên dưới vẫn chạy khi bạn nhấp vào cửa sổ khác, kể cả trò chơi tự dừng khi mất tiêu điểm.
+    <value>Danh sách hiện trò chơi của bạn và các ứng dụng bạn thêm bằng Thêm ứng dụng.
+Ứng dụng được bật bên dưới vẫn chạy khi bạn nhấp vào cửa sổ khác, kể cả trò chơi tự dừng khi mất tiêu điểm.
 Phím và văn bản vẫn chỉ được gửi tới cửa sổ bạn đang dùng.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Chọn tất cả</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Chưa có ứng dụng nào được cài trong Android.</value>
+    <value>Chưa có trò chơi nào được cài trong Android. Dùng Thêm ứng dụng để đưa ứng dụng khác vào danh sách.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Trò chơi · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Thêm ứng dụng</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Chọn ứng dụng cần thêm</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Tìm ứng dụng</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Thêm</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Mọi ứng dụng đã cài đều đã có trong danh sách.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Không có ứng dụng nào khớp với tìm kiếm.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Gỡ</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Đã thêm · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Tay cầm chơi game</value>

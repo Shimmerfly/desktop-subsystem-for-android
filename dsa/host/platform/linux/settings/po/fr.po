@@ -1907,3 +1907,45 @@ msgstr "Grands tampons que le noyau et ses pilotes mettent de côté, entre autr
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Données que le noyau garde une fois par cœur de processeur. Leur taille est fixée au démarrage d'Android."
+
+msgid "Games"
+msgstr "Jeux"
+
+msgid "Game convenience"
+msgstr "Confort de jeu"
+
+msgid "Keep game focus"
+msgstr "Garder le focus du jeu"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "La liste affiche vos jeux et les apps que vous ajoutez avec Ajouter une app.\nLes apps activées ci-dessous continuent quand vous cliquez ailleurs, même un jeu qui se met en pause sans focus.\nLes touches et la saisie vont toujours seulement à la fenêtre que vous utilisez."
+
+msgid "Add app"
+msgstr "Ajouter une app"
+
+msgid "Select all"
+msgstr "Tout sélectionner"
+
+msgid "Add"
+msgstr "Ajouter"
+
+msgid "Choose the apps to add"
+msgstr "Choisissez les apps à ajouter"
+
+msgid "Every installed app is on the list already."
+msgstr "Toutes les apps installées sont déjà dans la liste."
+
+msgid "No app matches the search."
+msgstr "Aucune app ne correspond à la recherche."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Aucun jeu n'est installé dans Android. Utilisez Ajouter une app pour mettre d'autres apps dans la liste."
+
+msgid "Game · {0}"
+msgstr "Jeu · {0}"
+
+msgid "Added · {0}"
+msgstr "Ajoutée · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Impossible de lire ou de modifier les réglages des jeux"

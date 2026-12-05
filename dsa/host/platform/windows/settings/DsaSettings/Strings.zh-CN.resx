@@ -2789,17 +2789,45 @@ Android 会拒绝安装它。</value>
     <value>保持游戏焦点</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下方打开的应用在你点击其他窗口时仍会继续运行，失去焦点就会暂停的游戏也会继续。
+    <value>列表显示游戏和你用“添加应用”加入的应用。
+下方打开的应用在你点击其他窗口时仍会继续运行，失去焦点就会暂停的游戏也会继续。
 按键和文字输入仍只发送到你正在使用的窗口。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>全选</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android 中还没有安装任何应用。</value>
+    <value>Android 中没有安装游戏。可以用“添加应用”把其他应用放进列表。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>游戏 · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>添加应用</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>选择要添加的应用</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>搜索应用</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>添加</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>所有已安装的应用都已在列表中。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>没有与搜索匹配的应用。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>已添加 · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>游戏控制器</value>

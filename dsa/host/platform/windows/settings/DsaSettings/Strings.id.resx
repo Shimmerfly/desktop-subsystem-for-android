@@ -2789,17 +2789,45 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
     <value>Pertahankan fokus game</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
+    <value>Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.
+Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
 Tombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Pilih semua</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Belum ada aplikasi yang terpasang di Android.</value>
+    <value>Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Tambah aplikasi</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Pilih aplikasi yang akan ditambahkan</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Cari aplikasi</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Semua aplikasi yang terpasang sudah ada di daftar.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Tidak ada aplikasi yang cocok dengan pencarian.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Keluarkan</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Ditambahkan · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Pengontrol game</value>
