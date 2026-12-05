@@ -2365,14 +2365,21 @@ pub struct HostBluetoothDevice {
 }
 /// Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
 /// is sent when that changes, when the host connects, and when a process that wanted it dies.
+///
+/// dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+/// agent hears `busy` from the HAL without asking.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct BluetoothUse {
-    /// An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+    /// An app uses Bluetooth: the host watches its adapter and its paired devices.
     #[prost(bool, tag = "1")]
     pub radio: bool,
     /// Android's Bluetooth stack runs: the host serves the HAL's requests.
     #[prost(bool, tag = "2")]
     pub hal: bool,
+    /// Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+    /// an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+    #[prost(bool, tag = "3")]
+    pub busy: bool,
 }
 /// Host to guest: the host's adapter and the devices paired with it. Sent when the guest starts
 /// to use Bluetooth and on every change, while it uses it.
@@ -2389,6 +2396,10 @@ pub struct HostBluetoothAdapter {
     /// Why the radio is not on, in words for the logs.
     #[prost(string, tag = "5")]
     pub detail: ::prost::alloc::string::String,
+    /// The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+    /// guest's controller offers neither, and Android's apps see no advertiser.
+    #[prost(bool, tag = "6")]
+    pub peripheral: bool,
 }
 /// Guest to host, from the HAL: the discovery the stack runs now. Both false stops it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2435,6 +2446,19 @@ pub struct BluetoothConnect {
     pub address_type: i32,
     #[prost(enumeration = "BluetoothTransport", tag = "4")]
     pub transport: i32,
+    /// Over low energy: the host waits for the device to come in reach, from its own reconnection
+    /// event, instead of failing at once, until it connects or the guest cancels the request
+    /// (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+    #[prost(bool, tag = "5")]
+    pub wait: bool,
+}
+/// Guest to host, from the HAL: the stack no longer waits for the connection a BluetoothConnect
+/// asked for. The host stops waiting and answers that request with BLUETOOTH_OUTCOME_FAILED, or
+/// lets go of the connection if it was made meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothConnectCancel {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
 }
 /// An RFCOMM service of a BR/EDR device. `channel` is its server channel (1 to 30).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2465,6 +2489,14 @@ pub struct BluetoothGattAttribute {
     /// A characteristic's value handle.
     #[prost(uint32, tag = "6")]
     pub value_handle: u32,
+    /// In a database the guest serves: the permissions the stack gave a characteristic's value or
+    /// a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+    /// them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+    /// middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+    /// signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+    /// central for the same protection before it passes a request on.
+    #[prost(uint32, tag = "7")]
+    pub permissions: u32,
 }
 /// Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2627,6 +2659,126 @@ pub struct BluetoothName {
     pub outcome: i32,
     #[prost(string, tag = "3")]
     pub name: ::prost::alloc::string::String,
+}
+/// Guest to host, from the HAL: what one of the stack's advertising sets advertises now. `on`
+/// false stops that set. Each set advertises on its own, as on a phone's controller.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothAdvertise {
+    #[prost(bool, tag = "1")]
+    pub on: bool,
+    /// Centrals may connect: the GATT database is served.
+    #[prost(bool, tag = "2")]
+    pub connectable: bool,
+    /// Centrals may ask for the scan response.
+    #[prost(bool, tag = "3")]
+    pub scannable: bool,
+    /// The advertising data and the scan response as the stack set them: length, type, data, and
+    /// so on (31 octets at most each).
+    #[prost(bytes = "vec", tag = "4")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "5")]
+    pub scan_response: ::prost::alloc::vec::Vec<u8>,
+    /// The set, as the stack numbers its advertising instances (0 to 15).
+    #[prost(uint32, tag = "6")]
+    pub set: u32,
+}
+/// Guest to host, from the HAL: the database of the stack's GATT server, the services apps
+/// added, in handle order, with the stack's own handles (a characteristic's `value_handle`, a
+/// descriptor's handle). Sent whenever an app adds or removes a service, whether or not it
+/// advertises: the host publishes it at once. The stack's own GAP and GATT services are not in
+/// it; the host has its own. Empty: no app serves GATT.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct BluetoothServe {
+    #[prost(message, repeated, tag = "1")]
+    pub attributes: ::prost::alloc::vec::Vec<BluetoothGattAttribute>,
+}
+/// Host to guest: a remote central's request of the database the guest serves. The HAL makes it
+/// of the stack over that central's connection, which it opens first if there is none.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralRequest {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub central: u64,
+    #[prost(enumeration = "BluetoothAddressType", tag = "3")]
+    pub central_type: i32,
+    #[prost(enumeration = "BluetoothCentralRequestKind", tag = "4")]
+    pub kind: i32,
+    /// The stack's handle of the attribute.
+    #[prost(uint32, tag = "5")]
+    pub handle: u32,
+    #[prost(uint32, tag = "6")]
+    pub offset: u32,
+    #[prost(bytes = "vec", tag = "7")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "8")]
+    pub subscription: u32,
+    /// The central's ATT MTU, as the host agreed it.
+    #[prost(uint32, tag = "9")]
+    pub mtu: u32,
+    /// How the central's connection to the host is protected, as far as the host knows. The HAL
+    /// gives the central's connection to the stack the same protection before it makes the
+    /// request, as a phone's controller reports a link's encryption, so the stack grants or
+    /// refuses an attribute that asks for encryption as a phone would.
+    #[prost(enumeration = "BluetoothLinkSecurity", tag = "10")]
+    pub security: i32,
+}
+/// Guest to host, from the HAL: the stack's answer to a BluetoothCentralRequest. `att_error` is
+/// the ATT error the stack answered with, or 0.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralAnswer {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub att_error: u32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: a remote central disconnected from the host.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothCentralGone {
+    #[prost(uint64, tag = "1")]
+    pub central: u64,
+}
+/// Guest to host, from the HAL: the stack notifies or indicates a characteristic's value to a
+/// central (BluetoothGattServer.notifyCharacteristicChanged). The host answers with
+/// BluetoothServerNotified once the central has it (for an indication, once it confirmed).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothServerNotify {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub central: u64,
+    /// The stack's handle of the characteristic's value.
+    #[prost(uint32, tag = "3")]
+    pub handle: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub indication: bool,
+}
+/// Host to guest: the answer to a BluetoothServerNotify.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothServerNotified {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(enumeration = "BluetoothOutcome", tag = "2")]
+    pub outcome: i32,
+}
+/// Guest to host, from the HAL: the connection parameters the stack asked for on a low energy
+/// connection (an app's requestConnectionPriority), in HCI units: the longest interval (1.25 ms
+/// steps), the latency, and the supervision timeout (10 ms steps). The host asks its own
+/// Bluetooth for the nearest it offers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BluetoothLinkParameters {
+    #[prost(uint32, tag = "1")]
+    pub link: u32,
+    #[prost(uint32, tag = "2")]
+    pub interval_max: u32,
+    #[prost(uint32, tag = "3")]
+    pub latency: u32,
+    #[prost(uint32, tag = "4")]
+    pub timeout: u32,
 }
 /// Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
 /// probe is read.
@@ -4262,7 +4414,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 830, 831, 832"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4738,6 +4890,24 @@ pub mod envelope {
         BluetoothNameRequest(super::BluetoothNameRequest),
         #[prost(message, tag = "820")]
         BluetoothName(super::BluetoothName),
+        #[prost(message, tag = "821")]
+        BluetoothConnectCancel(super::BluetoothConnectCancel),
+        #[prost(message, tag = "822")]
+        BluetoothAdvertise(super::BluetoothAdvertise),
+        #[prost(message, tag = "823")]
+        BluetoothServe(super::BluetoothServe),
+        #[prost(message, tag = "824")]
+        BluetoothCentralRequest(super::BluetoothCentralRequest),
+        #[prost(message, tag = "825")]
+        BluetoothCentralAnswer(super::BluetoothCentralAnswer),
+        #[prost(message, tag = "826")]
+        BluetoothCentralGone(super::BluetoothCentralGone),
+        #[prost(message, tag = "827")]
+        BluetoothServerNotify(super::BluetoothServerNotify),
+        #[prost(message, tag = "828")]
+        BluetoothServerNotified(super::BluetoothServerNotified),
+        #[prost(message, tag = "829")]
+        BluetoothLinkParameters(super::BluetoothLinkParameters),
         #[prost(message, tag = "830")]
         GuestDiskSpaceQuery(super::GuestDiskSpaceQuery),
         #[prost(message, tag = "831")]
@@ -5984,6 +6154,81 @@ impl BluetoothGattKind {
             "BLUETOOTH_GATT_KIND_SECONDARY_SERVICE" => Some(Self::SecondaryService),
             "BLUETOOTH_GATT_KIND_CHARACTERISTIC" => Some(Self::Characteristic),
             "BLUETOOTH_GATT_KIND_DESCRIPTOR" => Some(Self::Descriptor),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothCentralRequestKind {
+    Unspecified = 0,
+    Read = 1,
+    Write = 2,
+    /// A write the central wants no answer to; the guest answers none.
+    WriteWithoutResponse = 3,
+    /// The central turned the characteristic's notifications or indications on or off, at
+    /// `handle` (its value); `subscription` is the configuration's bits (1 notify, 2 indicate).
+    Subscribe = 4,
+}
+impl BluetoothCentralRequestKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED",
+            Self::Read => "BLUETOOTH_CENTRAL_REQUEST_KIND_READ",
+            Self::Write => "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE",
+            Self::WriteWithoutResponse => {
+                "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE"
+            }
+            Self::Subscribe => "BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_READ" => Some(Self::Read),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE" => Some(Self::Write),
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE" => {
+                Some(Self::WriteWithoutResponse)
+            }
+            "BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE" => Some(Self::Subscribe),
+            _ => None,
+        }
+    }
+}
+/// The protection of a remote central's connection to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum BluetoothLinkSecurity {
+    /// Not known to be encrypted.
+    None = 0,
+    /// Encrypted with a key from a pairing without protection from a man in the middle.
+    Encrypted = 1,
+    /// Encrypted with a key from a pairing with protection from a man in the middle.
+    Authenticated = 2,
+}
+impl BluetoothLinkSecurity {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "BLUETOOTH_LINK_SECURITY_NONE",
+            Self::Encrypted => "BLUETOOTH_LINK_SECURITY_ENCRYPTED",
+            Self::Authenticated => "BLUETOOTH_LINK_SECURITY_AUTHENTICATED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "BLUETOOTH_LINK_SECURITY_NONE" => Some(Self::None),
+            "BLUETOOTH_LINK_SECURITY_ENCRYPTED" => Some(Self::Encrypted),
+            "BLUETOOTH_LINK_SECURITY_AUTHENTICATED" => Some(Self::Authenticated),
             _ => None,
         }
     }
