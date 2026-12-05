@@ -360,7 +360,8 @@ pub fn decide(policy: &InstallPolicy, locks: Locks, request: &InstallRequest) ->
             && store.map(|store| store.id) == Some(StoreId::MicroG);
         if let Some(store) = store.filter(|_| !play_update) {
             return Verdict::Refused(format!(
-                "the organization's policy does not allow alternative stores or microG, so {}                  ({}) is not installed",
+                "the organization's policy does not allow alternative stores or microG, so {} \
+                 ({}) is not installed",
                 store.name, request.package
             ));
         }
