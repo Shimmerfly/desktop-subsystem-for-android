@@ -1699,7 +1699,7 @@ impl Compositor {
             ring_when_still: {
                 let router = Arc::clone(&quiet_router);
                 Box::new(move |bell| {
-                    router.ring_when_still(bell, dsa_host_core::memory::QUIET_TRIM_DELAY);
+                    router.ring_when_still(bell);
                     router.rings_when_still()
                 })
             },

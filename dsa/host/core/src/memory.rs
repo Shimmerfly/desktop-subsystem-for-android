@@ -2428,8 +2428,9 @@ impl IdleTrim {
     /// [`spare_due`](Self::spare_due) or [`quiet_due`](Self::quiet_due) can next say true, when
     /// the last frame came `quiet_for` before `now` and no frame comes meanwhile. With
     /// `quiet_for` `None`, the platform rings the trim itself once no frame has come for
-    /// [`QUIET_TRIM_DELAY`] (an alarm each frame pushes back), so the still screen is left out
-    /// and frames that keep coming wake nothing. The trim sleeps
+    /// [`QUIET_TRIM_DELAY`] (an alarm armed once when the frames start,
+    /// [`crate::still_frames`]), so the still screen is left out and frames that keep coming
+    /// wake nothing. The trim sleeps
     /// until then, or until something it follows changes. `None` when none of them can come
     /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
     /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
