@@ -3492,10 +3492,14 @@ impl HostApiService {
         if let Some((store, _)) = &self.settings {
             let store = Arc::clone(store);
             let androids = Arc::clone(&self.androids);
+            let saves = Arc::clone(&self.settings_saves);
             policy.on_change(Box::new(move |_, _| {
                 for (user, android) in androids.existing() {
                     apply_managed(android.as_ref(), store.as_ref(), &user);
                 }
+                // What the settings report changed, so every watch of the status says so and
+                // the settings apps show the new locks without asking on a timer.
+                saves.saved();
             }));
         }
         self.org_policy = Some(policy);

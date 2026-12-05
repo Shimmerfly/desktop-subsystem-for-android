@@ -152,6 +152,54 @@ fn nfr3_a_save_of_settings_is_told_on_the_watch() {
 }
 
 #[test]
+fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
+    use dsa_host_core::org_policy::{
+        names, ManagedSettings, OrgPolicy, OrganizationPolicy, PolicyValue,
+    };
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+
+    let (listener, connector) = local::pair();
+    let policy = OrganizationPolicy::fixed(OrgPolicy::default());
+    let store: Arc<dyn SettingsStore> = Arc::new(ManagedSettings::new(
+        Arc::new(MemorySettings::default()),
+        Arc::clone(&policy),
+    ));
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_settings(store, ServiceFacts::default())
+        .with_organization_policy(Arc::clone(&policy));
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
+    let mut stream = client.watch_status().unwrap();
+    status(stream.next(WAIT).unwrap());
+    assert!(matches!(stream.next(QUIET), Ok(None)));
+
+    // The organization sets an install policy: the settings apps hear of it at once, as of a
+    // save, and show it locked without starting again or asking on a timer.
+    policy.set(OrgPolicy::from_values(&[(
+        names::INSTALL_POLICY.to_string(),
+        PolicyValue::Text("no-sideload".into()),
+    )]));
+    assert_eq!(
+        stream.next(WAIT).unwrap(),
+        Some(StatusNews::SettingsChanged)
+    );
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "one change, one frame"
+    );
+
+    // The same policy again is no change.
+    policy.set(OrgPolicy::from_values(&[(
+        names::INSTALL_POLICY.to_string(),
+        PolicyValue::Text("no-sideload".into()),
+    )]));
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "no change, no frame"
+    );
+}
+
+#[test]
 fn nfr3_a_saved_key_map_is_told_on_the_watch_so_no_window_reads_it_on_a_timer() {
     use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
     let (_service, _androids, connector) = service();
