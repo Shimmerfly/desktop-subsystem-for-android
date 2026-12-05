@@ -243,7 +243,9 @@ fn apply_list(
     let manifest = manifest::verify(list, signature, keys)?;
     let moved_up = store.follow_supported(&manifest.supported_majors)?;
     let state = store.state()?;
-    if state.on_trial {
+    // An image on trial that may still start is waited for; one that failed with no image to
+    // go back to is replaced by a newer one, which is the way out of it.
+    if state.trial_holds_updates() {
         return Ok(moved_up);
     }
     if let Some(pinned) = state.pinned_major() {
