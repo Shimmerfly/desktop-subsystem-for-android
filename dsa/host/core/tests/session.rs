@@ -21,7 +21,7 @@ use dsa_host_core::notifications::{
 };
 use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
-use dsa_host_core::print::{PrintEvent, PrintJob, PrintOutcome};
+use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
     BackgroundRequest, BootProblem, GuestLauncher, GuestPower, GuestStall, MemoryResizer, Session,
     SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
@@ -6627,28 +6627,31 @@ fn fr20_developer_mode_stays_off_without_a_way_to_reach_adbd() {
 
 const REPORT: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
 
-fn print_job(job_id: u32, size: u64) -> Body {
+fn print_job(job_id: u32) -> Body {
     Body::PrintJob(dsa_protocol::control::PrintJob {
         job_id,
         package_name: "com.example.docs".into(),
         app_label: "Docs".into(),
         document_name: "Report".into(),
-        size,
-        page_count: 1,
-        copies: 2,
-        color: true,
-        duplex: false,
-        landscape: true,
-        media_width_mils: 8500,
-        media_height_mils: 11000,
     })
 }
 
-fn print_piece(job_id: u32, offset: u64, data: &[u8]) -> Body {
+fn print_document(job_id: u32, layout_id: u32, size: u64) -> Body {
+    Body::PrintDocument(dsa_protocol::control::PrintDocument {
+        job_id,
+        layout_id,
+        size,
+        page_count: 1,
+        written: Vec::new(),
+    })
+}
+
+fn print_piece(job_id: u32, layout_id: u32, offset: u64, data: &[u8]) -> Body {
     Body::PrintJobChunk(dsa_protocol::control::PrintJobChunk {
         job_id,
         offset,
         data: data.to_vec(),
+        layout_id,
     })
 }
 
@@ -6661,39 +6664,106 @@ fn next_print_result(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::
     }
 }
 
-/// Sends a whole print job from the agent, and returns what the watcher was given.
+/// The next print layout the guest is asked for, past anything else it is sent.
+fn next_print_layout(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::PrintLayout {
+    loop {
+        if let Body::PrintLayout(layout) = next_body(agent) {
+            return layout;
+        }
+    }
+}
+
+/// Starts a print job from the agent, and returns the job the watcher was given.
 fn print_from_guest(
     agent: &mut Box<dyn Connection>,
     watch: &dsa_host_core::queue::Receiver<PrintEvent>,
     guest_id: u32,
-) -> PrintJob {
-    send_body(agent, print_job(guest_id, REPORT.len() as u64));
-    send_body(agent, print_piece(guest_id, 0, &REPORT[..10]));
-    send_body(agent, print_piece(guest_id, 10, &REPORT[10..]));
+) -> PrintRequest {
+    send_body(agent, print_job(guest_id));
     match watch.recv_timeout(WAIT).expect("a print job") {
         PrintEvent::Job(job) => job,
         other => panic!("expected a print job, got {other:?}"),
     }
 }
 
+fn a4_landscape_preview() -> PrintLayout {
+    PrintLayout {
+        media_width_mils: 8268,
+        media_height_mils: 11693,
+        landscape: true,
+        color: true,
+        duplex: Duplex::None,
+        dpi: 600,
+        preview: true,
+        pages: Vec::new(),
+    }
+}
+
 #[test]
-fn fr26_a_document_the_guest_prints_reaches_the_watcher_whole() {
+fn fr26_printing_opens_the_host_dialog_before_any_document_is_written() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_print_jobs();
     let job = print_from_guest(&mut agent, &watch, 7);
-    assert_eq!(*job.pdf, REPORT);
     assert_eq!(job.document_name, "Report");
     assert_eq!(job.app_label, "Docs");
-    assert_eq!(job.settings.copies, 2);
-    assert!(job.settings.landscape);
+    nothing_for_the_guest(&mut agent);
+}
+
+#[test]
+fn fr26_the_dialogs_choices_reach_the_apps_layout_and_its_document_comes_back() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("asked");
+    let layout = next_print_layout(&mut agent);
+    assert_eq!(layout.job_id, 7, "the guest's own number for the job");
+    assert_eq!(layout.layout_id, 1);
+    assert_eq!(
+        (layout.media_width_mils, layout.media_height_mils),
+        (8268, 11693)
+    );
+    assert!(layout.landscape && layout.preview);
+    send_body(&mut agent, print_document(7, 1, REPORT.len() as u64));
+    send_body(&mut agent, print_piece(7, 1, 0, &REPORT[..10]));
+    send_body(&mut agent, print_piece(7, 1, 10, &REPORT[10..]));
+    let PrintEvent::Document(document) = watch.recv_timeout(WAIT).expect("a document") else {
+        panic!("expected the app's document");
+    };
+    assert_eq!(*document.pdf, REPORT);
+    assert_eq!((document.job_id, document.layout_id), (job.job_id, 1));
     session
         .print_result(job.job_id, &PrintOutcome::Printed)
         .expect("told");
     let result = next_print_result(&mut agent);
-    assert_eq!(result.job_id, 7, "the guest's own number for the job");
+    assert_eq!(result.job_id, 7);
     assert_eq!(
         result.outcome,
         dsa_protocol::control::PrintOutcome::Printed as i32
+    );
+}
+
+#[test]
+fn fr26_a_layout_the_app_cannot_make_reaches_the_dialog() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_print_jobs();
+    let job = print_from_guest(&mut agent, &watch, 7);
+    send_body(
+        &mut agent,
+        Body::PrintLayoutFailed(dsa_protocol::control::PrintLayoutFailed {
+            job_id: 7,
+            layout_id: 2,
+            message: "no pages".into(),
+        }),
+    );
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::LayoutFailed {
+            job_id: job.job_id,
+            layout_id: 2,
+            why: "no pages".into()
+        }
     );
 }
 
@@ -6735,8 +6805,7 @@ fn fr26_a_failure_on_the_host_reaches_the_guest_with_its_reason() {
 #[test]
 fn fr26_a_job_nobody_on_the_host_can_print_fails_in_the_guest() {
     let (_session, mut agent, _launcher) = active_session();
-    send_body(&mut agent, print_job(9, REPORT.len() as u64));
-    send_body(&mut agent, print_piece(9, 0, REPORT));
+    send_body(&mut agent, print_job(9));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 9);
     assert_eq!(
@@ -6747,26 +6816,39 @@ fn fr26_a_job_nobody_on_the_host_can_print_fails_in_the_guest() {
 }
 
 #[test]
-fn nfr5_a_bad_print_job_fails_in_the_guest_and_the_session_goes_on() {
+fn nfr5_a_bad_print_document_fails_the_job_on_both_sides_and_the_session_goes_on() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_print_jobs();
+    let first = print_from_guest(&mut agent, &watch, 1);
     send_body(
         &mut agent,
-        print_job(1, dsa_host_core::print::MAX_PRINT_BYTES + 1),
+        print_document(1, 1, dsa_host_core::print::MAX_PRINT_BYTES + 1),
     );
     assert_eq!(
         next_print_result(&mut agent).outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
-    send_body(&mut agent, print_job(2, 4));
-    send_body(&mut agent, print_piece(2, 0, b"MZ\0\0"));
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn {
+            job_id: first.job_id
+        }
+    );
+    let second = print_from_guest(&mut agent, &watch, 2);
+    send_body(&mut agent, print_document(2, 1, 4));
+    send_body(&mut agent, print_piece(2, 1, 0, b"MZ\0\0"));
     let result = next_print_result(&mut agent);
     assert_eq!(result.job_id, 2);
     assert_eq!(
         result.outcome,
         dsa_protocol::control::PrintOutcome::Failed as i32
     );
-    assert!(watch.recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(
+        watch.recv_timeout(WAIT).unwrap(),
+        PrintEvent::Withdrawn {
+            job_id: second.job_id
+        }
+    );
     assert_eq!(session.state(), SessionState::Active);
 }
 
@@ -6783,7 +6865,10 @@ fn fr26_a_job_canceled_in_the_guest_is_withdrawn_from_the_watcher() {
         watch.recv_timeout(WAIT).unwrap(),
         PrintEvent::Withdrawn { job_id: job.job_id }
     );
-    // Its outcome no longer goes to the guest.
+    // Its layouts and its outcome no longer go to the guest.
+    session
+        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
+        .expect("taken");
     session
         .print_result(job.job_id, &PrintOutcome::Canceled)
         .expect("taken");
