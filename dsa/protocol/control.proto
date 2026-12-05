@@ -1237,6 +1237,16 @@ message DeviceIdle {
   bool idle = 1;
 }
 
+// Host to guest, for the control daemon alone: the host has just started listening on one of
+// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
+// time it starts listening on one, as when its window manager or device lender starts or binds
+// the ports of a new VM, and, when the daemon connects, once for each port it started
+// listening on during this boot. The daemon counts these in a system property; a HAL that
+// could not reach its port waits for the count to change instead of trying again on a timer.
+message DevicePortListening {
+  uint32 port = 1;
+}
+
 // Text on a clipboard, in either direction. Host to guest: the user's host clipboard got new
 // text, which becomes the guest's primary clip. Guest to host: the guest's primary clip changed
 // to text, which becomes the user's host clipboard. Neither side sends back what it was just
@@ -3447,7 +3457,9 @@ message CameraDevice {
 
 // Host to guest, first on each connection: the cameras an app in the guest may use now. A
 // camera the user has blocked in the computer's privacy settings is not listed, nor is one
-// that cannot be opened.
+// that cannot be opened. On a connection that has opened no camera, the host sends it again
+// each time its operating system reports that the cameras, or the user's permission to use
+// them, changed, so the guest never asks.
 message CameraList {
   repeated CameraDevice cameras = 1;
 }
@@ -4362,5 +4374,6 @@ message Envelope {
     GuestDiskSpaceQuery guest_disk_space_query = 830;
     GuestDiskSpace guest_disk_space = 831;
     GuestDiskReserve guest_disk_reserve = 832;
+    DevicePortListening device_port_listening = 833;
   }
 }

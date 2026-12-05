@@ -121,7 +121,7 @@
 //! the host's Bluetooth ([`crate::bluetooth`]); a request nobody serves fails at once, and a
 //! guest that wants the radio while nobody serves it is told there is none.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -776,6 +776,8 @@ enum Command {
     Refresh(RefreshInput),
     /// Whether the host is short of memory changed.
     HostMemoryLow(bool),
+    /// The host started listening on one of the guest's device ports.
+    DevicePortListening(u32),
     /// Which tasks have their window shown changed.
     TasksShown(Vec<i32>),
     /// Which apps start below the title bar, or keep their focus, changed.
@@ -1882,6 +1884,8 @@ impl Session {
             display_asked: None,
             host_memory_low: false,
             host_memory_pending: false,
+            device_ports: BTreeSet::new(),
+            device_ports_pending: BTreeSet::new(),
             tasks_shown: None,
             tasks_shown_pending: false,
             caption_compat: None,
@@ -2962,6 +2966,13 @@ impl Session {
     /// when its agent connects while the host is short, so it gives back what it can spare.
     pub fn host_memory_low(&self, low: bool) {
         let _ = self.commands.send(Command::HostMemoryLow(low));
+    }
+
+    /// Records that the host has just started listening on the guest's device port `port`.
+    /// The guest's control daemon is told now if it is connected, and each time it connects, so
+    /// a HAL that could not reach the port tries again then rather than on a timer.
+    pub fn device_port_listening(&self, port: u32) {
+        let _ = self.commands.send(Command::DevicePortListening(port));
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -5141,6 +5152,11 @@ struct Worker {
     host_memory_low: bool,
     /// Set when that changed while the guest was frozen, so it is told after the thaw.
     host_memory_pending: bool,
+    /// The device ports the host has started listening on, which each control daemon that
+    /// connects is told of.
+    device_ports: BTreeSet<u32>,
+    /// The device ports that started listening while the guest was frozen, told after the thaw.
+    device_ports_pending: BTreeSet<u32>,
     /// The tasks whose window is shown, as last recorded, once the window manager has said.
     tasks_shown: Option<Vec<i32>>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
@@ -5255,6 +5271,7 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
                         Ok(Command::System(input)) => self.system_input(input),
@@ -5291,6 +5308,7 @@ impl Worker {
                         Ok(Command::Power(state)) => self.set_power(state),
                         Ok(Command::Refresh(input)) => self.refresh_input(input),
                         Ok(Command::HostMemoryLow(low)) => self.set_host_memory_low(low),
+                        Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
                         Ok(Command::System(input)) => self.system_input(input),
@@ -5431,6 +5449,10 @@ impl Worker {
             }
             Command::HostMemoryLow(low) => {
                 self.set_host_memory_low(low);
+                true
+            }
+            Command::DevicePortListening(port) => {
+                self.device_port_listening(port);
                 true
             }
             Command::TasksShown(task_ids) => {
@@ -6592,6 +6614,11 @@ impl Worker {
             let low = self.host_memory_low;
             self.send_body(Body::HostMemory(control::HostMemory { low }));
         }
+        for port in std::mem::take(&mut self.device_ports_pending) {
+            self.send_body(Body::DevicePortListening(control::DevicePortListening {
+                port,
+            }));
+        }
         if std::mem::take(&mut self.tasks_shown_pending) {
             if let Some(task_ids) = self.tasks_shown.clone() {
                 self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
@@ -6782,6 +6809,20 @@ impl Worker {
             let body = Body::SystemSettings(settings.to_control());
             self.send_body(body);
         }
+    }
+
+    /// Records a device port the host started listening on, and tells the guest's control
+    /// daemon when it is connected. A frozen guest is told after the thaw.
+    fn device_port_listening(&mut self, port: u32) {
+        self.device_ports.insert(port);
+        if self.state() == SessionState::Frozen {
+            self.device_ports_pending.insert(port);
+            return;
+        }
+        eprintln!("devices: the host listens on device port {port}; telling the guest");
+        self.send_body(Body::DevicePortListening(control::DevicePortListening {
+            port,
+        }));
     }
 
     /// Records whether the host is short of memory and tells a guest that can hear it.
@@ -7603,6 +7644,14 @@ impl Worker {
         for region in self.launcher.shared_memory() {
             self.send_body(Body::GuestSharedMemory(region));
         }
+        // A HAL that found no host on a device port before the daemon connected tries again
+        // when the daemon hears the host listens there.
+        self.device_ports_pending.clear();
+        for port in self.device_ports.clone() {
+            self.send_body(Body::DevicePortListening(control::DevicePortListening {
+                port,
+            }));
+        }
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();
@@ -7639,6 +7688,10 @@ impl Worker {
             }
             Command::HostMemoryLow(low) => {
                 self.set_host_memory_low(low);
+                true
+            }
+            Command::DevicePortListening(port) => {
+                self.device_port_listening(port);
                 true
             }
             Command::TasksShown(task_ids) => {
@@ -8398,6 +8451,7 @@ impl Worker {
             | Some(Body::DisplayRefresh(_))
             | Some(Body::DisplaySize(_))
             | Some(Body::HostMemory(_))
+            | Some(Body::DevicePortListening(_))
             | Some(Body::GuestDiskSpaceQuery(_))
             | Some(Body::GuestDiskReserve(_))
             | Some(Body::HostSleep(_))

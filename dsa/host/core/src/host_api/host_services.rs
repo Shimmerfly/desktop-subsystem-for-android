@@ -583,6 +583,12 @@ pub struct PasskeyCeremonyWatch {
 }
 
 impl PasskeyCeremonyWatch {
+    /// Ends this watch from another thread: a `next` waiting now returns an error at once,
+    /// and so does every later one.
+    pub fn closer(&self) -> Result<dsa_transport::Closer, ClientError> {
+        self.connection.closer().map_err(ClientError::Transport)
+    }
+
     /// The next ceremony or withdrawal, waiting at most `timeout`. `Ok(None)` means nothing
     /// came in time; an error means the connection has ended or the service sent something
     /// else.

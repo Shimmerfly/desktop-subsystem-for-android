@@ -9,15 +9,19 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "control.pb.h"
 #include "event_queue.h"
+#include "fake_port_news.h"
+#include "host_link.h"
 #include "sensor_messages.h"
 #include "sensor_table.h"
 #include "test_main.h"
@@ -269,6 +273,36 @@ TEST(fr26_a_full_queue_drops_events_rather_than_overwrite_them) {
     EXPECT_EQ(slots[0], 7u);
     EXPECT_EQ(slots[1], 8u);
     EXPECT_EQ(memory.write.load(), 16u);
+}
+
+TEST(fr26_the_hal_with_no_host_waits_for_the_host_to_listen_and_never_tries_on_a_timer) {
+    dsa::device_ports::FakePortNews news;
+    std::atomic<int> connects{0};
+    {
+        HostLink link([](const std::vector<Reading>&) {}, [] {},
+                      [&connects] {
+                          ++connects;
+                          return -1;
+                      },
+                      news);
+        link.start();
+        // Nobody serves the port: the HAL tried once and now only waits for the host's word.
+        EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        EXPECT_EQ(connects.load(), 1);
+        EXPECT_EQ(news.looks(), 1u);
+
+        // The host listens on a device port again: the HAL tries at once.
+        news.portListening();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (connects.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EXPECT_EQ(connects.load(), 2);
+        EXPECT_TRUE(news.waitForWaiter(std::chrono::seconds(5)));
+    }
+    // Leaving the scope closed the link while it waited, at once.
+    EXPECT_EQ(connects.load(), 2);
 }
 
 TEST(fr26_the_new_kinds_are_the_protocols_numbers) {

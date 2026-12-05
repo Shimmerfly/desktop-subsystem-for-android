@@ -11,16 +11,20 @@
 //! Android already has, and goes no further.
 //!
 //! Each stream has its own threaded main loop, which runs the callbacks, and the stream's own
-//! thread renders and writes the sound under the loop's lock. The library is loaded when the
-//! first stream opens (`libpulse.so.0`), so a computer without it still runs DSA, without
-//! sound.
+//! thread renders and writes the sound under the loop's lock. The thread sleeps in the loop's
+//! wait (`pa_threaded_mainloop_wait`) until the server asks for sound (the stream's write
+//! callback), the context or the stream changes state, what the output plays changes
+//! ([`AppVolumes::listen`]), or the stream stops; nothing wakes it on a timer. When the server
+//! goes away, the stream connects again with `PA_CONTEXT_NOFAIL`, and the library waits for
+//! the server to come back. The library is loaded when the first stream opens
+//! (`libpulse.so.0`), so a computer without it still runs DSA, without sound.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::app_audio::{AppStream, AppVolumes};
 use dsa_host_core::audio::{Playback, Renderer};
@@ -49,19 +53,15 @@ const FACILITY_SINK_INPUT: u32 = 0x0002;
 /// `PA_SUBSCRIPTION_EVENT_TYPE_MASK`, `PA_SUBSCRIPTION_EVENT_CHANGE`.
 const TYPE_MASK: u32 = 0x0030;
 const TYPE_CHANGE: u32 = 0x0010;
+/// `PA_CONTEXT_NOFAIL`: a server that is not there is waited for, not failed.
+const CONTEXT_NOFAIL: c_int = 0x0002;
 /// `PA_SEEK_RELATIVE`.
 const SEEK_RELATIVE: c_int = 0;
 /// `PA_INVALID_INDEX`.
 const NO_INDEX: u32 = u32::MAX;
 
-/// How long a stream waits for the sound server to take it.
-const CONNECT_WAIT: Duration = Duration::from_secs(5);
-/// How long the stream's thread sleeps while the server has no room.
-const ROOM_WAIT: Duration = Duration::from_millis(5);
-/// How often the stream looks at which app its output plays and how loud.
-const APP_CHECK: Duration = Duration::from_millis(50);
-/// How long the stream waits before it opens again after the server dropped it.
-const RETRY: Duration = Duration::from_secs(1);
+/// How long the guest's open of an output waits for the sound server to take it.
+const CONNECT_WAIT: Duration = Duration::from_secs(15);
 
 /// `pa_cvolume`.
 #[repr(C)]
@@ -102,6 +102,8 @@ struct SinkInputInfo {
 type SuccessFn = extern "C" fn(*mut c_void, c_int, *mut c_void);
 type SubscribeFn = extern "C" fn(*mut c_void, u32, u32, *mut c_void);
 type SinkInputInfoFn = extern "C" fn(*mut c_void, *const SinkInputInfo, c_int, *mut c_void);
+type StateFn = extern "C" fn(*mut c_void, *mut c_void);
+type WriteFn = extern "C" fn(*mut c_void, usize, *mut c_void);
 
 /// The functions of the asynchronous API this uses.
 struct Async {
@@ -111,6 +113,8 @@ struct Async {
     mainloop_free: unsafe extern "C" fn(*mut c_void),
     mainloop_lock: unsafe extern "C" fn(*mut c_void),
     mainloop_unlock: unsafe extern "C" fn(*mut c_void),
+    mainloop_wait: unsafe extern "C" fn(*mut c_void),
+    mainloop_signal: unsafe extern "C" fn(*mut c_void, c_int),
     mainloop_api: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     proplist_new: unsafe extern "C" fn() -> *mut c_void,
     proplist_sets: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
@@ -119,6 +123,7 @@ struct Async {
     context_connect:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_void) -> c_int,
     context_state: unsafe extern "C" fn(*mut c_void) -> c_int,
+    context_set_state_callback: unsafe extern "C" fn(*mut c_void, Option<StateFn>, *mut c_void),
     context_errno: unsafe extern "C" fn(*mut c_void) -> c_int,
     context_disconnect: unsafe extern "C" fn(*mut c_void),
     context_unref: unsafe extern "C" fn(*mut c_void),
@@ -158,6 +163,8 @@ struct Async {
         *mut c_void,
     ) -> c_int,
     stream_state: unsafe extern "C" fn(*mut c_void) -> c_int,
+    stream_set_state_callback: unsafe extern "C" fn(*mut c_void, Option<StateFn>, *mut c_void),
+    stream_set_write_callback: unsafe extern "C" fn(*mut c_void, Option<WriteFn>, *mut c_void),
     stream_writable_size: unsafe extern "C" fn(*mut c_void) -> usize,
     stream_write: unsafe extern "C" fn(
         *mut c_void,
@@ -215,6 +222,8 @@ fn api() -> Result<&'static Async, String> {
                 mainloop_free: symbol(lib, c"pa_threaded_mainloop_free")?,
                 mainloop_lock: symbol(lib, c"pa_threaded_mainloop_lock")?,
                 mainloop_unlock: symbol(lib, c"pa_threaded_mainloop_unlock")?,
+                mainloop_wait: symbol(lib, c"pa_threaded_mainloop_wait")?,
+                mainloop_signal: symbol(lib, c"pa_threaded_mainloop_signal")?,
                 mainloop_api: symbol(lib, c"pa_threaded_mainloop_get_api")?,
                 proplist_new: symbol(lib, c"pa_proplist_new")?,
                 proplist_sets: symbol(lib, c"pa_proplist_sets")?,
@@ -222,6 +231,7 @@ fn api() -> Result<&'static Async, String> {
                 context_new: symbol(lib, c"pa_context_new_with_proplist")?,
                 context_connect: symbol(lib, c"pa_context_connect")?,
                 context_state: symbol(lib, c"pa_context_get_state")?,
+                context_set_state_callback: symbol(lib, c"pa_context_set_state_callback")?,
                 context_errno: symbol(lib, c"pa_context_errno")?,
                 context_disconnect: symbol(lib, c"pa_context_disconnect")?,
                 context_unref: symbol(lib, c"pa_context_unref")?,
@@ -234,6 +244,8 @@ fn api() -> Result<&'static Async, String> {
                 stream_new: symbol(lib, c"pa_stream_new_with_proplist")?,
                 stream_connect_playback: symbol(lib, c"pa_stream_connect_playback")?,
                 stream_state: symbol(lib, c"pa_stream_get_state")?,
+                stream_set_state_callback: symbol(lib, c"pa_stream_set_state_callback")?,
+                stream_set_write_callback: symbol(lib, c"pa_stream_set_write_callback")?,
                 stream_writable_size: symbol(lib, c"pa_stream_writable_size")?,
                 stream_write: symbol(lib, c"pa_stream_write")?,
                 stream_index: symbol(lib, c"pa_stream_get_index")?,
@@ -327,10 +339,26 @@ fn c_string(text: &str) -> CString {
 /// stays put, and dropped only after the main loop has stopped.
 struct Callbacks {
     api: &'static Async,
+    /// The main loop the callbacks run on, signalled when the stream's thread has something
+    /// to do.
+    mainloop: *mut c_void,
     /// The stream's sink input, once the server made it.
     index: AtomicU32,
     stream: String,
     volumes: Arc<AppVolumes>,
+}
+
+/// The context or the stream changed state, or the server asks for sound: the stream's
+/// thread, waiting in the main loop, looks again. Called on the main loop, under its lock.
+extern "C" fn state_changed(_: *mut c_void, user: *mut c_void) {
+    // SAFETY: the callbacks this context was given, which outlive its main loop.
+    let callbacks = unsafe { &*(user as *const Callbacks) };
+    // SAFETY: the main loop running this callback.
+    unsafe { (callbacks.api.mainloop_signal)(callbacks.mainloop, 0) };
+}
+
+extern "C" fn wants_sound(stream: *mut c_void, _: usize, user: *mut c_void) {
+    state_changed(stream, user);
 }
 
 extern "C" fn subscribed(context: *mut c_void, event: u32, index: u32, user: *mut c_void) {
@@ -372,6 +400,8 @@ struct Connection {
     context: *mut c_void,
     stream: *mut c_void,
     callbacks: Box<Callbacks>,
+    wake: Arc<StreamWake>,
+    stop: Arc<AtomicBool>,
 }
 
 // SAFETY: the stream's pointers are used only by the stream's own thread, under the main
@@ -384,6 +414,8 @@ impl Drop for Connection {
         if self.mainloop.is_null() {
             return;
         }
+        // Nothing rings this main loop from now on.
+        self.wake.set(std::ptr::null_mut());
         // SAFETY: what open made, released once under the main loop's lock, then the loop.
         unsafe {
             (api.mainloop_lock)(self.mainloop);
@@ -399,6 +431,35 @@ impl Drop for Connection {
             (api.mainloop_stop)(self.mainloop);
             (api.mainloop_free)(self.mainloop);
         }
+    }
+}
+
+/// What wakes a stream's thread from outside the main loop: the stop, and a change of what
+/// the output plays. It reaches the main loop of the connection open now, if any.
+#[derive(Default)]
+struct StreamWake {
+    mainloop: Mutex<usize>,
+}
+
+impl StreamWake {
+    /// Signals the main loop the stream's thread waits in, if a connection is open.
+    fn ring(&self, api: &Async) {
+        let mainloop = self.mainloop.lock().unwrap_or_else(|e| e.into_inner());
+        if *mainloop == 0 {
+            return;
+        }
+        let mainloop = *mainloop as *mut c_void;
+        // SAFETY: the open connection's main loop, which is not freed while this holds the
+        // slot (the connection empties it first); its lock is taken around the signal.
+        unsafe {
+            (api.mainloop_lock)(mainloop);
+            (api.mainloop_signal)(mainloop, 0);
+            (api.mainloop_unlock)(mainloop);
+        }
+    }
+
+    fn set(&self, mainloop: *mut c_void) {
+        *self.mainloop.lock().unwrap_or_else(|e| e.into_inner()) = mainloop as usize;
     }
 }
 
@@ -419,12 +480,16 @@ impl Connection {
         Locked(self)
     }
 
-    /// Opens a stream of `app` on the user's default device at the app's volume.
+    /// Opens a stream of `app` on the user's default device at the app's volume. With
+    /// `wait_for_server`, a server that is not there is waited for until it comes or `stop`.
     fn open(
         name: &str,
         app: &AppStream,
         volumes: &Arc<AppVolumes>,
         icon_theme: Option<&std::path::Path>,
+        wait_for_server: bool,
+        wake: &Arc<StreamWake>,
+        stop: &Arc<AtomicBool>,
     ) -> Result<Connection, String> {
         let api = api()?;
         // SAFETY: a new main loop, freed by the connection.
@@ -439,11 +504,15 @@ impl Connection {
             stream: std::ptr::null_mut(),
             callbacks: Box::new(Callbacks {
                 api,
+                mainloop,
                 index: AtomicU32::new(NO_INDEX),
                 stream: name.to_string(),
                 volumes: Arc::clone(volumes),
             }),
+            wake: Arc::clone(wake),
+            stop: Arc::clone(stop),
         };
+        wake.set(mainloop);
         let user = &*connection.callbacks as *const Callbacks as *mut c_void;
         // SAFETY: a new property list, freed below once the context and the stream have it.
         let proplist = unsafe { (api.proplist_new)() };
@@ -456,7 +525,7 @@ impl Connection {
             // SAFETY: a property list and NUL-terminated strings, which it copies.
             unsafe { (api.proplist_sets)(proplist, key.as_ptr(), value.as_ptr()) };
         }
-        let opened = connection.connect(app, proplist, user);
+        let opened = connection.connect(app, proplist, user, wait_for_server);
         // SAFETY: the property list made above; the context and the stream keep copies.
         unsafe { (api.proplist_free)(proplist) };
         opened.map(|()| connection)
@@ -467,6 +536,7 @@ impl Connection {
         app: &AppStream,
         proplist: *mut c_void,
         user: *mut c_void,
+        wait_for_server: bool,
     ) -> Result<(), String> {
         let api = self.api;
         let display = c_string(app.display_name());
@@ -482,9 +552,14 @@ impl Connection {
             return Err("the sound server could not be reached".into());
         }
         // SAFETY: the context, and callbacks that outlive its main loop.
-        unsafe { (api.set_subscribe_callback)(self.context, Some(subscribed), user) };
-        // SAFETY: the default server, with no flags and no spawn API.
-        if unsafe { (api.context_connect)(self.context, std::ptr::null(), 0, std::ptr::null()) } < 0
+        unsafe {
+            (api.set_subscribe_callback)(self.context, Some(subscribed), user);
+            (api.context_set_state_callback)(self.context, Some(state_changed), user);
+        }
+        let flags = if wait_for_server { CONTEXT_NOFAIL } else { 0 };
+        // SAFETY: the default server, with no spawn API.
+        if unsafe { (api.context_connect)(self.context, std::ptr::null(), flags, std::ptr::null()) }
+            < 0
         {
             // SAFETY: the context that failed.
             return Err(api.describe(unsafe { (api.context_errno)(self.context) }));
@@ -533,6 +608,11 @@ impl Connection {
         let made = if self.stream.is_null() {
             Err(())
         } else {
+            // SAFETY: the new stream, and callbacks that outlive its main loop.
+            unsafe {
+                (api.stream_set_state_callback)(self.stream, Some(state_changed), user);
+                (api.stream_set_write_callback)(self.stream, Some(wants_sound), user);
+            }
             // SAFETY: the new stream on the default device, at the app's volume.
             let connected = unsafe {
                 (api.stream_connect_playback)(
@@ -583,24 +663,23 @@ impl Connection {
         Ok(())
     }
 
-    /// Waits, at most [`CONNECT_WAIT`], for `state` under the lock to say how it went.
+    /// Waits for `state` under the lock to say how it went, or the stop. The state callbacks
+    /// signal the main loop at each change.
     fn wait_for(
         &self,
         state: impl Fn(&Connection) -> Option<Result<(), String>>,
     ) -> Result<(), String> {
-        let deadline = Instant::now() + CONNECT_WAIT;
+        let _locked = self.lock();
         loop {
-            let done = {
-                let _locked = self.lock();
-                state(self)
-            };
-            if let Some(done) = done {
+            if let Some(done) = state(self) {
                 return done;
             }
-            if Instant::now() >= deadline {
-                return Err("the sound server did not answer in time".into());
+            if self.stop.load(Ordering::Relaxed) {
+                return Err("the stream stopped".into());
             }
-            thread::sleep(Duration::from_millis(10));
+            // SAFETY: the main loop, whose lock this thread holds; the wait gives it back
+            // while it sleeps.
+            unsafe { (self.api.mainloop_wait)(self.mainloop) };
         }
     }
 
@@ -631,22 +710,31 @@ impl Connection {
         }
     }
 
-    /// The bytes the server has room for, or why the stream ended.
-    fn writable(&self) -> Result<usize, String> {
+    /// Sleeps until the server has room for at least `least` bytes, or `woken` or the stop is
+    /// set, and returns the room then; or why the stream ended. The server's request for sound
+    /// and the stream's change of state signal the main loop.
+    fn wait_room(&self, least: usize, woken: &AtomicBool) -> Result<usize, String> {
         let _locked = self.lock();
-        // SAFETY: the stream, under the lock.
-        if unsafe { (self.api.stream_state)(self.stream) } != STREAM_READY {
-            // SAFETY: the context whose stream ended.
-            return Err(self
-                .api
-                .describe(unsafe { (self.api.context_errno)(self.context) }));
+        loop {
+            // SAFETY: the stream, under the lock.
+            if unsafe { (self.api.stream_state)(self.stream) } != STREAM_READY {
+                // SAFETY: the context whose stream ended.
+                return Err(self
+                    .api
+                    .describe(unsafe { (self.api.context_errno)(self.context) }));
+            }
+            // SAFETY: the ready stream.
+            let room = unsafe { (self.api.stream_writable_size)(self.stream) };
+            if room == usize::MAX {
+                return Err("the stream has no room it can say".into());
+            }
+            if room >= least || woken.load(Ordering::SeqCst) || self.stop.load(Ordering::Relaxed) {
+                return Ok(room);
+            }
+            // SAFETY: the main loop, whose lock this thread holds; the wait gives it back
+            // while it sleeps.
+            unsafe { (self.api.mainloop_wait)(self.mainloop) };
         }
-        // SAFETY: the ready stream.
-        let room = unsafe { (self.api.stream_writable_size)(self.stream) };
-        if room == usize::MAX {
-            return Err("the stream has no room it can say".into());
-        }
-        Ok(room)
     }
 
     fn write(&self, data: &[u8]) -> Result<(), String> {
@@ -688,6 +776,7 @@ impl Connection {
 /// A playing output, stopped and waited for when it is dropped.
 pub(super) struct PulsePlayback {
     stop: Arc<AtomicBool>,
+    wake: Arc<StreamWake>,
     delay: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
@@ -701,6 +790,9 @@ impl Playback for PulsePlayback {
 impl Drop for PulsePlayback {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Ok(api) = api() {
+            self.wake.ring(api);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -716,37 +808,72 @@ pub(super) fn play(
 ) -> Result<PulsePlayback, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let delay = Arc::new(AtomicU32::new(0));
+    let wake = Arc::new(StreamWake::default());
     let (opened_tx, opened_rx) = mpsc::channel();
     let thread = {
-        let (stop, delay, name) = (Arc::clone(&stop), Arc::clone(&delay), name.to_string());
+        let (stop, delay, wake, name) = (
+            Arc::clone(&stop),
+            Arc::clone(&delay),
+            Arc::clone(&wake),
+            name.to_string(),
+        );
         thread::Builder::new()
             .name(format!("dsa-audio-{name}"))
             .spawn(move || {
+                // What the output plays, or its volume, changed.
+                let replayed = Arc::new(AtomicBool::new(false));
+                let _listening = {
+                    let (replayed, wake) = (Arc::clone(&replayed), Arc::clone(&wake));
+                    volumes.listen(move || {
+                        replayed.store(true, Ordering::SeqCst);
+                        if let Ok(api) = api() {
+                            wake.ring(api);
+                        }
+                    })
+                };
                 let mut opened = Some(opened_tx);
                 let mut chunk = vec![0u8; CHUNK_FRAMES * FRAME_BYTES * 4];
                 while !stop.load(Ordering::Relaxed) {
                     let (app, mut revision) = volumes.app_of(&name);
-                    let connection =
-                        match Connection::open(&name, &app, &volumes, icon_theme.as_deref()) {
-                            Ok(connection) => connection,
-                            Err(why) => {
-                                if let Some(tx) = opened.take() {
-                                    let _ = tx.send(Err(why));
-                                    return;
-                                }
-                                eprintln!("sound: stream {name}: {why}");
-                                thread::sleep(RETRY);
-                                continue;
+                    // After the first, an open waits for a server that went away to come back.
+                    let again = opened.is_none();
+                    let connection = match Connection::open(
+                        &name,
+                        &app,
+                        &volumes,
+                        icon_theme.as_deref(),
+                        again,
+                        &wake,
+                        &stop,
+                    ) {
+                        Ok(connection) => connection,
+                        Err(why) => {
+                            if let Some(tx) = opened.take() {
+                                let _ = tx.send(Err(why));
+                                return;
                             }
-                        };
+                            // The server is there and refused the stream, or the stream
+                            // stopped: nothing would change by trying again at once.
+                            if !stop.load(Ordering::Relaxed) {
+                                eprintln!("sound: stream {name} cannot play again: {why}");
+                            }
+                            return;
+                        }
+                    };
                     if let Some(tx) = opened.take() {
                         let _ = tx.send(Ok(()));
                     }
                     eprintln!("sound: stream {name} plays as {}", app.display_name());
-                    let mut app_checked = Instant::now();
+                    let least = CHUNK_FRAMES * FRAME_BYTES;
                     while !stop.load(Ordering::Relaxed) {
-                        if app_checked.elapsed() >= APP_CHECK {
-                            app_checked = Instant::now();
+                        let room = match connection.wait_room(least, &replayed) {
+                            Ok(room) => room,
+                            Err(why) => {
+                                eprintln!("sound: stream {name} ended: {why}");
+                                break;
+                            }
+                        };
+                        if replayed.swap(false, Ordering::SeqCst) {
                             let (now, now_revision) = volumes.app_of(&name);
                             if now_revision != revision {
                                 if !now.same_app(&app) {
@@ -760,23 +887,13 @@ pub(super) fn play(
                                 revision = now_revision;
                             }
                         }
-                        let room = match connection.writable() {
-                            Ok(room) => room,
-                            Err(why) => {
-                                eprintln!("sound: stream {name} ended: {why}");
-                                thread::sleep(RETRY);
-                                break;
-                            }
-                        };
                         let bytes = room.min(chunk.len()) / FRAME_BYTES * FRAME_BYTES;
-                        if bytes < CHUNK_FRAMES * FRAME_BYTES {
-                            thread::sleep(ROOM_WAIT);
+                        if bytes < least {
                             continue;
                         }
                         renderer.render(&mut chunk[..bytes]);
                         if let Err(why) = connection.write(&chunk[..bytes]) {
                             eprintln!("sound: stream {name} ended: {why}");
-                            thread::sleep(RETRY);
                             break;
                         }
                         delay.store(connection.latency_frames(), Ordering::Relaxed);
@@ -788,10 +905,11 @@ pub(super) fn play(
     };
     let playback = PulsePlayback {
         stop,
+        wake,
         delay,
         thread: Some(thread),
     };
-    match opened_rx.recv_timeout(CONNECT_WAIT * 3) {
+    match opened_rx.recv_timeout(CONNECT_WAIT) {
         Ok(Ok(())) => Ok(playback),
         Ok(Err(why)) => Err(why),
         Err(_) => Err("the sound server did not take the stream in time".into()),

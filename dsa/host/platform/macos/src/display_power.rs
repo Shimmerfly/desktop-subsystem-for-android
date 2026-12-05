@@ -146,13 +146,12 @@ mod tests {
 
     #[test]
     fn fr10_battery_saver_caps_the_guest_refresh_rate_in_low_power_mode() {
-        use crate::power::{from_power_sources, SAVER_POLL};
+        use crate::power::from_power_sources;
         let promotion = hz_from_mode_rate(120.0);
         let low_power = from_power_sources(None, &[], true).power_saver;
         assert_eq!(refresh_rate(promotion, low_power), 60);
         let normal = from_power_sources(None, &[], false).power_saver;
         assert_eq!(refresh_rate(promotion, normal), 120);
         assert_eq!(refresh_rate(hz_from_mode_rate(60.0), low_power), 60);
-        assert!(SAVER_POLL < std::time::Duration::from_secs(1));
     }
 }

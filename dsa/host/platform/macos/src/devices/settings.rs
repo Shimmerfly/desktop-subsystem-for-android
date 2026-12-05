@@ -116,6 +116,22 @@ pub fn system_settings(mac: &MacSettings) -> SystemSettings {
     .checked()
 }
 
+/// The folders whose entries change when a setting Android follows changes: the user's
+/// preferences in `home`, which `cfprefsd` writes anew (a new file renamed over the old) when
+/// a domain changes, the per-computer ones beside them, and `/private/etc`, where the time
+/// zone is the `localtime` link that is replaced when it changes. macOS posts notices of these
+/// changes to the distributed notification center of a run loop the settings thread does not
+/// run, so their folders are watched instead (kqueue): nothing is read on a timer.
+pub fn settings_folders(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![std::path::PathBuf::from("/private/etc")];
+    if let Some(home) = home {
+        let preferences = home.join("Library").join("Preferences");
+        folders.push(preferences.join("ByHost"));
+        folders.push(preferences);
+    }
+    folders
+}
+
 #[cfg(target_os = "macos")]
 pub use source::MacSettingsSource;
 
@@ -131,9 +147,92 @@ mod source {
     use super::{system_settings, MacSettings};
     use crate::objc::{class, ns_string, string_of};
 
-    /// How often a change is looked for: macOS posts its notices of these changes to the
-    /// distributed notification center of a run loop the service does not run.
-    const POLL: Duration = Duration::from_secs(1);
+    /// A kqueue that wakes when an entry of a watched folder is added, removed or renamed.
+    struct FolderWatch {
+        queue: std::os::fd::OwnedFd,
+        _folders: Vec<std::os::fd::OwnedFd>,
+    }
+
+    impl FolderWatch {
+        /// Watches every folder of `paths` that can be opened; nothing when none can.
+        fn open(paths: &[std::path::PathBuf]) -> Option<FolderWatch> {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            use std::os::unix::ffi::OsStrExt;
+            // SAFETY: a new kqueue; the result is checked.
+            let queue = unsafe { libc::kqueue() };
+            if queue < 0 {
+                return None;
+            }
+            // SAFETY: a fresh descriptor nothing else owns.
+            let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+            let mut folders = Vec::new();
+            for path in paths {
+                let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+                    continue;
+                };
+                // SAFETY: a NUL-terminated path; opened for events only, never read.
+                let fd = unsafe { libc::open(name.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+                if fd < 0 {
+                    continue;
+                }
+                // SAFETY: a fresh descriptor nothing else owns.
+                let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                let change = libc::kevent {
+                    ident: fd.as_raw_fd() as libc::uintptr_t,
+                    filter: libc::EVFILT_VNODE,
+                    flags: libc::EV_ADD | libc::EV_CLEAR,
+                    fflags: libc::NOTE_WRITE
+                        | libc::NOTE_DELETE
+                        | libc::NOTE_RENAME
+                        | libc::NOTE_ATTRIB
+                        | libc::NOTE_EXTEND,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                // SAFETY: one change for a live queue and folder, no events read back.
+                let added = unsafe {
+                    libc::kevent(
+                        queue.as_raw_fd(),
+                        &change,
+                        1,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                if added == 0 {
+                    folders.push(fd);
+                }
+            }
+            (!folders.is_empty()).then_some(FolderWatch {
+                queue,
+                _folders: folders,
+            })
+        }
+
+        /// Waits at most `timeout` for a watched folder to change. True when one did.
+        fn wait(&self, timeout: Duration) -> bool {
+            use std::os::fd::AsRawFd;
+            let limit = libc::timespec {
+                tv_sec: timeout.as_secs().min(i64::MAX as u64) as libc::time_t,
+                tv_nsec: timeout.subsec_nanos() as libc::c_long,
+            };
+            // SAFETY: a zeroed event of the right type for the kernel to fill.
+            let mut events: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+            // SAFETY: the queue is live and the buffer holds the count given.
+            let got = unsafe {
+                libc::kevent(
+                    self.queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as libc::c_int,
+                    &limit,
+                )
+            };
+            got > 0
+        }
+    }
 
     unsafe fn read_mac() -> MacSettings {
         let mut mac = MacSettings::default();
@@ -202,15 +301,33 @@ mod source {
         mac
     }
 
-    /// Reads the Mac's settings for the platform-neutral settings bridge.
-    #[derive(Default)]
+    /// Reads the Mac's settings for the platform-neutral settings bridge, and waits for their
+    /// folders to change.
     pub struct MacSettingsSource {
         last: Option<SystemSettings>,
+        watch: Option<FolderWatch>,
+    }
+
+    impl Default for MacSettingsSource {
+        fn default() -> MacSettingsSource {
+            MacSettingsSource::new()
+        }
     }
 
     impl MacSettingsSource {
         pub fn new() -> MacSettingsSource {
-            MacSettingsSource::default()
+            let watch = FolderWatch::open(&super::settings_folders(
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .as_deref(),
+            ));
+            if watch.is_none() {
+                eprintln!(
+                    "settings: the preference folders cannot be watched; Android hears of a \
+                     change to the Mac's settings when they are next sent"
+                );
+            }
+            MacSettingsSource { last: None, watch }
         }
     }
 
@@ -224,15 +341,23 @@ mod source {
         fn wait_for_change(&mut self, timeout: Duration) -> bool {
             let until = Instant::now() + timeout;
             loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let changed = match &self.watch {
+                    Some(watch) => watch.wait(left),
+                    None => {
+                        std::thread::sleep(left);
+                        false
+                    }
+                };
+                if !changed {
+                    return false;
+                }
+                // Another domain's file may have changed: only a change to what Android
+                // follows counts.
                 let now = autoreleasepool(|_| system_settings(&unsafe { read_mac() }));
                 if self.last.as_ref() != Some(&now) {
                     return true;
                 }
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return false;
-                }
-                std::thread::sleep(left.min(POLL));
             }
         }
     }
@@ -241,6 +366,20 @@ mod source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr26_the_settings_wake_on_their_folders_changing_not_a_timer() {
+        let home = std::path::Path::new("/Users/ann");
+        let folders = settings_folders(Some(home));
+        // The time zone's link, and every preference domain, the global one with them.
+        assert!(folders.contains(&std::path::PathBuf::from("/private/etc")));
+        assert!(folders.contains(&home.join("Library/Preferences")));
+        assert!(folders.contains(&home.join("Library/Preferences/ByHost")));
+        assert_eq!(
+            settings_folders(None),
+            vec![std::path::PathBuf::from("/private/etc")]
+        );
+    }
 
     #[test]
     fn fr30_locale_identifiers_read_as_language_tags() {

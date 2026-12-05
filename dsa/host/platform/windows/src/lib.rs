@@ -86,6 +86,7 @@ pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
 pub mod camera_capture;
+pub mod capability_access;
 pub mod child_probe;
 #[cfg(windows)]
 pub mod compositor;

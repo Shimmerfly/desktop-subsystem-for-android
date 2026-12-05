@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dsa_host_core::camera::{self, Camera, CameraStream, Cameras, Frame, Mode};
+use dsa_host_core::camera::{self, Camera, CameraStream, CameraWatch, Cameras, Frame, Mode};
 use dsa_host_core::host_api::HostApiService;
 use dsa_host_core::host_api_conformance::FakeAndroids;
 use dsa_transport::{local, memory, Listener, Stop};
@@ -29,6 +29,9 @@ struct NoCameras;
 impl Cameras for NoCameras {
     fn list(&self) -> Vec<Camera> {
         Vec::new()
+    }
+    fn watch(&self, _: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+        Ok(Box::new(()))
     }
     fn open(&self, _: &str, _: Mode, _: u32) -> Result<Box<dyn CameraStream>, String> {
         Err("no cameras in this test".into())

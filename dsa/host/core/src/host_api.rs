@@ -292,6 +292,11 @@ pub trait UserAndroid: Send + Sync {
     fn links_in_android(&self, on: bool) {
         let _ = on;
     }
+    /// The host has just started listening on this Android's device port `port`, so a HAL in
+    /// it that could not reach the port tries again.
+    fn device_port_listening(&self, port: u32) {
+        let _ = port;
+    }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
     fn watch_links(&self) -> Option<Receiver<String>> {
@@ -1098,6 +1103,9 @@ impl UserAndroid for Session {
     }
     fn links_in_android(&self, on: bool) {
         Session::links_in_android(self, on)
+    }
+    fn device_port_listening(&self, port: u32) {
+        Session::device_port_listening(self, port)
     }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
@@ -6360,6 +6368,15 @@ impl HostApiService {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::ReportDevicePort(report)) => {
+                match self.androids.android(&peer.user) {
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                    Ok(android) => {
+                        android.device_port_listening(report.port);
+                        response::Body::Done(types::Done {})
+                    }
+                }
+            }
             Some(request::Body::ListGamepads(_)) => self.gamepads(peer, None),
             Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(peer, Some(set)),
             Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
@@ -6531,6 +6548,7 @@ impl HostApiService {
                         | request::Body::WatchPasskeys(_)
                         | request::Body::ReportPasskeyCeremony(_)
                         | request::Body::ReportTouchGestures(_)
+                        | request::Body::ReportDevicePort(_)
                         | request::Body::ReportGraphics(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
@@ -8564,6 +8582,17 @@ pub fn ensure_android_for_app(
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
+/// Tells the service that the caller has just started listening on its Android's device port
+/// `port` (sound, video decoding, sensors, cameras), so a guest HAL that found no host there
+/// connects now. Every host's window manager or device lender calls this right after it binds
+/// a device port, for each VM it binds one for. `api` reaches the service and `build` names
+/// the caller. An error says why the service could not be told; the port serves all the same.
+pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
+    HostApiClient::connect(api, build, Duration::from_secs(5))
+        .and_then(|mut client| client.report_device_port(port))
+        .map_err(|e| format!("the service was not told of device port {port}: {e}"))
+}
+
 /// The client end of the local API.
 pub struct HostApiClient {
     connection: Box<dyn Connection>,
@@ -8650,6 +8679,14 @@ impl HostApiClient {
                 problem: state.problem().to_string(),
             },
         ))
+    }
+
+    /// Tells the service that the caller has just started listening on its Android's device
+    /// port `port`, so the guest's HAL for it, if it found no host there, connects now.
+    pub fn report_device_port(&mut self, port: u32) -> Result<(), ClientError> {
+        self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
+            port,
+        }))
     }
 
     /// Tells the service what the caller's graphics renderer runs on, which the settings then
