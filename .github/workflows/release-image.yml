@@ -1224,7 +1224,7 @@ jobs:
           version="$(jq -r .version "$dir/image.json")"
           tag="android-$version"
           files=()
-          for name in image.json $(jq -r '.files | keys[]' "$dir/image.json"); do
+          for name in image.json image.json.sig $(jq -r '.files | keys[]' "$dir/image.json"); do
             files+=("$dir/$name")
           done
           for n in NOTICE.xml.gz NOTICE.html.gz NOTICE.txt; do
@@ -1258,7 +1258,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # A development build keeps the image as an artifact instead: the files its image.json
-      # names, image.json itself and the kernel's source, uncompressed, since the disks
+      # names, image.json and its signature and the kernel's source, uncompressed, since the disks
       # compress little and the upload is what takes the time. Hard links, so the disk the
       # runner has left is not halved.
       - name: Keep the image for the Development build
@@ -1270,7 +1270,7 @@ jobs:
           keep=.scratch/development-image
           rm -rf "$keep"
           mkdir -p "$keep"
-          for name in image.json $(jq -r '.files | keys[]' "$dir/image.json"); do
+          for name in image.json image.json.sig $(jq -r '.files | keys[]' "$dir/image.json"); do
             ln "$dir/$name" "$keep/$name"
           done
           ln .scratch/kernel-out/kernel-source.tar.gz "$keep/kernel-source.tar.gz"
