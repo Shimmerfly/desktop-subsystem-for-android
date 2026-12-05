@@ -4242,7 +4242,8 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             match report.root_approval.as_str() {
                 "owner" => "owner (each request asks only that you confirm it is you)",
                 "admin" => {
-                    "admin (each request asks the computer's administrator approval, and that you                      confirm it is you when another account gave it)"
+                    "admin (each request asks the computer's administrator approval, and that you \
+                     confirm it is you when another account gave it)"
                 }
                 _ => "not reported",
             }

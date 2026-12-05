@@ -5351,3 +5351,29 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
         false
     );
 }
+
+#[test]
+fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
+    use dsa_host_core::host_api::SettingsReport;
+    for mode in ["admin", "owner"] {
+        let report = SettingsReport {
+            settings: dsa_host_core::settings::Settings::default(),
+            facts: Default::default(),
+            network: None,
+            adb_auto_connect_state: Default::default(),
+            touch_gestures: Default::default(),
+            graphics: Default::default(),
+            adb_shell_root: String::new(),
+            root_approval: mode.into(),
+            root_approver_unrecorded: false,
+            imported_certificates: Vec::new(),
+        };
+        let text = dsa_cli::describe_settings(&report);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Root approval:"))
+            .expect("a root approval line");
+        assert!(line.contains(mode), "{line}");
+        assert!(!line.contains("  "), "a run of spaces in: {line}");
+    }
+}
