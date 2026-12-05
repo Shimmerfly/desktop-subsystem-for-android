@@ -519,6 +519,9 @@ pub trait GamepadSource {
     /// A controller came or went: the next read looks for every controller, however recently
     /// it last looked.
     fn arrived(&mut self) {}
+    /// A controller's battery may have changed, or the user opened the Games page: the next
+    /// read reads every controller's battery again, however recently it last did.
+    fn battery(&mut self) {}
     /// Whether the platform itself says a controller is connected, which a read may not see
     /// yet (a controller whose slot is not given out yet); `None` when only a read can tell.
     fn connected(&mut self) -> Option<bool> {
@@ -853,6 +856,17 @@ impl PadSignals {
 pub struct PadWaits {
     receiver: Receiver<Wake>,
     sender: Sender<Wake>,
+    looks: Option<PadEar>,
+}
+
+impl PadWaits {
+    /// Tells `ear` ([`PadEar::battery`]) each time the service sends the user's choices, which
+    /// it does when the carrier connects and when the Games page opens, so the controllers'
+    /// batteries are read again when someone looks at them.
+    pub fn tell_looks(mut self, ear: PadEar) -> PadWaits {
+        self.looks = Some(ear);
+        self
+    }
 }
 
 /// A way for a platform to tell [`follow_events`] of its controllers, and what it waits on.
@@ -862,7 +876,11 @@ pub fn pad_signals() -> (PadSignals, PadWaits) {
         PadSignals {
             sender: sender.clone(),
         },
-        PadWaits { receiver, sender },
+        PadWaits {
+            receiver,
+            sender,
+            looks: None,
+        },
     )
 }
 
@@ -974,6 +992,9 @@ pub fn follow_events(
                     link.carry(active, &mut sender, log)
                 }
                 Some(Wake::Service(id, message)) if id == connection => {
+                    if let (FromService::Choices(_), Some(ear)) = (&message, &waits.looks) {
+                        ear.battery();
+                    }
                     if link.message(message, rumble, log) {
                         link.carry(active, &mut sender, log)
                     } else {
@@ -1028,6 +1049,7 @@ fn take_signals(
 enum Heard {
     Arrived,
     Input,
+    Battery,
     Stopped,
 }
 
@@ -1048,6 +1070,12 @@ impl PadEar {
     /// A controller sent input that differs from what it sent before: the controllers are read.
     pub fn input(&self) {
         let _ = self.sender.send(Heard::Input);
+    }
+
+    /// A controller's battery may have changed, or the user looks at the controllers: they
+    /// are read with every battery read again ([`GamepadSource::battery`]).
+    pub fn battery(&self) {
+        let _ = self.sender.send(Heard::Battery);
     }
 }
 
@@ -1073,7 +1101,9 @@ pub fn pad_ear() -> (PadEar, PadEarWaits) {
 ///
 /// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
 /// Where the platform hears each change of a controller's input (`input_heard`), it is read
-/// on that word ([`PadEar::input`]) and on nothing else: with no controller connected, or one
+/// on that word ([`PadEar::input`]), or with every battery read again on the word that a
+/// battery may have changed or the user looks ([`PadEar::battery`]), and on nothing else:
+/// with no controller connected, or one
 /// connected and left alone, nothing is read. Where it cannot, a connected controller is
 /// read every [`POLL`] while one is connected (by what was read, or by the platform's own
 /// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
@@ -1107,11 +1137,12 @@ pub fn hear(
                 Err(_) => return,
             }
         };
-        let mut arrived = false;
+        let (mut arrived, mut battery) = (false, false);
         for heard in first.into_iter().chain(waits.receiver.try_iter()) {
             match heard {
                 Heard::Arrived => arrived = true,
                 Heard::Input => {}
+                Heard::Battery => battery = true,
                 Heard::Stopped => return,
             }
         }
@@ -1120,6 +1151,9 @@ pub fn hear(
         }
         if arrived {
             source.arrived();
+        }
+        if battery {
+            source.battery();
         }
         let read = source_read(source);
         polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));

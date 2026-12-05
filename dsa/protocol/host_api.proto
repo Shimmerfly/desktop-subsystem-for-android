@@ -3268,7 +3268,9 @@ message GamepadInventory {
 }
 
 // What the user chose for the controllers, sent by the service on a connection that carries
-// the controllers when it starts and each time the choice changes: the keys of the
+// the controllers when it starts, each time the choice changes and each time a Games page
+// starts watching the list (WatchGamepadList), when the window manager reads the controllers'
+// batteries again: the keys of the
 // controllers that are not given to Android. A controller Android has is disconnected from it
 // when its key comes in this list, and connected again when it leaves it.
 message GamepadChoices {

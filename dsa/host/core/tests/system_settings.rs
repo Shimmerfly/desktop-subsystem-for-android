@@ -482,6 +482,11 @@ struct FakePads {
     now: Arc<Mutex<Vec<(GamepadInfo, GamepadState)>>>,
     motors: Arc<Mutex<Vec<(u32, u16, u16)>>>,
     reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// The battery the controller has now, which a read sees only when told to read it.
+    battery: Arc<Mutex<Option<u8>>>,
+    /// The battery the last read of it saw, and whether the next read reads it again.
+    battery_read: Option<Option<u8>>,
+    battery_due: bool,
 }
 
 impl FakePads {
@@ -497,6 +502,19 @@ impl dsa_host_core::gamepads::GamepadSource for FakePads {
     }
     fn rumble(&mut self, pad_id: u32, strong: u16, weak: u16) {
         self.motors.lock().unwrap().push((pad_id, strong, weak));
+    }
+    fn details(&mut self, info: &GamepadInfo) -> dsa_host_core::gamepads::GamepadDetails {
+        if self.battery_due || self.battery_read.is_none() {
+            self.battery_read = Some(*self.battery.lock().unwrap());
+            self.battery_due = false;
+        }
+        dsa_host_core::gamepads::GamepadDetails {
+            battery_percent: self.battery_read.flatten(),
+            ..dsa_host_core::gamepads::GamepadDetails::of(info)
+        }
+    }
+    fn battery(&mut self) {
+        self.battery_due = true;
     }
 }
 
@@ -515,6 +533,7 @@ impl HeardPads {
         use dsa_host_core::gamepads::{follow_events, hear, pad_ear, pad_signals};
         let (signals, waits) = pad_signals();
         let (ear, heard) = pad_ear();
+        let waits = waits.tell_looks(ear.clone());
         let stop = dsa_transport::Stop::new();
         let reader = {
             let (mut source, signals, stop) = (pads.clone(), signals.clone(), stop.clone());
@@ -1168,5 +1187,51 @@ fn fr44_a_controller_that_comes_and_goes_reaches_the_games_page() {
     pads.now.lock().unwrap().clear();
     host.ear.arrived();
     assert!(watched(&mut changes, 0).controllers.is_empty());
+    host.end();
+}
+
+#[test]
+fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_games_page_opens() {
+    let android = Arc::new(Following::default());
+    let (mut connector, _service) = service(Arc::clone(&android));
+    let pads = FakePads::default();
+    *pads.battery.lock().unwrap() = Some(80);
+    pads.now
+        .lock()
+        .unwrap()
+        .push((pad(), GamepadState::default()));
+    let host = HeardPads::start(&pads, &connector, true);
+    host.ear.arrived();
+    let page = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    let (_, mut changes) = page.watch_gamepad_list().unwrap();
+    let battery = |changes: &mut dsa_host_core::host_api::GamepadListStream, percent: u8| loop {
+        let list = changes.changed().unwrap();
+        let now = list
+            .controllers
+            .first()
+            .and_then(|controller| controller.details.battery_percent);
+        if list.watched && now == Some(percent) {
+            return;
+        }
+    };
+    battery(&mut changes, 80);
+    thread::sleep(QUIET);
+
+    // The battery runs down while the controller lies idle: nothing reads it on a timer.
+    *pads.battery.lock().unwrap() = Some(40);
+    let read = pads.reads();
+    thread::sleep(QUIET);
+    assert_eq!(pads.reads(), read, "an idle controller's battery was read");
+
+    // The Games page opens again: the window manager reads the battery, and the page shows it.
+    let again = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    let (_, _again_changes) = again.watch_gamepad_list().unwrap();
+    battery(&mut changes, 40);
+
+    // The host says a battery may have changed (a battery's report, or a controller's own
+    // report of its charge): it is read again, without any input.
+    *pads.battery.lock().unwrap() = Some(20);
+    host.ear.battery();
+    battery(&mut changes, 20);
     host.end();
 }

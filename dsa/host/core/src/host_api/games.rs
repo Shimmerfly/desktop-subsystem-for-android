@@ -180,6 +180,15 @@ impl HostApiService {
     /// changes. The window manager tells of a change of state alone at most a few dozen times
     /// a second ([`crate::gamepads::inventory_due`]).
     pub(super) fn watch_gamepad_list(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        // The page opens: the user's window manager hears the choices again, and reads its
+        // controllers' batteries again, since a battery the host says nothing of is read only
+        // when someone looks.
+        if let Ok(games) = self.games_of(peer) {
+            self.gamepad_hub.send(
+                &peer.user,
+                HubCommand::Choices(games.controllers_not_in_android),
+            );
+        }
         let body = self.gamepads(peer, None);
         let watching = matches!(body, response::Body::Gamepads(_));
         self.serve_watch(
