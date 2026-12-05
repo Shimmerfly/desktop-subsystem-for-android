@@ -119,18 +119,18 @@
 //! the host's Bluetooth ([`crate::bluetooth`]); a request nobody serves fails at once, and a
 //! guest that wants the radio while nobody serves it is told there is none.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body};
-use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
 
 use crate::accessibility::{
     AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility,
@@ -349,6 +349,27 @@ impl BootProblem {
     fn same_kind(&self, other: &BootProblem) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+
+    /// How long the guest has waited, for a problem that counts it.
+    fn waited(&self) -> Option<Duration> {
+        match self {
+            BootProblem::Prerequisite(_) => None,
+            BootProblem::BootUnfinished { waited, .. }
+            | BootProblem::AgentUnreachable { waited, .. }
+            | BootProblem::DiskFromOtherKeys { waited, .. } => Some(*waited),
+        }
+    }
+
+    /// The same problem, waited for `now`.
+    fn waited_now(mut self, now: Duration) -> BootProblem {
+        match &mut self {
+            BootProblem::Prerequisite(_) => {}
+            BootProblem::BootUnfinished { waited, .. }
+            | BootProblem::AgentUnreachable { waited, .. }
+            | BootProblem::DiskFromOtherKeys { waited, .. } => *waited = now,
+        }
+        self
+    }
 }
 
 impl fmt::Display for BootProblem {
@@ -401,6 +422,30 @@ pub struct SessionEvent {
     pub reason: Option<StopReason>,
 }
 
+/// Tells the session that the guest it runs has ended, from any thread
+/// ([`GuestLauncher::notify_exit`]). Clones tell the same session; telling it again does no
+/// harm.
+#[derive(Clone)]
+pub struct GuestExit(Arc<dyn Fn() + Send + Sync>);
+
+impl GuestExit {
+    /// A notice that runs `tell`. For a launcher's own tests; the session makes the real one.
+    pub fn new(tell: impl Fn() + Send + Sync + 'static) -> GuestExit {
+        GuestExit(Arc::new(tell))
+    }
+
+    /// Says the guest has ended. It never blocks.
+    pub fn ended(&self) {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for GuestExit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GuestExit")
+    }
+}
+
 /// Starts and stops the guest container. Implemented per platform.
 pub trait GuestLauncher: Send + 'static {
     /// Starts the container. Returns once it has been started; the agent connects later.
@@ -414,12 +459,26 @@ pub trait GuestLauncher: Send + 'static {
     fn stop(&mut self, timeout: Duration) -> Result<(), String>;
 
     /// Whether the guest has ended by itself since it was started, as a sentence saying so.
-    /// The session asks while it waits for the agent, so a guest that dies during boot ends
-    /// the start at once instead of after the whole connect timeout, and about once a second
-    /// while the guest runs, so a guest that dies later is reported stopped even when its
-    /// control channel stays open. It must not block.
+    /// The session asks when [`GuestLauncher::notify_exit`]'s notice comes, so a guest that
+    /// dies during boot ends the start at once instead of after the whole connect timeout,
+    /// and a guest that dies later is reported stopped even when its control channel stays
+    /// open. A launcher that cannot give that notice is asked while the session waits for
+    /// the agent and about once a second while the guest runs. It must not block.
     fn exited(&mut self) -> Option<String> {
         None
+    }
+
+    /// Arranges for `exit` to be told when the guest that was just started ends, from
+    /// whatever thread the platform reports it on, at once when it has already ended. The
+    /// session asks [`GuestLauncher::exited`] when it is told, so a notice for a guest the
+    /// session stopped itself, or a second one, does no harm. The session calls it after
+    /// each start that succeeded.
+    ///
+    /// Returns false when the launcher cannot tell, and the session then asks
+    /// [`GuestLauncher::exited`] every so often instead.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let _ = exit;
+        false
     }
 
     /// What the launcher can tell about the last boot, for a start that failed: for example
@@ -736,6 +795,19 @@ enum Command {
     HostWoke(SystemTime),
     /// A resize of the guest's memory, run on a thread of its own, finished.
     MemoryResized(ResizeOutcome),
+    /// The guest's control daemon connected; the handshake is still to come.
+    GuestConnected(Box<dyn Connection>),
+    /// The control channel's listener failed; it accepts again at the next start.
+    ListenerFailed(String),
+    /// A frame from the guest on the control channel of the given boot.
+    Frame(u64, Vec<u8>),
+    /// The control channel of the given boot was lost, and why.
+    ChannelLost(u64, String),
+    /// The launcher says the guest may have ended ([`GuestLauncher::notify_exit`]).
+    GuestExited,
+    /// Something a deadline of the session depends on changed on another thread, so the
+    /// session works out when it next has to wake.
+    Recheck,
 }
 
 /// How a resize of the guest's memory went, for the session to take in.
@@ -779,8 +851,12 @@ struct Shared {
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
     /// [`MemoryGrowth`]); `None` when it does not, and while the guest is stopped.
     vm_memory_mb: Mutex<Option<u64>>,
-    /// What keeps the guest from being ready, while something does.
-    problem: Mutex<Option<BootProblem>>,
+    /// What keeps the guest from being ready, while something does, and since when the time it
+    /// counts runs: the time is worked out when it is read, so the session need not wake to
+    /// keep it current.
+    problem: Mutex<Option<(BootProblem, Instant)>>,
+    /// How many times the session's thread woke while the guest ran ([`Session::turns`]).
+    turns: AtomicUsize,
     /// Who opens the web links the guest sends.
     link_watchers: Mutex<Vec<Sender<String>>>,
     /// The file transfers under way, by ID, each with who waits for the agent's progress.
@@ -1183,14 +1259,26 @@ impl Shared {
     }
 
     fn set_problem(&self, problem: Option<BootProblem>) {
-        *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+        let now = Instant::now();
+        *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem.map(|problem| {
+            let since = problem
+                .waited()
+                .and_then(|waited| now.checked_sub(waited))
+                .unwrap_or(now);
+            (problem, since)
+        });
     }
 
     fn problem(&self) -> Option<BootProblem> {
-        self.problem
+        let kept = self
+            .problem
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        kept.map(|(problem, since)| match problem.waited() {
+            Some(_) => problem.waited_now(since.elapsed()),
+            None => problem,
+        })
     }
 
     /// Keeps the guest's latest memory report. A report that follows one from the same boot
@@ -1630,6 +1718,7 @@ impl Session {
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
+            turns: AtomicUsize::new(0),
             link_watchers: Mutex::new(Vec::new()),
             transfers: Mutex::new(HashMap::new()),
             last_transfer: AtomicU32::new(0),
@@ -1693,17 +1782,34 @@ impl Session {
         let freeze_delay = config.freeze_after.unwrap_or(DEFAULT_FREEZE_AFTER);
         let (commands, command_rx) = mpsc::channel();
         let incoming = Arc::new(Mutex::new(None));
+        // The guest's daemon is accepted on a thread of its own, which waits with no time
+        // limit, so the session's thread waits for it, its requests and its deadlines in one
+        // place.
+        let listener_closer = listener.closer();
+        let (accept_retry, retry) = mpsc::channel();
+        let accepted = commands.clone();
+        thread::Builder::new()
+            .name("dsa-session-accept".into())
+            .spawn(move || accept_guests(listener, accepted, retry))
+            .expect("spawning the session's accept thread");
         let worker = Worker {
             own_commands: commands.clone(),
             memory_generation: 0,
             launcher: Box::new(launcher),
-            listener,
+            listener_closer,
+            accept_retry,
+            accept_failed: false,
             handshake: Box::new(handshake),
             config,
             shared: Arc::clone(&shared),
             commands: command_rx,
+            deferred: VecDeque::new(),
             incoming: Arc::clone(&incoming),
-            connection: None,
+            channel: None,
+            channel_generation: 0,
+            exit_notified: false,
+            exit_told: false,
+            ticked_at: Instant::now(),
             secret: None,
             shutting_down: false,
             shown: false,
@@ -2155,6 +2261,8 @@ impl Session {
             .clock_trace
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = trace;
+        // The probes are deadlines of the session's, which it works out again.
+        let _ = self.commands.send(Command::Recheck);
     }
 
     /// Freezes the guest after `after` in Doze from now on, or never with `None`, as when the
@@ -2207,6 +2315,13 @@ impl Session {
     /// What keeps the guest from being ready, while something does.
     pub fn problem(&self) -> Option<BootProblem> {
         self.shared.problem()
+    }
+
+    /// How many times the session's thread has woken while the guest ran: once for each
+    /// request, each message from the guest and each deadline of the lifecycle, never on a
+    /// timer of its own. For tests that show a session sleeps while nothing happens.
+    pub fn turns(&self) -> usize {
+        self.shared.turns.load(Ordering::SeqCst)
     }
 
     /// Reports that the host cannot run the guest, found before any start: `why` becomes the
@@ -4682,7 +4797,8 @@ fn hand_to_first<T: Clone>(watchers: &Mutex<Vec<Sender<T>>>, item: T) -> bool {
     delivered
 }
 
-/// How often an active session checks for requests while it waits on the channel.
+/// How often a launcher that cannot tell when the guest ends is asked, in the moment after
+/// the control channel was lost, whether the guest ended or was reset.
 const POLL: Duration = Duration::from_millis(20);
 
 /// How often a running session looks at the free space of the host volume that holds the
@@ -4775,20 +4891,127 @@ const GONE_WAIT: Duration = Duration::from_secs(2);
 /// How often a reported problem's detail is read again, as the counts in it grow.
 const DIAGNOSIS_POLL: Duration = Duration::from_secs(10);
 
+/// How often a launcher that cannot tell when the guest ends ([`GuestLauncher::notify_exit`])
+/// is asked while the session waits for the agent, so a guest that dies during boot ends the
+/// start at once.
+const BOOT_EXIT_POLL: Duration = Duration::from_millis(100);
+
+/// The control channel of the running boot, as the session's thread holds it while another
+/// thread receives on it.
+struct Channel {
+    /// Ends the receiving thread's wait.
+    closer: Closer,
+    /// Lets the receiving thread read the next frame once the session took the last one, so
+    /// a guest that sends faster than the session acts waits, as it did on the socket, rather
+    /// than filling the host's memory. Dropping it ends the receiving thread too.
+    took: Sender<()>,
+}
+
+impl Drop for Worker {
+    /// The session is gone: its accept thread and its channel's thread end with it.
+    fn drop(&mut self) {
+        self.listener_closer.close();
+        self.close_channel();
+    }
+}
+
+/// What became of a connection on the control channel during a start.
+enum Taken {
+    /// It is this boot's daemon, and the session serves it.
+    Connected,
+    /// It was not this boot's daemon; the session waits on.
+    Refused,
+    /// The start ended with it.
+    Ended,
+}
+
+/// Accepts the guest's control daemon on `listener` with no time limit and hands each
+/// connection to the session, until the listener is closed or the session is gone. After a
+/// failure it waits for the next start before it accepts again, as a start used to try once.
+fn accept_guests(mut listener: Box<dyn Listener>, commands: Sender<Command>, retry: Receiver<()>) {
+    loop {
+        let command = match listener.accept(None) {
+            Ok(connection) => Command::GuestConnected(connection),
+            Err(TransportError::Timeout) => continue,
+            Err(TransportError::Closed) => return,
+            Err(error) => Command::ListenerFailed(error.to_string()),
+        };
+        let failed = matches!(command, Command::ListenerFailed(_));
+        if commands.send(command).is_err() {
+            return;
+        }
+        if failed && retry.recv().is_err() {
+            return;
+        }
+    }
+}
+
+/// Receives the frames of the control channel of boot `generation` with no time limit and
+/// hands each to the session, one at a time, until the channel is lost or the session ends it.
+fn read_channel(
+    mut connection: Box<dyn Connection>,
+    generation: u64,
+    commands: Sender<Command>,
+    took: Receiver<()>,
+) {
+    loop {
+        match connection.recv(None) {
+            Ok(frame) => {
+                if commands.send(Command::Frame(generation, frame)).is_err() {
+                    return;
+                }
+                if took.recv().is_err() {
+                    return;
+                }
+            }
+            Err(TransportError::Timeout) => {}
+            Err(error) => {
+                let _ = commands.send(Command::ChannelLost(generation, error.to_string()));
+                return;
+            }
+        }
+    }
+}
+
+/// Adds `after` to `base`, or `None` when that is beyond what the clock can say, as for a
+/// delay of "never".
+fn later(base: Instant, after: Duration) -> Option<Instant> {
+    base.checked_add(after)
+}
+
 struct Worker {
     /// Where work the session hands to other threads posts its outcome.
     own_commands: Sender<Command>,
     /// Counts the guest's boots, so a resize from an earlier one is not taken for this one's.
     memory_generation: u64,
     launcher: Box<dyn GuestLauncher>,
-    listener: Box<dyn Listener>,
+    /// Ends the thread that accepts the control channel ([`accept_guests`]).
+    listener_closer: Closer,
+    /// Lets that thread accept again after its listener failed.
+    accept_retry: Sender<()>,
+    /// Whether the listener failed since the last start.
+    accept_failed: bool,
     handshake: Box<dyn Handshake>,
     config: SessionConfig,
     shared: Arc<Shared>,
     commands: Receiver<Command>,
+    /// Commands taken while the session waited for one thing in particular, handled next.
+    deferred: VecDeque<Command>,
     #[allow(dead_code)]
     incoming: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
-    connection: Option<Box<dyn Connection>>,
+    /// The control channel of the running boot, whose frames a thread of its own receives
+    /// ([`read_channel`]).
+    channel: Option<Channel>,
+    /// Counts the control channels, so what a lost one's thread says last is not taken for
+    /// the next one's.
+    channel_generation: u64,
+    /// Whether the launcher tells the session when the guest ends
+    /// ([`GuestLauncher::notify_exit`]); otherwise the session asks every [`EXIT_POLL`].
+    exit_notified: bool,
+    /// Set when the launcher said the guest may have ended and the session has yet to ask.
+    exit_told: bool,
+    /// When the deadlines were last looked at: one that falls before it was acted on then.
+    ticked_at: Instant,
     /// The running boot's secret, made anew at each start.
     secret: Option<BootSecret>,
     shutting_down: bool,
@@ -4920,7 +5143,7 @@ impl Worker {
                     if self.shutting_down {
                         return;
                     }
-                    match self.commands.recv() {
+                    match self.next_command(None) {
                         Ok(Command::Start(reason)) => self.start(&reason),
                         Ok(Command::Stop) => {}
                         Ok(Command::Send(_, reply))
@@ -4947,6 +5170,7 @@ impl Worker {
                         Ok(Command::HostWoke(_)) => self.host_asleep = None,
                         Ok(Command::MemoryResized(outcome)) => self.memory_resized(outcome),
                         Ok(Command::Shutdown) | Err(_) => return,
+                        Ok(command) => self.not_running(command),
                     }
                 }
                 SessionState::Stopping => {
@@ -4954,7 +5178,7 @@ impl Worker {
                     if self.shutting_down {
                         return;
                     }
-                    match self.commands.recv() {
+                    match self.next_command(None) {
                         Ok(Command::Stop) => self.stop(StopReason::Requested),
                         Ok(Command::Start(_)) => {}
                         Ok(Command::Send(_, reply))
@@ -4982,6 +5206,7 @@ impl Worker {
                         Ok(Command::HostWoke(_)) => self.host_asleep = None,
                         Ok(Command::MemoryResized(outcome)) => self.memory_resized(outcome),
                         Ok(Command::Shutdown) | Err(_) => return,
+                        Ok(command) => self.not_running(command),
                     }
                 }
                 // start() returns in these only once the guest's daemon has connected.
@@ -4991,6 +5216,65 @@ impl Worker {
                 | SessionState::Dozing
                 | SessionState::Frozen => self.serve(),
             }
+        }
+    }
+
+    /// The next command, from those set aside first, waiting until `deadline` (with no
+    /// limit when `None`).
+    fn next_command(&mut self, deadline: Option<Instant>) -> Result<Command, RecvTimeoutError> {
+        if let Some(command) = self.deferred.pop_front() {
+            return Ok(command);
+        }
+        match deadline {
+            None => self
+                .commands
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected),
+            Some(deadline) => self
+                .commands
+                .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        }
+    }
+
+    /// Handles what only a running guest gives, while none runs or the start has not reached
+    /// it: a connection now is not this boot's daemon, a lost channel or a frame is from a
+    /// guest already stopped, and a guest that ended is already stopped.
+    fn not_running(&mut self, command: Command) {
+        match command {
+            Command::GuestConnected(mut connection) => {
+                connection.close();
+                eprintln!("control channel: refused a connection: no boot of Android waits for it");
+            }
+            Command::ListenerFailed(why) => {
+                eprintln!("control channel: the listener failed ({why}); it tries again at the next start");
+                self.accept_failed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The notice the launcher gives when the guest ends ([`GuestLauncher::notify_exit`]).
+    fn exit_notice(&self) -> GuestExit {
+        let commands = Mutex::new(self.own_commands.clone());
+        GuestExit::new(move || {
+            let _ = commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Command::GuestExited);
+        })
+    }
+
+    /// Sends a frame of the running guest's control channel from the session's thread.
+    fn send_on_channel(&mut self, frame: &[u8]) -> Option<Result<(), TransportError>> {
+        let mut sender = self.shared.sender.lock().unwrap_or_else(|e| e.into_inner());
+        sender.as_mut().map(|sender| sender.send(frame))
+    }
+
+    /// Ends the running guest's control channel and the thread that receives on it.
+    fn close_channel(&mut self) {
+        self.shared.set_sender(None);
+        if let Some(channel) = self.channel.take() {
+            channel.closer.close();
         }
     }
 
@@ -5017,9 +5301,12 @@ impl Worker {
                 let state = self.state();
                 let result = match self.shared.send_direct(&frame) {
                     Some(result) => result,
-                    None => match (state, self.connection.as_mut()) {
-                        (SessionState::Active | SessionState::Dozing, Some(connection)) => {
-                            connection.send(&frame).map_err(SessionError::Transport)
+                    None => match state {
+                        SessionState::Active | SessionState::Dozing => {
+                            match self.send_on_channel(&frame) {
+                                Some(sent) => sent.map_err(SessionError::Transport),
+                                None => Err(SessionError::NotActive(state)),
+                            }
                         }
                         _ => Err(SessionError::NotActive(state)),
                     },
@@ -5105,6 +5392,46 @@ impl Worker {
                 self.memory_resized(outcome);
                 self.running()
             }
+            Command::Frame(generation, frame) => {
+                if generation != self.channel_generation {
+                    return true;
+                }
+                match dsa_protocol::decode(&frame) {
+                    Ok(envelope) => self.received(envelope.body),
+                    Err(error) => {
+                        eprintln!("control channel: dropping malformed frame: {error}");
+                    }
+                }
+                if let Some(channel) = &self.channel {
+                    let _ = channel.took.send(());
+                }
+                self.running()
+            }
+            Command::ChannelLost(generation, error) => {
+                if generation != self.channel_generation || self.channel.is_none() {
+                    return true;
+                }
+                self.channel_lost(error);
+                false
+            }
+            Command::GuestExited => {
+                // Asked at the next look at the boot, which a frozen guest waits for.
+                self.exit_told = true;
+                true
+            }
+            Command::GuestConnected(mut connection) => {
+                connection.close();
+                eprintln!(
+                    "control channel: refused a connection: the guest's daemon is already \
+                     connected"
+                );
+                true
+            }
+            Command::ListenerFailed(why) => {
+                self.not_running(Command::ListenerFailed(why));
+                true
+            }
+            Command::Recheck => true,
         }
     }
 
@@ -6056,16 +6383,8 @@ impl Worker {
     /// not go out is logged; a lost channel is noticed by the next read.
     fn send_body(&mut self, body: Body) {
         let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
-        let direct = {
-            let mut sender = self.shared.sender.lock().unwrap_or_else(|e| e.into_inner());
-            sender.as_mut().map(|sender| sender.send(&frame))
-        };
-        let result = match direct {
-            Some(result) => result,
-            None => match self.connection.as_mut() {
-                Some(connection) => connection.send(&frame),
-                None => return,
-            },
+        let Some(result) = self.send_on_channel(&frame) else {
+            return;
         };
         if let Err(error) = result {
             eprintln!("control channel: a message to the guest did not go out: {error}");
@@ -6784,8 +7103,15 @@ impl Worker {
             return true;
         }
         let now = Instant::now();
-        if now >= self.next_exit_check {
+        let ask_exit = if self.exit_notified {
+            std::mem::take(&mut self.exit_told)
+        } else if now >= self.next_exit_check {
             self.next_exit_check = now + EXIT_POLL;
+            true
+        } else {
+            false
+        };
+        if ask_exit {
             if let Some(why) = self.launcher.exited() {
                 eprintln!("lifecycle: {why}; Android is stopped and starts again when asked");
                 self.stop_guest_gone(Some(why), None);
@@ -6861,7 +7187,7 @@ impl Worker {
             {
                 self.shared.set(SessionState::Stalled, None);
             }
-            match self.commands.recv_timeout(PREREQUISITE_POLL) {
+            match self.next_command(Some(Instant::now() + PREREQUISITE_POLL)) {
                 Ok(command) => {
                     if !self.handle_starting(command) {
                         return false;
@@ -6962,26 +7288,23 @@ impl Worker {
             approval.restart();
         }
         self.next_prerequisite_check = started + PREREQUISITE_POLL;
+        // The guest's end comes as a notice when the launcher can give one; otherwise the
+        // launcher is asked every so often.
+        self.exit_told = false;
+        self.exit_notified = self.launcher.notify_exit(self.exit_notice());
+        // A listener that failed since the last start accepts again for this one.
+        if std::mem::take(&mut self.accept_failed) {
+            let _ = self.accept_retry.send(());
+        }
         let deadline = started + self.config.connect_timeout;
+        let mut ask_exit = true;
         loop {
-            loop {
-                match self.commands.try_recv() {
-                    Ok(command) => {
-                        if !self.handle_starting(command) {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        self.shutting_down = true;
-                        self.stop(StopReason::Requested);
-                        return;
-                    }
+            if ask_exit {
+                ask_exit = false;
+                if let Some(why) = self.launcher.exited() {
+                    self.stop_exited_during_boot(why);
+                    return;
                 }
-            }
-            if let Some(why) = self.launcher.exited() {
-                self.stop_exited_during_boot(why);
-                return;
             }
             let now = Instant::now();
             if now >= deadline {
@@ -6992,81 +7315,145 @@ impl Worker {
                 });
                 return;
             }
-            match self.listener.accept(Some((deadline - now).min(POLL * 5))) {
-                Ok(mut connection) => {
-                    let Some(secret) = self.secret.as_ref() else {
-                        unreachable!("start() sets the secret before it listens");
-                    };
-                    match self.handshake.accept(connection.as_mut(), secret) {
-                        Ok(()) => {
-                            self.shared.set_sender(connection.try_clone_sender());
-                            self.connection = Some(connection);
-                            self.shared.set_vm_id(self.launcher.vm_id());
-                            // A new boot's daemon reads no log until it is asked; with readers
-                            // waiting, it starts with the newest records the boot has logged.
-                            let mut stream = self
-                                .shared
-                                .logs
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .stream();
-                            if stream.on {
-                                stream.tail = STREAM_TAIL;
-                                self.send_body(Body::LogStream(stream));
-                            }
-                            // The agent takes the screen to be on when it connects. The session
-                            // stays Starting until the guest says it is ready.
-                            self.screen_on = true;
-                            self.hidden_since = Instant::now();
-                            self.dozing_since = None;
-                            self.power_pending = false;
-                            self.host_memory_pending = false;
-                            // The control daemon takes every task to be shown until it is told.
-                            self.tasks_shown_pending = false;
-                            if let Some(task_ids) = self.tasks_shown.clone() {
-                                self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
-                            }
-                            // The agent starts every task under the unified title bar until
-                            // it is told which apps start below it.
-                            self.caption_compat_pending = false;
-                            self.send_caption_compat();
-                            // A new boot's control daemon has no controller yet.
-                            self.system_pending = false;
-                            self.replay_gamepads();
-                            // A boot trusts none of the root certificates added on the host
-                            // until its daemon is told them, before any app reaches the network.
-                            let body = self.shared.host_certificates_body();
-                            self.send_body(body);
-                            // The memory this VM shares with the host, which its kernel maps
-                            // only once the daemon has been told where it is.
-                            for region in self.launcher.shared_memory() {
-                                self.send_body(Body::GuestSharedMemory(region));
-                            }
-                            return;
-                        }
-                        Err(Refusal::NotTheGuest(why)) => {
-                            connection.close();
-                            eprintln!("control channel: refused a connection: {why}");
-                        }
-                        Err(Refusal::Incompatible(why)) => {
-                            connection.close();
-                            self.stop(StopReason::HandshakeRejected(why));
-                            return;
-                        }
-                        Err(Refusal::OtherRelease(why)) => {
-                            connection.close();
-                            self.stop(StopReason::GuestFromOtherRelease(why));
-                            return;
-                        }
-                    }
+            let wake = if self.exit_notified {
+                deadline
+            } else {
+                deadline.min(now + BOOT_EXIT_POLL)
+            };
+            let command = match self.next_command(Some(wake)) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => {
+                    ask_exit = !self.exit_notified;
+                    continue;
                 }
-                Err(TransportError::Timeout) => {}
-                Err(error) => {
-                    self.stop(StopReason::ListenerFailed(error.to_string()));
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.shutting_down = true;
+                    self.stop(StopReason::Requested);
                     return;
+                }
+            };
+            match command {
+                Command::GuestConnected(connection) => match self.take_connection(connection) {
+                    Taken::Connected | Taken::Ended => return,
+                    Taken::Refused => {}
+                },
+                Command::ListenerFailed(why) => {
+                    self.accept_failed = true;
+                    self.stop(StopReason::ListenerFailed(why));
+                    return;
+                }
+                Command::GuestExited => ask_exit = true,
+                command => {
+                    if !self.handle_starting(command) {
+                        return;
+                    }
                 }
             }
         }
+    }
+
+    /// Checks a connection on the control channel with the handshake, and makes it the
+    /// running boot's channel when it is the guest's daemon.
+    fn take_connection(&mut self, mut connection: Box<dyn Connection>) -> Taken {
+        let Some(secret) = self.secret.as_ref() else {
+            unreachable!("start() sets the secret before it listens");
+        };
+        match self.handshake.accept(connection.as_mut(), secret) {
+            Ok(()) => {}
+            Err(Refusal::NotTheGuest(why)) => {
+                connection.close();
+                eprintln!("control channel: refused a connection: {why}");
+                return Taken::Refused;
+            }
+            Err(Refusal::Incompatible(why)) => {
+                connection.close();
+                self.stop(StopReason::HandshakeRejected(why));
+                return Taken::Ended;
+            }
+            Err(Refusal::OtherRelease(why)) => {
+                connection.close();
+                self.stop(StopReason::GuestFromOtherRelease(why));
+                return Taken::Ended;
+            }
+        }
+        // The session's thread sends on a second handle while a thread of the channel's own
+        // receives, so that thread waits with no time limit. Every transport gives both.
+        let split = connection
+            .try_clone_sender()
+            .ok_or_else(|| {
+                "this transport cannot send while another thread receives on it".to_string()
+            })
+            .and_then(|sender| {
+                connection
+                    .closer()
+                    .map(|closer| (sender, closer))
+                    .map_err(|error| error.to_string())
+            });
+        let (sender, closer) = match split {
+            Ok(split) => split,
+            Err(why) => {
+                connection.close();
+                self.stop(StopReason::ChannelLost(why));
+                return Taken::Ended;
+            }
+        };
+        self.channel_generation = self.channel_generation.wrapping_add(1);
+        let (took, next) = mpsc::channel();
+        let commands = self.own_commands.clone();
+        let generation = self.channel_generation;
+        let spawned = thread::Builder::new()
+            .name("dsa-control-channel".into())
+            .spawn(move || read_channel(connection, generation, commands, next));
+        if let Err(error) = spawned {
+            self.stop(StopReason::ChannelLost(format!(
+                "the thread that receives on the control channel could not start: {error}"
+            )));
+            return Taken::Ended;
+        }
+        self.shared.set_sender(Some(sender));
+        self.channel = Some(Channel { closer, took });
+        self.shared.set_vm_id(self.launcher.vm_id());
+        // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
+        // with the newest records the boot has logged.
+        let mut stream = self
+            .shared
+            .logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stream();
+        if stream.on {
+            stream.tail = STREAM_TAIL;
+            self.send_body(Body::LogStream(stream));
+        }
+        // The agent takes the screen to be on when it connects. The session stays Starting
+        // until the guest says it is ready.
+        self.screen_on = true;
+        self.hidden_since = Instant::now();
+        self.dozing_since = None;
+        self.power_pending = false;
+        self.host_memory_pending = false;
+        // The control daemon takes every task to be shown until it is told.
+        self.tasks_shown_pending = false;
+        if let Some(task_ids) = self.tasks_shown.clone() {
+            self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
+        }
+        // The agent starts every task under the unified title bar until it is told which apps
+        // start below it.
+        self.caption_compat_pending = false;
+        self.send_caption_compat();
+        // A new boot's control daemon has no controller yet.
+        self.system_pending = false;
+        self.replay_gamepads();
+        // A boot trusts none of the root certificates added on the host until its daemon is
+        // told them, before any app reaches the network.
+        let body = self.shared.host_certificates_body();
+        self.send_body(body);
+        // The memory this VM shares with the host, which its kernel maps only once the daemon
+        // has been told where it is.
+        for region in self.launcher.shared_memory() {
+            self.send_body(Body::GuestSharedMemory(region));
+        }
+        Taken::Connected
     }
 
     /// Handles a request while starting. Returns false once the start was abandoned.
@@ -7148,26 +7535,21 @@ impl Worker {
                 self.stop(StopReason::Requested);
                 false
             }
+            // The boot's own connection, its end and a failed listener are handled by the
+            // wait in start(); a frame or a lost channel is from a boot already stopped.
+            command => {
+                self.not_running(command);
+                true
+            }
         }
     }
 
-    /// Runs while the guest is up: forwards the agent's frames and handles requests.
+    /// Runs while the guest is up: acts on the agent's frames, on requests and on the
+    /// lifecycle's deadlines. The thread sleeps in one place until one of them comes, and
+    /// wakes for nothing else.
     fn serve(&mut self) {
         loop {
-            match self.commands.recv_timeout(Duration::ZERO) {
-                Ok(command) => {
-                    if !self.handle_running(command) {
-                        return;
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.shutting_down = true;
-                    self.stop(StopReason::Requested);
-                    return;
-                }
-            }
+            self.ticked_at = Instant::now();
             if !self.tick_boot() {
                 return;
             }
@@ -7177,40 +7559,136 @@ impl Worker {
             self.tick_disk_space();
             self.offer_host_clipboard();
             self.tick_notifications();
-            let Some(connection) = self.connection.as_mut() else {
-                self.stop(StopReason::ChannelLost("no connection".into()));
-                return;
-            };
-            match connection.recv(Some(POLL)) {
-                Ok(frame) => match dsa_protocol::decode(&frame) {
-                    Ok(envelope) => self.received(envelope.body),
-                    Err(error) => {
-                        eprintln!("control channel: dropping malformed frame: {error}");
+            let deadline = self.next_deadline();
+            let command = self.next_command(deadline);
+            self.shared.turns.fetch_add(1, Ordering::SeqCst);
+            match command {
+                Ok(command) => {
+                    if !self.handle_running(command) {
+                        return;
                     }
-                },
-                Err(TransportError::Timeout) => {}
-                Err(error) => {
-                    // A guest that dies while it boots has its console to show for it.
-                    if matches!(self.state(), SessionState::Starting | SessionState::Stalled) {
-                        self.stop_exited_during_boot(format!(
-                            "the control channel was lost during boot: {error}"
-                        ));
-                    } else {
-                        // A guest that crashed takes its channel with it; the launcher may
-                        // need a moment to see that the VM ended or was reset.
-                        let lost = error.to_string();
-                        let deadline = Instant::now() + GONE_WAIT;
-                        let mut exited = self.launcher.exited();
-                        while exited.is_none() && Instant::now() < deadline {
-                            thread::sleep(POLL);
-                            exited = self.launcher.exited();
-                        }
-                        self.stop_guest_gone(exited, Some(lost));
-                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.shutting_down = true;
+                    self.stop(StopReason::Requested);
                     return;
                 }
             }
         }
+    }
+
+    /// The control channel of the running boot was lost.
+    fn channel_lost(&mut self, error: String) {
+        // A guest that dies while it boots has its console to show for it.
+        if matches!(self.state(), SessionState::Starting | SessionState::Stalled) {
+            self.stop_exited_during_boot(format!(
+                "the control channel was lost during boot: {error}"
+            ));
+            return;
+        }
+        // A guest that crashed takes its channel with it; the launcher may need a moment to
+        // see that the VM ended or was reset.
+        let deadline = Instant::now() + GONE_WAIT;
+        let mut exited = self.launcher.exited();
+        if self.exit_notified {
+            // Its notice says when; what else comes meanwhile is handled after the stop.
+            while exited.is_none() {
+                match self
+                    .commands
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
+                    Ok(Command::GuestExited) => exited = self.launcher.exited(),
+                    Ok(other) => self.deferred.push_back(other),
+                    Err(_) => break,
+                }
+            }
+        } else {
+            // A launcher that gives no notice is asked until it says or the time is up.
+            while exited.is_none() && Instant::now() < deadline {
+                thread::sleep(POLL);
+                exited = self.launcher.exited();
+            }
+        }
+        self.stop_guest_gone(exited, Some(error));
+    }
+
+    /// The earliest moment one of the lifecycle's deadlines falls, if any does: what the
+    /// `tick_*` functions act on once it has come. One that came before the last look was
+    /// acted on then and stays behind until something changes, so it is left out.
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut at = |when: Option<Instant>| {
+            if let Some(when) = when {
+                next = Some(next.map_or(when, |next| next.min(when)));
+            }
+        };
+        let fresh = |when: Option<Instant>| when.filter(|when| *when > self.ticked_at);
+        let state = self.state();
+        // tick_boot, which a frozen guest skips.
+        if state != SessionState::Frozen {
+            if !self.exit_notified {
+                at(Some(self.next_exit_check));
+            }
+            at(Some(self.next_prerequisite_check));
+            if let Some((since, _)) = &self.prerequisite_missing {
+                at(fresh(later(*since, self.config.prerequisite_grace)));
+                at(fresh(later(*since, self.config.prerequisite_stop_after)));
+            }
+            match self.boot_completed_at {
+                None => at(fresh(later(self.started_at, self.config.ready_timeout))),
+                Some(booted) if !self.agent_connected => {
+                    let since = self.agent_lost_at.map_or(booted, |lost| lost.max(booted));
+                    at(fresh(later(since, self.config.agent_timeout)));
+                }
+                Some(_) => {}
+            }
+            // A stall's detail is read again as the counts in it grow.
+            if state == SessionState::Stalled {
+                at(fresh(Some(self.next_diagnosis)));
+            }
+        }
+        // tick_lifecycle, which waits while the host sleeps.
+        if self.host_asleep.is_none() {
+            match state {
+                SessionState::Active if !self.shown && self.screen_on => {
+                    at(later(self.hidden_since, self.config.doze_delay));
+                }
+                SessionState::Dozing => {
+                    if let (Some(after), Some(since)) =
+                        (self.config.freeze_after, self.dozing_since)
+                    {
+                        at(later(since, after));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // tick_refresh.
+        at(self
+            .shared
+            .live_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_expiry());
+        // tick_clock.
+        let tracing = self
+            .shared
+            .clock_trace
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(ClockTrace::is_on);
+        if tracing && state != SessionState::Frozen {
+            at(Some(self.next_clock_probe));
+        }
+        // tick_disk_space.
+        if self.boot_completed_at.is_some() && state != SessionState::Frozen {
+            at(Some(self.next_disk_look));
+        }
+        // tick_notifications.
+        at(self.notification_limit.next_due());
+        next
     }
 
     /// Looks at the host volume that holds the guest's disk every few seconds once Android has
@@ -7998,10 +8476,7 @@ impl Worker {
         self.shared.set_vm_id(None);
         self.shared.set_problem(None);
         self.shared.set(SessionState::Stopping, None);
-        self.shared.set_sender(None);
-        if let Some(mut connection) = self.connection.take() {
-            connection.close();
-        }
+        self.close_channel();
         // The guest's tasks end with it, so their windows close even when it died.
         self.shared.clear_tasks();
         // So do its print jobs.

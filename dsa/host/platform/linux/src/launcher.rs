@@ -27,7 +27,7 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
@@ -779,6 +779,34 @@ impl GuestLauncher for LinuxVmLauncher {
         let vm = self.vm.as_mut()?;
         let status = vm.child.try_wait().ok().flatten()?;
         Some(format!("the Android VM exited by itself (crosvm {status})"))
+    }
+
+    /// A thread waits for crosvm to end with `waitid` and `WNOWAIT`, which leaves the child
+    /// to be reaped by [`GuestLauncher::exited`] and [`GuestLauncher::stop`] as before.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let Some(vm) = self.vm.as_ref() else {
+            return false;
+        };
+        let pid = vm.child.id() as libc::id_t;
+        let spawned = std::thread::Builder::new()
+            .name("dsa-vm-exit".into())
+            .spawn(move || loop {
+                // SAFETY: a zeroed siginfo_t is a valid buffer for waitid to fill.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: waits on our own child without reaping it.
+                let waited = unsafe {
+                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+                };
+                if waited == 0 {
+                    exit.ended();
+                    return;
+                }
+                if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    // Already reaped: the launcher stopped it, and the session knows.
+                    return;
+                }
+            });
+        spawned.is_ok()
     }
 
     /// The guest ran once its kernel printed on the console. A start that failed before that
