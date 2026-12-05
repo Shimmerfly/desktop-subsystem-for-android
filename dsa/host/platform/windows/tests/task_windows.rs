@@ -1320,10 +1320,22 @@ fn nfr5_a_service_that_goes_away_closes_every_task_window() {
     windows_of(&running, 0);
 }
 
-/// A renderer whose Vulkan device the test loses and makes again, as a GPU reset does.
+/// A renderer whose Vulkan device the test loses and makes again, as a GPU reset does, and
+/// says so, as the renderer's DeviceState does.
 #[derive(Default)]
 struct ResettingPresenter {
     generation: AtomicU64,
+    told: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ResettingPresenter {
+    /// The renderer lost its device, and says so.
+    fn lose_device(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        for changed in self.told.lock().unwrap().iter() {
+            changed();
+        }
+    }
 }
 
 impl DisplayPresenter for ResettingPresenter {
@@ -1335,6 +1347,9 @@ impl DisplayPresenter for ResettingPresenter {
     }
     fn device_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        self.told.lock().unwrap().push(changed);
     }
 }
 
@@ -1358,9 +1373,9 @@ fn nfr5_every_input_of_a_window_taken_over_after_a_gpu_reset_reaches_the_new_tas
     let open = windows_of(&running, 1);
     let hwnd = open[0].hwnd;
 
-    // A GPU reset, which the window manager sees at its next look; then the app's task ends
-    // because of it, and the window stays for the app's next task.
-    presenter.generation.fetch_add(1, Ordering::SeqCst);
+    // A GPU reset, which the renderer tells and the window manager looks at; then the app's
+    // task ends because of it, and the window stays for the app's next task.
+    presenter.lose_device();
     thread::sleep(Duration::from_secs(2));
     running.android.publish(TaskEvent::Removed { task_id: 9 });
     wait_for("the app to be started again", || {

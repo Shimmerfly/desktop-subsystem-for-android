@@ -53,6 +53,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::BandSample;
 use dsa_host_core::compositor::grown_window::ScreenRect;
@@ -156,7 +157,75 @@ pub struct OpenWindow {
 pub type Report = Arc<dyn Fn(FromHost) + Send + Sync>;
 
 /// The windows' presenters by task, which the connection thread shows frames through.
-pub type Presenters = Arc<Mutex<HashMap<i32, Arc<WindowPresenter>>>>;
+pub type Presenters = Arc<PresenterMap>;
+
+/// The presenters by task behind one lock, and what tells a thread waiting for a window's
+/// presenter that one was added ([`PresenterMap::wait_for`]). Generic over the presenter only
+/// so that its waits can be shown without a GPU.
+pub struct PresenterMap<P = WindowPresenter> {
+    map: Mutex<HashMap<i32, Arc<P>>>,
+    added: std::sync::Condvar,
+    /// Set by [`PresenterMap::stop`]: every wait ends, and no later one begins.
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl<P> Default for PresenterMap<P> {
+    fn default() -> Self {
+        PresenterMap {
+            map: Mutex::new(HashMap::new()),
+            added: std::sync::Condvar::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<P> PresenterMap<P> {
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<i32, Arc<P>>>> {
+        self.map.lock()
+    }
+
+    /// Adds task `task_id`'s presenter and wakes whoever waits for it.
+    pub fn insert(&self, task_id: i32, presenter: Arc<P>) {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id, presenter);
+        self.added.notify_all();
+    }
+
+    /// Ends every wait for a presenter, now and from now on: the program is ending, and no
+    /// window opens any more.
+    pub fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Under the lock, so a waiter that has just looked at the flag is already asleep and
+        // is woken, rather than going to sleep after this.
+        let _map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        self.added.notify_all();
+    }
+
+    /// Task `task_id`'s presenter, waiting at most `timeout` for its window, which opens on
+    /// the UI thread, to add it. The wait wakes when a presenter is added or the map is
+    /// stopped, never on a timer. `None` when the time passed or the map was stopped first.
+    pub fn wait_for(&self, task_id: i32, timeout: Duration) -> Option<Arc<P>> {
+        let deadline = Instant::now() + timeout;
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(presenter) = map.get(&task_id) {
+                return Some(Arc::clone(presenter));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            map = self
+                .added
+                .wait_timeout(map, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
 
 const WM_APP_COMMANDS: u32 = WM_APP + 1;
 const WM_APP_QUIT: u32 = WM_APP + 2;
@@ -199,10 +268,77 @@ fn unpack_band_sample(wparam: WPARAM, lparam: LPARAM) -> BandSample {
     }
 }
 
-/// The message window's timer, which reports windows left showing a frame of an older size
-/// and takes the commands whose wake-up message could not be posted.
+/// The message window's timer, set to fire once when something of the windows is due next
+/// (a read of the band, a still swapchain's buffer, a window left waiting for a frame of its
+/// size, a quiet accessibility watch), and not set while nothing is due.
 const TICK_TIMER: usize = 1;
-const TICK_MILLIS: u32 = 200;
+
+/// Sent to the message window when something of the windows came due sooner than its timer:
+/// it does what is due and sets the timer for what comes next.
+const WM_APP_TICK: u32 = WM_APP + 6;
+
+/// Rings the UI thread whose message window is `message_window` for a tick.
+pub(crate) fn ring_tick(message_window: isize) {
+    // SAFETY: posting to a window of any thread; a stale handle only fails.
+    unsafe { PostMessageW(message_window as HWND, WM_APP_TICK, 0, 0) };
+}
+
+/// How long the one-shot timer waits from `now` for something due at `at`: at least one
+/// millisecond (0 would be no timer at all) and at most what a timer takes.
+fn timer_delay(at: Instant, now: Instant) -> u32 {
+    let millis = at.saturating_duration_since(now).as_millis();
+    // Rounded up, so the timer never fires before the time and finds nothing due yet.
+    let millis = if at > now + Duration::from_millis(millis as u64) {
+        millis + 1
+    } else {
+        millis
+    };
+    u32::try_from(millis)
+        .unwrap_or(0x7FFF_FFFF)
+        .clamp(1, 0x7FFF_FFFF)
+}
+
+/// Whether something due at `at` rings for a tick while one is coming at `coming`: only
+/// when it comes due sooner, so a burst of events rings once.
+pub(crate) fn rings_for(coming: Option<Instant>, at: Instant) -> bool {
+    coming.is_none_or(|coming| at < coming)
+}
+
+thread_local! {
+    /// The UI thread's message window, for what on this thread rings a tick.
+    static MESSAGE_WINDOW: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Rings this UI thread for a tick.
+fn ring_this_tick() {
+    let window = MESSAGE_WINDOW.with(Cell::get);
+    if window != 0 {
+        ring_tick(window);
+    }
+}
+
+/// Does what of the windows is due now and sets the message window `hwnd`'s timer, once, for
+/// what is due next. While the UI's state is in use (the message came from inside its own
+/// work) it rings again for once that is done.
+///
+/// # Safety
+/// `hwnd` is this thread's message window.
+unsafe fn run_ticks(hwnd: HWND) {
+    // SAFETY: as the caller promises.
+    unsafe { KillTimer(hwnd, TICK_TIMER) };
+    let next = UI.with(|ui| match ui.try_borrow() {
+        Ok(ui) => Some(ui.as_ref().and_then(|ui| ui.tick())),
+        Err(_) => None,
+    });
+    match next {
+        // SAFETY: as the caller promises.
+        Some(Some(at)) => unsafe {
+            SetTimer(hwnd, TICK_TIMER, timer_delay(at, Instant::now()), None);
+        },
+        Some(None) => {}
+        None => ring_tick(hwnd as isize),
+    }
+}
 
 const TASK_CLASS: &str = window_marks::TASK_WINDOW_CLASS;
 const MESSAGE_CLASS: &str = "DsaAppWindowMessages";
@@ -220,6 +356,18 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
+/// Wakes the UI thread whose message window is `message_window` to take its commands: a
+/// posted message, or, when its queue takes no more, a sent notification.
+fn wake_for_commands(message_window: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendNotifyMessageW;
+    // SAFETY: posting to a window of another thread; a stale handle only fails.
+    if unsafe { PostMessageW(message_window as HWND, WM_APP_COMMANDS, 0, 0) } != 0 {
+        return;
+    }
+    // SAFETY: as above; for a window of another thread it returns at once.
+    unsafe { SendNotifyMessageW(message_window as HWND, WM_APP_COMMANDS, 0, 0) };
+}
+
 /// How the connection thread reaches the UI thread, and how to stop it.
 pub struct UiHandle {
     message_window: isize,
@@ -232,15 +380,14 @@ impl UiHandle {
     ///
     /// Only the end of the UI thread ends the program. A wake-up that cannot be posted (the
     /// UI thread's queue is full while it is busy, serving a UI Automation client, say) does
-    /// not: the command waits in the channel, and the UI thread's timer takes it within
-    /// `TICK_MILLIS`. Ending here would close every window of the app, and Android would
-    /// end their tasks.
+    /// not: the command waits in the channel, and the wake-up goes as a sent notification,
+    /// which the queue's limit on posted messages does not hold back. Ending here would close
+    /// every window of the app, and Android would end their tasks.
     pub fn send(&self, command: ToHost) -> bool {
         if self.commands.send(command).is_err() {
             return false;
         }
-        // SAFETY: posting to a window of another thread; a stale handle only fails.
-        unsafe { PostMessageW(self.message_window as HWND, WM_APP_COMMANDS, 0, 0) };
+        wake_for_commands(self.message_window);
         true
     }
 
@@ -339,6 +486,9 @@ struct WindowData {
     ime: ImeWindow,
     /// The task's UI Automation tree, for screen readers and other accessibility clients.
     accessibility: RefCell<AccessibilityWindow>,
+    /// When the tree is next due to look whether its watch has gone quiet, as it last said;
+    /// the tick takes it from here while the tree is in use.
+    accessibility_due: Cell<Option<Instant>>,
     /// The title bar the window draws over the app's top, and its buttons.
     caption: CaptionWindow,
     /// The largest client area Android can draw for the task, as the window manager last
@@ -573,7 +723,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             });
         });
         let _ = ready.send(Ok(message_window as isize));
-        SetTimer(message_window, TICK_TIMER, TICK_MILLIS, None);
+        MESSAGE_WINDOW.with(|window| window.set(message_window as isize));
         let takes_drops = UI.with(|ui| {
             ui.borrow()
                 .as_ref()
@@ -649,23 +799,41 @@ unsafe extern "system" fn message_window_proc(
             super::key_mapping::map_arrived();
             0
         }
-        WM_TIMER => {
-            UI.with(|ui| {
-                // Commands whose wake-up could not be posted are taken here.
-                if let Ok(mut ui) = ui.try_borrow_mut() {
-                    if let Some(ui) = ui.as_mut() {
-                        ui.drain_commands();
-                    }
-                }
-                if let Ok(ui) = ui.try_borrow() {
-                    if let Some(ui) = ui.as_ref() {
-                        ui.tick();
-                    }
-                }
-            });
+        WM_TIMER | WM_APP_TICK => {
+            run_ticks(hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+/// Lets the tree of the window `hwnd` do what is due (a watch gone quiet stops, a watch that
+/// ended by itself is let go, a client is told the window no longer loads), and returns when
+/// it is due next. While the tree is in use (this runs from inside its own work) what it
+/// said last stands, when that is still to come; a time already past waits for the tree's
+/// next message ([`WM_APP_ACCESSIBILITY`]), which looks again.
+fn check_tree(hwnd: HWND, data: &WindowData) -> Option<Instant> {
+    match data.accessibility.try_borrow_mut() {
+        Ok(mut tree) => {
+            let due = tree.tick(hwnd as isize);
+            data.accessibility_due.set(due);
+            due
+        }
+        Err(_) => data
+            .accessibility_due
+            .get()
+            .filter(|at| *at > Instant::now()),
+    }
+}
+
+/// Something the tree of the window `hwnd` waits on happened: it looks now, and the UI
+/// thread is rung when that makes it due sooner than it said before.
+fn tree_may_be_due(hwnd: HWND, data: &WindowData) {
+    let before = data.accessibility_due.get();
+    if let Some(at) = check_tree(hwnd, data) {
+        if rings_for(before, at) {
+            ring_this_tick();
+        }
     }
 }
 
@@ -1307,6 +1475,12 @@ unsafe extern "system" fn task_window_proc(
                     .repaint(hwnd, data.presenter.borrow().as_deref());
                 sync_caption_buttons(hwnd, data);
             }
+            // A screen reader may have been turned on or off.
+            if message == WM_SETTINGCHANGE {
+                if let Some(data) = window_data(hwnd) {
+                    tree_may_be_due(hwnd, data);
+                }
+            }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_ACTIVATE => {
@@ -1372,6 +1546,9 @@ unsafe extern "system" fn task_window_proc(
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.serve(hwnd as isize);
                 }
+                // What came may move when the tree is next due: a client that stopped
+                // listening, a watch that ended, the first frame.
+                tree_may_be_due(hwnd, data);
             }
             0
         }
@@ -2672,8 +2849,10 @@ impl Ui {
         self.publish();
     }
 
-    /// Logs the windows left showing a frame of an older size.
-    fn tick(&self) {
+    /// Does what of the windows is due now, and says when something is due next: the
+    /// earliest of what each window's presenter and tree say. `None` while nothing is due
+    /// until an event rings.
+    fn tick(&self) -> Option<Instant> {
         let presenters: Vec<Arc<WindowPresenter>> = self
             .setup
             .presenters
@@ -2682,18 +2861,23 @@ impl Ui {
             .values()
             .cloned()
             .collect();
+        let mut next: Option<Instant> = None;
+        let mut due = |at: Option<Instant>| {
+            if let Some(at) = at {
+                next = Some(next.map_or(at, |next| next.min(at)));
+            }
+        };
         for presenter in presenters {
-            presenter.tick();
+            due(presenter.tick());
         }
         // Each window's tree stops being watched once no client reads it.
         for hwnd in self.open.values() {
             // SAFETY: a window of this thread.
             if let Some(data) = unsafe { window_data(*hwnd) } {
-                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
-                    tree.tick(*hwnd as isize);
-                }
+                due(check_tree(*hwnd, data));
             }
         }
+        next
     }
 
     /// Lists the windows that are open, and does what waits for the first of them once one is.
@@ -2768,6 +2952,7 @@ impl Ui {
                 self.setup.accessibility.clone(),
                 self.setup.logger.clone(),
             )),
+            accessibility_due: Cell::new(None),
             max_client: Cell::new(None),
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
@@ -2904,11 +3089,9 @@ impl Ui {
                 // SAFETY: as above.
                 unsafe { PostMessageW(window as HWND, WM_APP_BAND_COLOUR, wparam, lparam) };
             }));
-            self.setup
-                .presenters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(task_id, presenter);
+            let message_window = MESSAGE_WINDOW.with(Cell::get);
+            presenter.on_tick_due(Box::new(move || ring_tick(message_window)));
+            self.setup.presenters.insert(task_id, presenter);
         }
         // From here on the window reports its size. First the scale of the monitor it opened
         // on, which the window manager may answer with the size that keeps the app the same
@@ -3064,6 +3247,67 @@ fn report_drag_started(data: &WindowData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a test lets a thread that should stay asleep go on waiting, to see it does.
+    const STAYS_ASLEEP: Duration = Duration::from_millis(300);
+
+    /// Starts a thread that waits for task `task_id`'s presenter in `map`, with a limit far
+    /// past the test's, and sends what the wait returned.
+    fn waiter(
+        map: &Arc<PresenterMap<u32>>,
+        task_id: i32,
+    ) -> std::sync::mpsc::Receiver<Option<Arc<u32>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let map = Arc::clone(map);
+        std::thread::spawn(move || {
+            let _ = tx.send(map.wait_for(task_id, Duration::from_secs(600)));
+        });
+        rx
+    }
+
+    #[test]
+    fn nfr3_a_frame_waits_for_its_windows_presenter_only_until_it_is_added() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let mine = waiter(&map, 7);
+        let other = waiter(&map, 8);
+        // Nothing is added yet: both sleep.
+        assert!(mine.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(7, Arc::new(70));
+        // The waiter for task 7 wakes with its presenter, well before its limit.
+        assert_eq!(
+            mine.recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&70)
+        );
+        // The waiter for task 8 was woken by the same notice, found nothing of its own and
+        // sleeps on.
+        assert!(other.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(8, Arc::new(80));
+        assert_eq!(
+            other
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&80)
+        );
+        // A presenter that is there already is returned without a wait.
+        assert_eq!(map.wait_for(7, Duration::ZERO).as_deref(), Some(&70));
+    }
+
+    #[test]
+    fn nfr3_a_stop_ends_the_wait_for_a_presenter() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let waiting = waiter(&map, 3);
+        assert!(waiting.recv_timeout(STAYS_ASLEEP).is_err());
+        map.stop();
+        // The stop wakes it at once, with nothing, though its limit is minutes away.
+        assert_eq!(waiting.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+        // A wait that begins after the stop does not sleep at all.
+        let started = Instant::now();
+        assert_eq!(map.wait_for(4, Duration::from_secs(600)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     /// A task window that records what is done to it, and what it showed when it left the
     /// screen.
@@ -3319,5 +3563,61 @@ mod tests {
         // Only a UI thread that has ended ends the program.
         drop(received);
         assert!(!handle.send(ToHost::Close { task_id: 5 }));
+    }
+
+    #[test]
+    fn nfr3_events_that_come_due_ring_the_ui_thread_once_per_tick() {
+        // Sixty frames in a second, each due for a read 200 ms after the last one: the UI
+        // thread is rung when nothing is coming, and again only for what is due sooner than
+        // the tick it has coming, so it is rung once for each read, not for each frame.
+        let start = Instant::now();
+        let every = Duration::from_millis(200);
+        let mut coming: Option<Instant> = None;
+        let mut last_read: Option<Instant> = None;
+        let mut rings = 0;
+        let mut reads = 0;
+        for frame in 0..60u64 {
+            let now = start + Duration::from_millis(frame * 1000 / 60);
+            // The tick that was coming runs first when it is due.
+            if coming.is_some_and(|at| at <= now) {
+                reads += 1;
+                last_read = coming;
+                coming = None;
+            }
+            let at = last_read.map_or(now, |read| (read + every).max(now));
+            if rings_for(coming, at) {
+                rings += 1;
+                if at <= now {
+                    // Rung for now: the tick runs at once and reads.
+                    reads += 1;
+                    last_read = Some(now);
+                    coming = Some(now + every);
+                } else {
+                    coming = Some(at);
+                }
+            }
+        }
+        assert_eq!(rings, reads);
+        assert!(reads <= 6, "{reads} reads in a second");
+        // Nothing coming: the first event rings.
+        assert!(rings_for(None, start));
+        // Something due no sooner than the tick coming rings nothing.
+        assert!(!rings_for(Some(start + every), start + every));
+        assert!(rings_for(Some(start + every), start));
+    }
+
+    #[test]
+    fn nfr3_the_ui_timer_fires_once_at_the_deadline_and_never_before() {
+        let now = Instant::now();
+        assert_eq!(timer_delay(now + Duration::from_millis(200), now), 200);
+        // Part of a millisecond is waited out in full.
+        assert_eq!(timer_delay(now + Duration::from_micros(1500), now), 2);
+        // Something due now or already past still sets the timer, for the next turn.
+        assert_eq!(timer_delay(now, now), 1);
+        assert_eq!(
+            timer_delay(now, now + Duration::from_secs(1)),
+            1,
+            "a time already past fires at once"
+        );
     }
 }

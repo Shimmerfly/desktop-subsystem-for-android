@@ -1630,6 +1630,13 @@ impl Compositor {
         let gpu_for_hosts = gpu.clone();
         let trim_renderer = self.presenter.clone();
         let quiet_router = Arc::clone(&router);
+        // What wakes the manager besides its events: the renderer saying its device was lost
+        // or made again is one.
+        let look = hosts::ManagerWake::look(&events_tx);
+        if let Some(presenter) = &self.presenter {
+            presenter.on_device_change(look.callback());
+        }
+        let accept_again = dsa_host_core::queue::Bell::new();
         let setup = ManagerSetup {
             events: events_rx,
             requests: requests_tx,
@@ -1638,7 +1645,10 @@ impl Compositor {
             launcher,
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
-            stop: manager_stop.shared_flag(),
+            stop: manager_stop.clone(),
+            look,
+            covers: hosts::ManagerWake::covers(&events_tx),
+            accept_again: accept_again.clone(),
             idle: Arc::clone(&idle),
             device,
             trim_wake: Arc::clone(&self.trim_wake),
@@ -1675,6 +1685,7 @@ impl Compositor {
                     move || luid(),
                     accept_gpu,
                     accept_stop,
+                    accept_again,
                     accept_logger,
                 )
             })

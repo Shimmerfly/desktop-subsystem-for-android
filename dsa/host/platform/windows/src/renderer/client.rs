@@ -445,6 +445,8 @@ pub struct RendererClient {
     /// How many times a renderer said its device was lost or made again: each DeviceState
     /// is a change. Kept across renderer restarts, whose counts start from zero again.
     device_changes: AtomicU64,
+    /// Told of each DeviceState as it arrives.
+    device_told: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl RendererClient {
@@ -487,6 +489,7 @@ impl RendererClient {
             process,
             logger,
             device_changes: AtomicU64::new(0),
+            device_told: Mutex::new(Vec::new()),
         })
     }
 
@@ -715,10 +718,18 @@ impl RendererHandler for RendererClient {
             }
             Body::MemoryReport(report) => self.memory.complete(report.request, report),
             Body::DeviceState(state) => {
-                // The window manager's thread looks at this within half a second and takes
-                // the change as a GPU reset, without waiting for its own device to fail.
+                // The window manager's thread is told, looks at this and takes the change as a
+                // GPU reset, without waiting for its own device to fail.
                 self.device_changes.fetch_add(1, Ordering::SeqCst);
                 self.log_line(&describe_device_state(&state));
+                let told = self
+                    .device_told
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                for changed in told {
+                    changed();
+                }
             }
             Body::RendererLog(line) => {
                 let severity = u8::try_from(line.severity).unwrap_or(b'E');
@@ -778,6 +789,13 @@ impl DisplayPresenter for RendererClient {
 
     fn device_generation(&self) -> u64 {
         self.device_changes.load(Ordering::SeqCst)
+    }
+
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        self.device_told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(changed);
     }
 
     fn give_back(&self) -> Option<RendererProcessMemory> {

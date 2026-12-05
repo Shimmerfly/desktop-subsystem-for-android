@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
+use dsa_host_core::follower::{reach_until, ServiceStarts};
 use dsa_transport::Connector;
 
 use super::starting_splash::SplashControl;
@@ -27,9 +28,6 @@ pub const START_ANDROID: Duration = dsa_host_core::host_api::APP_START_ANDROID;
 
 /// How long the window manager may take to open its pipe once started.
 pub const START_WINDOW_MANAGER: Duration = Duration::from_secs(20);
-
-/// How often the window manager's pipe is looked for while it starts.
-pub const POLL: Duration = Duration::from_millis(250);
 
 /// The build the window program names itself by on the local API.
 const BUILD: &str = "dsa-app-window";
@@ -70,28 +68,30 @@ pub fn preview_boot_animation(
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,
-/// and this waits at most `timeout` for `running` to say it does, asking every `poll`.
+/// and this waits at most `timeout` for `running` to say it does. `running` is asked again
+/// only when `listening` says the window manager's pipe has begun listening (its listener
+/// sets an event once the pipe is made, [`crate::pipe::PipeStarts`]), so the wait wakes once
+/// for that and never on a timer; `timeout` is its only deadline.
 pub fn ensure_window_manager(
+    listening: &mut dyn ServiceStarts,
     mut running: impl FnMut() -> bool,
     start: impl FnOnce() -> Result<(), String>,
     timeout: Duration,
-    poll: Duration,
 ) -> Result<(), String> {
+    // Armed before the first look, so a window manager that begins listening after it is
+    // not missed by the wait.
+    listening.arm();
     if running() {
         return Ok(());
     }
     start()?;
     let deadline = Instant::now() + timeout;
-    while !running() {
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "the DSA Window Manager did not start within {} s",
-                timeout.as_secs()
-            ));
-        }
-        thread::sleep(poll);
-    }
-    Ok(())
+    reach_until(listening, deadline, || running().then_some(())).ok_or_else(|| {
+        format!(
+            "the DSA Window Manager did not start within {} s",
+            timeout.as_secs()
+        )
+    })
 }
 
 /// Makes sure what an app needs runs, in the order that works: Android cannot finish booting

@@ -390,6 +390,9 @@ pub struct Shared {
     /// How many clients subscribed to focus changes on the window ([`RootProvider`]'s
     /// AdviseEventAdded): a client that follows the focus is an assistive technology.
     focus_listeners: AtomicI32,
+    /// How many event subscriptions clients hold on the window, of any event (AdviseEventAdded
+    /// less AdviseEventRemoved): while any does, a client listens, which keeps the watch.
+    listeners: AtomicI32,
     /// Whether the watch should tell Android a screen reader listens, set by the UI thread.
     fast: AtomicBool,
     /// What the running watch sleeps on: rung when a client queues an action, when `fast`
@@ -852,8 +855,14 @@ impl IRawElementProviderAdviseEvents_Impl for RootProvider_Impl {
         event: UIA_EVENT_ID,
         _: *const SAFEARRAY,
     ) -> windows::core::Result<()> {
+        // The first listener, or the first that follows the focus, changes what the window
+        // wants of its watch: it looks then.
+        let mut first = listener_added(&self.shared.listeners);
         if event == UIA_AutomationFocusChangedEventId {
-            self.shared.focus_listeners.fetch_add(1, Ordering::Relaxed);
+            first |= listener_added(&self.shared.focus_listeners);
+        }
+        if first {
+            post_events(self.shared.hwnd);
         }
         Ok(())
     }
@@ -863,14 +872,33 @@ impl IRawElementProviderAdviseEvents_Impl for RootProvider_Impl {
         event: UIA_EVENT_ID,
         _: *const SAFEARRAY,
     ) -> windows::core::Result<()> {
+        // The last listener going is what starts the watch's grace, and the last that follows
+        // the focus ends an assistive technology's watch: the window looks then.
+        let mut last = listener_removed(&self.shared.listeners);
         if event == UIA_AutomationFocusChangedEventId {
-            // A removal UI Automation reports twice never leaves the count below none.
-            if self.shared.focus_listeners.fetch_sub(1, Ordering::Relaxed) <= 0 {
-                self.shared.focus_listeners.store(0, Ordering::Relaxed);
-            }
+            last |= listener_removed(&self.shared.focus_listeners);
+        }
+        if last {
+            post_events(self.shared.hwnd);
         }
         Ok(())
     }
+}
+
+/// Counts a subscription in `count`. True when it is the first.
+fn listener_added(count: &AtomicI32) -> bool {
+    count.fetch_add(1, Ordering::Relaxed) <= 0
+}
+
+/// Counts a subscription out of `count`. True when it was the last. A removal UI Automation
+/// reports twice never leaves the count below none, nor says the last went twice.
+fn listener_removed(count: &AtomicI32) -> bool {
+    let before = count.fetch_sub(1, Ordering::Relaxed);
+    if before <= 0 {
+        count.store(0, Ordering::Relaxed);
+        return false;
+    }
+    before == 1
 }
 
 impl NodeProvider {
@@ -1410,6 +1438,9 @@ pub struct AccessibilityWindow {
     /// Whether the window still says it is opening its app, until the tick that sees the
     /// first frame tells clients it no longer is.
     opening: bool,
+    /// Whether a client listened when the tree last looked, so that its going starts the
+    /// grace from then.
+    was_listening: bool,
 }
 
 impl AccessibilityWindow {
@@ -1439,6 +1470,7 @@ impl AccessibilityWindow {
             caption: CaptionCells::default(),
             input,
             opening: true,
+            was_listening: false,
         }
     }
 
@@ -1512,6 +1544,7 @@ impl AccessibilityWindow {
                 input: self.input.clone(),
             }),
             focus_listeners: AtomicI32::new(0),
+            listeners: AtomicI32::new(0),
             fast: AtomicBool::new(false),
             bell: Mutex::new(None),
         });
@@ -1598,6 +1631,7 @@ impl AccessibilityWindow {
                 }
             ),
         );
+        let hwnd = shared.hwnd;
         let spawned = thread::Builder::new()
             .name("dsa-app-window-accessibility".into())
             .spawn(move || {
@@ -1609,7 +1643,10 @@ impl AccessibilityWindow {
                     thread_stop,
                     thread_once,
                     logger,
-                )
+                );
+                // A watch that ended by itself is let go when the window hears of it, and a
+                // later request starts a new one.
+                post_events(hwnd);
             });
         match spawned {
             Ok(thread) => self.watch = Some(Watch { stop, once, thread }),
@@ -1685,15 +1722,25 @@ impl AccessibilityWindow {
         }
     }
 
-    /// Checks, every so often on the UI thread, whether clients have gone, and whether the
-    /// watch should tell Android a screen reader listens.
-    pub fn tick(&mut self, hwnd: isize) {
-        // SAFETY: a plain query.
-        let listening = unsafe { UiaClientsAreListening() }.as_bool();
+    /// Looks, on the UI thread, whether clients have gone and whether the watch should tell
+    /// Android a screen reader listens, and returns when it is due to look again: when a
+    /// watch kept for clients that no longer listen has been quiet for the grace. It is asked
+    /// when something it waits on happens (a client starts or stops listening on the window, a
+    /// screen reader is turned on or off, a watch ends by itself, the first frame comes) and
+    /// at that time, never on a schedule.
+    pub fn tick(&mut self, hwnd: isize) -> Option<Instant> {
+        let listening = self
+            .shared
+            .as_deref()
+            .is_some_and(|shared| shared.listeners.load(Ordering::Relaxed) > 0);
         let assistive = self.shared.as_deref().is_some_and(assistive);
-        if let Some((PresenceChange::Stop, why)) =
-            self.demand.poll(Instant::now(), listening, assistive)
-        {
+        let now = Instant::now();
+        if self.was_listening && !listening {
+            // The last listener went just now: the grace starts from here.
+            let _ = self.demand.poll(now, true, assistive);
+        }
+        self.was_listening = listening;
+        if let Some((PresenceChange::Stop, why)) = self.demand.poll(now, listening, assistive) {
             self.stop_watch(Some(why));
             post_events(hwnd);
         }
@@ -1728,6 +1775,7 @@ impl AccessibilityWindow {
             }
         }
         self.opened(hwnd);
+        self.demand.due(listening)
     }
 
     /// Once the app's first frame is up, tells a client that read the window while it opened
@@ -2974,6 +3022,26 @@ mod tests {
         assert_eq!(window.demand.asked(Instant::now(), false, false), None);
         // It never said a screen reader listens.
         assert!(android.accessibility_listening.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nfr3_a_window_looks_at_its_watch_once_when_listening_starts_and_once_when_it_ends() {
+        // Three clients subscribe and leave in turn: the window is told once when the first
+        // comes and once when the last goes, and never for the others.
+        let count = AtomicI32::new(0);
+        let told: Vec<bool> = vec![
+            listener_added(&count),
+            listener_added(&count),
+            listener_added(&count),
+            listener_removed(&count),
+            listener_removed(&count),
+            listener_removed(&count),
+        ];
+        assert_eq!(told, [true, false, false, false, false, true]);
+        // A removal reported twice neither tells it again nor leaves the count below none.
+        assert!(!listener_removed(&count));
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        assert!(listener_added(&count));
     }
 
     #[test]
