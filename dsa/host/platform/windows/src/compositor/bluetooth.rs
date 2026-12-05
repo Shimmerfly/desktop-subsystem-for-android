@@ -68,7 +68,7 @@ const RFCOMM_READ: u32 = 4096;
 /// Serves the Bluetooth of the user's Android until `stop`.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     // This thread stays in the multithreaded apartment while it serves, so the apartment, and

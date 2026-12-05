@@ -2,8 +2,7 @@
 //! location service, with a fake service, and the local API that carries both between the
 //! service and the user's session, over the in-memory transport.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use dsa_host_core::queue::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -348,10 +347,10 @@ impl UserAndroid for Locating {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
-    fn watch_location(&self) -> Option<Receiver<Wanted>> {
+    fn watch_location(&self) -> Option<dsa_host_core::queue::Receiver<Wanted>> {
         Some(self.hub.lock().unwrap().watch())
     }
     fn host_location(&self, event: LocationEvent) {
@@ -399,9 +398,9 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
     let android = Arc::new(Locating::default());
     let (mut connector, _service) = locating_service(Arc::clone(&android));
     let fake = FakeProvider::default();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let follower = {
-        let (mut provider, stop) = (fake.clone(), Arc::clone(&stop));
+        let (mut provider, stop) = (fake.clone(), stop.clone());
         thread::spawn(move || {
             let log = |_: &str| {};
             location::follow(&mut connector, "test", &mut provider, &stop, &log);
@@ -433,6 +432,6 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
         "the service stops once Android wants no location"
     );
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
 }

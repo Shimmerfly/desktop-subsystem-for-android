@@ -2,7 +2,6 @@
 //! and a stream on the audio port over the in-memory transport, against a fake device; and
 //! each app's output under its own volume, which only the host sets.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -714,11 +713,11 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     let _service = RunningService::start(Box::new(listener), androids.clone());
     let volumes = AppVolumes::new();
     let guest_changes: Arc<Mutex<Vec<AppStream>>> = Arc::default();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let follower = {
         let (volumes, stop, guest_changes) = (
             Arc::clone(&volumes),
-            Arc::clone(&stop),
+            stop.clone(),
             Arc::clone(&guest_changes),
         );
         let mut connector = connector.clone();
@@ -849,7 +848,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     guest.close();
     let end = handle.join().unwrap().unwrap();
     assert_eq!(end.stats.peak, 8000);
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
 }
 

@@ -67,7 +67,7 @@ fn main() {
         threads.extend(devices::start_guest_ports(&connect, &stop, &log));
     }
     let flag = stop.shared_flag();
-    threads.extend(devices::start_followers(connect, which, &flag, &log));
+    threads.extend(devices::start_followers(connect, which, &stop, &log));
     threads.extend(devices::start_monitor_refresh(&flag, &log));
     eprintln!("dsa-devices {}: running", dsa_host_linux::VERSION);
     stop.wait();

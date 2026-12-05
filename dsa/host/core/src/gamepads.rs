@@ -10,14 +10,14 @@
 //! Nothing here names a host operating system API.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::host_api::HostApiClient;
 
@@ -312,7 +312,7 @@ pub enum HubCommand {
 #[derive(Default)]
 struct HubUser {
     inventory: Vec<GamepadReport>,
-    watchers: Vec<(u64, Sender<HubCommand>)>,
+    watchers: Vec<(u64, crate::queue::Sender<HubCommand>)>,
 }
 
 /// The service's view of each user's controllers: the latest list the user's window manager
@@ -327,9 +327,9 @@ pub struct GamepadHub {
 impl GamepadHub {
     /// A window manager of `user` carries the controllers from now on: its ID, and what the
     /// service sends it.
-    pub fn join(&self, user: &str) -> (u64, Receiver<HubCommand>) {
+    pub fn join(&self, user: &str) -> (u64, crate::queue::Receiver<HubCommand>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) = crate::queue::channel();
         self.lock()
             .entry(user.to_string())
             .or_default()
@@ -590,11 +590,11 @@ pub fn follow(
     build: &str,
     source: &mut dyn GamepadSource,
     active: &dyn Fn() -> bool,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_gamepads());
         let mut stream = match stream {
@@ -606,7 +606,7 @@ pub fn follow(
                     ));
                     warned = true;
                 }
-                sleep_unless(stop, RETRY);
+                crate::follower::wait(stop, RETRY);
                 continue;
             }
         };
@@ -616,7 +616,7 @@ pub fn follow(
         let mut rumbling: Vec<(u32, Instant)> = Vec::new();
         let mut not_in_android: Vec<String> = Vec::new();
         let mut reported: Option<(Vec<GamepadReport>, Instant)> = None;
-        'connected: while !stop.load(Ordering::Relaxed) {
+        'connected: while !stop.is_stopped() {
             let read: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = source
                 .read()
                 .into_iter()
@@ -726,14 +726,7 @@ pub fn follow(
         for (pad_id, _) in rumbling {
             source.rumble(pad_id, 0, 0);
         }
-        sleep_unless(stop, RETRY);
-    }
-}
-
-fn sleep_unless(stop: &AtomicBool, wait: Duration) {
-    let deadline = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+        crate::follower::wait(stop, RETRY);
     }
 }
 

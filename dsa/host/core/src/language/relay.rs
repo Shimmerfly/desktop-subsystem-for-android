@@ -8,7 +8,6 @@
 //! size.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
 
 use dsa_protocol::control::{
     self, envelope::Body, RecognitionEventKind, SpeechOutcome, SpellingResult,
@@ -36,14 +35,14 @@ pub struct Served {
     /// Names the client in [`Relay::answer`] and [`Relay::server_gone`].
     pub id: u64,
     /// The guest's requests for this client, each a whole control message.
-    pub requests: Receiver<control::Envelope>,
+    pub requests: crate::queue::Receiver<control::Envelope>,
 }
 
 /// Which client serves the guest's speech and spelling, and which of the guest's requests
 /// each one has.
 #[derive(Default)]
 pub struct Relay {
-    servers: Vec<(u64, Sender<control::Envelope>)>,
+    servers: Vec<(u64, crate::queue::Sender<control::Envelope>)>,
     next_id: u64,
     pending: HashMap<(Kind, u32), u64>,
 }
@@ -127,7 +126,7 @@ impl Relay {
     /// A new client's watch of the guest's requests. Requests go to the first client still
     /// watching, so this one gets them once those before it have gone.
     pub fn serve(&mut self) -> Served {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::queue::channel();
         self.next_id += 1;
         self.servers.push((self.next_id, tx));
         Served {

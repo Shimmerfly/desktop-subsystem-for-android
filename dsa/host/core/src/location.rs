@@ -13,15 +13,16 @@
 //! apart from any transport so they are tested with a fake provider. Nothing here names a
 //! host operating system API; the platform supplies the provider.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
-use crate::host_api::HostApiClient;
+use crate::follower::wait;
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::queue::Bell;
 
 /// How often the host gives a location when the guest does not say.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
@@ -287,7 +288,7 @@ pub trait LocationProvider {
     fn start(
         &mut self,
         interval: Duration,
-        events: Sender<LocationEvent>,
+        events: crate::queue::Sender<LocationEvent>,
     ) -> Result<(), (Access, String)>;
     /// Stops the service. Nothing more is sent to the last `events`.
     fn stop(&mut self);
@@ -300,9 +301,11 @@ pub struct LocationBridge<'a> {
     provider: &'a mut dyn LocationProvider,
     /// The interval the service runs at, while it runs.
     running: Option<Duration>,
-    events: Option<Receiver<LocationEvent>>,
+    events: Option<crate::queue::Receiver<LocationEvent>>,
     /// What the guest last asked for.
     wanted: Wanted,
+    /// Rung for each report of the service, when the follower waits on it.
+    bell: Option<Bell>,
 }
 
 impl<'a> LocationBridge<'a> {
@@ -312,6 +315,7 @@ impl<'a> LocationBridge<'a> {
             running: None,
             events: None,
             wanted: Wanted::NONE,
+            bell: None,
         }
     }
 
@@ -331,6 +335,21 @@ impl<'a> LocationBridge<'a> {
         self.running.is_some()
     }
 
+    /// Whether a location is wanted but the service could not start, so it is tried again
+    /// ([`LocationBridge::retry`]).
+    pub fn refused(&self) -> bool {
+        self.wanted.active && self.running.is_none()
+    }
+
+    /// Rings `bell` for each report of the service from now on, including a service started
+    /// later.
+    pub fn ring_on_reports(&mut self, bell: &Bell) {
+        if let Some(events) = &self.events {
+            events.ring(bell);
+        }
+        self.bell = Some(bell.clone());
+    }
+
     /// Takes what the guest wants now, and starts, restarts or stops the service to match.
     /// Returns what the guest should be told at once: that access is allowed when the service
     /// starts, and why not when it cannot.
@@ -344,10 +363,13 @@ impl<'a> LocationBridge<'a> {
             return Vec::new();
         }
         self.halt();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::queue::channel();
         match self.provider.start(wanted.interval, tx) {
             Ok(()) => {
                 self.running = Some(wanted.interval);
+                if let Some(bell) = &self.bell {
+                    rx.ring(bell);
+                }
                 self.events = Some(rx);
                 vec![LocationEvent::Status {
                     access: Access::Allowed,
@@ -397,7 +419,7 @@ impl Drop for LocationBridge<'_> {
 #[derive(Debug)]
 pub struct LocationHub {
     wanted: Wanted,
-    watchers: Vec<Sender<Wanted>>,
+    watchers: Vec<crate::queue::Sender<Wanted>>,
 }
 
 impl Default for LocationHub {
@@ -415,8 +437,8 @@ impl LocationHub {
     }
 
     /// A watch of what the guest wants, from the current word on.
-    pub fn watch(&mut self) -> Receiver<Wanted> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch(&mut self) -> crate::queue::Receiver<Wanted> {
+        let (tx, rx) = crate::queue::channel();
         if tx.send(self.wanted).is_ok() {
             self.watchers.push(tx);
         }
@@ -435,29 +457,38 @@ impl LocationHub {
 
 /// How long the watcher waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the watcher waits for the guest's word before it passes on positions again.
-const POLL: Duration = Duration::from_millis(100);
 /// How long the watcher waits before it connects again.
 const RETRY: Duration = Duration::from_secs(2);
 /// How often the watcher tries again to start a location service that could not start while
 /// Android wants a location, so turning location on in the privacy settings takes effect.
+/// The host's location service gives no event for that switch, so this is a retry, and it
+/// runs only while a location is wanted and refused.
 const REFUSED_RETRY: Duration = Duration::from_secs(5);
 
 /// Gives the location of the host to the caller's Android through the local API until `stop`
 /// is set: runs `provider` while the Android wants locations, and sends what it reports. A
 /// lost connection stops the provider and is made again.
+///
+/// A thread of the connection's own waits for the Android's wishes with no time limit; this
+/// thread, which runs the provider, sleeps until a wish or a report rings it. Nothing wakes on
+/// a timer, but for [`REFUSED_RETRY`].
 pub fn follow(
     connector: &mut dyn Connector,
     build: &str,
     provider: &mut dyn LocationProvider,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
-            .and_then(|client| client.watch_location());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_location())
+            .and_then(|stream| {
+                let closer = stream.closer()?;
+                let sender = stream.sender()?;
+                Ok((stream, closer, sender))
+            });
+        let (mut stream, closer, mut sender) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
@@ -470,49 +501,87 @@ pub fn follow(
             }
         };
         warned = false;
+        let bell = Bell::new();
+        let (wishes, wished) = crate::queue::channel::<Result<Wanted, String>>();
+        wished.ring(&bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
         let mut bridge = LocationBridge::new(&mut *provider);
-        let mut last_access = None;
-        let mut last_retry = Instant::now();
-        'connected: while !stop.load(Ordering::Relaxed) {
-            let mut out = match stream.next(POLL) {
-                Ok(None) => Vec::new(),
-                Ok(Some(wanted)) => {
+        bridge.ring_on_reports(&bell);
+        std::thread::scope(|scope| {
+            let reading = std::thread::Builder::new()
+                .name("dsa-location-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match stream.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(wanted)) => {
+                            if wishes.send(Ok(wanted)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(why) => {
+                            let _ = wishes.send(Err(why.to_string()));
+                            return;
+                        }
+                    }
+                });
+            if let Err(why) = reading {
+                log(&format!(
+                    "location: could not start the watch's reader: {why}"
+                ));
+                return;
+            }
+            let mut last_access = None;
+            let mut last_retry = Instant::now();
+            let mut seen = 0;
+            'connected: loop {
+                let mut out = Vec::new();
+                for wish in wished.try_iter() {
+                    let wanted = match wish {
+                        Ok(wanted) => wanted,
+                        Err(why) => {
+                            if !stop.is_stopped() {
+                                log(&format!("location: the service connection ended: {why}"));
+                            }
+                            break 'connected;
+                        }
+                    };
                     let was_running = bridge.running();
-                    let told = bridge.want(wanted);
+                    out.extend(bridge.want(wanted));
                     if !was_running && bridge.running() {
                         let every = wanted.interval.as_millis();
-                        let line = format!("location: Android wants it every {every} ms; running");
-                        log(&line);
+                        log(&format!(
+                            "location: Android wants it every {every} ms; running"
+                        ));
                     } else if was_running && !bridge.running() {
                         log("location: Android wants none; stopped");
                     }
-                    told
                 }
-                Err(why) => {
-                    let line = format!("location: the service connection ended: {why}");
-                    log(&line);
-                    break 'connected;
+                if bridge.refused() && last_retry.elapsed() >= REFUSED_RETRY {
+                    last_retry = Instant::now();
+                    out.extend(bridge.retry());
                 }
-            };
-            if last_retry.elapsed() >= REFUSED_RETRY {
-                last_retry = Instant::now();
-                out.extend(bridge.retry());
-            }
-            out.extend(bridge.take());
-            for event in out {
-                if let LocationEvent::Status { access, detail } = &event {
-                    if last_access != Some(*access) {
-                        last_access = Some(*access);
-                        log(&status_line(*access, detail));
+                out.extend(bridge.take());
+                for event in out {
+                    if let LocationEvent::Status { access, detail } = &event {
+                        if last_access != Some(*access) {
+                            last_access = Some(*access);
+                            log(&status_line(*access, detail));
+                        }
+                    }
+                    if let Err(why) = sender.send(event.to_host_api()) {
+                        log(&format!("location: the service connection ended: {why}"));
+                        break 'connected;
                     }
                 }
-                if let Err(why) = stream.send(&event) {
-                    let line = format!("location: the service connection ended: {why}");
-                    log(&line);
-                    break 'connected;
+                let retry_at = bridge.refused().then(|| last_retry + REFUSED_RETRY);
+                if !bell.wait_until(&mut seen, retry_at) {
+                    break;
                 }
             }
-        }
+            // The reader ends with the connection.
+            closer.close();
+        });
         drop(bridge);
         wait(stop, RETRY);
     }
@@ -527,15 +596,5 @@ fn status_line(access: Access, detail: &str) -> String {
             "location: the host's location is {} ({detail})",
             access.describe()
         )
-    }
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(step);
-        waited += step;
     }
 }

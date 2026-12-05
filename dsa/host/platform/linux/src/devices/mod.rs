@@ -105,7 +105,7 @@ pub fn start_guest_ports(
     if let Some(mut listener) = listen(dsa_host_core::audio::AUDIO_PORT, "sound", log) {
         let volumes = dsa_host_core::app_audio::AppVolumes::new();
         {
-            let (mut connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
+            let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             let volumes = Arc::clone(&volumes);
             threads.extend(spawn("dsa-app-audio", &Arc::clone(&log), move || {
                 dsa_host_core::app_audio::follow(
@@ -198,49 +198,49 @@ impl Default for Followers {
 pub fn start_followers(
     connect: ConnectorFactory,
     which: Followers,
-    stop: &Arc<AtomicBool>,
+    stop: &Stop,
     log: &Log,
 ) -> Vec<JoinHandle<()>> {
     let mut threads = Vec::new();
     if which.location {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-location", &Arc::clone(&log), move || {
             location::follow(connector, stop, log)
         }));
     }
     if which.print {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
         threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
             let printer: Arc<dyn print::Printer> = Arc::new(print::DesktopPrinter);
             print::serve(connector, printer, print::default_spool_dir(), stop, log)
         }));
     }
     if which.links {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-links", &Arc::clone(&log), move || {
             links::follow(connector, &mut links::XdgOpener, stop, log)
         }));
     }
     if which.settings {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
         threads.extend(spawn("dsa-settings", &Arc::clone(&log), move || {
             settings::follow(connector, stop, log)
         }));
     }
     if which.language {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-language", &Arc::clone(&log), move || {
             language::serve(connector, stop, log)
         }));
     }
     if which.geocoding {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-geocode", &Arc::clone(&log), move || {
             dsa_host_core::geocode::serve_follower(connector, stop, log)
         }));
     }
     if which.share {
-        let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-share", &Arc::clone(&log), move || {
             share::serve(connector, stop, log)
         }));
