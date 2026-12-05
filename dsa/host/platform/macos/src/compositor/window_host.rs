@@ -26,6 +26,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
+use dsa_host_core::key_map::MapEnd;
 use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented};
 use dsa_protocol::window_host::{decode, encode_body};
@@ -190,6 +191,10 @@ impl WindowEvents for Events {
     }
 
     fn focused(&mut self, focused: bool) {
+        if !focused {
+            // The keys' releases go to another window now: the key map's touches lift.
+            super::key_map::ended(self.task_id, MapEnd::FocusLost);
+        }
         report(
             &self.reports,
             FromHost::Focus {
@@ -200,6 +205,7 @@ impl WindowEvents for Events {
     }
 
     fn scale_changed(&mut self, scale: f64) {
+        super::key_map::window_changed(self.task_id);
         report(
             &self.reports,
             FromHost::Dpi {
@@ -219,6 +225,8 @@ impl WindowEvents for Events {
     }
 
     fn shown(&mut self, shown: bool) {
+        // The key map's overlay goes with the window into the Dock, and comes back with it.
+        super::key_map::window_changed(self.task_id);
         if !shown {
             // A window in the Dock shows no frames: its surfaces go, and the window manager
             // stops sending frames until it comes back.
@@ -241,6 +249,8 @@ impl WindowEvents for Events {
     }
 
     fn view_changed(&mut self) {
+        // The key map's overlay follows the view's size.
+        super::key_map::window_changed(self.task_id);
         // Called from inside a window call the state is busy with (the window resized
         // itself): that call takes the new size itself.
         let task_id = self.task_id;
@@ -259,6 +269,11 @@ impl WindowEvents for Events {
     }
 
     fn dragging(&mut self, dragging: bool) {
+        if dragging {
+            // A move or a resize by the pointer takes the keys and buttons until it ends: what
+            // the key map holds lifts.
+            super::key_map::ended(self.task_id, MapEnd::SystemLoop);
+        }
         report(
             &self.reports,
             FromHost::Dragging {
@@ -438,6 +453,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
                 if focused {
                     window.activate();
                 }
+                super::key_map::window_opened(task_id, window.view());
                 state.windows.insert(task_id, window);
             }
             Err(why) => {
@@ -495,6 +511,7 @@ fn handle(message: ToHost) {
             window_view_changed(&mut state, task_id);
         }),
         ToHost::Close { task_id } => STATE.with(|state| {
+            super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
             state.windows.remove(&task_id);
             state.textures.retain(|_, (task, _)| *task != task_id);
@@ -529,6 +546,9 @@ fn handle(message: ToHost) {
         }),
         // The window's input method reads it at its next call.
         ToHost::ImeEditor { task_id, editor } => STATE.with(|state| {
+            // Typing into a text field of the game turns its key map off until the field loses
+            // the focus.
+            super::key_map::text_field(task_id, editor.kind.takes_text());
             if let Ok(mut editors) = state.borrow().editors.lock() {
                 editors.insert(task_id, editor);
             }
@@ -668,6 +688,10 @@ fn menu_chosen(item: WindowMenuItem) {
         let Some(task_id) = front_task(&state) else {
             return;
         };
+        if item == WindowMenuItem::KeyMapping {
+            super::key_map::toggle_editor(task_id);
+            return;
+        }
         if item == WindowMenuItem::Screenshot {
             if let Err(why) = screenshot(&state, task_id) {
                 eprintln!("dsa-app-window: the screenshot was not taken: {why}");
@@ -980,6 +1004,9 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             )
         })
         .map_err(|e| format!("the drags out of the windows could not start: {e}"))?;
+
+    // The app's keyboard to touch maps, whose touches go out with the windows' input.
+    super::key_map::start(&setup.package, setup.host_api.clone(), input.clone());
 
     STATE.with(|state| {
         let mut state = state.borrow_mut();
