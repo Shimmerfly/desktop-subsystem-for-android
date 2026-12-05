@@ -4526,6 +4526,9 @@ impl HostApiService {
         saves.bells.add(bell.clone());
         let mut told: Option<StatusNow> = None;
         let mut saves_told = saves.count();
+        // Where adb auto-connect stands is part of the settings the caller reads.
+        let mut adb_told = self.adb_auto_connect_now(&peer.user);
+        let mut versions_told = self.versions_now(peer);
         carry_stream(
             connection,
             peer,
@@ -4540,16 +4543,36 @@ impl HostApiService {
                     told = Some(now);
                 }
                 let saved = saves.count();
-                if saved != saves_told {
+                let adb = self.adb_auto_connect_now(&peer.user);
+                if saved != saves_told || adb != adb_told {
                     if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
                         return false;
                     }
                     saves_told = saved;
+                    adb_told = adb;
+                }
+                let versions = self.versions_now(peer);
+                if versions != versions_told {
+                    if !out.send(Body::AndroidVersionsChanged(
+                        types::AndroidVersionsChanged {},
+                    )) {
+                        return false;
+                    }
+                    versions_told = versions;
                 }
                 true
             },
             |frame, _| nothing_expected(&frame, peer, "watches the status"),
         );
+    }
+
+    /// What GetAndroidVersions would answer `peer` now, for the watch of the status to tell
+    /// when it changes; `None` where this service keeps no images or cannot read them.
+    fn versions_now(&self, peer: &Peer) -> Option<types::AndroidVersions> {
+        match self.android_versions(peer, None) {
+            response::Body::AndroidVersions(versions) => Some(versions),
+            _ => None,
+        }
     }
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
@@ -7780,6 +7803,8 @@ impl HostApiService {
                     ChooseError::Store(why) => error(ErrorCode::Unavailable, why),
                 })
                 .inspect(|report| {
+                    // A choice of the version is a setting every watch hears of.
+                    self.settings_saves.saved();
                     eprintln!(
                         "local API: {} chose Android {} (now {}, moving to {})",
                         peer.user,
@@ -8458,12 +8483,18 @@ pub struct Status {
 }
 
 /// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
-/// its state, why it last stopped, and the runtime ID of its VM while one runs.
+/// what [`Status`] says, and the runtime ID of its VM while one runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusNow {
     pub state: SessionState,
     pub last_reason: Option<String>,
     pub vm_id: Option<String>,
+    /// News about the Android image, as [`Status::update_notice`].
+    pub update_notice: Option<String>,
+    /// What keeps it from being ready, as [`Status::problem`].
+    pub problem: Option<String>,
+    /// Where an update of DSA stands, as [`Status::program_update`].
+    pub program_update: Option<ProgramProgress>,
 }
 
 impl StatusNow {
@@ -8472,6 +8503,20 @@ impl StatusNow {
             state: android.state(),
             last_reason: android.last_reason(),
             vm_id: android.vm_id(),
+            update_notice: android.update_notice(),
+            problem: android.problem(),
+            program_update: android.program_update(),
+        }
+    }
+
+    /// The status as [`HostApiClient::status`] gives it.
+    pub fn status(&self) -> Status {
+        Status {
+            state: self.state,
+            last_reason: self.last_reason.clone(),
+            update_notice: self.update_notice.clone(),
+            problem: self.problem.clone(),
+            program_update: self.program_update.clone(),
         }
     }
 
@@ -8480,6 +8525,9 @@ impl StatusNow {
             state: to_wire(self.state) as i32,
             last_reason: self.last_reason.clone().unwrap_or_default(),
             vm_id: self.vm_id.clone().unwrap_or_default(),
+            update_notice: self.update_notice.clone().unwrap_or_default(),
+            problem: self.problem.clone().unwrap_or_default(),
+            program_update: self.program_update.as_ref().map(ProgramProgress::to_wire),
         }
     }
 
@@ -8490,6 +8538,12 @@ impl StatusNow {
             })?,
             last_reason: Some(change.last_reason).filter(|reason| !reason.is_empty()),
             vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
+            update_notice: Some(change.update_notice).filter(|notice| !notice.is_empty()),
+            problem: Some(change.problem).filter(|problem| !problem.is_empty()),
+            program_update: change
+                .program_update
+                .as_ref()
+                .and_then(ProgramProgress::from_wire),
         })
     }
 }
@@ -8500,8 +8554,11 @@ pub enum StatusNews {
     /// The caller's Android as it is now: the first one when the watch begins, then one for
     /// each change.
     Status(StatusNow),
-    /// Settings the caller follows were saved; it reads the ones it uses again.
+    /// Settings the caller follows were saved, or where adb auto-connect stands changed; it
+    /// reads the ones it uses again.
     SettingsChanged,
+    /// What [`HostApiClient::android_versions`] answers changed; it asks again.
+    AndroidVersionsChanged,
 }
 
 /// The tasks of the caller's Android as the service reported them.
@@ -11043,6 +11100,9 @@ impl StatusStream {
             Ok(Envelope {
                 body: Some(Body::SettingsChanged(_)),
             }) => Ok(Some(StatusNews::SettingsChanged)),
+            Ok(Envelope {
+                body: Some(Body::AndroidVersionsChanged(_)),
+            }) => Ok(Some(StatusNews::AndroidVersionsChanged)),
             Ok(_) => Err(ClientError::Malformed("expected a status".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }

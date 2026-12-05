@@ -514,6 +514,9 @@ struct WatchShared {
     inputs: Mutex<Inputs>,
     wake: Condvar,
     state: Mutex<AutoConnectState>,
+    /// Told each time `state` changes ([`AutoConnectWatcher::on_change`]).
+    #[allow(clippy::type_complexity)]
+    on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 /// Runs [`AutoConnect`] on a thread of its own, looking every interval and at once when
@@ -542,6 +545,7 @@ impl AutoConnectWatcher {
             }),
             wake: Condvar::new(),
             state: Mutex::new(AutoConnectState::Off),
+            on_change: Mutex::new(None),
         });
         let thread = {
             let shared = Arc::clone(&shared);
@@ -568,6 +572,16 @@ impl AutoConnectWatcher {
     /// Where auto-connect stands after its last look.
     pub fn state(&self) -> AutoConnectState {
         *self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Calls `tell` each time [`state`](Self::state) changes from now on, so whoever shows
+    /// it hears of the change rather than asking.
+    pub fn on_change(&self, tell: Box<dyn Fn() + Send + Sync>) {
+        *self
+            .shared
+            .on_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tell);
     }
 
     fn change(&self, apply: impl FnOnce(&mut Inputs)) {
@@ -621,7 +635,22 @@ fn watch(
             }
         };
         let state = auto.look(wanted);
-        *shared.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        let changed = {
+            let mut known = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *known != state;
+            *known = state;
+            changed
+        };
+        if changed {
+            if let Some(tell) = shared
+                .on_change
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                tell();
+            }
+        }
         if stop {
             return;
         }

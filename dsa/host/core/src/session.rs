@@ -1288,6 +1288,8 @@ impl Shared {
                 .unwrap_or(now);
             (problem, since)
         });
+        // The problem is part of what a watch of the state is told.
+        self.state_bells.ring();
     }
 
     fn problem(&self) -> Option<BootProblem> {
@@ -1990,6 +1992,13 @@ impl Session {
         });
         match AutoConnectWatcher::start(link, guest_ready, crate::adb_discovery::POLL_INTERVAL) {
             Ok(watcher) => {
+                // Where auto-connect stands is told on the watches of the state too.
+                let told = Arc::downgrade(&self.shared);
+                watcher.on_change(Box::new(move || {
+                    if let Some(shared) = told.upgrade() {
+                        shared.state_bells.ring();
+                    }
+                }));
                 watcher.set_auto_connect(self.adb_auto_connect.load(Ordering::SeqCst));
                 watcher.set_developer_mode(self.adb_address().map(|address| address.port()));
                 *self.adb_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);

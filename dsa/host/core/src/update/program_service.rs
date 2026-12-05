@@ -242,7 +242,7 @@ pub enum CheckOutcome {
 pub struct ProgramStatus {
     pub notices: UpdateNotices,
     installing: Mutex<Option<String>>,
-    /// Rung when `installing` changes.
+    /// Rung when `installing` or `progress` changes.
     installing_bells: crate::queue::Bells,
     /// How far the update under way, or the last one, has got.
     progress: Mutex<Option<ProgramProgress>>,
@@ -260,9 +260,11 @@ impl ProgramStatus {
     fn set_progress(&self, phase: ProgramPhase, version: &str) {
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(ProgramProgress::new(phase, version));
+        self.installing_bells.ring();
     }
     fn clear_progress(&self) {
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.installing_bells.ring();
     }
     /// Clears the progress only while it still says `phase`, so a later phase another thread
     /// has set meanwhile stays.
@@ -270,6 +272,8 @@ impl ProgramStatus {
         let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         if progress.as_ref().is_some_and(|p| p.phase == phase) {
             *progress = None;
+            drop(progress);
+            self.installing_bells.ring();
         }
     }
     /// The version setup is installing, while it runs.
@@ -283,7 +287,8 @@ impl ProgramStatus {
         *self.installing.lock().unwrap_or_else(|e| e.into_inner()) = version;
         self.installing_bells.ring();
     }
-    /// Rings `bell` each time setup starts installing or stops.
+    /// Rings `bell` each time setup starts installing or stops, and each time the progress of
+    /// an update moves.
     pub fn ring_on_installing(&self, bell: &crate::queue::Bell) {
         self.installing_bells.add(bell.clone());
     }

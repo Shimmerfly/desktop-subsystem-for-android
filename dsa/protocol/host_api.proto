@@ -109,10 +109,12 @@ message GetVmId {}
 
 // Asks for the state of the caller's Android and its VM, and for word of every change from
 // then on, so a client follows them without asking again. The service answers Done, then
-// sends a StatusChange with the state as it is, and another each time the state, the last
-// reason or the VM changes; it sends nothing while none of them changes. It also sends
-// SettingsChanged each time settings are saved that the caller follows (its settings, the
-// machine's, or its window settings for apps), so the client reads them again then. From the
+// sends a StatusChange with the status as it is, and another each time any of it changes; it
+// sends nothing while none of it changes. It also sends SettingsChanged each time settings
+// are saved that the caller follows (its settings, the machine's, or its window settings for
+// apps) and each time where adb auto-connect stands changes, so the client reads them again
+// then, and AndroidVersionsChanged each time what GetAndroidVersions answers changes (an
+// image downloaded or put in place, a trial boot ended, a restart that waits). From the
 // answer on, the connection carries only these frames from the service; a client that sends
 // anything more on it is disconnected.
 message WatchStatus {}
@@ -124,11 +126,21 @@ message StatusChange {
   string last_reason = 2;
   // The runtime ID of its VM, as VmId says it. Empty when the VM is not running.
   string vm_id = 3;
+  // News about the Android image, as Status.update_notice says it.
+  string update_notice = 4;
+  // What keeps it from being ready, as Status.problem says it.
+  string problem = 5;
+  // Where an update of DSA itself stands, as Status.program_update says it.
+  ProgramUpdateProgress program_update = 6;
 }
 
 // Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
 // ones it uses again (GetSettings, ListAppWindowSettings).
 message SettingsChanged {}
+
+// What GetAndroidVersions answers changed, on a WatchStatus connection: the caller asks for
+// it again.
+message AndroidVersionsChanged {}
 
 // Asks for the app tasks of the caller's Android, each of which the compositor shows as one
 // window.
@@ -3543,5 +3555,6 @@ message Envelope {
     BluetoothServiceFrame bluetooth_service_frame = 800;
     StatusChange status_change = 820;
     SettingsChanged settings_changed = 821;
+    AndroidVersionsChanged android_versions_changed = 822;
   }
 }
