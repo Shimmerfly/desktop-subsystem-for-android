@@ -11,12 +11,16 @@
 //! desktop apps, the client does not initialise (access denied), and the guest's stream does
 //! not open, with the reason. Android's own permission is checked in the guest before any
 //! stream is opened, so both apply.
+//!
+//! When the user picks another default capture device, or the device goes away, Windows says
+//! so (`IMMNotificationClient`) and the stream moves to the new default at once; with no
+//! device, it records nothing until Windows reports one. Nothing here wakes on a timer.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::audio::{CaptureSink, Recording, BYTES_PER_FRAME, SAMPLE_RATE};
 use windows::Win32::Foundation::HANDLE;
@@ -28,16 +32,12 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
-use super::audio::{device_id, Com, Event, FORMAT};
+use super::audio::{
+    device_id, moved_from, wait_either, Com, EndpointWatch, Event, Wake, Woken, FORMAT,
+};
 
 /// The device buffer each client asks for: 20 ms, in 100 ns units.
 const BUFFER_DURATION: i64 = 20 * 10_000;
-
-/// How often the stream checks which device is the default.
-const DEFAULT_CHECK: Duration = Duration::from_secs(1);
-
-/// How long the stream waits before it opens a device again after one went away.
-const RETRY: Duration = Duration::from_millis(500);
 
 /// The packet flag that says the device recorded silence and the data is to be ignored
 /// (AUDCLNT_BUFFERFLAGS_SILENT).
@@ -52,6 +52,7 @@ const NOT_FOUND: u32 = 0x8007_0490;
 
 struct WasapiRecording {
     stop: Arc<AtomicBool>,
+    wake: Arc<Wake>,
     device_frames: Arc<AtomicU32>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -65,6 +66,7 @@ impl Recording for WasapiRecording {
 impl Drop for WasapiRecording {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.set();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -79,19 +81,22 @@ pub fn record(
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Result<Box<dyn Recording>, String> {
     let stop = Arc::new(AtomicBool::new(false));
+    let wake = Wake::new()?;
     let device_frames = Arc::new(AtomicU32::new(0));
     let (opened_tx, opened_rx) = mpsc::channel();
     let thread = {
         let stop = Arc::clone(&stop);
+        let wake = Arc::clone(&wake);
         let device_frames = Arc::clone(&device_frames);
         let name = name.to_string();
         thread::Builder::new()
             .name("dsa-audio-capture".into())
-            .spawn(move || capture(&name, sink, &stop, &device_frames, opened_tx, &*log))
+            .spawn(move || capture(&name, sink, &stop, &wake, &device_frames, opened_tx, &*log))
             .map_err(|e| format!("no thread to record on: {e}"))?
     };
     let recording = WasapiRecording {
         stop,
+        wake,
         device_frames,
         thread: Some(thread),
     };
@@ -235,6 +240,7 @@ fn capture(
     name: &str,
     mut sink: CaptureSink,
     stop: &AtomicBool,
+    wake: &Arc<Wake>,
     device_frames: &AtomicU32,
     opened: mpsc::Sender<Result<(), String>>,
     log: &(dyn Fn(&str) + Send + Sync),
@@ -260,6 +266,10 @@ fn capture(
                 )
             }
         };
+    let devices = match EndpointWatch::start(&enumerator, eCapture, wake) {
+        Ok(devices) => devices,
+        Err(e) => return report(&mut opened, Err(e)),
+    };
     let mut silence = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         let client = match open(&enumerator) {
@@ -275,31 +285,30 @@ fn capture(
                 if opened.is_some() {
                     return report(&mut opened, Err(e));
                 }
-                log(&format!("audio input {name}: {e}"));
-                thread::sleep(RETRY);
+                log(&format!(
+                    "audio input {name}: {e}; waiting for Windows to report a capture device"
+                ));
+                wake.wait();
                 continue;
             }
         };
-        let mut checked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            client.event.wait(Duration::from_millis(100));
-            if !drain(&client, &mut sink, &mut silence) {
-                log(&format!(
-                    "audio input {name}: the capture device went away; moving to the default"
-                ));
-                break;
-            }
-            if checked.elapsed() >= DEFAULT_CHECK {
-                checked = Instant::now();
-                let moved = default_device(&enumerator)
-                    .and_then(|d| device_id(&d))
-                    .map(|id| id != client.id)
-                    .unwrap_or(false);
-                if moved {
-                    log(&format!(
-                        "audio input {name}: the default capture device changed"
-                    ));
-                    break;
+            match wait_either(&client.event, wake) {
+                Woken::Device => {
+                    if !drain(&client, &mut sink, &mut silence) {
+                        log(&format!(
+                            "audio input {name}: the capture device went away; moving to the                              default"
+                        ));
+                        break;
+                    }
+                }
+                Woken::Wake => {
+                    if devices.changed() && moved_from(&enumerator, eCapture, &client.id) {
+                        log(&format!(
+                            "audio input {name}: the default capture device changed"
+                        ));
+                        break;
+                    }
                 }
             }
         }

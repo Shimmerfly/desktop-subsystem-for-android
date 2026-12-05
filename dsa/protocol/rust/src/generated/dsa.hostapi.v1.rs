@@ -268,6 +268,17 @@ pub struct ReportTouchGestures {
     #[prost(string, tag = "2")]
     pub problem: ::prost::alloc::string::String,
 }
+/// Says that the caller has just started listening on one of its Android's device ports
+/// (sound, video decoding, sensors, cameras): the window manager sends it each time it binds
+/// one for a VM, and the device lender each time it opens one. The service tells the guest
+/// (the control protocol's DevicePortListening), whose HALs wait for that instead of trying the
+/// port again on a timer. The service answers Done, also while the caller's Android is not
+/// running: a guest that starts later hears of the port when its daemon connects.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReportDevicePort {
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
+}
 /// Says what the caller's graphics renderer runs on: `state` is "native" (a native Vulkan
 /// driver), "dozen" (Dozen, Vulkan on Direct3D 12, on a GPU), "dozen-cpu" (Dozen on the
 /// software Direct3D 12 device, so the CPU draws everything) or "unavailable" (no Vulkan the
@@ -3804,7 +3815,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800, 810"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4028,6 +4039,8 @@ pub mod request {
         SetKeyMap(super::SetKeyMap),
         #[prost(message, tag = "800")]
         ServeBluetooth(super::ServeBluetooth),
+        #[prost(message, tag = "810")]
+        ReportDevicePort(super::ReportDevicePort),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]

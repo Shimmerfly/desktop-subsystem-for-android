@@ -1,7 +1,9 @@
 //! The copy of a decoded picture out of the decoder's padded surface.
 
 use dsa_host_core::video::Codec;
-use dsa_host_windows::video_decoder::{parse_probe, picture_from_planes, probe_line};
+use dsa_host_windows::video_decoder::{
+    free_unused_libraries, parse_probe, picture_from_planes, probe_line, UNLOAD_CALLS,
+};
 
 #[test]
 fn nfr1_the_video_probe_report_round_trips_the_formats_the_gpu_decodes() {
@@ -96,4 +98,15 @@ fn nfr2_the_decoders_let_their_device_go_with_the_last_of_them() {
     drop(again);
     decoders.all_closed();
     assert_eq!(let_go.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn nfr3_the_decoder_libraries_go_with_back_to_back_calls_and_no_wait() {
+    let started = std::time::Instant::now();
+    let mut calls = 0;
+    free_unused_libraries(|| calls += 1);
+    // One call makes a library a candidate, the next frees it; no timer between them.
+    assert_eq!(calls, UNLOAD_CALLS);
+    assert_eq!(UNLOAD_CALLS, 2);
+    assert!(started.elapsed() < std::time::Duration::from_millis(100));
 }

@@ -39,6 +39,8 @@
 //! - The host's `DeveloperMode` stops here too: it goes to the platform's developer mode
 //!   switch ([`Router::on_developer_mode`]), which has init start or stop adbd. A guest boots
 //!   with it off; the host says when it is on.
+//! - The host's `DevicePortListening` stops here too: it goes to the platform's count of the
+//!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders. Its
@@ -346,6 +348,8 @@ pub struct Router {
     state: Mutex<State>,
     agent_check: AgentCheck,
     developer_mode: Option<DeveloperModeSwitch>,
+    /// Counts the device ports the host starts listening on, for the HALs that wait on it.
+    device_port: Option<DevicePortSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Serves the shared storage to the host, as the host asks.
@@ -384,6 +388,9 @@ pub struct Router {
 /// Turns the guest's developer mode (adbd) on or off, as the host says.
 type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
+/// Counts a device port the host has just started listening on.
+type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
@@ -421,6 +428,7 @@ impl Router {
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
             developer_mode: None,
+            device_port: None,
             file_sharing: None,
             android_files: None,
             host_certificates: None,
@@ -486,6 +494,13 @@ impl Router {
     /// when they turn it off.
     pub fn on_developer_mode(mut self, switch: impl Fn(bool) + Send + Sync + 'static) -> Router {
         self.developer_mode = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands each device port the host starts listening on to `switch`, which counts it where
+    /// the guest's HALs wait for it.
+    pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
+        self.device_port = Some(Box::new(switch));
         self
     }
 
@@ -895,6 +910,13 @@ impl Router {
         if let Some(Body::DeveloperMode(mode)) = body {
             // For the daemon alone: no client of the channel acts on it.
             self.set_developer_mode(mode.on);
+            return;
+        }
+        if let Some(Body::DevicePortListening(listening)) = &body {
+            // For the daemon alone, like developer mode: the HALs hear of it through the count.
+            if let Some(switch) = &self.device_port {
+                switch(listening.port);
+            }
             return;
         }
         if let Some(Body::AndroidFiles(files)) = &body {

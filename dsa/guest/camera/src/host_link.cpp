@@ -11,14 +11,13 @@
 
 #include <cerrno>
 
+#include "list_follower.h"
 #include "log.h"
 
 namespace dsa::camera {
 
 namespace {
 
-// The largest frame the host may send: a 4096 by 2304 picture with its framing, and room.
-constexpr uint32_t kMaxHostFrame = 16 * 1024 * 1024;
 constexpr std::chrono::seconds kAnswerWait{5};
 
 bool writeAll(int fd, const std::vector<uint8_t>& bytes) {
@@ -32,36 +31,15 @@ bool writeAll(int fd, const std::vector<uint8_t>& bytes) {
     return true;
 }
 
-bool readAll(int fd, uint8_t* out, size_t size) {
-    size_t done = 0;
-    while (done < size) {
-        const ssize_t n = recv(fd, out + done, size - done, 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        done += static_cast<size_t>(n);
-    }
-    return true;
-}
-
-bool readFrame(int fd, std::vector<uint8_t>* frame) {
-    uint8_t header[4];
-    if (!readAll(fd, header, sizeof(header))) return false;
-    const uint32_t size = static_cast<uint32_t>(header[0]) | (static_cast<uint32_t>(header[1]) << 8) |
-                          (static_cast<uint32_t>(header[2]) << 16) | (static_cast<uint32_t>(header[3]) << 24);
-    if (size > kMaxHostFrame) return false;
-    frame->resize(size);
-    return readAll(fd, frame->data(), size);
-}
-
 void setTimeout(int fd, int seconds) {
     timeval timeout{seconds, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 }
 
-// Connects to the camera port and does the handshake; reads the host's camera list, which
-// comes next. Returns the socket, or -1 with the reason in `error`.
-int connectAndGreet(std::string* error, CameraList* list) {
+// Connects to the camera port and does the handshake. Returns the socket, with the host's
+// camera list next on it, or -1 with the reason in `error`.
+int connectAndGreet(std::string* error) {
     const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         *error = "cannot make a vsock socket";
@@ -78,7 +56,7 @@ int connectAndGreet(std::string* error, CameraList* list) {
     }
     setTimeout(fd, 5);
     std::vector<uint8_t> frame;
-    if (!writeAll(fd, withLength(encodeHello("dsa-camera"))) || !readFrame(fd, &frame)) {
+    if (!writeAll(fd, withLength(encodeHello("dsa-camera"))) || !readFramed(fd, &frame)) {
         *error = "the host did not answer on the camera port";
         ::close(fd);
         return -1;
@@ -89,43 +67,28 @@ int connectAndGreet(std::string* error, CameraList* list) {
         ::close(fd);
         return -1;
     }
-    if (!std::holds_alternative<Accepted>(hello) || !readFrame(fd, &frame)) {
+    if (!std::holds_alternative<Accepted>(hello)) {
         *error = "the host answered the camera port's hello with something else";
         ::close(fd);
         return -1;
     }
-    HostMessage listed = decodeHostFrame(frame.data(), frame.size());
-    auto* got = std::get_if<CameraList>(&listed);
-    if (got == nullptr) {
-        *error = "the host did not list its cameras";
-        ::close(fd);
-        return -1;
-    }
-    *list = std::move(*got);
+    // What comes next comes when it does: pictures while a camera runs, a new camera list
+    // when the cameras change.
+    timeval none{0, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
     return fd;
 }
 
 }  // namespace
 
-std::optional<std::vector<HostCamera>> listHostCameras(std::string* error) {
-    CameraList list;
-    const int fd = connectAndGreet(error, &list);
-    if (fd < 0) {
-        return std::nullopt;
-    }
-    ::close(fd);
-    return std::move(list.cameras);
-}
+int connectCameraPort(std::string* error) { return connectAndGreet(error); }
 
 std::unique_ptr<HostCameraLink> HostCameraLink::connect(std::string* error) {
-    CameraList list;
-    const int fd = connectAndGreet(error, &list);
+    const int fd = connectAndGreet(error);
     if (fd < 0) {
         return nullptr;
     }
-    // Pictures come as long as the camera runs; the reader waits as long as it takes.
-    timeval none{0, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+    // The camera list the host sends first is the follower's business; the reader skips it.
     std::unique_ptr<HostCameraLink> link(new HostCameraLink(fd));
     link->mReader = std::thread([raw = link.get()] { raw->read(); });
     return link;
@@ -145,7 +108,7 @@ bool HostCameraLink::send(const std::vector<uint8_t>& frame) {
 
 void HostCameraLink::read() {
     std::vector<uint8_t> frame;
-    while (readFrame(mFd, &frame)) {
+    while (readFramed(mFd, &frame)) {
         HostMessage message = decodeHostFrame(frame.data(), frame.size());
         std::lock_guard<std::mutex> lock(mLock);
         if (mClosed) {

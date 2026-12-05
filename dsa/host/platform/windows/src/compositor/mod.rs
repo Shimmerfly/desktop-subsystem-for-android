@@ -290,6 +290,26 @@ fn session_host_listener() -> HostListenerFn {
     })
 }
 
+/// Binds the guest's device port `port` for a VM, and tells the service through the local API
+/// on `pipe_name` each time it is bound, so the guest's HAL for it, which waits for that word
+/// rather than trying the port on a timer, connects now. A service that cannot be told is
+/// logged; the port serves all the same.
+fn bind_device_port(port: u32, pipe_name: String) -> BindFn {
+    Box::new(move |vm_id| {
+        let service_id = Guid::vsock_service(port);
+        let listener = HvSocketListener::bind(vm_id, service_id)?;
+        let mut connector = NamedPipeConnector {
+            name: pipe_name.clone(),
+        };
+        if let Err(why) =
+            dsa_host_core::host_api::report_device_port(&mut connector, "dsa-wm", port)
+        {
+            eprintln!("dsa-wm: {why}");
+        }
+        Ok(Box::new(listener) as Box<dyn Listener>)
+    })
+}
+
 impl Compositor {
     /// Creates a compositor with standard Windows Hyper-V socket binding functions.
     pub fn new(config: CompositorConfig, renderer: Arc<dyn GraphicsRenderer>) -> Compositor {
@@ -313,25 +333,17 @@ impl Compositor {
             RawHvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
         });
 
-        // The audio port carries framed control messages, not a raw stream.
-        let bind_audio: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(AUDIO_PORT);
-            HvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
-        });
-
-        let bind_video: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(dsa_host_core::video::VIDEO_PORT);
-            HvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
-        });
-
-        let bind_sensors: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(dsa_host_core::sensors::SENSOR_PORT);
-            HvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
-        });
-        let bind_camera: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(dsa_host_core::camera::CAMERA_PORT);
-            HvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
-        });
+        // The device ports carry framed messages, not a raw stream. Each bind is reported to the
+        // service, so a guest HAL that found no host on the port connects now.
+        let bind_audio = bind_device_port(AUDIO_PORT, config.pipe_name.clone());
+        let bind_video =
+            bind_device_port(dsa_host_core::video::VIDEO_PORT, config.pipe_name.clone());
+        let bind_sensors = bind_device_port(
+            dsa_host_core::sensors::SENSOR_PORT,
+            config.pipe_name.clone(),
+        );
+        let bind_camera =
+            bind_device_port(dsa_host_core::camera::CAMERA_PORT, config.pipe_name.clone());
 
         Compositor {
             config,
@@ -557,7 +569,7 @@ impl Compositor {
         let background_thread = self.start_background(&flag);
         let video_thread = self.start_video(&stop);
         let print_thread = self.start_print(&stop);
-        let passkeys_thread = self.start_passkeys(&flag);
+        let passkeys_thread = self.start_passkeys(&stop);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
@@ -1341,12 +1353,12 @@ impl Compositor {
     /// Starts performing the passkey ceremonies of the user's Android with Windows Hello, on
     /// a thread of its own that ends with `stop`. Each ceremony runs on a thread of its own
     /// besides.
-    fn start_passkeys(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_passkeys(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.passkeys {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()

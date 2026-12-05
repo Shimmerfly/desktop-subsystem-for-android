@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -59,7 +60,7 @@ class Store : public c2aidl::BnComponentStore {
     std::mutex mLock;
     std::condition_variable mAnswered;
     std::optional<std::vector<CodecSupport>> mCaps;
-    bool mStopping = false;
+    std::atomic<bool> mStopping{false};
     std::thread mAsker;
 };
 

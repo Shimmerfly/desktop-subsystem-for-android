@@ -565,6 +565,7 @@ std::map<std::string, v1::Envelope> Cases() {
     fix->set_unix_time_ms(1700000000000ULL);
   }
   cases["device_idle"].mutable_device_idle()->set_idle(true);
+  cases["device_port_listening"].mutable_device_port_listening()->set_port(5572);
   cases["clipboard_text"].mutable_clipboard_text()->set_text("hello \xec\x95\x88\xeb\x85\x95");
   cases["clipboard_sharing_off"].mutable_clipboard_sharing()->set_on(false);
   {

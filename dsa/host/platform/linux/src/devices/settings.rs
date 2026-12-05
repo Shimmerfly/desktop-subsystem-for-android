@@ -46,7 +46,7 @@ pub fn follow(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log
 /// The desktop's settings, read when asked, with word of their changes.
 pub struct DesktopSettings {
     session: Option<Connection>,
-    changes: Option<Receiver<()>>,
+    changes: Receiver<()>,
     localtime: Option<SystemTime>,
 }
 
@@ -68,7 +68,13 @@ pub fn starting_look() -> (bool, bool) {
 impl DesktopSettings {
     pub fn open() -> DesktopSettings {
         let session = Connection::session().ok();
-        let changes = session.as_ref().and_then(watch_portal);
+        // The portal's changes and the time zone's both wake the one wait; nothing is read on
+        // a timer.
+        let (tx, changes) = mpsc::channel();
+        if let Some(session) = &session {
+            watch_portal(session, tx.clone());
+        }
+        watch_localtime(tx);
         DesktopSettings {
             session,
             changes,
@@ -103,10 +109,9 @@ fn unwrap_variant(value: OwnedValue) -> OwnedValue {
 }
 
 /// A thread that hears the portal's change signal, for as long as the process runs.
-fn watch_portal(session: &Connection) -> Option<Receiver<()>> {
+fn watch_portal(session: &Connection, tx: mpsc::Sender<()>) -> Option<()> {
     let portal = proxy(session, PORTAL, PORTAL_PATH.into(), SETTINGS).ok()?;
     let signals = portal.receive_signal("SettingChanged").ok()?;
-    let (tx, rx) = mpsc::channel();
     thread::Builder::new()
         .name("dsa-settings-watch".into())
         .spawn(move || {
@@ -117,7 +122,67 @@ fn watch_portal(session: &Connection) -> Option<Receiver<()>> {
             }
         })
         .ok()?;
-    Some(rx)
+    Some(())
+}
+
+/// Says on `tx` each time `/etc/localtime`, the time zone's link, is made, replaced, changed
+/// or removed, from the kernel's inotify events on `/etc`, on a thread of its own. Nothing
+/// when inotify cannot watch the folder; the zone is then read with the other settings.
+fn watch_localtime(tx: mpsc::Sender<()>) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: a new inotify instance; the result is checked.
+    let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if raw < 0 {
+        return;
+    }
+    // SAFETY: a fresh descriptor nothing else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mask = libc::IN_CREATE
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE
+        | libc::IN_ATTRIB
+        | libc::IN_CLOSE_WRITE;
+    // SAFETY: a NUL-terminated path and a live inotify descriptor.
+    if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/etc".as_ptr(), mask) } < 0 {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("dsa-settings-zone".into())
+        .spawn(move || {
+            let mut buffer = vec![0u8; 4096];
+            loop {
+                // SAFETY: the buffer and its length describe the same memory.
+                let read =
+                    unsafe { libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+                if read <= 0 {
+                    return;
+                }
+                if names_localtime(&buffer[..read as usize]) && tx.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+}
+
+/// Whether a read of inotify events names `localtime`, the time zone's link in `/etc`.
+pub fn names_localtime(events: &[u8]) -> bool {
+    // struct inotify_event: wd, mask, cookie and len (4 bytes each), then len bytes of name.
+    let mut at = 0;
+    while at + 16 <= events.len() {
+        let len = u32::from_ne_bytes([
+            events[at + 12],
+            events[at + 13],
+            events[at + 14],
+            events[at + 15],
+        ]) as usize;
+        let name = events.get(at + 16..at + 16 + len).unwrap_or_default();
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        if name == b"localtime" {
+            return true;
+        }
+        at += 16 + len;
+    }
+    false
 }
 
 fn localtime_changed_at() -> Option<SystemTime> {
@@ -315,22 +380,13 @@ impl SystemSettingsSource for DesktopSettings {
     }
 
     fn wait_for_change(&mut self, timeout: Duration) -> bool {
-        let changed_by_portal = match &self.changes {
-            Some(changes) => {
-                let got = changes.recv_timeout(timeout).is_ok();
-                // Several settings often change at once; one read covers them all.
-                while changes.try_recv().is_ok() {}
-                got
-            }
-            None => {
-                thread::sleep(timeout);
-                false
-            }
-        };
+        let changed = self.changes.recv_timeout(timeout).is_ok();
+        // Several settings often change at once; one read covers them all.
+        while self.changes.try_recv().is_ok() {}
         let localtime = localtime_changed_at();
         let zone_changed = localtime != self.localtime;
         self.localtime = localtime;
-        changed_by_portal || zone_changed
+        changed || zone_changed
     }
 }
 
@@ -395,6 +451,32 @@ pub fn accent_from_rgb(channels: &[f64]) -> Option<u32> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// One inotify event for `name`, padded with NULs to `len` bytes as the kernel does.
+    fn inotify_event(name: &str, len: usize) -> Vec<u8> {
+        let mut event = Vec::new();
+        event.extend_from_slice(&1i32.to_ne_bytes());
+        event.extend_from_slice(&(libc::IN_CREATE).to_ne_bytes());
+        event.extend_from_slice(&0u32.to_ne_bytes());
+        event.extend_from_slice(&(len as u32).to_ne_bytes());
+        let mut padded = name.as_bytes().to_vec();
+        padded.resize(len, 0);
+        event.extend_from_slice(&padded);
+        event
+    }
+
+    #[test]
+    fn fr26_the_time_zone_is_read_again_on_its_links_inotify_event_not_a_timer() {
+        assert!(names_localtime(&inotify_event("localtime", 16)));
+        // Among others in one read.
+        let mut both = inotify_event("hosts", 16);
+        both.extend(inotify_event("localtime", 16));
+        assert!(names_localtime(&both));
+        // Another file in /etc wakes nothing.
+        assert!(!names_localtime(&inotify_event("hostname", 16)));
+        assert!(!names_localtime(&inotify_event("localtime.new", 16)));
+        assert!(!names_localtime(&[]));
+    }
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs

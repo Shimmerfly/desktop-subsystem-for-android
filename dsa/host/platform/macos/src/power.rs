@@ -5,35 +5,28 @@
 //! own ([`watch`]) with its own run loop:
 //!
 //! - The battery comes from IOKit's power sources (`IOPSCopyPowerSourcesInfo`), read again
-//!   whenever IOKit says they changed (`IOPSNotificationCreateRunLoopSource`) and every
-//!   [`POLL`] in case a change goes unannounced. [`from_power_sources`] turns them into the
-//!   state every host hands its guests.
+//!   whenever IOKit says they changed (`IOPSNotificationCreateRunLoopSource`).
+//!   [`from_power_sources`] turns them into the state every host hands its guests.
 //! - Low Power Mode (`NSProcessInfo.isLowPowerModeEnabled`) is the guest's battery saver. It
-//!   is read every [`SAVER_POLL`], because it caps the guest display's refresh rate, which
-//!   has to follow within a second.
+//!   is read again when Foundation says it changed
+//!   (`NSProcessInfoPowerStateDidChangeNotification`), so the guest display's refresh rate
+//!   follows at once.
 //! - The sleep comes from IOKit's root power domain (`IORegisterForSystemPower`). Before the
 //!   Mac sleeps every Android is told and puts its data on disk, and the agent holds the sleep
 //!   until they answer or [`dsa_host_core::power::SLEEP_WAIT`] passes, then lets it go on
 //!   (`IOAllowPowerChange`). When the Mac wakes every Android has its clock set.
 //!
 //! - The memory comes from the kernel's memory pressure level
-//!   (`kern.memorystatus_vm_pressure_level`), read every [`SAVER_POLL`]. While macOS says
+//!   (`kern.memorystatus_vm_pressure_level`), read again at each change of it that the kernel
+//!   reports (a dispatch source of `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`). While macOS says
 //!   memory is under pressure ([`memory_low_at`]), every Android is told the Mac is short of
 //!   memory and gives back what it can spare, cached app processes first.
 //!
 //! Each reading goes to the agent's [`dsa_host_core::power::PowerHub`], which passes on only
-//! what changed, the same as on the other hosts.
-
-use std::time::Duration;
+//! what changed, the same as on the other hosts. The thread sleeps in its run loop until one
+//! of these reports comes; nothing wakes it on a timer.
 
 use dsa_host_core::power::{PowerState, SleepEvent};
-
-/// How often [`watch`] reads Low Power Mode: often enough that the guest's display follows
-/// within a second. Reading it is a property of the process's info.
-pub const SAVER_POLL: Duration = Duration::from_millis(500);
-
-/// How often [`watch`] reads the power sources without IOKit saying they changed.
-pub const POLL: Duration = Duration::from_secs(10);
 
 /// `kIOPSInternalBatteryType`: a battery inside the Mac, as opposed to a UPS.
 pub const INTERNAL_BATTERY: &str = "InternalBattery";
@@ -154,16 +147,15 @@ mod mac {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread;
-    use std::time::Instant;
 
+    use block2::RcBlock;
     use objc2::msg_send;
+    use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
 
     use dsa_host_core::power::{PowerHub, PowerState};
 
-    use super::{
-        from_power_sources, memory_low_at, needs_answer, sleep_event, PowerSource, POLL, SAVER_POLL,
-    };
+    use super::{from_power_sources, memory_low_at, needs_answer, sleep_event, PowerSource};
 
     type CFTypeRef = *const c_void;
     type IONotificationPortRef = *mut c_void;
@@ -196,6 +188,39 @@ mod mac {
         fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
         fn CFRunLoopRemoveSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
         fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: u8) -> i32;
+        fn CFRunLoopStop(run_loop: CFTypeRef);
+    }
+
+    /// `dispatch_source_t`, `dispatch_queue_t`.
+    type Dispatch = *mut c_void;
+
+    extern "C" {
+        static _dispatch_source_type_memorypressure: c_void;
+        fn dispatch_get_global_queue(identifier: isize, flags: usize) -> Dispatch;
+        fn dispatch_source_create(
+            kind: *const c_void,
+            handle: usize,
+            mask: usize,
+            queue: Dispatch,
+        ) -> Dispatch;
+        fn dispatch_set_context(object: Dispatch, context: *mut c_void);
+        fn dispatch_source_set_event_handler_f(
+            source: Dispatch,
+            handler: extern "C" fn(*mut c_void),
+        );
+        fn dispatch_resume(object: Dispatch);
+        fn dispatch_source_cancel(source: Dispatch);
+        fn dispatch_release(object: Dispatch);
+    }
+
+    /// `DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN |
+    /// DISPATCH_MEMORYPRESSURE_CRITICAL`: every level the kernel moves between.
+    const MEMORY_PRESSURE_LEVELS: usize = 0x1 | 0x2 | 0x4;
+
+    /// Stops the power thread's run loop, given as `context`, so it reads again.
+    extern "C" fn wake_run_loop(context: *mut c_void) {
+        // SAFETY: the run loop of the power thread, which outlives the source that calls this.
+        unsafe { CFRunLoopStop(context as CFTypeRef) };
     }
 
     #[link(name = "IOKit", kind = "framework")]
@@ -486,21 +511,81 @@ mod mac {
             source
         };
 
+        // Low Power Mode turned on or off, from any thread: the run loop stops and reads again.
+        let saver_observer = {
+            let run_loop_address = run_loop as usize;
+            let block = RcBlock::new(move |_notice: *mut AnyObject| {
+                // SAFETY: this thread's run loop, which outlives the observer removed below.
+                unsafe { CFRunLoopStop(run_loop_address as CFTypeRef) };
+            });
+            // SAFETY: the default notification center and a block it keeps until removed.
+            unsafe {
+                let centers = crate::objc::class(c"NSNotificationCenter");
+                let center: *mut AnyObject = match centers {
+                    Ok(centers) => msg_send![centers, defaultCenter],
+                    Err(_) => std::ptr::null_mut(),
+                };
+                if center.is_null() {
+                    None
+                } else {
+                    let name =
+                        crate::objc::ns_string("NSProcessInfoPowerStateDidChangeNotification");
+                    let observer: *mut AnyObject = msg_send![
+                        center,
+                        addObserverForName: &*name,
+                        object: std::ptr::null::<AnyObject>(),
+                        queue: std::ptr::null::<AnyObject>(),
+                        usingBlock: &*block
+                    ];
+                    Retained::retain(observer).map(|observer| (center, observer))
+                }
+            }
+        };
+        if saver_observer.is_none() {
+            eprintln!(
+                "power: Low Power Mode cannot be followed; Android is not told when it turns"
+            );
+        }
+        // The kernel's memory pressure level moved: the run loop stops and reads again.
+        // SAFETY: a dispatch source on a global queue, whose context is this thread's run loop,
+        // cancelled and released below before the run loop goes.
+        let pressure_source = unsafe {
+            let source = dispatch_source_create(
+                &_dispatch_source_type_memorypressure as *const c_void,
+                0,
+                MEMORY_PRESSURE_LEVELS,
+                dispatch_get_global_queue(0, 0),
+            );
+            if !source.is_null() {
+                dispatch_set_context(source, run_loop as *mut c_void);
+                dispatch_source_set_event_handler_f(source, wake_run_loop);
+                dispatch_resume(source);
+            }
+            source
+        };
+        if pressure_source.is_null() {
+            eprintln!("power: the Mac's memory pressure cannot be followed");
+        }
+
         let mut battery = read();
         hub.update(battery);
-        let mut read_at = Instant::now();
         let mut memory_low = false;
+        let mut first = true;
         while !stop.load(Ordering::Relaxed) {
-            // SAFETY: runs this thread's run loop, where the callbacks above are called.
-            let result = unsafe { CFRunLoopRunInMode(mode, SAVER_POLL.as_secs_f64(), 1) };
-            if result == RUN_FINISHED {
-                // No source to wait on: wait here instead.
-                thread::sleep(SAVER_POLL);
+            if !first {
+                // SAFETY: runs this thread's run loop, where the callbacks above are called,
+                // until a source fires or a report stops it.
+                let result = unsafe { CFRunLoopRunInMode(mode, 1.0e10, 1) };
+                if result == RUN_FINISHED {
+                    // No source to wait on: only a report can stop a run, and none will.
+                    eprintln!("power: nothing reports the Mac's power; it is not followed");
+                    break;
+                }
+                if result == RUN_HANDLED_SOURCE {
+                    battery = read();
+                }
             }
-            if result == RUN_HANDLED_SOURCE || read_at.elapsed() >= POLL {
-                battery = read();
-                read_at = Instant::now();
-            }
+            first = false;
             hub.update(PowerState {
                 power_saver: low_power_mode(),
                 ..battery
@@ -518,6 +603,17 @@ mod mac {
             }
         }
 
+        // SAFETY: the observer and the dispatch source made above, ended before the run loop
+        // they stop goes.
+        unsafe {
+            if let Some((center, observer)) = &saver_observer {
+                let _: () = msg_send![*center, removeObserver: &**observer];
+            }
+            if !pressure_source.is_null() {
+                dispatch_source_cancel(pressure_source);
+                dispatch_release(pressure_source);
+            }
+        }
         // SAFETY: the sources and the registration made above, ended before the context they
         // call into is freed.
         unsafe {
