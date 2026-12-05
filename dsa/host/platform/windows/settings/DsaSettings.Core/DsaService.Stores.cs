@@ -2,8 +2,9 @@ using System.Text.Json;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>The alternative stores: ONE store, Aurora Store and F-Droid, which <c>dsa stores</c>
-/// downloads from each project's official site, checks and installs on the user's request.</summary>
+/// <summary>The alternative stores: ONE store, Aurora Store, F-Droid and microG, which
+/// <c>dsa stores</c> downloads from each project's official site, checks and installs on the
+/// user's request.</summary>
 public sealed partial class DsaService
 {
     /// <summary>The stores, as a service from before <c>dsa stores</c> would have listed them, so
@@ -13,11 +14,13 @@ public sealed partial class DsaService
         new AltStoreInfo("onestore", "ONE store", "com.skt.skaf.A000Z00040", "https://m.onestore.co.kr/", false, ""),
         new AltStoreInfo("aurora", "Aurora Store", "com.aurora.store", "https://auroraoss.com/", false, ""),
         new AltStoreInfo("fdroid", "F-Droid", "org.fdroid.fdroid", "https://f-droid.org/", false, ""),
+        new AltStoreInfo("microg", "microG", "com.google.android.gms", "https://microg.org/", false, ""),
     };
 
     /// <summary>Reads what <c>dsa stores ... --json</c> prints: <c>stores</c>, each with its
-    /// <c>id</c>, <c>name</c>, <c>package</c>, <c>homepage</c>, <c>installed</c> and
-    /// <c>version</c>.</summary>
+    /// <c>id</c>, <c>name</c>, <c>package</c>, <c>homepage</c>, <c>installed</c>,
+    /// <c>version</c> and <c>blocked_by</c> (what stands in the way of installing it:
+    /// <c>google_play</c> for microG while Google Play is installed).</summary>
     public static IReadOnlyList<AltStoreInfo> ReadStores(JsonElement json)
     {
         if (!json.TryGetProperty("stores", out var stores) || stores.ValueKind != JsonValueKind.Array)
@@ -27,7 +30,10 @@ public sealed partial class DsaService
         return stores.EnumerateArray()
             .Where(s => s.ValueKind == JsonValueKind.Object)
             .Select(s => new AltStoreInfo(String(s, "id"), String(s, "name"), String(s, "package"),
-                WebAddress(s, "homepage", ""), Bool(s, "installed"), String(s, "version")))
+                WebAddress(s, "homepage", ""), Bool(s, "installed"), String(s, "version"))
+            {
+                BlockedBy = String(s, "blocked_by"),
+            })
             .Where(s => s.Id.Length > 0)
             .ToList();
     }
@@ -62,4 +68,10 @@ public sealed record AltStoreInfo(
     string Package,
     string Homepage,
     bool Installed,
-    string Version);
+    string Version)
+{
+    /// <summary>What stands in the way of installing it: <c>google_play</c> for microG while
+    /// Google Play is installed, since both take the same package names; empty when
+    /// nothing does.</summary>
+    public string BlockedBy { get; init; } = "";
+}

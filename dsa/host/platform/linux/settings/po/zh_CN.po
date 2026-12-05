@@ -1881,6 +1881,12 @@ msgstr "其他应用商店"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。\nDSA 不附带这些应用商店，各名称是其所有者的商标。\n已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "已安装 Google Play 时不可用：microG 使用相同的软件包名称。请先移除 Google Play。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "已安装 microG 时不可用：Google Play 使用相同的软件包名称。请先卸载 microG。"
+
 msgid "Installed, version {0}"
 msgstr "已安装，版本 {0}"
 

@@ -2794,6 +2794,12 @@ Android はこれを拒否します。</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>開く</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>ゲーム</value>
   </data>

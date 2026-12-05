@@ -5016,6 +5016,7 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
         ("onestore", "onestore"),
         ("Aurora", "aurora"),
         ("fdroid", "fdroid"),
+        ("microG", "microg"),
     ] {
         let install = parse(&args(&format!("stores install {name} --progress --json"))).unwrap();
         assert_eq!(install.command, Cmd::StoresInstall);
@@ -5036,14 +5037,61 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
         version_name: "4.8.4".into(),
         ..Default::default()
     };
-    let json = dsa_cli::stores_json(&alt_stores::states(&[app]));
+    let json = dsa_cli::stores_json(&dsa_cli::store_rows(
+        &[app],
+        false,
+        &alt_stores::PlayPackages::default(),
+    ));
     let stores = json["stores"].as_array().unwrap();
     let ids: Vec<&str> = stores.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["onestore", "aurora", "fdroid"]);
+    assert_eq!(ids, ["onestore", "aurora", "fdroid", "microg"]);
     assert_eq!(stores[0]["installed"], false);
     assert_eq!(stores[1]["installed"], true);
     assert_eq!(stores[1]["version"], "4.8.4");
     assert_eq!(stores[2]["package"], "org.fdroid.fdroid");
+    assert_eq!(stores[3]["package"], "com.google.android.gms");
+    assert_eq!(stores[3]["homepage"], "https://microg.org/");
+    for store in stores {
+        assert!(store["blocked_by"].is_null(), "{store}");
+    }
+}
+
+#[test]
+fn fr43_microg_and_google_play_exclude_each_other() {
+    use dsa_host_core::alt_stores;
+    // Google Play installed: microG's row says so, with the reason, and the app stores do not.
+    let rows = dsa_cli::store_rows(&[], true, &alt_stores::PlayPackages::default());
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores[3]["id"], "microg");
+    assert_eq!(stores[3]["blocked_by"], "google_play");
+    assert!(stores[3]["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("Google Play is installed"));
+    for store in &stores[..3] {
+        assert!(store["blocked_by"].is_null(), "{store}");
+    }
+    let text = dsa_cli::describe_stores(&rows);
+    assert!(
+        text.contains("cannot be installed now: Google Play is installed"),
+        "{text}"
+    );
+    // microG installed: Google Play's status says why it cannot be installed.
+    let status = dsa_host_core::host_api::GappsStatus {
+        package: None,
+        guest: None,
+        restart_needed: false,
+        reinstall_needed: false,
+        services_update_needed: false,
+    };
+    let json = dsa_cli::gapps_json(&status, Some(alt_stores::Exclusion::MicrogInstalled));
+    assert_eq!(json["blocked_by"], "microg");
+    assert!(json["blocked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("microG is installed"));
+    assert!(dsa_cli::gapps_json(&status, None)["blocked_by"].is_null());
 }
 
 /// LiteGapps' file host, from memory: one x86_64 build for API level 36.

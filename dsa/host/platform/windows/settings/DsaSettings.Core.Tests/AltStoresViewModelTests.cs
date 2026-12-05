@@ -12,12 +12,21 @@ public class AltStoresViewModelTests
         "{\"render_gpu\":\"display\",\"freeze\":false,\"program_updates\":true,\"image_updates\":true," +
         "\"program_updates_available\":true,\"image_updates_available\":false,\"version\":\"0.0.9\"}";
 
-    private static string Stores(bool auroraInstalled) =>
+    private static string Stores(bool auroraInstalled, string microg = "\"installed\":false,\"version\":\"\",\"blocked_by\":null") =>
         "{\"stores\":[" +
         "{\"id\":\"onestore\",\"name\":\"ONE store\",\"package\":\"com.skt.skaf.A000Z00040\",\"homepage\":\"https://m.onestore.co.kr/\",\"installed\":false,\"version\":\"\"}," +
         "{\"id\":\"aurora\",\"name\":\"Aurora Store\",\"package\":\"com.aurora.store\",\"homepage\":\"https://auroraoss.com/\",\"installed\":" +
         (auroraInstalled ? "true" : "false") + ",\"version\":\"" + (auroraInstalled ? "4.8.4" : "") + "\"}," +
-        "{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\",\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\"}]}";
+        "{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\",\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\"}," +
+        "{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\",\"homepage\":\"https://microg.org/\"," + microg + "}]}";
+
+    private static string Gapps(bool installed, string? blockedBy) =>
+        "{\"package\":" + (installed
+            ? "{\"variant\":\"core\",\"version\":\"20261001\",\"android_version\":\"16.0\",\"sdk\":36,\"arch\":\"x86_64\",\"file\":\"f.zip\",\"source\":\"https://example.com/f.zip\",\"md5\":\"00\"}"
+            : "null") +
+        ",\"installed\":" + (installed ? "true" : "false") + ",\"android\":null,\"restart_needed\":false," +
+        "\"blocked_by\":" + (blockedBy is null ? "null" : "\"" + blockedBy + "\"") +
+        ",\"terms_url\":\"https://policies.google.com/terms\",\"registration_url\":\"https://www.google.com/android/uncertified/\"}";
 
     public AltStoresViewModelTests()
     {
@@ -35,7 +44,7 @@ public class AltStoresViewModelTests
         var cli = Cli().Answer("stores install aurora --json", Stores(true));
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        Assert.Equal(new[] { "ONE store", "Aurora Store", "F-Droid" }, vm.AltStores.Select(r => r.Name));
+        Assert.Equal(new[] { "ONE store", "Aurora Store", "F-Droid", "microG" }, vm.AltStores.Select(r => r.Name));
         Assert.All(vm.AltStores, r =>
         {
             Assert.Equal("AltStore_NotInstalled", r.Status);
@@ -71,19 +80,57 @@ public class AltStoresViewModelTests
     }
 
     [Fact]
-    public async Task Fr43_a_service_that_cannot_list_the_stores_still_offers_all_three()
+    public async Task Fr43_a_service_that_cannot_list_the_stores_still_offers_every_store()
     {
         var cli = new FakeCli().Answer("settings --json", Settings).Fail("gpus --json", "dsa: no GPU list");
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        Assert.Equal(new[] { "onestore", "aurora", "fdroid" }, vm.AltStores.Select(r => r.Id));
+        Assert.Equal(new[] { "onestore", "aurora", "fdroid", "microg" }, vm.AltStores.Select(r => r.Id));
+    }
+
+    [Fact]
+    public async Task Fr43_microg_and_google_play_exclude_each_other()
+    {
+        // Google Play installed: microG's button is off and its row says why.
+        var cli = Cli()
+            .Answer("stores status --json", Stores(false, "\"installed\":false,\"version\":\"\",\"blocked_by\":\"google_play\""))
+            .Answer("gapps status --json", Gapps(true, null));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        var microg = vm.AltStores[3];
+        Assert.Equal("microg", microg.Id);
+        Assert.False(microg.CanInstall);
+        Assert.Equal("AltStore_BlockedByGooglePlay", microg.Status);
+        Assert.All(vm.AltStores.Take(3), r => Assert.True(r.CanInstall));
+        await vm.InstallStoreAsync("microg");
+        Assert.DoesNotContain("stores install microg --json", cli.Calls);
+
+        // microG installed: Google Play's Install is off and the section says why.
+        var installed = "\"installed\":true,\"version\":\"0.3.18.252432\",\"blocked_by\":null";
+        cli = Cli()
+            .Answer("stores status --json", Stores(false))
+            .Answer("stores install microg --json", Stores(false, installed))
+            .Answer("gapps status --json", Gapps(false, null));
+        vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        Assert.True(vm.AltStores[3].CanInstall);
+        Assert.True(vm.CanInstallGapps);
+        Assert.False(vm.GappsBlocked);
+        // The install asks where Google Play stands again, which now names microG.
+        cli.Answer("gapps status --json", Gapps(false, "microg"));
+        await vm.InstallStoreAsync("microg");
+        Assert.Contains("stores install microg --json", cli.Calls);
+        Assert.Equal("AltStore_InstalledVersion", vm.AltStores[3].Status);
+        Assert.True(vm.GappsBlocked);
+        Assert.False(vm.CanInstallGapps);
+        Assert.Equal("Gapps_BlockedByMicrog", vm.GappsBlockedText);
     }
 
     private static readonly string[] Keys =
     {
         "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
         "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed", "AltStoreInstallButton.Content",
-        "AltStoreOpenButton.Content",
+        "AltStoreOpenButton.Content", "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog",
     };
 
     [Theory]

@@ -59,6 +59,9 @@ public struct GappsInfo: Equatable, Sendable {
     /// so Google sign-in fails until the image is made again: by an install, or by the service
     /// at Android's next start, which downloads the packages again since none is kept.
     public var servicesUpdateNeeded: Bool = false
+    /// What stands in the way of installing Google Play: `microg` while microG is installed,
+    /// since both take the same package names; empty when nothing does.
+    public var blockedBy: String = ""
 
     public static let defaultTermsUrl = "https://policies.google.com/terms"
     public static let defaultRegistrationUrl = "https://www.google.com/android/uncertified/"
@@ -94,7 +97,8 @@ public extension DsaService {
             termsUrl: terms.isEmpty ? GappsInfo.defaultTermsUrl : terms,
             registrationUrl: registration.isEmpty ? GappsInfo.defaultRegistrationUrl : registration,
             reinstallNeeded: json.bool("reinstall_needed"),
-            servicesUpdateNeeded: json.bool("services_update_needed"))
+            servicesUpdateNeeded: json.bool("services_update_needed"),
+            blockedBy: json.string("blocked_by"))
     }
 
     func gapps() async throws -> GappsInfo {
@@ -138,6 +142,9 @@ public final class GappsViewModel: ObservableObject {
     @Published public private(set) var error: String?
     @Published public private(set) var isBusy = false
     @Published public private(set) var isInstalling = false
+    /// Run after Google Play is installed or removed: microG and Google Play take the same
+    /// package names, so the alternative stores item reads where microG stands again.
+    public var googlePlayChanged: (() async -> Void)?
 
     public init(service: DsaService, text: TextSource) {
         self.service = service
@@ -149,7 +156,14 @@ public final class GappsViewModel: ObservableObject {
     public var hasPackage: Bool { info?.package != nil }
     /// Install is offered while no package is installed, while the installed one must be
     /// installed again, and while its Google Play services do not work on this Android.
-    public var canInstall: Bool { canChange && (!hasPackage || reinstallNeeded || servicesUpdateNeeded) }
+    public var canInstall: Bool {
+        canChange && !blocked && (!hasPackage || reinstallNeeded || servicesUpdateNeeded)
+    }
+    /// microG is installed, which takes the same package names as Google Play, so Google Play
+    /// cannot be installed until microG is removed.
+    public var blocked: Bool { info?.blockedBy == "microg" }
+    /// Why Install is off while microG is installed; empty otherwise.
+    public var blockedText: String { blocked ? text.get("Gapps_BlockedByMicrog") : "" }
     /// The installed package's own Google Play services do not work on this Android.
     public var servicesUpdateNeeded: Bool { hasPackage && (info?.servicesUpdateNeeded ?? false) }
     /// What to do about Google Play services that do not work here; empty otherwise.
@@ -241,6 +255,7 @@ public final class GappsViewModel: ObservableObject {
         }
         isBusy = false
         isInstalling = false
+        await googlePlayChanged?()
     }
 
     /// Reads where Google Play stands. A service that cannot say leaves the item unknown, with

@@ -1881,6 +1881,12 @@ msgstr "Cửa hàng thay thế"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác.\nDSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu.\nCác cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước."
+
 msgid "Installed, version {0}"
 msgstr "Đã cài đặt, phiên bản {0}"
 

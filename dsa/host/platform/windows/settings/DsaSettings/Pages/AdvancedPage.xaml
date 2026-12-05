@@ -312,6 +312,8 @@
                                        Visibility="{Binding HasGappsServicesSource, Converter={StaticResource Visible}}" />
                             <TextBlock Text="{Binding GappsServicesUpdateText, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding GappsServicesUpdateNeeded, Converter={StaticResource Visible}}" />
+                            <TextBlock Text="{Binding GappsBlockedText, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                                       Visibility="{Binding GappsBlocked, Converter={StaticResource Visible}}" />
                             <TextBlock Text="{l:Text GappsCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>

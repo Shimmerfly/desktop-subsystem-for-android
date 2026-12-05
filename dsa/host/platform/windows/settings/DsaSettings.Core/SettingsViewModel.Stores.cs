@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Dsa.Settings.Core;
 
 /// <summary>One row of the alternative stores section: the store's plain name, one line on
-/// where it stands, and which of its buttons work.</summary>
+/// where it stands (or why it cannot be installed now), and which of its buttons work.</summary>
 public sealed record AltStoreRow(
     string Id,
     string Name,
@@ -38,6 +38,10 @@ public sealed partial class SettingsViewModel
         {
             status = string.Format(CultureInfo.CurrentCulture, _text.Get("AltStore_Failed"), error);
         }
+        else if (store.BlockedBy == "google_play" && !store.Installed)
+        {
+            status = _text.Get("AltStore_BlockedByGooglePlay");
+        }
         else if (store.Installed)
         {
             status = store.Version.Length > 0
@@ -49,7 +53,7 @@ public sealed partial class SettingsViewModel
             status = _text.Get("AltStore_NotInstalled");
         }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
-            CanInstall: !_busy && !store.Installed,
+            CanInstall: !_busy && !store.Installed && store.BlockedBy.Length == 0,
             CanOpen: !_busy && store.Installed,
             IsInstalling: installing,
             IsInstalled: store.Installed);
@@ -72,7 +76,7 @@ public sealed partial class SettingsViewModel
 
     public async Task InstallStoreAsync(string id)
     {
-        if (_busy || _stores.All(s => s.Id != id))
+        if (_busy || _stores.FirstOrDefault(s => s.Id == id) is not { BlockedBy.Length: 0 })
         {
             return;
         }
@@ -94,6 +98,12 @@ public sealed partial class SettingsViewModel
             _busy = false;
             _installingStore = null;
             ChangedAll();
+        }
+        if (id == "microg")
+        {
+            // microG and Google Play take the same package names: the Google Play item now
+            // says why it cannot be installed.
+            await LoadGappsAsync().ConfigureAwait(true);
         }
     }
 

@@ -2794,6 +2794,12 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Buka</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Game</value>
   </data>

@@ -42,7 +42,15 @@ public sealed partial class SettingsViewModel
     /// must be installed again, and while its Google Play services do not work on this
     /// Android.</summary>
     public bool CanInstallGapps =>
-        CanChange && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+        CanChange && !GappsBlocked
+        && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+
+    /// <summary>microG is installed, which takes the same package names as Google Play, so
+    /// Google Play cannot be installed until microG is removed.</summary>
+    public bool GappsBlocked => _gapps is { BlockedBy: "microg" };
+
+    /// <summary>Why Install is off while microG is installed.</summary>
+    public string GappsBlockedText => GappsBlocked ? _text.Get("Gapps_BlockedByMicrog") : "";
 
     /// <summary>The installed package's own Google Play services are in use on an Android where
     /// they do not work, so Google sign-in fails until Google Play is installed again (or the
@@ -164,5 +172,8 @@ public sealed partial class SettingsViewModel
             _installingGapps = false;
             ChangedAll();
         }
+        // microG and Google Play take the same package names: the microG row now says
+        // whether it can be installed.
+        await LoadStoresAsync().ConfigureAwait(true);
     }
 }
