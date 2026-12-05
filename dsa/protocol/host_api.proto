@@ -661,7 +661,11 @@ message PrintJobOffer {
 }
 
 // A document the app wrote for one of the client's LayOutPrintJob requests: a PDF of `size`
-// bytes, whose PrintJobData pieces follow in order.
+// bytes. When `in_region` is true it lies in the memory the Android VM shares with the host for
+// print documents, `size` bytes from `region_offset`, and no pieces follow: the client reads it
+// there in its own view of that memory (the view's header carries `region_id`) and answers
+// with ReleasePrintJobDocument once it reads it no more. Otherwise its PrintJobData pieces
+// follow in order.
 message PrintJobDocument {
   uint32 job_id = 1;
   uint32 layout_id = 2;
@@ -670,6 +674,9 @@ message PrintJobDocument {
   uint32 page_count = 4;
   // The pages of the whole document the PDF holds, in order; empty when it holds every page.
   repeated PrintPageRange written = 5;
+  bool in_region = 6;
+  uint64 region_id = 7;
+  uint64 region_offset = 8;
 }
 
 // One piece of a document, at most 1 MiB. The piece that reaches the document's size ends it.
@@ -725,11 +732,20 @@ enum PrintOutcome {
 }
 
 // Tells the caller's Android what became of one of its print jobs. Answered with Done, also
-// for a job Android no longer has.
+// for a job Android no longer has. Every document of the job the client was given in the shared
+// memory is released with it.
 message ReportPrintJob {
   uint32 job_id = 1;
   PrintOutcome outcome = 2;
   string message = 3;
+}
+
+// The client reads a document it was given in the shared memory (PrintJobDocument.in_region) no
+// more: the service may hand that memory to the next document. Answered with Done, also for a
+// document it no longer holds. A client whose watch ends releases every document it was given.
+message ReleasePrintJobDocument {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
 }
 
 // Turns the connection into the geocoding of the caller's Android: after the answer (Done),
@@ -3410,6 +3426,7 @@ message Request {
     WatchPrintJobs watch_print_jobs = 120;
     ReportPrintJob report_print_job = 121;
     LayOutPrintJob lay_out_print_job = 122;
+    ReleasePrintJobDocument release_print_job_document = 123;
     WatchLocation watch_location = 200;
     InstallArmTranslation install_arm_translation = 72;
     GetArmTranslation get_arm_translation = 73;

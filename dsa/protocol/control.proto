@@ -2129,7 +2129,9 @@ message VideoSlotReturned {
 // names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
 // (which the guest only reads: the renderer's table of which part of the other each guest process
 // may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-// copies); the guest hands the kernel both at once.
+// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
 message GuestSharedMemory {
   string name = 1;
   uint64 guest_physical_address = 2;
@@ -3167,6 +3169,13 @@ message PrintJob {
 // agent passes them to the app's layout and write calls and answers with PrintDocument, or
 // with PrintLayoutFailed. A newer PrintLayout for the same job replaces one still under way,
 // which the agent cancels in the app.
+//
+// When the host shares memory with the guest for print documents (GuestSharedMemory named
+// "print_documents"), the layout names a slot of it: the agent writes the app's PDF there, once,
+// and the host reads it where it lies, so the document crosses the channel without a copy. The
+// slot is the guest's to write until the agent answers this layout, once, with PrintDocument or
+// PrintLayoutFailed (a layout a newer one replaced is answered too), or cancels its job with
+// PrintJobCancel, or its connection ends; only then does the host hand the slot out again.
 message PrintLayout {
   uint32 job_id = 1;
   // The host's number for this layout, rising within the job; the answer carries it.
@@ -3184,10 +3193,17 @@ message PrintLayout {
   bool preview = 9;
   // The pages to write; empty for every page.
   repeated PrintPageRange pages = 10;
+  // The slot for the document: `slot_length` bytes from `slot_offset` of the shared region whose
+  // header carries `region_id`. A `slot_length` of 0 names no slot, and the document comes in
+  // PrintJobChunk pieces.
+  uint64 region_id = 11;
+  uint64 slot_offset = 12;
+  uint64 slot_length = 13;
 }
 
 // Guest to host: the document the app wrote for a PrintLayout. It is a PDF of `size` bytes, at
-// most 128 MiB, whose PrintJobChunk pieces follow in order.
+// most 128 MiB. When `in_slot` is true it lies at the start of the slot the layout named and no
+// pieces follow; otherwise its PrintJobChunk pieces follow in order.
 message PrintDocument {
   uint32 job_id = 1;
   uint32 layout_id = 2;
@@ -3196,6 +3212,8 @@ message PrintDocument {
   uint32 page_count = 4;
   // The pages of the whole document the PDF holds, in order; empty when it holds every page.
   repeated PrintPageRange written = 5;
+  // The PDF lies in the layout's slot.
+  bool in_slot = 6;
 }
 
 // Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
@@ -3217,7 +3235,9 @@ message PrintLayoutFailed {
 }
 
 // Guest to host: the job was canceled in Android, by the app or the user, or the app went
-// away. The host closes its print dialog, or stops printing, and sends no result for it.
+// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+// agent also sends it once a job the host answered has ended with the app. Either way it says
+// the agent writes no slot of the job any more.
 message PrintJobCancel {
   uint32 job_id = 1;
 }

@@ -876,6 +876,26 @@ std::map<std::string, v1::Envelope> Cases() {
     second->set_last(3);
   }
   {
+    v1::PrintDocument* document = cases["print_document_in_slot"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    document->set_in_slot(true);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout_slot"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_color(true);
+    layout->set_dpi(300);
+    layout->set_region_id(0x1122334455667788ULL);
+    layout->set_slot_offset(65536);
+    layout->set_slot_length(4194304);
+  }
+  {
     v1::PrintLayoutFailed* failed = cases["print_layout_failed"].mutable_print_layout_failed();
     failed->set_job_id(5);
     failed->set_layout_id(2);

@@ -1446,6 +1446,18 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 size: 1000,
                 page_count: 3,
                 written: vec![PrintPageRange { first: 3, last: 3 }],
+                in_slot: false,
+            })),
+        ),
+        (
+            "print_document_in_slot",
+            wrap(Body::PrintDocument(PrintDocument {
+                job_id: 5,
+                layout_id: 2,
+                size: 1000,
+                page_count: 3,
+                written: Vec::new(),
+                in_slot: true,
             })),
         ),
         (
@@ -1494,6 +1506,9 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     PrintPageRange { first: 0, last: 1 },
                     PrintPageRange { first: 3, last: 3 },
                 ],
+                region_id: 0,
+                slot_offset: 0,
+                slot_length: 0,
             })),
         ),
         (
@@ -1502,6 +1517,24 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 job_id: 5,
                 layout_id: 2,
                 message: "the app failed".into(),
+            })),
+        ),
+        (
+            "print_layout_slot",
+            wrap(Body::PrintLayout(PrintLayout {
+                job_id: 5,
+                layout_id: 2,
+                media_width_mils: 8268,
+                media_height_mils: 11693,
+                landscape: false,
+                color: true,
+                duplex: PrintDuplex::None as i32,
+                dpi: 300,
+                preview: false,
+                pages: Vec::new(),
+                region_id: 0x1122_3344_5566_7788,
+                slot_offset: 65_536,
+                slot_length: 4_194_304,
             })),
         ),
         (
