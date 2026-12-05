@@ -161,6 +161,9 @@ pub struct Compositor {
     /// Set when the last video decoder closed and its device was let go, so the idle trim
     /// gives back the memory that freed.
     video_let_go: Arc<AtomicBool>,
+    /// Rings the idle trim where what it follows changes: a task, the windows shown or the
+    /// windows that exist, a video decoder let go of.
+    trim_wake: Arc<dsa_host_core::queue::Bells>,
     /// Binds the sensor port, where the guest's sensors HAL reads this computer's sensors.
     /// None in tests, which read no sensors.
     bind_sensors: Option<BindFn>,
@@ -341,6 +344,7 @@ impl Compositor {
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
             video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
             bind_process_pipe: Some(bind_process_pipe),
@@ -386,6 +390,7 @@ impl Compositor {
             tracker: Arc::new(StreamTracker::new()),
             vm_id_slot: VmIdSlot::default(),
             video_let_go: Arc::new(AtomicBool::new(false)),
+            trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
             bind_command: Some(bind_command),
             bind_process_pipe: Some(bind_process_pipe),
@@ -880,6 +885,7 @@ impl Compositor {
         let stop = stop.clone();
         let logger = self.logger.clone();
         let let_go = Arc::clone(&self.video_let_go);
+        let trim_wake = Arc::clone(&self.trim_wake);
         thread::Builder::new()
             .name("dsa-wm-video".into())
             .spawn(move || {
@@ -892,7 +898,10 @@ impl Compositor {
                 let decoders = crate::video_decoder::MediaFoundationDecoders::lazy(
                     Box::new(move |line: &str| probe_log(line)),
                     // The trim gives back what the decoders freed a few seconds later.
-                    Box::new(move || let_go.store(true, Ordering::SeqCst)),
+                    Box::new(move || {
+                        let_go.store(true, Ordering::SeqCst);
+                        trim_wake.ring();
+                    }),
                 );
                 let build = format!("dsa-wm {}", crate::VERSION);
                 dsa_host_core::video::serve(
@@ -1611,6 +1620,7 @@ impl Compositor {
             stop: manager_stop.shared_flag(),
             idle: Arc::clone(&idle),
             device,
+            trim_wake: Arc::clone(&self.trim_wake),
             fronts,
             renderer_generation: self.presenter.clone().map(|presenter| {
                 Box::new(move || presenter.device_generation()) as Box<dyn Fn() -> u64 + Send>
@@ -1681,14 +1691,21 @@ impl Compositor {
             installed_tx = Some(tx);
         }
         let trim_idle = Arc::clone(&idle);
-        let trim_let_go = Arc::clone(&self.video_let_go);
-        let trim_stop = manager_stop.shared_flag();
+        let trim_wakes = trim::Wakes {
+            wake: Arc::clone(&self.trim_wake),
+            quiet_for: {
+                let router = Arc::clone(&quiet_router);
+                Box::new(move || router.quiet_for())
+            },
+            wake_on_next_frame: Box::new(move |bell| quiet_router.wake_on_next_frame(bell)),
+            let_go: Arc::clone(&self.video_let_go),
+        };
+        let trim_stop = manager_stop.clone();
         let trim_logger = self.logger.clone();
         let trim_presence = self.presence.clone();
         let trimmer = thread::Builder::new()
             .name("dsa-wm-trim".into())
             .spawn(move || {
-                let quiet_for = Box::new(move || quiet_router.quiet_for());
                 trim::run(
                     trim_idle,
                     trim::Holdings {
@@ -1697,8 +1714,7 @@ impl Compositor {
                         presence: trim_presence,
                         device: trim_device,
                     },
-                    quiet_for,
-                    trim_let_go,
+                    trim_wakes,
                     trim_stop,
                     trim_logger,
                 )
@@ -1710,6 +1726,7 @@ impl Compositor {
         let watch_connector = (self.local_api_connector)();
         let watch_stop = Arc::clone(stop);
         let watch_logger = self.logger.clone();
+        let task_trim_wake = Arc::clone(&self.trim_wake);
         let watcher = thread::Builder::new()
             .name("dsa-wm-tasks".into())
             .spawn(move || {
@@ -1723,6 +1740,7 @@ impl Compositor {
                             let _ = tx.send((request, Instant::now()));
                         }
                         note_tasks(&idle, &event);
+                        task_trim_wake.ring();
                         watch_events.send(event).is_ok()
                     },
                     watch_stop,

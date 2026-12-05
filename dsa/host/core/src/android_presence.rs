@@ -157,6 +157,27 @@ impl Presence {
         self.released = true;
         true
     }
+
+    /// When [`release_due`](Self::release_due) next says true, while Android is stopped and
+    /// that stop has not been released yet: the end of the linger. `None` while it runs, while
+    /// nothing is known, and once the stop was released, so a thread that waits for it sleeps
+    /// until the state changes.
+    pub fn release_at(&self) -> Option<Instant> {
+        if self.released || self.probing {
+            return None;
+        }
+        match self.phase {
+            Phase::Stopped {
+                since,
+                after_running,
+            } => Some(if after_running {
+                since + self.linger
+            } else {
+                since
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// A [`Presence`] shared between threads: one feeds it, others wait on it.
@@ -164,6 +185,8 @@ impl Presence {
 pub struct SharedPresence {
     presence: Mutex<Presence>,
     changed: Condvar,
+    /// Rung when Android starts or stops running, or a probe begins or ends.
+    bells: crate::queue::Bells,
 }
 
 impl SharedPresence {
@@ -176,6 +199,7 @@ impl SharedPresence {
         Arc::new(SharedPresence {
             presence: Mutex::new(Presence::with_linger(linger)),
             changed: Condvar::new(),
+            bells: crate::queue::Bells::default(),
         })
     }
 
@@ -183,13 +207,26 @@ impl SharedPresence {
         self.presence.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Rings `bell` each time Android starts or stops running here, and when a probe begins or
+    /// ends: a thread that waits for the stop to settle ([`SharedPresence::release_at`]) wakes
+    /// then, and sleeps otherwise.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.bells.add(bell.clone());
+    }
+
     /// [`Presence::observe`], now.
     pub fn observe(&self, state: Option<SessionState>) {
         let mut presence = self.lock();
-        let before = presence.renderer_wanted(Instant::now());
+        let before = (presence.renderer_wanted(Instant::now()), presence.phase);
         presence.observe(state, Instant::now());
-        if presence.renderer_wanted(Instant::now()) != before {
+        let wanted = presence.renderer_wanted(Instant::now());
+        let phase = presence.phase;
+        drop(presence);
+        if wanted != before.0 {
             self.changed.notify_all();
+        }
+        if phase != before.1 {
+            self.bells.ring();
         }
     }
 
@@ -197,12 +234,19 @@ impl SharedPresence {
     pub fn probe(&self) {
         self.lock().probe();
         self.changed.notify_all();
+        self.bells.ring();
     }
 
     /// [`Presence::probe_done`].
     pub fn probe_done(&self) {
         self.lock().probe_done();
         self.changed.notify_all();
+        self.bells.ring();
+    }
+
+    /// [`Presence::release_at`].
+    pub fn release_at(&self) -> Option<Instant> {
+        self.lock().release_at()
     }
 
     /// [`Presence::renderer_wanted`], now.
@@ -290,6 +334,33 @@ mod tests {
 
     fn at(start: Instant, secs: u64) -> Instant {
         start + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn nfr3_the_release_is_due_at_a_known_moment_and_a_change_rings() {
+        let start = Instant::now();
+        let mut presence = Presence::with_linger(LINGER);
+        assert_eq!(presence.release_at(), None, "nothing known yet");
+        presence.observe(Some(SessionState::Active), start);
+        assert_eq!(presence.release_at(), None, "running");
+        presence.observe(Some(SessionState::Stopped), at(start, 2));
+        assert_eq!(presence.release_at(), Some(at(start, 12)), "the end of the linger");
+        assert!(!presence.release_due(at(start, 11)));
+        assert!(presence.release_due(at(start, 12)));
+        assert_eq!(presence.release_at(), None, "released: nothing to wait for");
+
+        let shared = SharedPresence::with_linger(LINGER);
+        let bell = crate::queue::Bell::new();
+        shared.ring_on_change(&bell);
+        let mut seen = 0;
+        shared.observe(Some(SessionState::Active));
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 1, "a start rings");
+        shared.observe(Some(SessionState::Dozing));
+        shared.observe(None);
+        shared.observe(Some(SessionState::Stopped));
+        assert!(bell.wait_until(&mut seen, Some(Instant::now())));
+        assert_eq!(seen, 2, "only the stop rings again");
     }
 
     #[test]

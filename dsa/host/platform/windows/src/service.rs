@@ -80,8 +80,17 @@ use dsa_host_core::clock_trace::ClockTrace;
 /// service needs again faults back in; nothing a running Android uses is touched, since none
 /// runs.
 ///
+/// The thread sleeps until the session changes state, which the session rings where it
+/// changes it, or until the stop settles; the session rings once more as it goes away.
+///
 /// [`Presence`]: dsa_host_core::android_presence::Presence
 fn trim_while_stopped(session: std::sync::Weak<Session>) {
+    let changed = dsa_host_core::queue::Bell::new();
+    match session.upgrade() {
+        Some(session) => session.ring_on_change(&changed),
+        None => return,
+    }
+    let mut seen = 0;
     let mut presence = dsa_host_core::android_presence::Presence::new();
     loop {
         let Some(session) = session.upgrade() else {
@@ -92,7 +101,7 @@ fn trim_while_stopped(session: std::sync::Weak<Session>) {
         if presence.release_due(Instant::now()) {
             crate::compositor::trim::give_back_minimized();
         }
-        thread::sleep(Duration::from_secs(1));
+        changed.wait_until(&mut seen, presence.release_at());
     }
 }
 
@@ -928,19 +937,15 @@ fn give_back_mapped_pages(
     androids: &dyn UserAndroids,
     root: &crate::paths::MachineRoot,
     build: &str,
-    stop: &AtomicBool,
+    stop: &dsa_transport::Stop,
 ) {
     use dsa_host_core::direct_mapped::{MappedPagesTrim, MAPPED_PAGES_CHECK};
     let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
         std::collections::HashMap::new();
     let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut next = Instant::now() + MAPPED_PAGES_CHECK;
-    while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_secs(1));
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + MAPPED_PAGES_CHECK;
+    // The look itself is the work: nothing announces that a VM read pages of a mapped disk,
+    // so the thread sleeps between looks, and a stop ends the sleep at once.
+    while !stop.wait_timeout(MAPPED_PAGES_CHECK) {
         let mut running = std::collections::HashSet::new();
         for (user, state) in androids.running() {
             if state == dsa_host_core::session::SessionState::Stopped {
@@ -1341,7 +1346,7 @@ where
     if config.direct_mapped_images {
         let androids = androids.clone();
         let (worker_build, stop, root) =
-            (build.to_string(), Arc::clone(&stop), config.machine_root());
+            (build.to_string(), stop_signal.clone(), config.machine_root());
         if let Err(error) = thread::Builder::new()
             .name("dsa-mapped-pages".into())
             .spawn(move || give_back_mapped_pages(&*androids, &root, &worker_build, &stop))

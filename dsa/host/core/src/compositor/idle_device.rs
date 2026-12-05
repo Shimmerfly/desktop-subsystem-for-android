@@ -120,6 +120,21 @@ impl IdleDevice {
         DeviceRelease::Release
     }
 
+    /// When [`release_due`](Self::release_due) next says to let go of a device that is `made`:
+    /// the end of the delay, or the next attempt after one found it held. `None` while a window
+    /// exists or no device is made, so the trim sleeps until that changes.
+    pub fn next_due(&self, made: bool) -> Option<Instant> {
+        let since = self.idle_since?;
+        if !made {
+            return None;
+        }
+        let after_delay = since + self.delay;
+        Some(match self.next_attempt {
+            Some(at) => at.max(after_delay),
+            None => after_delay,
+        })
+    }
+
     /// Takes in what a release did: `released` when the device went. When it did not
     /// (something made on it is still alive), the next attempt waits [`DEVICE_RELEASE_RETRY`].
     /// Returns true when that is to be said in the log: once per idle stretch.
@@ -225,6 +240,26 @@ mod tests {
         assert_eq!(device.release_due(true, at(start, 45)), DeviceRelease::Keep);
         assert_eq!(
             device.release_due(true, at(start, 40) + DEVICE_RELEASE_DELAY),
+            DeviceRelease::Release
+        );
+    }
+
+    #[test]
+    fn nfr3_the_release_is_due_at_a_known_moment_and_not_before() {
+        let start = Instant::now();
+        let mut device = IdleDevice::new(start);
+        device.windows_open(1, at(start, 1));
+        assert_eq!(device.next_due(true), None, "a window exists");
+        device.windows_open(0, at(start, 2));
+        assert_eq!(device.next_due(false), None, "no device to let go of");
+        let due = at(start, 2) + DEVICE_RELEASE_DELAY;
+        assert_eq!(device.next_due(true), Some(due));
+        assert_eq!(device.release_due(true, due), DeviceRelease::Release);
+        // Held: the next attempt, after the retry.
+        device.release_tried(false, due);
+        assert_eq!(device.next_due(true), Some(due + DEVICE_RELEASE_RETRY));
+        assert_eq!(
+            device.release_due(true, due + DEVICE_RELEASE_RETRY),
             DeviceRelease::Release
         );
     }

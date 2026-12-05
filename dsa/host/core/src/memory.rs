@@ -2145,7 +2145,8 @@ pub fn gpu_process_memory_line(processes: &[GpuMemoryOf]) -> String {
 
 /// How long the window manager waits after the last task window closed before it gives back
 /// the memory it is not using: not at all. Memory no window uses goes back on the trim's next
-/// check, within a second; pages touched again come back from the standby list on their own.
+/// look, which the close of the last window wakes; pages touched again come back from the standby
+/// list on their own.
 pub const IDLE_TRIM_DELAY: Duration = Duration::ZERO;
 
 /// How long after a give-back the window manager gives memory back again while still no task
@@ -2382,5 +2383,45 @@ impl IdleTrim {
             self.last_trim = Some(now);
         }
         due
+    }
+
+    /// The earliest moment one of [`due`](Self::due), [`settled_due`](Self::settled_due),
+    /// [`spare_due`](Self::spare_due) or [`quiet_due`](Self::quiet_due) can next say true, when
+    /// the last frame came `quiet_for` before `now` and no frame comes meanwhile: the trim sleeps
+    /// until then, or until something it follows changes. `None` when none of them can come
+    /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
+    /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
+    pub fn next_due(&self, now: Instant, quiet_for: Duration) -> Option<Instant> {
+        let shown = !self.open.is_empty() && !self.all_hidden;
+        let mut next: Option<Instant> = None;
+        let mut take = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
+        if let Some(at) = self.let_go_at {
+            take(at + LET_GO_TRIM_DELAY);
+        }
+        if shown {
+            if !self.settled_trimmed {
+                if let Some(since) = self.shown_since {
+                    take(since + SETTLED_TRIM_DELAY);
+                }
+            }
+            // The round starts with the first look while windows are shown.
+            take(self.shown_trim_at.map_or(now, |at| at + self.repeat));
+            if !self.quiet_trimmed {
+                take(now + QUIET_TRIM_DELAY.saturating_sub(quiet_for));
+            }
+        } else if let Some(since) = self.idle_since {
+            take(match (self.trimmed, self.last_trim) {
+                (true, Some(at)) => at + self.repeat,
+                _ => since + self.delay,
+            });
+        }
+        next
+    }
+
+    /// Whether the quiet trim of the windows shown has been taken and only a new frame starts
+    /// the next quiet stretch: the trim asks to be woken by that frame, since no moment is
+    /// known for it.
+    pub fn waits_for_a_frame(&self) -> bool {
+        !self.open.is_empty() && !self.all_hidden && self.quiet_trimmed
     }
 }

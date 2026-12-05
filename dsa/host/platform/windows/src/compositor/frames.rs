@@ -6,7 +6,7 @@
 //! dropped before they are copied anywhere.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,10 @@ pub struct FrameRouter<T: FrameTarget> {
     /// How many frames were shown in a window: after a GPU reset, a guest that draws none
     /// has a compositor that did not recover.
     frames_shown: AtomicU64,
+    /// Rung by the next frame once, when the trim asked for it ([`FrameRouter::wake_on_next_frame`]).
+    next_frame: Mutex<Option<dsa_host_core::queue::Bell>>,
+    /// Whether `next_frame` waits for a frame, so the frames in between cost one load.
+    next_frame_wanted: AtomicBool,
 }
 
 impl<T: FrameTarget> Default for FrameRouter<T> {
@@ -61,6 +65,8 @@ impl<T: FrameTarget> Default for FrameRouter<T> {
             start: Instant::now(),
             last_frame_ms: AtomicU64::new(0),
             frames_shown: AtomicU64::new(0),
+            next_frame: Mutex::new(None),
+            next_frame_wanted: AtomicBool::new(false),
         }
     }
 }
@@ -74,6 +80,13 @@ impl<T: FrameTarget> FrameRouter<T> {
     pub fn quiet_for(&self) -> Duration {
         let last = Duration::from_millis(self.last_frame_ms.load(Ordering::Relaxed));
         self.start.elapsed().saturating_sub(last)
+    }
+
+    /// Rings `bell` when the next frame arrives, once: the trim, which has given back what a
+    /// still screen did not need, learns of the end of the quiet that way and not by looking.
+    pub fn wake_on_next_frame(&self, bell: &dsa_host_core::queue::Bell) {
+        *self.next_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell.clone());
+        self.next_frame_wanted.store(true, Ordering::SeqCst);
     }
 
     /// How many frames have been shown in a window so far.
@@ -164,6 +177,18 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     fn frame(&self, display_id: u32, content: (u32, u32)) {
         self.last_frame_ms
             .store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        if self.next_frame_wanted.load(Ordering::Relaxed)
+            && self.next_frame_wanted.swap(false, Ordering::SeqCst)
+        {
+            if let Some(bell) = self
+                .next_frame
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                bell.ring();
+            }
+        }
         let given = self
             .given
             .lock()

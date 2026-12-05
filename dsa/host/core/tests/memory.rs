@@ -2014,3 +2014,58 @@ fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place
     .to_string();
     assert!(!without.contains("system disk"), "{without}");
 }
+
+#[test]
+fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
+    use dsa_host_core::memory::{
+        IDLE_TRIM_REPEAT, LET_GO_TRIM_DELAY, QUIET_TRIM_DELAY, SETTLED_TRIM_DELAY,
+    };
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut trim = IdleTrim::new(Duration::ZERO, start);
+    // Idle from the start: due at once, then once every repeat.
+    assert_eq!(trim.next_due(start, Duration::ZERO), Some(start));
+    assert!(trim.due(start));
+    assert_eq!(
+        trim.next_due(at(1), Duration::ZERO),
+        Some(start + IDLE_TRIM_REPEAT)
+    );
+
+    // A window opens: the round of spare give-backs starts at the first look.
+    trim.sync(&[opened(1)], at(10));
+    assert_eq!(trim.next_due(at(10), Duration::ZERO), Some(at(10)));
+    assert!(!trim.spare_due(at(10)));
+    // Then the earliest is a still screen, if no frame comes.
+    assert_eq!(
+        trim.next_due(at(10), Duration::ZERO),
+        Some(at(10) + QUIET_TRIM_DELAY)
+    );
+    assert!(trim.quiet_due(QUIET_TRIM_DELAY));
+    // The quiet stretch had its trim: only a frame starts the next, so no moment is known.
+    assert!(trim.waits_for_a_frame());
+    assert_eq!(
+        trim.next_due(at(15), QUIET_TRIM_DELAY),
+        Some(at(10) + SETTLED_TRIM_DELAY)
+    );
+    assert!(trim.settled_due(at(10) + SETTLED_TRIM_DELAY));
+    assert_eq!(
+        trim.next_due(at(30), Duration::from_secs(20)),
+        Some(at(10) + IDLE_TRIM_REPEAT)
+    );
+
+    // A video decoder let go: its memory goes a few seconds later.
+    trim.let_go(at(40));
+    assert_eq!(
+        trim.next_due(at(40), Duration::from_secs(30)),
+        Some(at(40) + LET_GO_TRIM_DELAY)
+    );
+    assert!(trim.spare_due(at(40) + LET_GO_TRIM_DELAY));
+
+    // A frame: a new quiet stretch, due when it has lasted.
+    assert!(!trim.quiet_due(Duration::ZERO));
+    assert!(!trim.waits_for_a_frame());
+    assert_eq!(
+        trim.next_due(at(46), Duration::ZERO),
+        Some(at(46) + QUIET_TRIM_DELAY)
+    );
+}

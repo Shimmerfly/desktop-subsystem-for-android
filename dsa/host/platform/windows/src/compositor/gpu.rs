@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dsa_host_core::compositor::idle_device::remade_line;
+use dsa_host_core::queue::{Bell, Bells};
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HMODULE, LUID};
@@ -51,21 +52,23 @@ thread_local! {
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// `make`, timed: when the devices are made again after [`Gpu::release_idle`] let them go,
-/// `log` is told how long it took.
+/// `log` is told how long it took. Each make rings `made`.
 fn timed(
     make: impl Fn() -> Result<Devices, String> + Send + Sync + 'static,
     released: Arc<AtomicBool>,
+    made: Arc<Bells>,
     log: Option<Log>,
 ) -> MakeDevices<Devices> {
     Box::new(move || {
         let started = Instant::now();
-        let made = make()?;
+        let devices = make()?;
         if released.swap(false, Ordering::SeqCst) {
             if let Some(log) = &log {
                 log(&remade_line(started.elapsed(), AHEAD.with(Cell::get)));
             }
         }
-        Ok(made)
+        made.ring();
+        Ok(devices)
     })
 }
 
@@ -103,6 +106,9 @@ pub struct Gpu {
     /// Set when the devices were let go of while no window existed; the next make says how
     /// long it took.
     released: Arc<AtomicBool>,
+    /// Rung each time devices are made, for the trim, which lets go of them again while
+    /// Android is stopped or no window exists.
+    made: Arc<Bells>,
 }
 
 impl Gpu {
@@ -110,12 +116,23 @@ impl Gpu {
     /// GPU, else on the software rasteriser. A GPU reset makes them again the same way.
     pub fn new(luid: Option<[u8; 8]>) -> Result<Arc<Gpu>, String> {
         let released = Arc::new(AtomicBool::new(false));
+        let made = Arc::new(Bells::default());
         let devices = Recovering::new(timed(
             move || Devices::new(luid),
             Arc::clone(&released),
+            Arc::clone(&made),
             None,
         ))?;
-        Ok(Arc::new(Gpu { devices, released }))
+        Ok(Arc::new(Gpu {
+            devices,
+            released,
+            made,
+        }))
+    }
+
+    /// Rings `bell` each time devices are made from now on.
+    pub fn ring_on_make(&self, bell: &Bell) {
+        self.made.add(bell.clone());
     }
 
     /// Makes no devices until a window or a frame needs them, and then on the GPU `luid` names
@@ -129,6 +146,7 @@ impl Gpu {
         let log: Log = Arc::from(log);
         let said = Arc::clone(&log);
         let released = Arc::new(AtomicBool::new(false));
+        let made = Arc::new(Bells::default());
         let devices = Recovering::lazy(timed(
             move || {
                 let wanted = luid();
@@ -139,9 +157,14 @@ impl Gpu {
                 Ok(devices)
             },
             Arc::clone(&released),
+            Arc::clone(&made),
             Some(log),
         ));
-        Arc::new(Gpu { devices, released })
+        Arc::new(Gpu {
+            devices,
+            released,
+            made,
+        })
     }
 
     /// Whether the device is on the GPU the renderer named; frames cannot cross GPUs. `None`

@@ -944,6 +944,9 @@ pub struct ManagerSetup {
     /// windows' Direct3D device goes and when it is made ahead of a window. None when there is
     /// no device.
     pub device: Option<Arc<Mutex<IdleDevice>>>,
+    /// Rung after `idle` or `device` is told something, so the trim looks again then rather
+    /// than on a timer.
+    pub trim_wake: Arc<dsa_host_core::queue::Bells>,
     /// Told, on each change, whether a task window is the active window, for Windows' touch
     /// gestures. None when nothing follows that.
     pub fronts: Option<Sender<bool>>,
@@ -1066,10 +1069,16 @@ impl Manager {
             return;
         };
         let windows = self.remotes.len() + self.links.len();
-        let appeared = device
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .windows_open(windows, Instant::now());
+        let (appeared, changed) = {
+            let mut device = device.lock().unwrap_or_else(|e| e.into_inner());
+            let before = device.in_use();
+            let appeared = device.windows_open(windows, Instant::now());
+            (appeared, device.in_use() != before)
+        };
+        // The last window went, or the first came: the device's release moves.
+        if changed {
+            self.setup.trim_wake.ring();
+        }
         if !appeared {
             return;
         }
@@ -1761,6 +1770,7 @@ impl Manager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .windows_shown(shown, Instant::now());
+                self.setup.trim_wake.ring();
             }
             self.request(vec![request]);
         }

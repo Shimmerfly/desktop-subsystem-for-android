@@ -59,10 +59,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_presence::SharedPresence;
+use dsa_host_core::queue::{Bell, Bells};
+use dsa_transport::Stop;
 use dsa_host_core::compositor::idle_device::{released_line, DeviceRelease, IdleDevice};
 use dsa_host_core::memory::{
     committed_line, gpu_process_memory_line, held_line, GpuMemoryOf, HeldMemory, IdleTrim,
@@ -81,8 +82,9 @@ use super::gpu_counters;
 use super::log::{note, CompositorLogger};
 use super::present::Gpu;
 
-/// How often the idle check runs, which is also how long a stop waits for it at most.
-const POLL: Duration = Duration::from_secs(1);
+/// How long after a release of the device, while Android is stopped, found it still held the
+/// release is tried again: nothing announces that the last thing made on it went.
+const PARK_RETRY: Duration = dsa_host_core::compositor::idle_device::DEVICE_RELEASE_RETRY;
 
 /// This process's working set and private commit, in KiB.
 fn process_kb() -> Option<(u64, u64)> {
@@ -276,16 +278,20 @@ fn give_back_spare(
 /// it has stopped: the Direct3D device (when no window holds it), then the heap's free memory
 /// and the working set. Done once for each stop, and again whenever a device made meanwhile
 /// could be let go of.
+///
+/// Returns true when a device made meanwhile is still held, so the release is tried again
+/// after [`PARK_RETRY`].
 fn release_while_stopped(
     presence: &SharedPresence,
     gpu: Option<&Gpu>,
     renderer: Option<&dyn DisplayPresenter>,
     logger: Option<&CompositorLogger>,
-) {
+) -> bool {
     if !presence.settled_stopped() {
-        return;
+        return false;
     }
     let parked = gpu.is_some_and(Gpu::park);
+    let held = !parked && gpu.is_some_and(Gpu::is_made);
     if presence.release_due() || parked {
         let why = if parked {
             "Android is stopped; let go of the task windows' Direct3D device"
@@ -294,6 +300,7 @@ fn release_while_stopped(
         };
         give_back_because(gpu, renderer, logger, why);
     }
+    held
 }
 
 /// Lets go of the task windows' Direct3D device once `device` says no window has existed for
@@ -345,18 +352,30 @@ pub struct Holdings {
     pub device: Option<Arc<Mutex<IdleDevice>>>,
 }
 
-/// Checks `idle` every second until `stop` is set, and gives memory back when it says so.
-/// `quiet_for` says how long ago the last frame arrived: once windows shown are still, or their
-/// start has settled, the working set goes back with the rest, here and in the renderer, and
-/// the next frame brings back what it touches. `let_go` is set when the window manager let go of something
-/// large (its video decoders, once the last video closed); what that freed goes back a few
-/// seconds later, whether or not windows are shown.
+/// What wakes the trim besides its own deadlines: `wake` is rung where what it follows changes
+/// (a task, the windows shown or the windows that exist, a video decoder let go of, which also
+/// sets `let_go`), `presence` and `gpu` ring it themselves, and `wake_on_next_frame` asks for
+/// the next frame once the quiet trim was taken. `quiet_for` says how long ago the last frame
+/// arrived.
+pub struct Wakes {
+    pub wake: Arc<Bells>,
+    pub quiet_for: Box<dyn Fn() -> Duration + Send>,
+    pub wake_on_next_frame: Box<dyn Fn(&Bell) + Send>,
+    pub let_go: Arc<AtomicBool>,
+}
+
+/// Gives memory back whenever `idle`, `presence` or the idle device says so, until `stop`
+/// comes. Between give-backs the thread sleeps until the earliest moment one can be due, or
+/// until what it follows changes ([`Wakes`]); with nothing due it sleeps until a change. Once
+/// windows shown are still, or their start has settled, the working set goes back with the
+/// rest, here and in the renderer, and the next frame brings back what it touches. When the
+/// window manager let go of something large (its video decoders, once the last video closed),
+/// what that freed goes back a few seconds later, whether or not windows are shown.
 pub fn run(
     idle: Arc<Mutex<IdleTrim>>,
     held: Holdings,
-    quiet_for: Box<dyn Fn() -> Duration + Send>,
-    let_go: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    wakes: Wakes,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let Holdings {
@@ -365,19 +384,39 @@ pub fn run(
         presence,
         device,
     } = held;
-    while !stop.load(Ordering::Relaxed) {
-        thread::sleep(POLL);
+    let Wakes {
+        wake,
+        quiet_for,
+        wake_on_next_frame,
+        let_go,
+    } = wakes;
+    let bell = Bell::new();
+    wake.add(bell.clone());
+    if let Some(presence) = &presence {
+        presence.ring_on_change(&bell);
+    }
+    if let Some(gpu) = &gpu {
+        gpu.ring_on_make(&bell);
+    }
+    // The stop closes the bell, which ends the wait; a closed bell is let go by whoever rings.
+    let _closing = stop.close_on_stop(bell.closer());
+    let mut seen = 0;
+    loop {
+        let mut park_retry = None;
         if let Some(presence) = &presence {
-            release_while_stopped(
+            if release_while_stopped(
                 presence,
                 gpu.as_deref(),
                 renderer.as_deref(),
                 logger.as_deref(),
-            );
+            ) {
+                park_retry = Some(Instant::now() + PARK_RETRY);
+            }
         }
         if let (Some(gpu), Some(device)) = (&gpu, &device) {
             release_idle_device(device, gpu, logger.as_deref());
         }
+        let quiet = quiet_for();
         let (due, settled_due, quiet_due, spare_due) = {
             let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
@@ -388,7 +427,7 @@ pub fn run(
             (
                 idle.due(now),
                 idle.settled_due(now),
-                idle.quiet_due(quiet_for()),
+                idle.quiet_due(quiet),
                 spare_due,
             )
         };
@@ -419,6 +458,36 @@ pub fn run(
                 logger.as_deref(),
                 "windows are shown, or the last video decoder closed",
             );
+        }
+
+        // The earliest moment anything can be due without a change, which rings the bell.
+        let now = Instant::now();
+        let (next_idle, waits_for_a_frame) = {
+            let idle = idle.lock().unwrap_or_else(|e| e.into_inner());
+            (idle.next_due(now, quiet_for()), idle.waits_for_a_frame())
+        };
+        let next_device = match (&gpu, &device) {
+            (Some(gpu), Some(device)) => device
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_due(gpu.is_made()),
+            _ => None,
+        };
+        let next_release = presence.as_ref().and_then(|p| p.release_at());
+        let deadline = [next_idle, next_device, next_release, park_retry]
+            .into_iter()
+            .flatten()
+            .min();
+        if waits_for_a_frame {
+            wake_on_next_frame(&bell);
+            // A frame that came while the quiet trim ran started the next quiet stretch
+            // already: it is looked at now rather than at the frame after it.
+            if quiet_for() < quiet {
+                bell.ring();
+            }
+        }
+        if !bell.wait_until(&mut seen, deadline) {
+            return;
         }
     }
 }
