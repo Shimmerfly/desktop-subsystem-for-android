@@ -291,6 +291,35 @@ TEST(fr26_the_new_kinds_are_the_protocols_numbers) {
     EXPECT_EQ(list->sensors[0].maxRange, 360.0f);
 }
 
+TEST(fr26_the_new_kinds_match_the_protocol_vectors) {
+    EXPECT_EQ(encodeActivate(Kind::HingeAngle, true, 100000), vector("sensor_activate_hinge_angle"));
+    const std::vector<uint8_t> listBytes = vector("sensor_list_more_kinds");
+    const HostMessage listMessage = decodeHostFrame(listBytes.data(), listBytes.size());
+    const auto* list = std::get_if<SensorListMessage>(&listMessage);
+    EXPECT_TRUE(list != nullptr);
+    if (list == nullptr || list->sensors.size() != 4) return;
+    EXPECT_TRUE(list->sensors[0].kind == Kind::MagneticField);
+    EXPECT_EQ(list->sensors[0].maxRange, 4912.0f);
+    EXPECT_EQ(list->sensors[0].minIntervalUs, 20000u);
+    EXPECT_TRUE(list->sensors[1].kind == Kind::Pressure);
+    EXPECT_TRUE(list->sensors[2].kind == Kind::Proximity);
+    EXPECT_EQ(list->sensors[2].maxRange, 5.0f);
+    EXPECT_TRUE(list->sensors[3].kind == Kind::HingeAngle);
+    EXPECT_EQ(list->sensors[3].maxRange, 360.0f);
+    const std::vector<uint8_t> readingBytes = vector("sensor_readings_more_kinds");
+    const HostMessage readingMessage = decodeHostFrame(readingBytes.data(), readingBytes.size());
+    const auto* readings = std::get_if<ReadingsMessage>(&readingMessage);
+    EXPECT_TRUE(readings != nullptr);
+    if (readings == nullptr || readings->readings.size() != 4) return;
+    EXPECT_TRUE(readings->readings[0].kind == Kind::MagneticField);
+    EXPECT_EQ(readings->readings[0].values, (std::vector<float>{12.5f, -20.0f, -40.25f, 2.0f}));
+    EXPECT_EQ(readings->readings[1].values, (std::vector<float>{1013.25f}));
+    EXPECT_EQ(readings->readings[2].values, (std::vector<float>{0.0f}));
+    EXPECT_TRUE(readings->readings[3].kind == Kind::HingeAngle);
+    EXPECT_EQ(readings->readings[3].timestampUs, 3000u);
+    EXPECT_EQ(readings->readings[3].values, (std::vector<float>{135.0f}));
+}
+
 TEST(fr26_magnetometer_barometer_proximity_and_hinge_become_android_sensors) {
     const std::vector<SensorDef> list = sensorList({
         hostSensor(Kind::HingeAngle, 0),
