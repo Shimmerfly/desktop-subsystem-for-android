@@ -6391,7 +6391,24 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
     let mut kind = None;
     let mut device = None;
     let mut arm64 = None;
+    // Whether the computer's install policy refuses the app, by the rule the guest's verifier
+    // applies, so the install window shows the reason instead of starting.
+    let mut refused_by_policy: Option<String> = None;
     if let Ok(mut client) = connect(connector, None, false, Duration::from_secs(5)) {
+        if let Ok(report) = client.settings() {
+            let signers: Vec<Vec<u8>> = info.signer.iter().map(|s| s.sha256()).collect();
+            if let dsa_host_core::install_policy::Verdict::Refused(why) =
+                dsa_host_core::install_policy::check_host_install(
+                    &report.install.policy,
+                    report.install.locks(),
+                    &info.package,
+                    info.label.as_deref().unwrap_or_default(),
+                    &signers,
+                )
+            {
+                refused_by_policy = Some(why);
+            }
+        }
         if bundle.is_some() {
             device = Some(bundle_device(Some(&mut client)));
         }
@@ -6427,10 +6444,14 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
         add_install_files(&mut json, &info, chosen);
         if let Value::Object(fields) = &mut json {
             fields.insert("runs_arm64".into(), json!(arm64));
+            fields.insert("refused_by_policy".into(), json!(refused_by_policy));
         }
         json.to_string()
     } else {
         let mut text = describe_apk(&info, installed.as_ref(), kind);
+        if let Some(why) = &refused_by_policy {
+            let _ = write!(text, "\nNot installable on this computer: {why}");
+        }
         if let Some((bundle, selection)) = chosen {
             let _ = write!(text, "\n{}", describe_bundle(bundle, selection));
         }

@@ -2245,14 +2245,14 @@ impl Session {
         policy: crate::install_policy::InstallPolicy,
         locks: crate::install_policy::Locks,
     ) {
-        let restricted = policy.mode.restricted();
+        let restricted = crate::install_policy::refuses_any(&policy, locks);
         let changed = {
             let mut now = self
                 .shared
                 .install_policy
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let changed = now.0.mode.restricted() != restricted;
+            let changed = crate::install_policy::refuses_any(&now.0, now.1) != restricted;
             *now = (policy, locks);
             changed
         };
@@ -7422,14 +7422,14 @@ impl Worker {
             }
             // The new agent learns whether installs are restricted, so it refuses an install
             // asked about while the host cannot be reached, and has Android verify every one.
-            let restricted = self
-                .shared
-                .install_policy
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .0
-                .mode
-                .restricted();
+            let restricted = {
+                let now = self
+                    .shared
+                    .install_policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                crate::install_policy::refuses_any(&now.0, now.1)
+            };
             self.send_body(Body::InstallPolicyState(control::InstallPolicyState {
                 restricted,
             }));

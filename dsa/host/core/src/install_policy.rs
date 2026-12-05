@@ -324,6 +324,13 @@ impl Default for Locks {
     }
 }
 
+/// Whether `policy` and `locks` may refuse any install: a restricted mode, or a lock. The guest
+/// then refuses an install it cannot ask the host about, and Android refuses one its verifier
+/// did not answer in time, so nothing goes through for being slow.
+pub fn refuses_any(policy: &InstallPolicy, locks: Locks) -> bool {
+    policy.mode.restricted() || !locks.alternative_stores
+}
+
 /// The packages of microG (Google Play services in its open source form, its services
 /// framework stand-in and its store stand-in). Installing them is governed by the alternative
 /// stores lock, as the stores themselves are.

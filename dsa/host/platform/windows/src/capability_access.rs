@@ -19,9 +19,9 @@ pub fn consent_key(capability: &str) -> String {
 }
 
 #[cfg(windows)]
-pub use system::ConsentWatch;
-#[cfg(windows)]
 pub(crate) use system::follow;
+#[cfg(windows)]
+pub use system::ConsentWatch;
 
 #[cfg(windows)]
 mod system {
