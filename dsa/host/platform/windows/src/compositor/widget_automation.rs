@@ -27,7 +27,7 @@
 #![allow(non_upper_case_globals)]
 
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,8 +37,9 @@ use dsa_host_core::accessibility::{
     NodeAction, PresenceChange, Tree, TreeError,
 };
 use dsa_host_core::follower::Reconnect;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{HostApiClient, TreeTurn};
 use dsa_host_core::input::WindowGeometry;
+use dsa_host_core::queue::{Bell, Receiver, Sender};
 use dsa_transport::{Connector, Stop};
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
@@ -74,9 +75,6 @@ const BUILD: &str = "dsa-wm widget accessibility";
 /// How long the watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// How long the watch thread waits for news before it looks at its actions again.
-const POLL: Duration = Duration::from_millis(20);
-
 /// The most property change events one batch of changes raises; past it the window says its
 /// whole tree changed instead, which costs a client one read.
 const MAX_PROPERTY_EVENTS: usize = 64;
@@ -95,7 +93,7 @@ pub struct WidgetView {
     pub margin: i32,
     /// The widget's tree, as the watch last applied it.
     pub tree: Tree,
-    /// Where actions go while the watch runs.
+    /// Where actions go while the watch runs; each one wakes the watch.
     actions: Option<Sender<ActionRequest>>,
     next_request: u32,
     /// Changes waiting for the window's thread to raise their events, each with the tree's
@@ -724,7 +722,7 @@ impl WidgetTree {
         if self.watch.is_some() {
             return;
         }
-        let (tx, actions) = mpsc::channel();
+        let (tx, actions) = dsa_host_core::queue::channel();
         lock(view).actions = Some(tx);
         let stop = Stop::new();
         let widget_id = self.widget_id;
@@ -960,6 +958,10 @@ fn raise_changes(
 
 /// The watch thread: watches the widget's tree through the service until told to stop, and
 /// starts over when the connection ends or a tree cannot be taken.
+///
+/// It sleeps on a bell ([`dsa_host_core::host_api::AccessibilityStream::follow`]) that rings when
+/// Android sends something, a client asks for an action, or the stop comes; nothing wakes it on a
+/// timer.
 fn watch(
     widget_id: i32,
     connect: TreeConnect,
@@ -985,7 +987,7 @@ fn watch(
             HostApiClient::connect(&mut **connector, BUILD, CONNECT)
         };
         let stream = client.and_then(|client| client.watch_widget_accessibility(widget_id));
-        let mut stream = match stream {
+        let stream = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 failures += 1;
@@ -1002,72 +1004,88 @@ fn watch(
         };
         failures = 0;
         reach.ended();
-        loop {
-            if stop.is_stopped() {
-                return;
-            }
-            loop {
-                match actions.try_recv() {
-                    Ok(action) => {
-                        if stream.perform(&action).is_err() {
-                            break;
+        let bell = Bell::new();
+        actions.ring(&bell);
+        let turned = stream.follow(
+            &stop,
+            &bell,
+            || None,
+            |sender, event| {
+                let Some(event) = event else {
+                    loop {
+                        match actions.try_recv() {
+                            Ok(action) => {
+                                if sender.perform(&action).is_err() {
+                                    return TreeTurn::Again;
+                                }
+                            }
+                            Err(TryRecvError::Empty) => return TreeTurn::Wait,
+                            // The window closed.
+                            Err(TryRecvError::Disconnected) => return TreeTurn::End,
                         }
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
-                }
-            }
-            match stream.next(POLL) {
-                Ok(None) => {}
-                Ok(Some(GuestAccessibility::Tree(update))) => {
-                    let mut state = lock(&view);
-                    let names = names_of(&state.tree);
-                    match state.tree.apply(update) {
-                        Ok(changes) => {
-                            if !changes.is_empty() {
-                                state.pending.push((changes, names));
+                };
+                match event {
+                    Ok(GuestAccessibility::Tree(update)) => {
+                        let mut state = lock(&view);
+                        let names = names_of(&state.tree);
+                        match state.tree.apply(update) {
+                            Ok(changes) => {
+                                if !changes.is_empty() {
+                                    state.pending.push((changes, names));
+                                    drop(state);
+                                    let _ = post(&view, WM_WIDGET_TREE);
+                                }
+                                TreeTurn::Wait
+                            }
+                            // A change that missed its tree: watch again, for a full tree.
+                            Err(TreeError::Epoch { .. }) => TreeTurn::Again,
+                            Err(TreeError::Malformed(why)) => {
                                 drop(state);
-                                let _ = post(&view, WM_WIDGET_TREE);
+                                note(
+                                    logger.as_deref(),
+                                    &format!(
+                                        "widget {widget_id}: dropped an accessibility tree: {why}"
+                                    ),
+                                );
+                                reset(&view);
+                                TreeTurn::Again
                             }
                         }
-                        Err(TreeError::Epoch { .. }) => {
-                            // A change that missed its tree: watch again, for a full tree.
-                            drop(state);
-                            break;
-                        }
-                        Err(TreeError::Malformed(why)) => {
-                            drop(state);
+                    }
+                    Ok(GuestAccessibility::ActionResult(result)) => {
+                        if let Err(why) = result.outcome {
                             note(
                                 logger.as_deref(),
                                 &format!(
-                                    "widget {widget_id}: dropped an accessibility tree: {why}"
-                                ),
-                            );
-                            reset(&view);
-                            break;
-                        }
-                    }
-                }
-                Ok(Some(GuestAccessibility::ActionResult(result))) => {
-                    if let Err(why) = result.outcome {
-                        note(
-                            logger.as_deref(),
-                            &format!(
                                 "widget {widget_id}: an accessibility action was not done: {why}"
                             ),
+                            );
+                        }
+                        TreeTurn::Wait
+                    }
+                    // Announcements go to tasks; a widget's watch never carries one.
+                    Ok(GuestAccessibility::Announcement(_)) => TreeTurn::Wait,
+                    Err(why) => {
+                        note(
+                            logger.as_deref(),
+                            &format!("widget {widget_id}: the accessibility watch ended: {why}"),
                         );
+                        reset(&view);
+                        TreeTurn::Again
                     }
                 }
-                // Announcements go to tasks; a widget's watch never carries one.
-                Ok(Some(GuestAccessibility::Announcement(_))) => {}
-                Err(why) => {
-                    note(
-                        logger.as_deref(),
-                        &format!("widget {widget_id}: the accessibility watch ended: {why}"),
-                    );
-                    reset(&view);
-                    break;
-                }
+            },
+        );
+        match turned {
+            Ok(TreeTurn::Again) | Ok(TreeTurn::Wait) => {}
+            Ok(TreeTurn::End) => return,
+            Err(why) => {
+                note(
+                    logger.as_deref(),
+                    &format!("widget {widget_id}: could not follow the accessibility tree: {why}"),
+                );
+                return;
             }
         }
     }
@@ -1168,7 +1186,7 @@ mod tests {
     fn fr18_invoke_on_a_widget_button_asks_android_to_press_it() {
         let mut view = WidgetView::default();
         view.tree.apply(clock_tree()).unwrap();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = dsa_host_core::queue::channel();
         view.actions = Some(tx);
         view.perform(1, 3, NodeAction::Click, String::new())
             .unwrap();

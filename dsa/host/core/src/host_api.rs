@@ -11275,6 +11275,115 @@ impl AccessibilityStream {
         )
         .map_err(ClientError::Transport)
     }
+
+    /// Follows this watch until `turn` says otherwise, `stop` comes, or `bell` is closed.
+    ///
+    /// A thread of the watch's own waits for what Android sends with no time limit, and rings
+    /// `bell` with each. This thread sleeps on `bell` and nothing else: what the window has
+    /// for Android (an action a client asked for, a screen reader that came or went, the task
+    /// the window shows changing) rings it too. Each time it wakes it calls `turn` once with
+    /// `None`, to send what the window has through the [`AccessibilitySender`], then once with
+    /// each thing that came (an `Err` when the connection ended). `deadline` bounds a wait
+    /// that has a time limit of its own, such as a read of the tree for one client; `None`
+    /// waits with no limit. Nothing wakes it on a timer.
+    ///
+    /// Returns the first [`TreeTurn`] other than [`TreeTurn::Wait`], or [`TreeTurn::End`] on the stop or
+    /// the bell closing. An error says the connection cannot be shared between the two
+    /// threads.
+    pub fn follow(
+        mut self,
+        stop: &Stop,
+        bell: &Bell,
+        mut deadline: impl FnMut() -> Option<Instant>,
+        mut turn: impl FnMut(
+            &mut AccessibilitySender,
+            Option<Result<GuestAccessibility, ClientError>>,
+        ) -> TreeTurn,
+    ) -> Result<TreeTurn, ClientError> {
+        let closer = self.connection.closer().map_err(ClientError::Transport)?;
+        let mut sender = AccessibilitySender(StreamSender(
+            self.connection.try_clone_sender().ok_or_else(|| {
+                ClientError::Transport(TransportError::Unsupported(
+                    "this connection cannot send while another thread receives".into(),
+                ))
+            })?,
+        ));
+        let (events, came) = crate::queue::channel::<Result<GuestAccessibility, ClientError>>();
+        came.ring(bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        thread::scope(|scope| {
+            let reading = thread::Builder::new()
+                .name("dsa-accessibility-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match self.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(event)) => {
+                            if events.send(Ok(event)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(why) => {
+                            let _ = events.send(Err(why));
+                            return;
+                        }
+                    }
+                });
+            if let Err(why) = reading {
+                return Err(ClientError::Malformed(format!(
+                    "the watch's reader did not start: {why}"
+                )));
+            }
+            let mut seen = 0;
+            let ended = 'watching: loop {
+                let next = turn(&mut sender, None);
+                if next != TreeTurn::Wait {
+                    break next;
+                }
+                for item in came.try_iter() {
+                    let next = turn(&mut sender, Some(item));
+                    if next != TreeTurn::Wait {
+                        break 'watching next;
+                    }
+                }
+                if stop.is_stopped() || !bell.wait_until(&mut seen, deadline()) {
+                    break TreeTurn::End;
+                }
+            };
+            // The reader ends with the connection.
+            closer.close();
+            Ok(ended)
+        })
+    }
+}
+
+/// What a watch of a tree does after one of [`AccessibilityStream::follow`]'s turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeTurn {
+    /// Goes on: waits for what comes next.
+    Wait,
+    /// Ends this connection; the caller watches the tree again on a new one.
+    Again,
+    /// Ends the watch.
+    End,
+}
+
+/// Sends on a watch of a tree from the thread that waits on its bell, while the watch's own
+/// thread waits for what Android sends ([`AccessibilityStream::follow`]).
+pub struct AccessibilitySender(StreamSender);
+
+impl AccessibilitySender {
+    /// Asks for an action on a node, as [`AccessibilityStream::perform`] does.
+    pub fn perform(&mut self, action: &ActionRequest) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityAction(action.to_host_api()))
+    }
+
+    /// Says whether a screen reader listens, as [`AccessibilityStream::set_listening`] does.
+    pub fn set_listening(&mut self, listening: bool) -> Result<(), ClientError> {
+        self.0.send(Body::AccessibilityListening(
+            types::AccessibilityListening { listening },
+        ))
+    }
 }
 
 /// The web links the caller's Android opens, from [`HostApiClient::watch_links`].

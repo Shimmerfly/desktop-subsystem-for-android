@@ -23,7 +23,8 @@ use dsa_host_core::accessibility::{
     TreeUpdate,
 };
 use dsa_host_core::follower::{NoStarts, Reconnect, ServiceStarts};
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{HostApiClient, TreeTurn};
+use dsa_host_core::queue::Bell;
 use dsa_transport::{Connector, Stop};
 
 use super::objects::{Access, Event, Object, TitleCommand, WindowFacts};
@@ -65,9 +66,6 @@ pub fn target_of(key: i32) -> AccessibilityTarget {
 /// How long a watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// How long a watch waits for news before it looks at its actions and its clients again.
-const POLL: Duration = Duration::from_millis(20);
-
 /// What the provider's threads share.
 pub struct Shared {
     access: Mutex<Access>,
@@ -83,6 +81,9 @@ pub struct Shared {
     /// What ends each running watch's wait for the service, by watch: the window closing, or
     /// no client being able to read any longer.
     watch_stops: Mutex<HashMap<u64, Stop>>,
+    /// What each running watch sleeps on while it is connected, by watch: rung when a client
+    /// asks for an action, and when a screen reader or a client that listens comes or goes.
+    watch_bells: Mutex<HashMap<u64, Bell>>,
     /// Makes what tells a watch that the service listens again; until the compositor says, nothing
     /// does, and a watch that cannot reach the service waits for its window to go.
     starts: Mutex<StartsFactory>,
@@ -111,6 +112,7 @@ impl Shared {
             listeners: AtomicBool::new(false),
             next_watch: AtomicU64::new(0),
             watch_stops: Mutex::new(HashMap::new()),
+            watch_bells: Mutex::new(HashMap::new()),
             starts: Mutex::new(Arc::new(|| Box::new(NoStarts) as Box<dyn ServiceStarts>)),
         })
     }
@@ -149,11 +151,56 @@ impl Shared {
     }
 
     pub fn set_screen_reader(&self, on: bool) {
-        self.screen_reader.store(on, Ordering::Relaxed);
+        let was = self.listening();
+        if self.screen_reader.swap(on, Ordering::Relaxed) != on {
+            self.listening_changed(was);
+        }
     }
 
     pub fn set_listeners(&self, on: bool) {
-        self.listeners.store(on, Ordering::Relaxed);
+        let was = self.listening();
+        if self.listeners.swap(on, Ordering::Relaxed) != on {
+            self.listening_changed(was);
+        }
+    }
+
+    /// A screen reader, or a client that listens for events, came or went: each watch hears
+    /// of it. When the last one went, each window's grace starts now, as it would have while
+    /// a watch looked at its clients all along.
+    fn listening_changed(&self, was: bool) {
+        if was && !self.listening() {
+            let now = Instant::now();
+            let mut access = self.lock();
+            for task_id in access.task_ids() {
+                if let Some(window) = access.window_mut(task_id) {
+                    window.presence.poll(now, true);
+                }
+            }
+        }
+        self.ring_watches();
+    }
+
+    /// Wakes every running watch, for what changed.
+    fn ring_watches(&self) {
+        for bell in self.bells().values() {
+            bell.ring();
+        }
+    }
+
+    /// When the watch `id` of `task_id`'s window should next look whether its clients have
+    /// gone: the end of the grace, or never while one listens.
+    fn presence_due(&self, task_id: i32, id: u64) -> Option<Instant> {
+        let listening = self.listening();
+        let access = self.lock();
+        let window = access.window(task_id)?;
+        if window.watch != Some(id) {
+            return Some(Instant::now());
+        }
+        window.presence.due(listening)
+    }
+
+    fn bells(&self) -> MutexGuard<'_, HashMap<u64, Bell>> {
+        self.watch_bells.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a client listens for events: then every watched window keeps its tree, since
@@ -248,15 +295,19 @@ impl Shared {
     /// compositor. An error says why it could not be.
     pub fn perform(&self, object: Object, index: i32) -> Result<(), String> {
         let command = self.lock().perform(object, index)?;
-        if let Some(command) = command {
-            (self.commands)(command);
+        match command {
+            Some(command) => (self.commands)(command),
+            // A node's action waits for its watch: wake it.
+            None => self.ring_watches(),
         }
         Ok(())
     }
 
     /// Asks Android to do `action` on the node `object`.
     pub fn request(&self, object: Object, action: NodeAction, text: String) -> Result<(), String> {
-        self.lock().request(object, action, text)
+        self.lock().request(object, action, text)?;
+        self.ring_watches();
+        Ok(())
     }
 
     /// Whether watch `id` should end, cleaning up after it when it should: the window has
@@ -333,7 +384,10 @@ impl Shared {
 }
 
 /// Watch `id` of the task's tree: watches it through the service until it should end, and
-/// starts over when the connection ends or a tree cannot be taken.
+/// starts over when the connection ends or a tree cannot be taken. While connected it sleeps
+/// until Android sends something, a client asks for an action, a screen reader or a listening
+/// client comes or goes, the window closes, or the grace for its clients ends; nothing else
+/// wakes it.
 fn watch(
     shared: &Shared,
     task_id: i32,
@@ -364,7 +418,7 @@ fn watch(
                     }
                 },
             );
-        let mut stream = match stream {
+        let stream = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 failures += 1;
@@ -378,73 +432,89 @@ fn watch(
         };
         failures = 0;
         reach.ended();
+        let bell = Bell::new();
+        shared.bells().insert(id, bell.clone());
         // A new watch starts as not listening; the service hears when a screen reader is on.
         let mut told = false;
-        loop {
-            if shared.should_stop(task_id, id) {
-                return;
-            }
-            let fast = shared.screen_reader();
-            if fast != told {
-                if stream.set_listening(fast).is_err() {
-                    break;
-                }
-                told = fast;
-            }
-            let mut broken = false;
-            loop {
-                match actions.try_recv() {
-                    Ok(action) => {
-                        if stream.perform(&action).is_err() {
-                            broken = true;
-                            break;
+        let turned = stream.follow(
+            stop,
+            &bell,
+            || shared.presence_due(task_id, id),
+            |sender, event| {
+                let Some(event) = event else {
+                    if shared.should_stop(task_id, id) {
+                        return TreeTurn::End;
+                    }
+                    let fast = shared.screen_reader();
+                    if fast != told {
+                        if sender.set_listening(fast).is_err() {
+                            return TreeTurn::Again;
+                        }
+                        told = fast;
+                    }
+                    loop {
+                        match actions.try_recv() {
+                            Ok(action) => {
+                                if sender.perform(&action).is_err() {
+                                    return TreeTurn::Again;
+                                }
+                            }
+                            Err(TryRecvError::Empty) => return TreeTurn::Wait,
+                            // The window took another watch, or closed.
+                            Err(TryRecvError::Disconnected) => return TreeTurn::End,
                         }
                     }
-                    Err(TryRecvError::Empty) => break,
-                    // The window took another watch, or closed.
-                    Err(TryRecvError::Disconnected) => return,
-                }
-            }
-            if broken {
-                break;
-            }
-            match stream.next(POLL) {
-                Ok(None) => {}
-                Ok(Some(GuestAccessibility::Tree(update))) => {
-                    match shared.apply(task_id, id, update) {
-                        Ok(()) => {}
-                        // A change that missed its tree: watch again, for a full tree.
-                        Err(TreeError::Epoch { .. }) => break,
-                        Err(TreeError::Malformed(why)) => {
+                };
+                match event {
+                    Ok(GuestAccessibility::Tree(update)) => {
+                        match shared.apply(task_id, id, update) {
+                            Ok(()) => TreeTurn::Wait,
+                            // A change that missed its tree: watch again, for a full tree.
+                            Err(TreeError::Epoch { .. }) => TreeTurn::Again,
+                            Err(TreeError::Malformed(why)) => {
+                                shared.log(&format!(
+                                    "task {task_id}: dropped an accessibility tree: {why}"
+                                ));
+                                shared.reset(task_id, id);
+                                TreeTurn::Again
+                            }
+                        }
+                    }
+                    Ok(GuestAccessibility::Announcement(announcement)) => {
+                        shared.emit(&[Event::Announcement {
+                            object: Object::Window(task_id),
+                            text: announcement.text,
+                            assertive: announcement.assertive,
+                        }]);
+                        TreeTurn::Wait
+                    }
+                    Ok(GuestAccessibility::ActionResult(result)) => {
+                        if let Err(why) = result.outcome {
                             shared.log(&format!(
-                                "task {task_id}: dropped an accessibility tree: {why}"
+                                "task {task_id}: an accessibility action was not done: {why}"
                             ));
-                            shared.reset(task_id, id);
-                            break;
                         }
+                        TreeTurn::Wait
                     }
-                }
-                Ok(Some(GuestAccessibility::Announcement(announcement))) => {
-                    shared.emit(&[Event::Announcement {
-                        object: Object::Window(task_id),
-                        text: announcement.text,
-                        assertive: announcement.assertive,
-                    }]);
-                }
-                Ok(Some(GuestAccessibility::ActionResult(result))) => {
-                    if let Err(why) = result.outcome {
+                    Err(why) => {
                         shared.log(&format!(
-                            "task {task_id}: an accessibility action was not done: {why}"
+                            "task {task_id}: the accessibility watch ended: {why}"
                         ));
+                        shared.reset(task_id, id);
+                        TreeTurn::Again
                     }
                 }
-                Err(why) => {
-                    shared.log(&format!(
-                        "task {task_id}: the accessibility watch ended: {why}"
-                    ));
-                    shared.reset(task_id, id);
-                    break;
-                }
+            },
+        );
+        shared.bells().remove(&id);
+        match turned {
+            Ok(TreeTurn::Again) | Ok(TreeTurn::Wait) => {}
+            Ok(TreeTurn::End) => return,
+            Err(why) => {
+                shared.log(&format!(
+                    "{target}: could not follow the accessibility tree: {why}"
+                ));
+                return;
             }
         }
     }

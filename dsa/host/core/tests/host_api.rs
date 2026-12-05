@@ -1256,3 +1256,58 @@ fn nfr3_a_read_of_the_memory_ends_as_the_new_report_comes() {
         started.elapsed()
     );
 }
+
+#[test]
+fn nfr3_a_tree_watch_wakes_for_what_rings_it_and_for_nothing_else() {
+    use dsa_host_core::host_api::TreeTurn;
+    use dsa_host_core::queue::Bell;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let android = {
+        let _ = androids.android("ann");
+        androids.of("ann").expect("ann's Android")
+    };
+    android.start();
+    let _service = RunningService::start(Box::new(listener), androids.clone());
+    let mut user = As(connector, "ann");
+    let stream = HostApiClient::connect(&mut user, "test", WAIT)
+        .unwrap()
+        .watch_accessibility(9)
+        .unwrap();
+    let stop = dsa_transport::Stop::new();
+    let bell = Bell::new();
+    let turns = Arc::new(AtomicU32::new(0));
+    let following = {
+        let (stop, bell, turns) = (stop.clone(), bell.clone(), Arc::clone(&turns));
+        std::thread::spawn(move || {
+            stream.follow(
+                &stop,
+                &bell,
+                || None,
+                |_, event| {
+                    if event.is_none() {
+                        turns.fetch_add(1, Ordering::SeqCst);
+                    }
+                    TreeTurn::Wait
+                },
+            )
+        })
+    };
+    let quiet = Duration::from_millis(400);
+    // Once as it begins, then nothing while nothing rings it.
+    std::thread::sleep(quiet);
+    assert_eq!(turns.load(Ordering::SeqCst), 1);
+    std::thread::sleep(quiet);
+    assert_eq!(turns.load(Ordering::SeqCst), 1, "the watch woke on a timer");
+    // An action queued, a screen reader come: one turn for the ring.
+    bell.ring();
+    let deadline = std::time::Instant::now() + WAIT;
+    while turns.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(turns.load(Ordering::SeqCst), 2);
+    // The stop ends it at once, whatever it waits for.
+    stop.stop();
+    assert_eq!(following.join().unwrap().unwrap(), TreeTurn::End);
+}
