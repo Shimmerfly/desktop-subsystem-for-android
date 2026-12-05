@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use dsa_host_core::print::{Duplex, PrintLayout, PrintOutcome};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
 };
 use dsa_transport::Connector;
 
@@ -55,7 +55,20 @@ pub fn layout_for_paper(width: f64, height: f64, landscape: bool) -> PrintLayout
 pub fn serve(connector: Box<dyn Connector>, print: Print, stop: dsa_transport::Stop, log: Log) {
     let run: PrintRun = Arc::new(move |link| print(link));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log);
+    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+}
+
+/// This user's view of the memory the service shares with the VM for print documents (macOS 27
+/// and later): a document that lies there is read where the agent wrote it.
+fn print_regions() -> PrintRegions {
+    use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
+    PrintRegions::new(Arc::new(|| {
+        // SAFETY: no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
+            .map_err(|e| format!("the service shares no memory for print documents ({e})"))?;
+        Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }))
 }
 
 #[cfg(test)]

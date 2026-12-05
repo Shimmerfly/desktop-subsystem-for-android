@@ -54,6 +54,7 @@ pub mod input;
 pub mod keychain;
 pub mod launchd;
 pub mod power;
+pub mod print_region;
 pub mod root_approval;
 pub mod secure_enclave;
 pub mod shell;

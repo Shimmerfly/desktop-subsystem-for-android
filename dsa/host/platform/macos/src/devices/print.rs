@@ -62,6 +62,9 @@ struct Shown {
     document: Retained<AnyObject>,
     pages: usize,
     page: CGSize,
+    /// The app's document the PDF is read from: PDFKit reads a document in the shared memory
+    /// where it lies, so it is held for as long as PDFKit's is shown. Dropped after it.
+    _source: Arc<dsa_host_core::print::PrintDocument>,
 }
 
 /// One open print panel: its job and what it shows.
@@ -137,11 +140,12 @@ unsafe fn show(view: usize, layout: PrintLayout) {
         return;
     };
     let result = match link.lay_out_and_wait(&layout) {
-        Ok(document) => open(&document.pdf).map(|(document, pages, page)| Shown {
+        Ok(source) => open(&source).map(|(document, pages, page)| Shown {
             layout,
             document,
             pages,
             page,
+            _source: source,
         }),
         Err(LinkError::Failed(why)) => Err(why),
         // The job is gone, or a newer layout took this one's place.
@@ -163,9 +167,18 @@ unsafe fn show(view: usize, layout: PrintLayout) {
     });
 }
 
-/// Opens the app's PDF with PDFKit: the document, its pages, and the size of its first page.
-unsafe fn open(pdf: &[u8]) -> Result<(Retained<AnyObject>, usize, CGSize), String> {
-    let data = ns_data(pdf)?;
+/// Opens the app's PDF with PDFKit: the document, its pages, and the size of its first page. A
+/// document in the memory shared for print documents is read where it lies, without a copy: that
+/// memory stays mapped while the device lender runs, and the caller holds the document while
+/// PDFKit's is shown. A document that came in pieces is copied into the `NSData`, since its bytes
+/// go with the last reference to it.
+unsafe fn open(
+    source: &dsa_host_core::print::PrintDocument,
+) -> Result<(Retained<AnyObject>, usize, CGSize), String> {
+    let data = match &source.pdf {
+        dsa_host_core::print::PrintPdf::Mapped(_) => crate::objc::ns_data_in_place(&source.pdf)?,
+        _ => ns_data(&source.pdf)?,
+    };
     let document: Allocated<AnyObject> = msg_send![class(c"PDFDocument")?, alloc];
     let document: Option<Retained<AnyObject>> = msg_send![document, initWithData: &*data];
     let document = document.ok_or("the app's document is not a PDF the Mac can read")?;

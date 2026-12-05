@@ -293,6 +293,8 @@ impl Planner {
             network: self.config.network,
             mac_address: Some(mac_address_for(&self.name)),
             listen_ports,
+            // The launcher maps this boot's memory for print documents when it starts the VM.
+            print_memory: None,
         };
         // The user's device identity on this Mac, read again at each start.
         let properties = self
@@ -455,7 +457,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         shared.user.boot_dir(),
         Some(shared.user.console_log()),
     )
-    .with_process(shared.process.clone());
+    .with_process(shared.process.clone())
+    .with_print_shared_memory(config.print_shared_memory_mb);
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
     let launcher = match window_manager(config) {
