@@ -124,7 +124,28 @@ public final class ProgramUpdateViewModel: ObservableObject {
         }
     }
 
-    /// Reads where the update stands from the running service, as a timer does while the page
+    /// Takes what the watch of the status said (`StatusFollower`): where the update stands, from
+    /// the service's status, or that the service is away, which matters only while an update
+    /// runs. Starts nothing.
+    public func follow(_ news: StatusNews) {
+        switch news {
+        case .status(let status):
+            take(status.programUpdate)
+        case .unreachable:
+            if inProgress || awaySince != nil {
+                goneAway()
+            }
+        default:
+            break
+        }
+    }
+
+    /// Whether the service is away during an update: the page gives it one deadline,
+    /// `restartLimit`, and then follows the same news again, so an update whose service never
+    /// came back says so.
+    public var away: Bool { awaySince != nil }
+
+    /// Reads where the update stands from the running service, once, as the page does when it
     /// is shown. Never starts the service: while setup has stopped it, starting it again would
     /// run the old version under setup.
     public func poll() async {

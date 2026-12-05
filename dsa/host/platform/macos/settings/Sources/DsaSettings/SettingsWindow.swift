@@ -169,16 +169,16 @@ struct SettingsWindow: View {
 
     @ViewBuilder private var detail: some View {
         switch page ?? .general {
-        case .general: GeneralPage(vm: model.general, settings: model.settings)
-        case .memory: MemoryPage(vm: model.memory, settings: model.settings)
+        case .general: GeneralPage(vm: model.general, settings: model.settings, status: model.status)
+        case .memory: MemoryPage(vm: model.memory, settings: model.settings, status: model.status)
         case .apps: AppsPage(vm: model.apps)
         case .background: BackgroundPage(vm: model.background)
         case .widgets: WidgetsPage(vm: model.widgets)
         case .games: GamesPage(vm: model.games)
         case .display: DisplayPage(vm: model.settings)
-        case .updates: UpdatesPage(vm: model.settings, android: model.android, general: model.general, update: model.programUpdate)
+        case .updates: UpdatesPage(vm: model.settings, android: model.android, general: model.general, update: model.programUpdate, status: model.status)
         case .identity: DeviceIdentityPage(vm: model.identity)
-        case .network: NetworkPage(vm: model.settings)
+        case .network: NetworkPage(vm: model.settings, status: model.status)
         case .advanced: AdvancedPage(vm: model.settings, gapps: model.gapps, stores: model.stores, widevine: model.widevine, backup: model.backup)
         case .logs: LogsPage(vm: model.logs)
         case .about: AboutPage(vm: model.settings)

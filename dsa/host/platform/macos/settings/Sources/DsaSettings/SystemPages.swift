@@ -19,6 +19,7 @@ func pressStart(_ vm: GeneralViewModel) {
 struct GeneralPage: View {
     @ObservedObject var vm: GeneralViewModel
     @ObservedObject var settings: SettingsViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -66,9 +67,9 @@ struct GeneralPage: View {
         .settingsPage()
         .task {
             await vm.refresh()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                await vm.poll()
+            // The state as the watch says it, at each change; the task ends with the page.
+            for await news in status.news() {
+                vm.follow(news)
             }
         }
     }
@@ -91,6 +92,7 @@ struct MemoryRowView: View {
 struct MemoryPage: View {
     @ObservedObject var vm: MemoryViewModel
     @ObservedObject var settings: SettingsViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -160,9 +162,14 @@ struct MemoryPage: View {
         }
         .task {
             await settings.load()
-            while !Task.isCancelled {
-                await vm.refresh()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await vm.refresh()
+            // The report is read again when Android's state changes, which is what moves it most
+            // (a start, a stop, Doze), and when the user asks with Refresh. Nothing tells how much
+            // memory a VM uses as it changes, so nothing is read on a timer in between.
+            for await news in status.news() {
+                if case .status = news {
+                    await vm.refresh()
+                }
             }
         }
     }
@@ -261,6 +268,7 @@ struct UpdatesPage: View {
     @ObservedObject var android: AndroidVersionViewModel
     @ObservedObject var general: GeneralViewModel
     @ObservedObject var update: ProgramUpdateViewModel
+    let status: StatusFollower
 
     var body: some View {
         Form {
@@ -392,11 +400,13 @@ struct UpdatesPage: View {
             await vm.load()
             await android.load()
             await general.poll()
-            // A download moves on by itself, so the version is read again while the page is
-            // shown; the task ends when the page goes away.
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                await android.refresh()
+            // The version is read again when the watch says the Android versions changed (an
+            // image downloaded or put in place, a trial boot ended, a restart that waits); the
+            // task ends when the page goes away.
+            for await news in status.news() {
+                if case .androidVersions = news {
+                    await android.refresh()
+                }
             }
         }
         .task {
@@ -409,10 +419,26 @@ struct UpdatesPage: View {
                     await general.poll()
                 }
             }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                await update.poll()
+            // The status the watch says carries where an update stands, so nothing is asked. A
+            // service that went away during an update gets one deadline, after which the page
+            // says it did not come back.
+            var deadline: Task<Void, Never>?
+            for await news in status.news() {
+                update.follow(news)
+                general.follow(news)
+                if case .status = news {
+                    deadline?.cancel()
+                    deadline = nil
+                } else if case .unreachable = news, update.away, deadline == nil {
+                    deadline = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: UInt64((ProgramUpdateViewModel.restartLimit + 1) * 1_000_000_000))
+                        if !Task.isCancelled {
+                            update.follow(news)
+                        }
+                    }
+                }
             }
+            deadline?.cancel()
         }
     }
 
