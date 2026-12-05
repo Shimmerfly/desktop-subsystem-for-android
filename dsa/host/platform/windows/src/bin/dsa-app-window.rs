@@ -429,23 +429,14 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    let listing: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
-    if let Some(window) = starting {
-        // The waiting window stays until the app's first window opens, so the taskbar never
-        // loses the app in between.
-        let opened = Arc::clone(&listing);
-        let _ = std::thread::Builder::new()
-            .name("dsa-app-window-waiting".into())
-            .spawn(move || {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while opened.lock().map(|open| open.is_empty()).unwrap_or(false)
-                    && std::time::Instant::now() < deadline
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                window.close();
-            });
-    }
+    // The waiting window stays until the app's first window opens, so the taskbar never loses
+    // the app in between: the windows' thread closes it as that window opens. An app that never
+    // opens a window does not leave it on the screen for longer than a minute.
+    let first_window = starting.map(|window| {
+        let control = window.detach();
+        control.close_after(std::time::Duration::from_secs(60));
+        Box::new(move || control.close()) as dsa_host_windows::app_window::window::FirstWindow
+    });
 
     let setup = HostSetup {
         package: package.clone(),
@@ -459,7 +450,8 @@ fn main() -> std::process::ExitCode {
         }),
         process_id: std::process::id(),
         logger: logger.clone(),
-        listing,
+        listing: Arc::default(),
+        first_window,
         accessibility: Some(Arc::new(move || {
             Box::new(NamedPipeConnector {
                 name: api_pipe.into(),

@@ -265,6 +265,10 @@ impl Drop for UiHandle {
     }
 }
 
+/// What is done once the app's first window has opened, such as closing the window shown
+/// while Android started.
+pub type FirstWindow = Box<dyn FnOnce() + Send>;
+
 /// What the UI thread is given to start.
 pub struct UiSetup {
     /// Where reports about the windows go.
@@ -279,6 +283,9 @@ pub struct UiSetup {
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the UI thread lists the windows that are open, in task ID order.
     pub listing: Arc<Mutex<Vec<OpenWindow>>>,
+    /// Called once, on the UI thread, when the app's first window has opened. It must not
+    /// block: the window's messages wait for it.
+    pub first_window: Option<FirstWindow>,
     /// Dials the service's local API to watch a task's accessibility tree, while a UI
     /// Automation client reads its window. `None` answers clients with an empty tree.
     pub accessibility: Option<ApiConnect>,
@@ -470,6 +477,8 @@ struct Ui {
     setup: UiSetup,
     /// Whether the windows' system menu offers New window, as the window manager last said.
     new_window: bool,
+    /// What is done when the first window has opened, until it is done.
+    first_window: Cell<Option<FirstWindow>>,
 }
 
 thread_local! {
@@ -510,7 +519,7 @@ fn register_class(
     Ok(())
 }
 
-fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
+fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, String>>) {
     // SAFETY: plain Win32 calls on this thread's own windows.
     unsafe {
         // Sizes are in real pixels on every monitor; a window that moves to a monitor of
@@ -557,6 +566,7 @@ fn run(setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isize, S
             *ui.borrow_mut() = Some(Ui {
                 open: HashMap::new(),
                 commands,
+                first_window: Cell::new(setup.first_window.take()),
                 setup,
                 new_window: false,
             });
@@ -2675,8 +2685,13 @@ impl Ui {
         }
     }
 
-    /// Lists the windows that are open.
+    /// Lists the windows that are open, and does what waits for the first of them once one is.
     fn publish(&self) {
+        if !self.open.is_empty() {
+            if let Some(first_window) = self.first_window.take() {
+                first_window();
+            }
+        }
         let mut listing: Vec<OpenWindow> = self
             .open
             .iter()
