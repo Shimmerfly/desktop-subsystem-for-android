@@ -556,8 +556,8 @@ impl Compositor {
         let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&flag);
         let video_thread = self.start_video(&stop);
-        let print_thread = self.start_print(&flag);
-        let passkeys_thread = self.start_passkeys(&flag);
+        let print_thread = self.start_print(&stop);
+        let passkeys_thread = self.start_passkeys(&stop);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
@@ -1315,7 +1315,7 @@ impl Compositor {
 
     /// Starts printing the documents the user's Android prints, on a thread of its own that
     /// ends with `stop`. Each job's dialog runs on a thread of its own besides.
-    fn start_print(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_print(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.print_jobs {
             return None;
         }
@@ -1342,12 +1342,12 @@ impl Compositor {
     /// Starts performing the passkey ceremonies of the user's Android with Windows Hello, on
     /// a thread of its own that ends with `stop`. Each ceremony runs on a thread of its own
     /// besides.
-    fn start_passkeys(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_passkeys(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.passkeys {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()

@@ -20,7 +20,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::host_paths::unique_name;
@@ -35,7 +34,6 @@ const FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-wm print",
     answer: Duration::from_secs(5),
     retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-wm-print",
 };
 
@@ -64,7 +62,7 @@ pub fn serve(
     mut connector: Box<dyn Connector>,
     printer: Arc<dyn Printer>,
     spool: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     if let Some(dir) = &spool {
@@ -76,14 +74,7 @@ pub fn serve(
     let run: PrintRun =
         Arc::new(move |job, withdrawn| print_one(&job, &*printer, spool.as_deref(), withdrawn));
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
-    follow_print_jobs(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        &stop,
-        &thread::sleep,
-        &log,
-    );
+    follow_print_jobs(&mut *connector, &FOLLOWING, &run, &stop, &log);
 }
 
 /// Writes the job's document to the spool folder, prints it, and removes it.
@@ -202,8 +193,6 @@ impl Printer for WindowsPrinter {
 mod windows_print {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
-    use std::time::Duration;
 
     use dsa_host_core::print::{PrintJob, PrintOutcome};
     use windows::core::{Interface, HSTRING};
@@ -217,7 +206,6 @@ mod windows_print {
     };
     use windows::Win32::System::Com::{CoCreateInstance, IStream, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
-    use windows_future::{AsyncStatus, IAsyncInfo};
     use windows_sys::Win32::Foundation::{GlobalFree, HWND};
     use windows_sys::Win32::Graphics::Gdi::{
         DeleteDC, GetDeviceCaps, SetStretchBltMode, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS,
@@ -253,37 +241,18 @@ mod windows_print {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Waits for a WinRT operation to finish.
-    fn finish<T: Interface>(operation: &T, what: &str) -> Result<(), String> {
-        let info: IAsyncInfo = operation.cast().map_err(|e| format!("{what}: {e}"))?;
-        loop {
-            let status = info.Status().map_err(|e| format!("{what}: {e}"))?;
-            if status == AsyncStatus::Completed {
-                return Ok(());
-            }
-            if status == AsyncStatus::Started {
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            if status == AsyncStatus::Canceled {
-                return Err(format!("{what}: canceled"));
-            }
-            let code = info.ErrorCode().map(|code| code.0).unwrap_or_default();
-            return Err(format!("{what}: error 0x{code:08x}"));
-        }
-    }
-
     /// Opens the document with Windows' PDF renderer.
     fn open(document: &Path) -> Result<PdfDocument, String> {
         let opening = |e: windows::core::Error| format!("opening the document: {e}");
         let reading = |e: windows::core::Error| format!("reading the PDF: {e}");
         let path = HSTRING::from(document.as_os_str());
-        let file = StorageFile::GetFileFromPathAsync(&path).map_err(opening)?;
-        finish(&file, "opening the document")?;
-        let file = file.GetResults().map_err(opening)?;
-        let pdf = PdfDocument::LoadFromFileAsync(&file).map_err(reading)?;
-        finish(&pdf, "reading the PDF")?;
-        pdf.GetResults().map_err(reading)
+        // Each wait ends on the operation's own completion.
+        let file = StorageFile::GetFileFromPathAsync(&path)
+            .and_then(|opened| opened.join())
+            .map_err(opening)?;
+        PdfDocument::LoadFromFileAsync(&file)
+            .and_then(|loaded| loaded.join())
+            .map_err(reading)
     }
 
     /// A page drawn as top-down 32-bit pixels, `width` by `height`.
@@ -309,8 +278,7 @@ mod windows_print {
         let drawing = page
             .RenderWithOptionsToStreamAsync(&stream, &options)
             .map_err(draw)?;
-        finish(&drawing, "drawing a page")?;
-        drawing.GetResults().map_err(draw)?;
+        drawing.join().map_err(draw)?;
         stream.Seek(0).map_err(read)?;
         let unknown: windows::core::IUnknown = stream.cast().map_err(read)?;
         // SAFETY: COM calls on interfaces this thread made, with buffers that outlive them.

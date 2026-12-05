@@ -9,15 +9,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
-use crate::host_api::HostApiClient;
+use crate::follower::{wait, watch_until_ended};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintEvent, PrintJob, PrintOutcome};
+use crate::queue::{Bell, Receiver, Sender};
 
 /// Prints one job and says what became of it. `withdrawn` turns true when Android no longer
 /// wants the job. It may block until the user answers.
@@ -32,31 +33,39 @@ pub struct PrintFollowing {
     pub build: &'static str,
     /// How long a request to the service is waited for.
     pub answer: Duration,
-    /// How long to wait before connecting again after the service could not be reached.
+    /// How long to wait before connecting again after the service could not be reached. No
+    /// event says the service's port opened, so this is the one wait, and it runs only while
+    /// the service is not there.
     pub retry: Duration,
-    /// How long the watch waits for the service before it looks for finished jobs again.
-    pub poll: Duration,
     /// The name of each job's thread.
     pub thread_name: &'static str,
 }
 
-/// Prints the documents of the user's Android until `stop`. `wait` is how the host waits out
-/// the retry time (it may end early when `stop` is set).
+/// Prints the documents of the user's Android until `stop`.
+///
+/// The watch waits for jobs with no time limit, and a job that finishes rings the follower,
+/// which then reports it; nothing wakes on a timer while the service is there.
 pub fn follow_print_jobs(
     connector: &mut dyn Connector,
     following: &PrintFollowing,
     run: &PrintRun,
-    stop: &AtomicBool,
-    wait: &dyn Fn(Duration),
+    stop: &Stop,
     log: &PrintLog,
 ) {
-    let (done_tx, done) = mpsc::channel();
+    let bell = Bell::new();
+    let _ringing = stop.close_on_stop(bell.closer());
+    let (done_tx, done) = crate::queue::channel();
+    done.ring(&bell);
     let mut printing: HashMap<u32, Arc<AtomicBool>> = HashMap::new();
     let mut last_error = String::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(&mut *connector, following.build, following.answer)
-            .and_then(|client| client.watch_print_jobs());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_print_jobs())
+            .and_then(|stream| {
+                let closer = stream.closer()?;
+                Ok((stream, closer))
+            });
+        let (mut stream, closer) = match stream {
             Ok(stream) => stream,
             Err(error) => {
                 let error = error.to_string();
@@ -65,15 +74,19 @@ pub fn follow_print_jobs(
                     last_error = error;
                 }
                 report(connector, following, &done, &mut printing, log);
-                wait(following.retry);
+                wait(stop, following.retry);
                 continue;
             }
         };
         last_error.clear();
-        while !stop.load(Ordering::Relaxed) {
-            report(connector, following, &done, &mut printing, log);
-            match stream.next(following.poll) {
-                Ok(Some(PrintEvent::Job(job))) => {
+        let ended = watch_until_ended(
+            stop,
+            &bell,
+            closer,
+            || stream.next(UNTIL_CLOSED).map_err(|e| e.to_string()),
+            |event| match event {
+                None => report(&mut *connector, following, &done, &mut printing, log),
+                Some(PrintEvent::Job(job)) => {
                     let withdrawn = Arc::new(AtomicBool::new(false));
                     printing.insert(job.job_id, Arc::clone(&withdrawn));
                     start_job(
@@ -85,19 +98,17 @@ pub fn follow_print_jobs(
                         Arc::clone(log),
                     );
                 }
-                Ok(Some(PrintEvent::Withdrawn { job_id })) => {
+                Some(PrintEvent::Withdrawn { job_id }) => {
                     if let Some(withdrawn) = printing.get(&job_id) {
                         withdrawn.store(true, Ordering::Relaxed);
                     }
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    log(&format!(
-                        "the print jobs' connection to the service ended: {error}"
-                    ));
-                    break;
-                }
-            }
+            },
+        );
+        if let Some(error) = ended {
+            log(&format!(
+                "the print jobs' connection to the service ended: {error}"
+            ));
         }
     }
     // Jobs still printing are told they are not wanted; their dialogs stay until the user

@@ -2195,6 +2195,7 @@ stream_handles!(
     ShareStream,
     LinkStream,
     WidgetStream,
+    PrintStream,
     crate::app_audio::AppAudioStream
 );
 

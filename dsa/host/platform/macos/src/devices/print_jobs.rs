@@ -24,7 +24,6 @@ const FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-devices print",
     answer: Duration::from_secs(5),
     retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-print-job",
 };
 
@@ -48,14 +47,7 @@ pub fn print_one(job: PrintJob, print: &Print, withdrawn: &AtomicBool) -> PrintO
 /// whenever the connection ends. Each job prints on a thread of its own.
 pub fn serve(mut connector: Box<dyn Connector>, print: Print, stop: dsa_transport::Stop, log: Log) {
     let run: PrintRun = Arc::new(move |job, withdrawn| print_one(job, &print, withdrawn));
-    follow_print_jobs(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        stop.flag(),
-        &|time| super::wait(&stop, time),
-        &log,
-    );
+    follow_print_jobs(&mut *connector, &FOLLOWING, &run, &stop, &log);
 }
 
 #[cfg(test)]

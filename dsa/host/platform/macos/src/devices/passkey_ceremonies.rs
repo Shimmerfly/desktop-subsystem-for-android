@@ -32,7 +32,6 @@ const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-devices passkeys",
     answer: Duration::from_secs(5),
     retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-passkey",
 };
 
@@ -237,14 +236,7 @@ pub fn serve(
 ) {
     let run: PasskeyRun =
         Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel.flag()));
-    follow_passkeys(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        stop.flag(),
-        &|time| super::wait(&stop, time),
-        &log,
-    );
+    follow_passkeys(&mut *connector, &FOLLOWING, &run, &stop, &log);
 }
 
 #[cfg(test)]
