@@ -13,12 +13,12 @@ public sealed partial class SettingsViewModel
     public bool RootElevation => _settings?.RootElevation ?? false;
 
     /// <summary>The switch moves only for an administrator: it applies to every user of this
-    /// PC.</summary>
-    public bool CanChangeRootElevation => Loaded && !_busy && _administrator;
+    /// PC. It never moves while the organization's policy decides it.</summary>
+    public bool CanChangeRootElevation => Loaded && !_busy && _administrator && !RootElevationManaged;
 
     /// <summary>Whether the switch can be changed only by running dsa as an administrator, so
     /// the page says why it does not move and offers Change as administrator.</summary>
-    public bool RootElevationNeedsAdministrator => Loaded && !_busy && !_administrator;
+    public bool RootElevationNeedsAdministrator => Loaded && !_busy && !_administrator && !RootElevationManaged;
 
     /// <summary>Whether the switch differs from what it was when the app first read it. The
     /// change applies from the next start of Android, which the page says.</summary>
@@ -55,7 +55,7 @@ public sealed partial class SettingsViewModel
 
     /// <summary>The mode is this account's own, so any user changes it while root elevation is
     /// on; switching to "owner" waits for an administrator's approval.</summary>
-    public bool CanChangeRootApproval => Loaded && !_busy && RootElevation;
+    public bool CanChangeRootApproval => Loaded && !_busy && RootElevation && !RootApprovalManaged;
 
     /// <summary>Switches this account's approval mode to the one at <paramref name="index"/>.</summary>
     public Task SetRootApprovalAsync(int index)

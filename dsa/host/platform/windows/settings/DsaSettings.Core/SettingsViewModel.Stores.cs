@@ -49,7 +49,8 @@ public sealed partial class SettingsViewModel
             status = _text.Get("AltStore_NotInstalled");
         }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
-            CanInstall: !_busy && !store.Installed,
+            // The organization's policy can forbid every alternative store and microG.
+            CanInstall: !_busy && !store.Installed && AlternativeStoresAllowed,
             CanOpen: !_busy && store.Installed,
             IsInstalling: installing,
             IsInstalled: store.Installed);
@@ -72,7 +73,7 @@ public sealed partial class SettingsViewModel
 
     public async Task InstallStoreAsync(string id)
     {
-        if (_busy || _stores.All(s => s.Id != id))
+        if (_busy || !AlternativeStoresAllowed || _stores.All(s => s.Id != id))
         {
             return;
         }

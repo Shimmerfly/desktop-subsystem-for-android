@@ -40,9 +40,9 @@ public sealed partial class SettingsViewModel
 
     /// <summary>Install is offered while no package is installed, while the installed one
     /// must be installed again, and while its Google Play services do not work on this
-    /// Android.</summary>
+    /// Android. Never while the organization's policy forbids Google Play.</summary>
     public bool CanInstallGapps =>
-        CanChange && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
+        CanChange && GooglePlayAllowed && (!HasGappsPackage || GappsReinstallNeeded || GappsServicesUpdateNeeded);
 
     /// <summary>The installed package's own Google Play services are in use on an Android where
     /// they do not work, so Google sign-in fails until Google Play is installed again (or the
@@ -139,7 +139,8 @@ public sealed partial class SettingsViewModel
         ChangedAll();
     }
 
-    public Task InstallGappsAsync() => ChangeGappsAsync(_service.InstallGappsAsync, installing: true);
+    public Task InstallGappsAsync() =>
+        GooglePlayAllowed ? ChangeGappsAsync(_service.InstallGappsAsync, installing: true) : Task.CompletedTask;
 
     public Task RemoveGappsAsync() => ChangeGappsAsync(_service.RemoveGappsAsync, installing: false);
 
