@@ -14,10 +14,12 @@
 #include <string>
 #include <vector>
 
+#include "control.pb.h"
 #include "event_queue.h"
 #include "sensor_messages.h"
 #include "sensor_table.h"
 #include "test_main.h"
+#include "wake_lock.h"
 
 using namespace dsa::sensors;
 
@@ -153,7 +155,7 @@ TEST(fr26_a_sensor_the_host_lacks_is_not_listed) {
     const std::vector<SensorDef> list = sensorList({hostSensor(Kind::Light, 100000)});
     EXPECT_EQ(list.size(), 1u);
     EXPECT_TRUE(!kindOfHandle(0));
-    EXPECT_TRUE(!kindOfHandle(5));
+    EXPECT_TRUE(!kindOfHandle(9));
 }
 
 TEST(fr26_a_sensor_runs_on_the_host_only_while_the_framework_has_it_on) {
@@ -259,6 +261,132 @@ TEST(fr26_a_full_queue_drops_events_rather_than_overwrite_them) {
     EXPECT_EQ(slots[0], 7u);
     EXPECT_EQ(slots[1], 8u);
     EXPECT_EQ(memory.write.load(), 16u);
+}
+
+TEST(fr26_the_new_kinds_are_the_protocols_numbers) {
+    namespace v1 = ::dsa::control::v1;
+    EXPECT_EQ(static_cast<int32_t>(Kind::MagneticField), static_cast<int32_t>(v1::SENSOR_KIND_MAGNETIC_FIELD));
+    EXPECT_EQ(static_cast<int32_t>(Kind::Pressure), static_cast<int32_t>(v1::SENSOR_KIND_PRESSURE));
+    EXPECT_EQ(static_cast<int32_t>(Kind::Proximity), static_cast<int32_t>(v1::SENSOR_KIND_PROXIMITY));
+    EXPECT_EQ(static_cast<int32_t>(Kind::HingeAngle), static_cast<int32_t>(v1::SENSOR_KIND_HINGE_ANGLE));
+    // The host's list of them decodes.
+    v1::Envelope envelope;
+    v1::SensorDescription* hinge = envelope.mutable_sensor_list()->add_sensors();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_max_range(360.0f);
+    const std::string bytes = envelope.SerializeAsString();
+    const HostMessage message = decodeHostFrame(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    const auto* list = std::get_if<SensorListMessage>(&message);
+    EXPECT_TRUE(list != nullptr);
+    if (list == nullptr || list->sensors.empty()) return;
+    EXPECT_TRUE(list->sensors[0].kind == Kind::HingeAngle);
+    EXPECT_EQ(list->sensors[0].maxRange, 360.0f);
+}
+
+TEST(fr26_magnetometer_barometer_proximity_and_hinge_become_android_sensors) {
+    const std::vector<SensorDef> list = sensorList({
+        hostSensor(Kind::HingeAngle, 0),
+        hostSensor(Kind::Proximity, 0),
+        hostSensor(Kind::Pressure, 100000),
+        hostSensor(Kind::MagneticField, 20000),
+    });
+    EXPECT_EQ(list.size(), 4u);
+    if (list.size() != 4) return;
+    EXPECT_EQ(list[0].handle, 5);
+    EXPECT_EQ(list[0].type, kTypeMagneticField);
+    EXPECT_EQ(list[0].typeAsString, std::string("android.sensor.magnetic_field"));
+    EXPECT_EQ(list[0].flags, kFlagContinuous);
+    EXPECT_EQ(list[1].type, kTypePressure);
+    EXPECT_EQ(list[1].typeAsString, std::string("android.sensor.pressure"));
+    EXPECT_EQ(list[1].flags, kFlagContinuous);
+    EXPECT_EQ(list[2].type, kTypeProximity);
+    EXPECT_EQ(list[2].typeAsString, std::string("android.sensor.proximity"));
+    EXPECT_EQ(list[3].type, kTypeHingeAngle);
+    EXPECT_EQ(list[3].typeAsString, std::string("android.sensor.hinge_angle"));
+    // Android's getDefaultSensor gives apps only the wake-up proximity and hinge sensors.
+    EXPECT_EQ(list[2].flags, kFlagOnChange | kFlagWakeUp);
+    EXPECT_EQ(list[3].flags, kFlagOnChange | kFlagWakeUp);
+    EXPECT_TRUE(isWakeUp(list[2]));
+    EXPECT_TRUE(isWakeUp(list[3]));
+    EXPECT_TRUE(!isWakeUp(list[0]));
+}
+
+TEST(fr26_the_new_readings_become_events_in_android_units) {
+    EventClock clock;
+    const std::vector<PlainEvent> events = clock.stamp(
+        {
+            // Microtesla, then the calibration: medium.
+            reading(Kind::MagneticField, 1000, {12.5f, -20.0f, -40.25f, 2.0f}),
+            reading(Kind::Pressure, 1000, {1013.25f}),
+            reading(Kind::Proximity, 1000, {0.0f}),
+            reading(Kind::HingeAngle, 1000, {135.0f}),
+            // A calibration past Android's range is clamped to it.
+            reading(Kind::MagneticField, 2000, {1.0f, 2.0f, 3.0f, 9.0f}),
+            // Too few values: a magnetic field without its calibration.
+            reading(Kind::MagneticField, 2000, {1.0f, 2.0f, 3.0f}),
+        },
+        5'000'000'000);
+    EXPECT_EQ(events.size(), 5u);
+    if (events.size() != 5) return;
+    EXPECT_EQ(events[0].type, kTypeMagneticField);
+    EXPECT_TRUE(events[0].payload == Payload::Vec3);
+    EXPECT_EQ(events[0].values[0], 12.5f);
+    EXPECT_EQ(events[0].values[1], -20.0f);
+    EXPECT_EQ(events[0].values[2], -40.25f);
+    EXPECT_EQ(events[0].status, 2);
+    EXPECT_EQ(events[1].type, kTypePressure);
+    EXPECT_TRUE(events[1].payload == Payload::Scalar);
+    EXPECT_EQ(events[1].values[0], 1013.25f);
+    EXPECT_EQ(events[2].type, kTypeProximity);
+    EXPECT_TRUE(events[2].payload == Payload::Scalar);
+    EXPECT_EQ(events[2].values[0], 0.0f);
+    EXPECT_EQ(events[3].type, kTypeHingeAngle);
+    EXPECT_EQ(events[3].values[0], 135.0f);
+    EXPECT_EQ(events[4].status, kStatusHigh);
+    // Other sensors' events stay as sure as before.
+    const std::vector<PlainEvent> accel = clock.stamp({reading(Kind::Accelerometer, 3000, {0.0f, 0.0f, 9.8f})}, 6'000'000'000);
+    EXPECT_EQ(accel.size(), 1u);
+    if (accel.empty()) return;
+    EXPECT_EQ(accel[0].status, kStatusHigh);
+}
+
+TEST(fr26_the_framework_says_through_its_wake_lock_queue_how_many_wake_up_events_it_handled) {
+    std::atomic<uint64_t> read{0};
+    std::atomic<uint64_t> write{0};
+    std::vector<uint8_t> ring(4 * sizeof(int32_t), 0);
+    std::atomic<uint32_t> flag{0};
+    WakeLockQueue queue(&read, &write, ring.data(), ring.size(), &flag);
+    EXPECT_EQ(queue.take(), 0u);
+    // The framework writes 2, then 1, the second wrapping round the ring's end.
+    read.store(12);
+    write.store(12);
+    const int32_t two = 2;
+    const int32_t one = 1;
+    std::memcpy(ring.data() + 12, &two, sizeof(two));
+    std::memcpy(ring.data(), &one, sizeof(one));
+    write.store(20);
+    EXPECT_EQ(queue.take(), 3u);
+    EXPECT_EQ(read.load(), 20u);
+    EXPECT_EQ(queue.take(), 0u);
+    // A bit already set is taken at once, and cleared.
+    queue.wake(1);
+    EXPECT_EQ(queue.wait(1 | (1u << 31)), 1u);
+    EXPECT_EQ(flag.load(), 0u);
+}
+
+TEST(fr26_the_wake_lock_is_held_until_every_wake_up_event_is_handled) {
+    WakeUpCount count;
+    count.written(2);
+    EXPECT_EQ(count.pending(), 2u);
+    EXPECT_TRUE(!count.handled(1));
+    EXPECT_TRUE(count.handled(1));
+    // A count the HAL did not make never leaves it waiting for more.
+    count.written(1);
+    EXPECT_TRUE(count.handled(5));
+    EXPECT_EQ(count.pending(), 0u);
+    count.written(3);
+    count.reset();
+    EXPECT_EQ(count.pending(), 0u);
 }
 
 int main(int argc, char** argv) {

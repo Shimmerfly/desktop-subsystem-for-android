@@ -27,6 +27,15 @@ KindInfo infoOf(Kind kind) {
             return {kTypeRotationVector, "android.sensor.rotation_vector", kFlagContinuous, 4, Payload::Data};
         case Kind::Light:
             return {kTypeLight, "android.sensor.light", kFlagOnChange, 1, Payload::Scalar};
+        case Kind::MagneticField:
+            // x, y, z, then the calibration, which the event carries as its status.
+            return {kTypeMagneticField, "android.sensor.magnetic_field", kFlagContinuous, 4, Payload::Vec3};
+        case Kind::Pressure:
+            return {kTypePressure, "android.sensor.pressure", kFlagContinuous, 1, Payload::Scalar};
+        case Kind::Proximity:
+            return {kTypeProximity, "android.sensor.proximity", kFlagOnChange | kFlagWakeUp, 1, Payload::Scalar};
+        case Kind::HingeAngle:
+            return {kTypeHingeAngle, "android.sensor.hinge_angle", kFlagOnChange | kFlagWakeUp, 1, Payload::Scalar};
     }
     return {kTypeMetaData, "", kFlagContinuous, 0, Payload::Scalar};
 }
@@ -42,8 +51,10 @@ uint32_t clampInterval(int64_t periodNs, int32_t minDelayUs) {
 
 int32_t handleOf(Kind kind) { return static_cast<int32_t>(kind); }
 
+bool isWakeUp(const SensorDef& def) { return (def.flags & kFlagWakeUp) != 0; }
+
 std::optional<Kind> kindOfHandle(int32_t handle) {
-    if (handle < static_cast<int32_t>(Kind::Accelerometer) || handle > static_cast<int32_t>(Kind::Light)) {
+    if (handle < static_cast<int32_t>(Kind::Accelerometer) || handle > static_cast<int32_t>(Kind::HingeAngle)) {
         return std::nullopt;
     }
     return static_cast<Kind>(handle);
@@ -177,6 +188,12 @@ std::vector<PlainEvent> EventClock::stamp(const std::vector<Reading>& readings, 
         if (reading.kind == Kind::RotationVector) {
             // The heading's accuracy: not known.
             event.values[4] = -1.0f;
+        }
+        if (reading.kind == Kind::MagneticField) {
+            // The host's calibration, which Android's compass apps read as the accuracy.
+            const int32_t status = static_cast<int32_t>(reading.values[3]);
+            event.status = std::min(std::max(status, kStatusUnreliable), kStatusHigh);
+            event.values[3] = 0.0f;
         }
         events.push_back(event);
     }

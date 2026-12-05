@@ -21,13 +21,22 @@ namespace dsa::sensors {
 // android.hardware.sensors.SensorType values this HAL reports.
 constexpr int32_t kTypeMetaData = 0;
 constexpr int32_t kTypeAccelerometer = 1;
+constexpr int32_t kTypeMagneticField = 2;
 constexpr int32_t kTypeGyroscope = 4;
 constexpr int32_t kTypeLight = 5;
+constexpr int32_t kTypePressure = 6;
+constexpr int32_t kTypeProximity = 8;
 constexpr int32_t kTypeRotationVector = 11;
+constexpr int32_t kTypeHingeAngle = 36;
 
-// SensorInfo flags: how a sensor reports.
+// SensorInfo flags: how a sensor reports, and whether its events wake the system.
 constexpr int32_t kFlagContinuous = 0;
+constexpr int32_t kFlagWakeUp = 1;
 constexpr int32_t kFlagOnChange = 2;
+
+// android.hardware.sensors.SensorStatus: how much a reading can be trusted.
+constexpr int32_t kStatusUnreliable = 0;
+constexpr int32_t kStatusHigh = 3;
 
 // The rate a sensor runs at until the framework says otherwise: SENSOR_DELAY_NORMAL.
 constexpr int64_t kDefaultPeriodNs = 200'000'000;
@@ -52,6 +61,11 @@ struct SensorDef {
 
 // Each kind has a handle of its own, the same on every boot: its protocol number.
 int32_t handleOf(Kind kind);
+
+// Whether the sensor's events wake the system. Android's SensorManager.getDefaultSensor
+// returns only the wake-up sensor of a proximity or hinge angle type, so those two are
+// wake-up sensors, as on a phone or a foldable.
+bool isWakeUp(const SensorDef& def);
 std::optional<Kind> kindOfHandle(int32_t handle);
 
 // The Android sensors for the host's, one per kind, in handle order. A kind the host does not
@@ -113,6 +127,8 @@ struct PlainEvent {
     int32_t type = 0;
     Payload payload = Payload::Vec3;
     std::array<float, 5> values{};
+    // A Vec3 event's SensorStatus.
+    int32_t status = kStatusHigh;
 };
 
 // Turns readings into events on the guest's boot clock. Readings that arrive together keep

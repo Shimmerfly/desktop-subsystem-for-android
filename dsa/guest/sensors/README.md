@@ -1,7 +1,8 @@
 # guest/sensors
 
 `dsa-sensors` is the guest's sensors HAL (`android.hardware.sensors`, version 2,
-`ISensors/default`). It shows the host computer's motion and light sensors to Android:
+`ISensors/default`). It shows the host computer's motion, light and environment sensors to
+Android:
 
 | Host sensor | Android sensor | Units |
 |---|---|---|
@@ -9,9 +10,26 @@
 | Gyrometer | `TYPE_GYROSCOPE` | rad/s |
 | Orientation sensor | `TYPE_ROTATION_VECTOR` | unit quaternion |
 | Light sensor | `TYPE_LIGHT` | lux |
+| Magnetometer | `TYPE_MAGNETIC_FIELD` | µT, with the host's calibration as the accuracy |
+| Barometer | `TYPE_PRESSURE` | hPa |
+| Proximity sensor | `TYPE_PROXIMITY` (wake-up) | cm; the sensor's range when nothing is near |
+| Hinge angle sensor | `TYPE_HINGE_ANGLE` (wake-up) | degrees |
 
 A sensor the computer does not have, or that the host may not read, is not in the list, so
 apps see the computer as it is.
+
+Android derives the rest from these. With a magnetometer and an accelerometer, its sensor
+service adds the geomagnetic rotation vector, and with a gyroscope too the rotation vector
+when the host lends none, so a map app knows where north is. The host's own orientation
+sensor fuses the host's magnetometer on the host. Uncalibrated magnetic field values are not
+offered: the hosts give only calibrated ones, and Android's fusion uses those.
+
+The proximity and hinge angle sensors are wake-up sensors, because Android's
+`SensorManager.getDefaultSensor` gives apps only the wake-up sensor of those two types. While
+one of their events waits for the framework, the HAL holds a wake lock
+(`dsa-sensors-wakeup`); a thread that sleeps on the framework's wake lock queue lets it go
+once the framework says it has handled them. That thread runs only when the host lends one of
+the two.
 
 ## How a reading travels
 
