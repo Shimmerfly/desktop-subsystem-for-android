@@ -23,10 +23,14 @@
 //! ([`run_preview`], `dsa-compositor --boot-animation`): titled and named as core's
 //! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button, the
 //! desktop's close or Esc), goes at once without the fade, and the program ends with it. Its
-//! size, its frames and their pacing by frame callbacks are the waiting window's. Nothing
-//! tells it to stop from outside, so between events it sleeps until the desktop sends one.
+//! size, its frames and their pacing by frame callbacks are the waiting window's.
+//!
+//! Between frames both sleep until something happens: the desktop's events on the Wayland
+//! connection, or, for the waiting window, the launch saying it is done ([`Stop`], an eventfd
+//! the loop waits on beside the connection). Nothing wakes the loop on a schedule while the
+//! window waits for those, and none while the desktop says the window is not seen at all.
 
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -88,7 +92,7 @@ enum BandAction {
 
 /// The window shown while Android starts; it fades out and closes when dropped.
 pub struct StartingWindow {
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -96,7 +100,17 @@ impl StartingWindow {
     /// Shows the window for `package`'s app, on a thread of its own. When the desktop has no
     /// Wayland display, nothing is shown and the launch goes on.
     pub fn show(package: &str) -> StartingWindow {
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = match Stop::new() {
+            Ok(stop) => Arc::new(stop),
+            Err(why) => {
+                // Without a way to be told to stop, the window could not be closed: none is shown.
+                super::session::log(&format!("the starting window is not shown: {why}"));
+                return StartingWindow {
+                    stop: Arc::new(Stop::never()),
+                    thread: None,
+                };
+            }
+        };
         let shared = Arc::clone(&stop);
         let package = package.to_string();
         let thread = std::thread::Builder::new()
@@ -115,7 +129,122 @@ impl StartingWindow {
 /// it, for the settings app's About page. Android is not started and the service is not asked
 /// anything.
 pub fn run_preview() -> Result<(), String> {
-    run(SplashPurpose::Preview, "", &AtomicBool::new(false))
+    run(SplashPurpose::Preview, "", &Stop::never())
+}
+
+/// How the launch tells the window's loop to fade out and close: a flag, and an eventfd the
+/// loop waits on beside the Wayland connection, which wakes it the moment the flag is set.
+struct Stop {
+    asked: AtomicBool,
+    /// The eventfd; `None` for a window nothing outside stops (the preview).
+    wake: Option<OwnedFd>,
+}
+
+impl Stop {
+    /// A stop with its eventfd.
+    fn new() -> Result<Stop, String> {
+        // SAFETY: makes a new eventfd, owned from here on.
+        let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if raw < 0 {
+            return Err(format!(
+                "no eventfd to tell it to stop: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Stop {
+            asked: AtomicBool::new(false),
+            // SAFETY: the eventfd just made, which nothing else owns.
+            wake: Some(unsafe { OwnedFd::from_raw_fd(raw) }),
+        })
+    }
+
+    /// A stop that is never asked, for a window only its user closes.
+    fn never() -> Stop {
+        Stop {
+            asked: AtomicBool::new(false),
+            wake: None,
+        }
+    }
+
+    /// Asks the loop to stop and wakes it.
+    fn ask(&self) {
+        self.asked.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            let one = 1u64.to_ne_bytes();
+            // SAFETY: writes 8 bytes to the eventfd this owns. It can only fail when the
+            // counter is full, which a loop that has been woken already is.
+            unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::Acquire)
+    }
+
+    /// Empties the eventfd after it woke the loop, so it does not wake it again.
+    fn drain(&self) {
+        if let Some(wake) = &self.wake {
+            let mut count = [0u8; 8];
+            // SAFETY: reads 8 bytes from the eventfd this owns into a buffer of 8; it does not
+            // block.
+            unsafe { libc::read(wake.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+        }
+    }
+}
+
+/// What woke the loop's wait.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Woken {
+    /// The Wayland connection has something to read.
+    display: bool,
+    /// The launch asked the window to stop.
+    stop: bool,
+}
+
+/// Sleeps until the Wayland connection `display` has something to read, `stop` is asked, or
+/// `timeout` has passed; with no `timeout` only the first two end it.
+fn wait_for_events(display: RawFd, stop: &Stop, timeout: Option<Duration>) -> Woken {
+    let mut fds = [
+        libc::pollfd {
+            fd: display,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        // `poll` passes over an entry whose fd is negative.
+        libc::pollfd {
+            fd: stop.wake.as_ref().map_or(-1, |wake| wake.as_raw_fd()),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let timeout = timeout.map_or(-1, |wait| wait.as_millis().min(i32::MAX as u128) as i32);
+    // SAFETY: two valid pollfd entries.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+    if ready <= 0 {
+        return Woken::default();
+    }
+    let woken = Woken {
+        display: fds[0].revents != 0,
+        stop: fds[1].revents & libc::POLLIN != 0,
+    };
+    if woken.stop {
+        stop.drain();
+    }
+    woken
+}
+
+/// How long the loop may sleep before it has to draw: until the fade's next step, or the
+/// animation's next frame once the desktop has asked for one and the window is seen. `None`
+/// waits for the desktop or the launch, with no timeout: for a frame callback, while the
+/// window is not seen at all, or with nothing moving.
+fn wake_after(
+    every: Duration,
+    fading: bool,
+    moving: bool,
+    frame_due: bool,
+    suspended: bool,
+) -> Option<Duration> {
+    (fading || (moving && frame_due && !suspended)).then_some(every)
 }
 
 /// `xdg_toplevel`'s app ID for the preview, which no app's desktop entry carries: DSA's own,
@@ -127,7 +256,7 @@ const KEY_ESC: u32 = 1;
 
 impl Drop for StartingWindow {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.ask();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -386,7 +515,7 @@ fn announce(
     shared
 }
 
-fn run(purpose: SplashPurpose, package: &str, stop: &AtomicBool) -> Result<(), String> {
+fn run(purpose: SplashPurpose, package: &str, stop: &Stop) -> Result<(), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&connection)
@@ -487,7 +616,7 @@ fn run(purpose: SplashPurpose, package: &str, stop: &AtomicBool) -> Result<(), S
         .checked_sub(every)
         .unwrap_or_else(Instant::now);
     loop {
-        if fade.is_none() && (stop.load(Ordering::Acquire) || state.closed) {
+        if fade.is_none() && (stop.asked() || state.closed) {
             // The preview has no app's window to fade into: it goes at once.
             if reduce_motion || !state.configured || !purpose.fades_on_close() {
                 break;
@@ -609,27 +738,19 @@ fn run(purpose: SplashPurpose, package: &str, stop: &AtomicBool) -> Result<(), S
         connection
             .flush()
             .map_err(|error| format!("the Wayland display went away: {error}"))?;
-        // Woken by the desktop's events (a frame callback above all), or after a moment to
-        // look at `stop`. The preview has no `stop`: only the desktop's events end its wait,
-        // and while it cannot be seen nothing wakes it until the desktop shows it again.
-        let paced = moving && state.frame_due && (purpose.starts_android() || !state.suspended);
-        let wait = if fade.is_some() || paced {
-            Some(every)
-        } else if purpose.starts_android() {
-            Some(Duration::from_millis(100))
-        } else {
-            None
-        };
-        let wait_ms = wait.map_or(-1, |wait| wait.as_millis() as i32);
+        // Woken by the desktop's events (a frame callback above all) or by the launch asking
+        // the window to stop; on a timeout only when a fade step or a frame is due. While the
+        // window cannot be seen, nothing wakes it until the desktop shows it again.
+        let wait = wake_after(
+            every,
+            fade.is_some(),
+            moving,
+            state.frame_due,
+            state.suspended,
+        );
         if let Some(guard) = queue.prepare_read() {
-            let mut fds = [libc::pollfd {
-                fd: guard.connection_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            }];
-            // SAFETY: one valid pollfd entry.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, wait_ms) };
-            if ready > 0 {
+            let woken = wait_for_events(guard.connection_fd().as_raw_fd(), stop, wait);
+            if woken.display {
                 let _ = guard.read();
             }
         }
@@ -979,5 +1100,83 @@ impl Dispatch<XdgToplevel, ()> for State {
             xdg_toplevel::Event::Close => state.closed = true,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVERY: Duration = Duration::from_millis(16);
+
+    #[test]
+    fn fr7_boot_animation_hidden_window_wakes_nothing() {
+        // Not seen at all: no wakeup for frames, whatever the animation would draw.
+        assert_eq!(wake_after(EVERY, false, true, true, true), None);
+        // Seen, but waiting for the desktop's frame callback, or with nothing moving
+        // (animations off): no timeout either.
+        assert_eq!(wake_after(EVERY, false, true, false, false), None);
+        assert_eq!(wake_after(EVERY, false, false, true, false), None);
+        // Seen with a frame due: at the animation's pace.
+        assert_eq!(wake_after(EVERY, false, true, true, false), Some(EVERY));
+        // The fade is stepped by time, seen or not.
+        assert_eq!(wake_after(EVERY, true, true, false, true), Some(EVERY));
+    }
+
+    /// A pipe whose read end never becomes readable while the write end is kept: it stands
+    /// in for a Wayland connection with nothing to say.
+    fn quiet_display() -> (OwnedFd, OwnedFd) {
+        let mut fds = [0; 2];
+        // SAFETY: two fds for `pipe` to fill, owned from here on.
+        assert_eq!(
+            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) },
+            0,
+            "pipe2"
+        );
+        // SAFETY: the fds `pipe2` just made, which nothing else owns.
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn fr7_waiting_window_wakes_once_when_the_launch_stops_it_and_not_before() {
+        let (display, _keep) = quiet_display();
+        let stop = Arc::new(Stop::new().expect("an eventfd"));
+        // Nothing asked: nothing wakes the wait.
+        assert_eq!(
+            wait_for_events(display.as_raw_fd(), &stop, Some(Duration::ZERO)),
+            Woken::default()
+        );
+        // The launch asks from another thread while the loop sleeps with no timeout: the wait
+        // ends once, on the stop alone.
+        let asker = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            asker.ask();
+        });
+        assert_eq!(
+            wait_for_events(display.as_raw_fd(), &stop, None),
+            Woken {
+                display: false,
+                stop: true,
+            }
+        );
+        thread.join().unwrap();
+        assert!(stop.asked());
+        // Drained: it does not wake the loop again.
+        assert_eq!(
+            wait_for_events(display.as_raw_fd(), &stop, Some(Duration::ZERO)),
+            Woken::default()
+        );
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_is_woken_only_by_the_desktop() {
+        let (display, _keep) = quiet_display();
+        let stop = Stop::never();
+        assert_eq!(
+            wait_for_events(display.as_raw_fd(), &stop, Some(Duration::ZERO)),
+            Woken::default()
+        );
+        assert!(!stop.asked());
     }
 }
