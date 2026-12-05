@@ -103,14 +103,7 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
                 PrintOutcome::Printed
             });
             let log: PrintLog = Arc::new(|_: &str| {});
-            follow_print_jobs(
-                connect,
-                &FOLLOWING,
-                &run,
-                &stop,
-                &log,
-                PrintRegions::none(),
-            );
+            follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, PrintRegions::none());
         })
     };
     let android = the_android(&androids);
