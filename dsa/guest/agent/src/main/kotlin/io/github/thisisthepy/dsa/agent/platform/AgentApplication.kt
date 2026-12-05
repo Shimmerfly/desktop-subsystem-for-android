@@ -107,6 +107,7 @@ class AgentApplication : Application() {
                 log,
             ),
             packageUninstaller = uninstaller,
+            installPolicy = AndroidInstallPolicyPort(this, log),
             packageReinstaller = AndroidPackageReinstaller(this, installer, uninstaller, AndroidApks()),
             crashRecords = AndroidCrashRecords(this, log),
             arm64Supported = { "arm64-v8a" in android.os.Build.SUPPORTED_64_BIT_ABIS },

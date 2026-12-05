@@ -43,3 +43,9 @@
 ; so the captions do not depend on that. system_server calls the agent back over binder, as it
 ; calls every app's callbacks.
 (allow platform_app statusbar_service (service_manager (find)))
+
+; The agent is Android's required package verifier. It reads the APK of each install where the
+; package manager staged it (/data/app/vmdl<session>.tmp/) to tell the host who signed it, as a
+; store's verifier does. It only reads.
+(allow platform_app apk_tmp_file (dir (search getattr)))
+(allow platform_app apk_tmp_file (file (open read getattr map)))

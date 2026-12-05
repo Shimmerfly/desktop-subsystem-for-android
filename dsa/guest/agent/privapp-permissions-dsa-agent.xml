@@ -36,6 +36,8 @@
         <permission name="android.permission.READ_LOGS" />
         <permission name="android.permission.READ_DROPBOX_DATA" />
         <permission name="android.permission.INSTALL_PACKAGES" />
+        <permission name="android.permission.PACKAGE_VERIFICATION_AGENT" />
+        <permission name="android.permission.MANAGE_USERS" />
         <permission name="android.permission.DELETE_PACKAGES" />
         <permission name="android.permission.MANAGE_ROLE_HOLDERS" />
         <permission name="android.permission.MANAGE_NOTIFICATION_LISTENERS" />

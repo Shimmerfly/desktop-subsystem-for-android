@@ -1954,6 +1954,55 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertFalse(runtime & granted)
         self.assertEqual(make_image.AGENT_PERMISSIONS_SOURCE.read_text(), listed)
 
+    def test_fr45_the_agent_is_the_required_package_verifier_on_every_release(self):
+        # The package manager finds its required verifiers once at boot: the system apps whose
+        # receiver takes PACKAGE_NEEDS_VERIFICATION for the APK MIME type, and sends each one
+        # the broadcast with PACKAGE_VERIFICATION_AGENT as the receiver permission (frameworks/
+        # base at the commits the Android 16 and 17 images are built from, 45034f06 and
+        # 94b4c163, VerifyingSession and PackageManagerService). An install the verifier does
+        # not answer in time takes the default response, which lets it through unless the
+        # user restriction ensure_verify_apps is set (VerificationUtils); the agent sets it and
+        # verifier_default_response while installs are restricted. Each release's case: the
+        # names below are the ones that release declares.
+        names = {
+            16: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+            17: {"android.intent.action.PACKAGE_NEEDS_VERIFICATION",
+                 "android.permission.PACKAGE_VERIFICATION_AGENT",
+                 "android.permission.BIND_PACKAGE_VERIFIER", "android.permission.MANAGE_USERS",
+                 "apk_tmp_file", "platform_app"},
+        }
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        agent = make_image.REPO / "dsa/guest/agent"
+        manifest = (agent / "src/main/AndroidManifest.xml").read_text()
+        listed = (agent / "privapp-permissions-dsa-agent.xml").read_text()
+        policy = (Path(make_image.__file__).with_name("sepolicy") / "agent.cil").read_text()
+        receiver = manifest[manifest.index('android:name=".platform.InstallVerificationReceiver"'):]
+        receiver = receiver[:receiver.index("</receiver>")]
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                declared = names[major]
+                self.assertIn('android:permission="android.permission.BIND_PACKAGE_VERIFIER"', receiver)
+                self.assertIn('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />', receiver)
+                self.assertIn('<data android:mimeType="application/vnd.android.package-archive" />', receiver)
+                for permission in ("android.permission.PACKAGE_VERIFICATION_AGENT",
+                                   "android.permission.MANAGE_USERS"):
+                    self.assertIn(permission, declared)
+                    self.assertIn(f'<uses-permission android:name="{permission}" />', manifest)
+                    self.assertIn(f'<permission name="{permission}" />', listed)
+                self.assertIn("(allow platform_app apk_tmp_file (file (open read getattr map)))", policy)
+                for rule in re.findall(r"^\(allow (\S+) (apk_\w+)", policy, re.M):
+                    self.assertLessEqual(set(rule), declared)
+        # Nothing in the image turns package verification off.
+        image = Path(make_image.__file__).parent
+        for path in image.rglob("*"):
+            if path.is_file() and path.suffix in (".rc", ".prop", ".py", ".xml") and path.name != "test_make_image.py":
+                text = path.read_text(errors="replace")
+                for setting in ("package_verifier_enable", "verifier_verify_adb_installs"):
+                    self.assertNotIn(setting, text, path)
+
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
