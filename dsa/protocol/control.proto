@@ -2587,6 +2587,17 @@ message BluetoothServerNotified {
   BluetoothOutcome outcome = 2;
 }
 
+// Guest to host, from the HAL: the connection parameters the stack asked for on a low energy
+// connection (an app's requestConnectionPriority), in HCI units: the longest interval (1.25 ms
+// steps), the latency, and the supervision timeout (10 ms steps). The host asks its own
+// Bluetooth for the nearest it offers.
+message BluetoothLinkParameters {
+  uint32 link = 1;
+  uint32 interval_max = 2;
+  uint32 latency = 3;
+  uint32 timeout = 4;
+}
+
 // Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
 // probe is read.
 message ClockAnswer {
@@ -4238,6 +4249,7 @@ message Envelope {
     BluetoothCentralGone bluetooth_central_gone = 826;
     BluetoothServerNotify bluetooth_server_notify = 827;
     BluetoothServerNotified bluetooth_server_notified = 828;
+    BluetoothLinkParameters bluetooth_link_parameters = 829;
     GuestDiskSpaceQuery guest_disk_space_query = 830;
     GuestDiskSpace guest_disk_space = 831;
     GuestDiskReserve guest_disk_reserve = 832;
