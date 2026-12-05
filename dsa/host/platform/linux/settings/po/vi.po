@@ -1263,8 +1263,8 @@ msgstr "Đã gỡ bỏ. Các ứng dụng Google vẫn ở trong Android cho đ�
 msgid "Installed: {0}."
 msgstr "Đã cài: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "Cần tạo lại ảnh của {0}, nên Android khởi động mà không có ứng dụng Google. DSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau. Hãy cài lại Google Play để làm việc này ngay."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "Cần tạo lại ảnh của {0}, nên Android khởi động mà không có ứng dụng Google.\nDSA không tải lại được các gói để tạo ảnh và sẽ thử lại sau.\nHãy cài lại Google Play để làm việc này ngay."
 
 msgid "Not installed."
 msgstr "Chưa cài đặt."
@@ -1275,8 +1275,8 @@ msgstr "Tải từ dự án LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Dịch vụ Google Play {0} từ gói LiteGapps cho Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động, DSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau. Hãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Dịch vụ Google Play trong gói này không hoạt động trên Android này nên đăng nhập Google thất bại.\nLần tới khi Android khởi động,\nDSA tải lại các gói cho Android này và cho phiên bản Android tiếp theo, rồi lấy dịch vụ từ gói sau.\nHãy cài lại Google Play để làm việc này ngay.\nTrong lúc đó ảnh hiện tại vẫn được dùng, và nếu DSA không tải được, nó sẽ thử lại sau.\nDSA không giữ gói nào đã tải: nó xóa chúng ngay khi tạo xong ảnh."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Đang tải và cài Google Play. Việc này có thể mất vài phút."
@@ -1878,8 +1878,8 @@ msgstr "Android dừng rồi khởi động lại.\n\nCác cửa sổ ứng dụ
 msgid "Alternative stores"
 msgstr "Cửa hàng thay thế"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác.\nDSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu.\nCác cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
 
 msgid "Installed, version {0}"
 msgstr "Đã cài đặt, phiên bản {0}"
@@ -1890,8 +1890,8 @@ msgstr "Đang tải và cài đặt…"
 msgid "Not installed: {0}"
 msgstr "Chưa cài đặt: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa. Được giải phóng khi các ứng dụng dùng nó đóng lại."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa.\nĐược giải phóng khi các ứng dụng dùng nó đóng lại."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Bộ nhớ hiện không có gì dùng. Android trả lại cho PC, nên nó không chiếm RAM của PC."

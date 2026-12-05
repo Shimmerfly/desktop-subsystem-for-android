@@ -1263,8 +1263,8 @@ msgstr "Quitado. Las aplicaciones de Google permanecen en Android hasta que se r
 msgid "Installed: {0}."
 msgstr "Instalado: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "La imagen de {0} debe volver a crearse, así que Android se inicia sin las apps de Google. DSA no pudo volver a descargar los paquetes para crearla y lo intentará de nuevo más tarde. Vuelve a instalar Google Play para hacerlo ahora."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "La imagen de {0} debe volver a crearse, así que Android se inicia sin las apps de Google.\nDSA no pudo volver a descargar los paquetes para crearla y lo intentará de nuevo más tarde.\nVuelve a instalar Google Play para hacerlo ahora."
 
 msgid "Not installed."
 msgstr "No instalado."
@@ -1275,8 +1275,8 @@ msgstr "Descargado del proyecto LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Servicios de Google Play {0} del paquete de LiteGapps para Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nLa próxima vez que se inicie Android, DSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo. Vuelve a instalar Google Play para hacerlo ahora.\nHasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.\nDSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Los servicios de Google Play de este paquete no funcionan en este Android, por lo que el inicio de sesión de Google falla.\nLa próxima vez que se inicie Android,\nDSA volverá a descargar los paquetes para este Android y para la siguiente versión de Android, y tomará los servicios del segundo.\nVuelve a instalar Google Play para hacerlo ahora.\nHasta entonces se sigue usando la imagen, y si DSA no puede descargarlos, lo intentará de nuevo más tarde.\nDSA no guarda ningún paquete descargado: los elimina en cuanto crea la imagen."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Descargando e instalando Google Play. Puede tardar varios minutos."
@@ -1878,8 +1878,8 @@ msgstr "Android se detiene y vuelve a iniciarse.\n\nSus ventanas de aplicaciones
 msgid "Alternative stores"
 msgstr "Tiendas alternativas"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app. DSA no incluye estas tiendas y cada nombre es una marca de su propietario. Las tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA descarga una tienda desde su sitio oficial, comprueba quién la firmó y la instala como cualquier otra app.\nDSA no incluye estas tiendas y cada nombre es una marca de su propietario.\nLas tiendas instaladas aparecen en la lista de apps como cualquier otra app, y se desinstalan desde allí."
 
 msgid "Installed, version {0}"
 msgstr "Instalada, versión {0}"
@@ -1890,8 +1890,8 @@ msgstr "Descargando e instalando…"
 msgid "Not installed: {0}"
 msgstr "No instalada: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos. Se libera al cerrar las apps que la usan."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Memoria que comparten varios procesos, como las imágenes de las ventanas y los búferes gráficos.\nSe libera al cerrar las apps que la usan."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Memoria que nada usa ahora. Android la devuelve al PC, así que no ocupa la RAM del PC."

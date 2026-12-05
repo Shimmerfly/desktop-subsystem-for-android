@@ -230,7 +230,7 @@ pub fn guest_rows(guest: &GuestMemory) -> Vec<MemoryRow> {
             tr("Kernel caches the kernel can free on demand."),
             guest.slab_reclaimable_kb,
         ),
-        row(tr("Shared memory"), tr("Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."), guest.shmem_kb),
+        row(tr("Shared memory"), tr("Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."), guest.shmem_kb),
         row(
             tr("Compressed memory"),
             trf(
@@ -1166,7 +1166,7 @@ pub fn gapps_status(gapps: &Gapps) -> String {
     if gapps.services_update_needed() {
         format!(
             "{status}\n{}",
-            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made.")
+            tr("The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made.")
         )
     } else {
         status
@@ -1183,7 +1183,7 @@ fn gapps_state_text(gapps: &Gapps, package: &str) -> String {
             tr("Removed. The Google apps stay in Android until it restarts.")
         }
         GappsState::ReinstallNeeded => trf(
-            "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now.",
+            "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now.",
             &[package],
         ),
         GappsState::Installed if gapps.package.is_some() => trf("Installed: {0}.", &[package]),

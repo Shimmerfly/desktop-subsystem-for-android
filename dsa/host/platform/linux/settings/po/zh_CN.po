@@ -1263,8 +1263,8 @@ msgstr "已移除。在 Android 重启之前，Google 应用仍保留在 Android
 msgid "Installed: {0}."
 msgstr "已安装：{0}。"
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "需要重新制作 {0} 的映像，因此 Android 启动时没有 Google 应用。DSA 无法重新下载制作映像所需的软件包，稍后会再试。要立即完成，请重新安装 Google Play。"
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "需要重新制作 {0} 的映像，因此 Android 启动时没有 Google 应用。\nDSA 无法重新下载制作映像所需的软件包，稍后会再试。\n要立即完成，请重新安装 Google Play。"
 
 msgid "Not installed."
 msgstr "未安装。"
@@ -1275,8 +1275,8 @@ msgstr "从 LiteGapps 项目下载：{0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "来自 Android {1} 版 LiteGapps 软件包的 Google Play 服务 {0}：{2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，DSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "此软件包中的 Google Play 服务无法在此 Android 上运行，因此 Google 登录会失败。\n下次 Android 启动时，\nDSA 会重新下载适用于此 Android 和下一个 Android 版本的软件包，并从后者获取服务。\n要立即完成，请重新安装 Google Play。\n在此之前仍使用现有映像；如果 DSA 无法下载，会稍后再试。\nDSA 不保留任何已下载的软件包：映像制作完成后立即删除。"
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "正在下载并安装 Google Play。这可能需要几分钟。"
@@ -1878,8 +1878,8 @@ msgstr "Android 会停止并重新启动。\n\n它的应用窗口会关闭。启
 msgid "Alternative stores"
 msgstr "其他应用商店"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。DSA 不附带这些应用商店，各名称是其所有者的商标。已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA 从官方网站下载应用商店，确认签名者后，像其他应用一样安装。\nDSA 不附带这些应用商店，各名称是其所有者的商标。\n已安装的应用商店会像其他应用一样显示在应用列表中，卸载也在应用列表中进行。"
 
 msgid "Installed, version {0}"
 msgstr "已安装，版本 {0}"
@@ -1890,8 +1890,8 @@ msgstr "正在下载并安装…"
 msgid "Not installed: {0}"
 msgstr "未安装：{0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。"
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "多个进程共用的内存，例如窗口画面和图形缓冲区。\n使用它的应用关闭后即释放。"
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "当前没有任何东西在用的内存。Android 会把它还给电脑，因此不占用电脑的内存。"
