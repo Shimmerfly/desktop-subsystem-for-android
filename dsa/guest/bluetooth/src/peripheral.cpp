@@ -24,6 +24,7 @@
 // the stack once the host says the central has it.
 
 #include <algorithm>
+#include <random>
 
 #include "controller.h"
 #include "hci_opcodes.h"
@@ -105,6 +106,89 @@ uint16_t shortUuid(const std::string& uuid) {
 
 uint16_t le16(const Bytes& data, size_t at) {
     return static_cast<uint16_t>(data[at] | (data[at + 1] << 8));
+}
+
+// SMP, where this side plays a remote central and starts the pairing.
+constexpr uint16_t kSmpCid = 0x0006;
+constexpr uint8_t kSmpPairingRequest = 0x01;
+constexpr uint8_t kSmpPairingResponse = 0x02;
+constexpr uint8_t kSmpPairingConfirm = 0x03;
+constexpr uint8_t kSmpPairingRandom = 0x04;
+constexpr uint8_t kSmpPairingFailed = 0x05;
+constexpr uint8_t kSmpEncryptionInformation = 0x06;
+constexpr uint8_t kSmpCentralIdentification = 0x07;
+constexpr uint8_t kSmpSecurityRequest = 0x0B;
+constexpr uint8_t kSmpPublicKey = 0x0C;
+constexpr uint8_t kSmpDhKeyCheck = 0x0D;
+// Why a pairing fails.
+constexpr uint8_t kSmpAuthenticationRequirements = 0x03;
+constexpr uint8_t kSmpConfirmValueFailed = 0x04;
+constexpr uint8_t kSmpUnspecifiedReason = 0x08;
+constexpr uint8_t kSmpInvalidParameters = 0x0A;
+constexpr uint8_t kSmpDhKeyCheckFailed = 0x0B;
+// IO capabilities and authentication requirements.
+constexpr uint8_t kIoDisplayYesNo = 0x01;
+constexpr uint8_t kIoKeyboardOnly = 0x02;
+constexpr uint8_t kIoNoInputNoOutput = 0x03;
+constexpr uint8_t kIoKeyboardDisplay = 0x04;
+constexpr uint8_t kAuthBonding = 0x01;
+constexpr uint8_t kAuthMitm = 0x04;
+constexpr uint8_t kAuthSecureConnections = 0x08;
+// The responder's key distribution: its encryption key (legacy pairing only).
+constexpr uint8_t kKeyEncryption = 0x01;
+
+// HCI events of encryption.
+constexpr uint8_t kEncryptionChange = 0x08;
+constexpr uint8_t kEncryptionKeyRefreshComplete = 0x30;
+constexpr uint8_t kLeLongTermKeyRequest = 0x05;
+
+uint8_t securityOf(v1::BluetoothLinkSecurity security) {
+    switch (security) {
+        case v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED:
+            return kSecurityEncrypted;
+        case v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED:
+            return kSecurityAuthenticated;
+        default:
+            return kSecurityNone;
+    }
+}
+
+std::mt19937_64& randomEngine() {
+    static std::mt19937_64 engine{std::random_device{}()};
+    return engine;
+}
+
+Block randomNonce() {
+    Block block;
+    for (auto& byte : block) byte = static_cast<uint8_t>(randomEngine()());
+    return block;
+}
+
+Key256 randomKey() {
+    Key256 key;
+    for (auto& byte : key) byte = static_cast<uint8_t>(randomEngine()());
+    return key;
+}
+
+// `size` octets as SMP carries them (least significant first), most significant first.
+template <typename Out>
+Out mostFirst(const Bytes& pdu, size_t at) {
+    Out out{};
+    for (size_t i = 0; i < out.size(); ++i) out[i] = pdu[at + out.size() - 1 - i];
+    return out;
+}
+
+// A value most significant first, put as SMP carries it.
+template <typename In>
+void putLeastFirst(Bytes& out, const In& value) {
+    for (size_t i = value.size(); i > 0; --i) out.push_back(value[i - 1]);
+}
+
+SmpAddress smpAddress(uint8_t type, uint64_t address) {
+    SmpAddress out{};
+    out[0] = type;
+    for (int i = 0; i < 6; ++i) out[1 + i] = static_cast<uint8_t>(address >> (40 - 8 * i));
+    return out;
 }
 
 // The profiles over which a device the host has connected plays audio, from its Class of
@@ -292,7 +376,9 @@ void Controller::gattService(const Bytes& params) {
         element.type = params[at];
         element.handle = le16(params, at + 1);
         element.properties = params[at + 3];
-        // The permissions (at + 4) stay with the stack, which checks every request itself.
+        // The stack checks every request against the permissions itself; the host asks a
+        // central for the same protection before it passes one on.
+        element.permissions = le16(params, at + 4);
         element.uuid.assign(params.begin() + static_cast<ptrdiff_t>(at + 6),
                             params.begin() + static_cast<ptrdiff_t>(at + kServiceElementSize));
         mServing.push_back(std::move(element));
@@ -333,10 +419,12 @@ void Controller::gattService(const Bytes& params) {
                 attribute.set_value_handle(element.handle);
                 attribute.set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
                 attribute.set_properties(element.properties);
+                attribute.set_permissions(element.permissions);
                 break;
             case kElementDescriptor:
                 attribute.set_handle(element.handle);
                 attribute.set_kind(v1::BLUETOOTH_GATT_KIND_DESCRIPTOR);
+                attribute.set_permissions(element.permissions);
                 break;
             default:
                 continue;
@@ -400,8 +488,9 @@ void Controller::clientAsk(Link& link, ClientOp op) {
 }
 
 // Sends the next request of this side's, once the last is answered. ATT allows one at a time.
+// Nothing goes while the link is being given the protection the host said it has.
 void Controller::clientNext(Link& link) {
-    while (!link.clientBusy && !link.clientOps.empty()) {
+    while (!link.securing && !link.clientBusy && !link.clientOps.empty()) {
         const ClientOp& next = link.clientOps.front();
         Bytes pdu;
         switch (next.kind) {
@@ -515,7 +604,7 @@ void Controller::answerCentral(uint32_t requestId, uint8_t attError, const Bytes
 
 // A remote central asked something of the database the host publishes: the stack is asked
 // the same over that central's connection, which opens first if there is none.
-void Controller::centralRequest(const v1::BluetoothCentralRequest& request) {
+void Controller::centralRequest(const v1::BluetoothCentralRequest& request, int64_t nowMs) {
     const uint32_t id = request.request_id();
     if (!mOpen || !mRadioOn) {
         answerCentral(id, kUnlikelyError, {});
@@ -536,6 +625,9 @@ void Controller::centralRequest(const v1::BluetoothCentralRequest& request) {
         found->clientOps.push_back(mtu);
     }
     Link& link = *found;
+    // The stack hears the link is as protected as the central's own connection to the host
+    // before it is asked anything, so it grants or refuses as it would on a phone.
+    raiseSecurity(link, securityOf(request.security()), nowMs);
     const uint16_t handle = static_cast<uint16_t>(request.handle());
     const Bytes value(request.value().begin(), request.value().end());
     ClientOp op;
@@ -652,6 +744,307 @@ void Controller::serverNotified(const v1::BluetoothServerNotified& notified) {
             dropLink(handle, kRemoteUserTerminated, true);
         }
         return;
+    }
+}
+
+// ---- A remote central's protection ----
+//
+// The host's link to a central is encrypted when the central paired with the host; the host
+// says so with each of that central's requests. A phone's controller reports its link's
+// encryption to the stack with an Encryption Change event (an Encryption Key Refresh Complete
+// when an encrypted link takes a new key), and the stack grants an attribute that asks for
+// encryption only over a link encrypted with a key it keeps for that device. So this side,
+// playing that central, gives the stack the same: it encrypts with the key the stack keeps
+// for the central, or pairs first as a central would (Secure Connections numeric comparison
+// for an authenticated link, which the agent confirms for a device the host paired; Just
+// Works for one encrypted without that protection) and then encrypts.
+
+void Controller::raiseSecurity(Link& link, uint8_t wanted, int64_t nowMs) {
+    if (wanted <= link.security || wanted <= link.wantedSecurity) return;
+    link.wantedSecurity = wanted;
+    if (link.securing) return;  // the pairing under way looks again when it ends
+    link.securing = true;
+    link.securingSinceMs = nowMs;
+    link.securingFor = wanted;
+    const auto bond = mCentralBonds.find(link.address);
+    if (bond != mCentralBonds.end() && bond->second.level >= wanted) {
+        askKey(link, bond->second.ediv, bond->second.rand, bond->second.level);
+        return;
+    }
+    startPairing(link, false);
+}
+
+// The central starts encryption: the stack is asked for the key named by `ediv` and `rand`.
+void Controller::askKey(Link& link, uint16_t ediv, const std::array<uint8_t, 8>& rand, uint8_t level) {
+    link.keyAsked = true;
+    link.keyLevel = level;
+    Bytes out;
+    put16(out, link.handle);
+    putBytes(out, rand.data(), rand.size());
+    put16(out, ediv);
+    leMeta(kLeLongTermKeyRequest, out);
+}
+
+// The stack answered the key request: with a key the link is encrypted, as the stack hears in
+// the event a controller sends; without one, a key it no longer keeps is paired for anew.
+void Controller::keyAnswered(Link& link, bool given, int64_t nowMs) {
+    link.keyAsked = false;
+    const bool pairing = link.central.state == CentralPairing::State::WaitingForEncryption;
+    if (!given) {
+        if (pairing) {
+            failPairing(link, kSmpUnspecifiedReason, nowMs);
+        } else {
+            mCentralBonds.erase(link.address);
+            startPairing(link, false);
+        }
+        return;
+    }
+    Bytes out{0x00};  // success
+    put16(out, link.handle);
+    if (link.security != kSecurityNone) {
+        event(kEncryptionKeyRefreshComplete, out);
+    } else {
+        put8(out, 0x01);  // encryption on
+        event(kEncryptionChange, out);
+    }
+    link.security = link.keyLevel;
+    if (!pairing) {
+        securityDone(link, nowMs);
+        return;
+    }
+    // Legacy pairing: the stack hands over the key it keeps, once the link is encrypted.
+    if (!link.central.secure && (link.central.pres[6] & kKeyEncryption) != 0) {
+        link.central.state = CentralPairing::State::WaitingForKeys;
+        return;
+    }
+    link.central.keyed = link.central.secure;
+    pairingDone(link, true, nowMs);
+}
+
+// A pairing request as a central sends one: bonding, Secure Connections, and protection from
+// a man in the middle when the host's link has it (with the IO capabilities that ask for
+// numeric comparison). `justWorks` asks without that protection, for a stack that would
+// otherwise want a passkey typed in.
+void Controller::startPairing(Link& link, bool justWorks) {
+    CentralPairing& pairing = link.central;
+    pairing = CentralPairing{};
+    pairing.justWorks = justWorks;
+    pairing.wanted = justWorks ? kSecurityEncrypted : link.securingFor;
+    const bool mitm = pairing.wanted >= kSecurityAuthenticated;
+    pairing.preq = {kSmpPairingRequest,
+                    mitm ? kIoDisplayYesNo : kIoNoInputNoOutput,
+                    0x00,  // no out-of-band data
+                    static_cast<uint8_t>(kAuthBonding | kAuthSecureConnections | (mitm ? kAuthMitm : 0)),
+                    16,
+                    0x00,             // this side hands over no keys
+                    kKeyEncryption};  // legacy pairing: the stack's encryption key
+    pairing.state = CentralPairing::State::WaitingForResponse;
+    sendL2cap(link, kSmpCid, Bytes(pairing.preq.begin(), pairing.preq.end()));
+}
+
+void Controller::failPairing(Link& link, uint8_t reason, int64_t nowMs) {
+    sendL2cap(link, kSmpCid, {kSmpPairingFailed, reason});
+    pairingDone(link, false, nowMs);
+}
+
+void Controller::pairingDone(Link& link, bool paired, int64_t nowMs) {
+    const CentralPairing pairing = link.central;
+    link.central = CentralPairing{};
+    if (paired && pairing.keyed) {
+        CentralBond bond;
+        bond.level = pairing.level;
+        if (!pairing.secure) {
+            bond.ediv = pairing.ediv;
+            bond.rand = pairing.rand;
+        }
+        mCentralBonds[link.address] = bond;
+    }
+    securityDone(link, nowMs);
+}
+
+// The link is as protected as it gets now: the central's requests go on. A central whose
+// connection the host said grew stronger meanwhile is given that too.
+void Controller::securityDone(Link& link, int64_t nowMs) {
+    link.securing = false;
+    if (link.wantedSecurity > link.securingFor && link.wantedSecurity > link.security) {
+        const uint8_t wanted = link.wantedSecurity;
+        link.wantedSecurity = link.securingFor;
+        raiseSecurity(link, wanted, nowMs);
+        if (link.securing) return;
+    }
+    clientNext(link);
+}
+
+// The stack's side of a pairing this side started.
+void Controller::centralSmp(Link& link, const Bytes& pdu, int64_t nowMs) {
+    if (pdu.empty()) return;
+    CentralPairing& pairing = link.central;
+    const uint8_t code = pdu[0];
+    using State = CentralPairing::State;
+    if (code == kSmpPairingFailed) {
+        if (pairing.state != State::Idle) pairingDone(link, false, nowMs);
+        return;
+    }
+    if (code == kSmpSecurityRequest) {
+        // The stack asks for protection: a central gives what its own connection has, and
+        // nothing more.
+        if (!link.securing && pairing.state == State::Idle && link.wantedSecurity > link.security) {
+            link.securing = true;
+            link.securingSinceMs = nowMs;
+            link.securingFor = link.wantedSecurity;
+            startPairing(link, false);
+        }
+        return;
+    }
+    const SmpAddress initiator = smpAddress(link.peerType, link.address);
+    const SmpAddress responder = smpAddress(link.ownType, link.ownAddress);
+    switch (pairing.state) {
+        case State::WaitingForResponse: {
+            if (code != kSmpPairingResponse || pdu.size() != 7) {
+                failPairing(link, kSmpUnspecifiedReason, nowMs);
+                return;
+            }
+            std::copy(pdu.begin(), pdu.end(), pairing.pres.begin());
+            pairing.secure = (pairing.preq[3] & pairing.pres[3] & kAuthSecureConnections) != 0;
+            // The association model (Core specification Vol 3, Part H, 2.3.5.1).
+            const bool mitm = ((pairing.preq[3] | pairing.pres[3]) & kAuthMitm) != 0;
+            const uint8_t ours = pairing.preq[1];
+            const uint8_t theirs = pairing.pres[1];
+            const bool both = mitm && ours != kIoNoInputNoOutput && theirs != kIoNoInputNoOutput;
+            const bool numeric = both && pairing.secure && (theirs == kIoDisplayYesNo || theirs == kIoKeyboardDisplay);
+            const bool passkey = both && (theirs == kIoKeyboardOnly || (!pairing.secure && theirs == kIoKeyboardDisplay));
+            if (passkey) {
+                // The stack would ask for a passkey nobody types: asked again without
+                // protection from a man in the middle, which gives an encrypted link.
+                if (pairing.justWorks) {
+                    failPairing(link, kSmpAuthenticationRequirements, nowMs);
+                } else {
+                    sendL2cap(link, kSmpCid, {kSmpPairingFailed, kSmpAuthenticationRequirements});
+                    startPairing(link, true);
+                }
+                return;
+            }
+            pairing.level = numeric ? kSecurityAuthenticated : kSecurityEncrypted;
+            if (pairing.secure) {
+                do {
+                    pairing.privateKey = randomKey();
+                } while (!p256PublicKey(pairing.privateKey, pairing.ownX, pairing.ownY));
+                Bytes out{kSmpPublicKey};
+                putLeastFirst(out, pairing.ownX);
+                putLeastFirst(out, pairing.ownY);
+                sendL2cap(link, kSmpCid, out);
+                pairing.state = State::WaitingForPublicKey;
+            } else {
+                // Legacy Just Works: the temporary key is zero.
+                pairing.nonce = randomNonce();
+                const Block confirm = smpC1(Block{}, pairing.nonce, pairing.preq, pairing.pres,
+                                            link.peerType, link.address, link.ownType, link.ownAddress);
+                Bytes out{kSmpPairingConfirm};
+                putBytes(out, confirm.data(), confirm.size());
+                sendL2cap(link, kSmpCid, out);
+                pairing.state = State::WaitingForConfirm;
+            }
+            return;
+        }
+        case State::WaitingForPublicKey: {
+            if (code != kSmpPublicKey || pdu.size() != 65) {
+                failPairing(link, kSmpInvalidParameters, nowMs);
+                return;
+            }
+            const Key256 x = mostFirst<Key256>(pdu, 1);
+            const Key256 y = mostFirst<Key256>(pdu, 33);
+            if (!p256SharedKey(pairing.privateKey, x, y, pairing.shared)) {
+                failPairing(link, kSmpDhKeyCheckFailed, nowMs);
+                return;
+            }
+            pairing.peerX = x;
+            pairing.state = State::WaitingForConfirm;
+            return;
+        }
+        case State::WaitingForConfirm: {
+            if (code != kSmpPairingConfirm || pdu.size() != 17) {
+                failPairing(link, kSmpUnspecifiedReason, nowMs);
+                return;
+            }
+            Bytes out{kSmpPairingRandom};
+            if (pairing.secure) {
+                pairing.peerConfirm = mostFirst<Block>(pdu, 1);
+                pairing.nonce = randomNonce();
+                putLeastFirst(out, pairing.nonce);
+            } else {
+                std::copy(pdu.begin() + 1, pdu.end(), pairing.peerConfirm.begin());
+                putBytes(out, pairing.nonce.data(), pairing.nonce.size());
+            }
+            sendL2cap(link, kSmpCid, out);
+            pairing.state = State::WaitingForRandom;
+            return;
+        }
+        case State::WaitingForRandom: {
+            if (code != kSmpPairingRandom || pdu.size() != 17) {
+                failPairing(link, kSmpUnspecifiedReason, nowMs);
+                return;
+            }
+            if (!pairing.secure) {
+                Block random{};
+                std::copy(pdu.begin() + 1, pdu.end(), random.begin());
+                if (smpC1(Block{}, random, pairing.preq, pairing.pres, link.peerType, link.address,
+                          link.ownType, link.ownAddress) != pairing.peerConfirm) {
+                    failPairing(link, kSmpConfirmValueFailed, nowMs);
+                    return;
+                }
+                // The short-term key encrypts the link; the stack names it by EDIV and Rand 0.
+                pairing.state = State::WaitingForEncryption;
+                askKey(link, 0, {}, pairing.level);
+                return;
+            }
+            pairing.peerNonce = mostFirst<Block>(pdu, 1);
+            if (smpF4(pairing.peerX, pairing.ownX, pairing.peerNonce, 0) != pairing.peerConfirm) {
+                failPairing(link, kSmpConfirmValueFailed, nowMs);
+                return;
+            }
+            Block ltk;
+            smpF5(pairing.shared, pairing.nonce, pairing.peerNonce, initiator, responder, pairing.macKey, ltk);
+            const std::array<uint8_t, 3> ioCap = {pairing.preq[3], pairing.preq[2], pairing.preq[1]};
+            const Block check = smpF6(pairing.macKey, pairing.nonce, pairing.peerNonce, Block{}, ioCap,
+                                      initiator, responder);
+            Bytes out{kSmpDhKeyCheck};
+            putLeastFirst(out, check);
+            sendL2cap(link, kSmpCid, out);
+            pairing.state = State::WaitingForCheck;
+            return;
+        }
+        case State::WaitingForCheck: {
+            if (code != kSmpDhKeyCheck || pdu.size() != 17) {
+                failPairing(link, kSmpUnspecifiedReason, nowMs);
+                return;
+            }
+            const std::array<uint8_t, 3> ioCap = {pairing.pres[3], pairing.pres[2], pairing.pres[1]};
+            const Block expected = smpF6(pairing.macKey, pairing.peerNonce, pairing.nonce, Block{}, ioCap,
+                                         responder, initiator);
+            if (mostFirst<Block>(pdu, 1) != expected) {
+                failPairing(link, kSmpDhKeyCheckFailed, nowMs);
+                return;
+            }
+            // The stack confirmed (with the user's numeric comparison where it asked): the
+            // link is encrypted with the key both worked out, which the stack names by 0.
+            pairing.state = State::WaitingForEncryption;
+            askKey(link, 0, {}, pairing.level);
+            return;
+        }
+        case State::WaitingForKeys: {
+            // The key itself stays with the stack: this side never checks one.
+            if (code == kSmpEncryptionInformation) return;
+            if (code == kSmpCentralIdentification && pdu.size() == 11) {
+                pairing.ediv = le16(pdu, 1);
+                std::copy(pdu.begin() + 3, pdu.end(), pairing.rand.begin());
+                pairing.keyed = true;
+                pairingDone(link, true, nowMs);
+            }
+            return;
+        }
+        default:
+            // Keys handed over after a Secure Connections pairing, or anything else: taken.
+            return;
     }
 }
 

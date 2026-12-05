@@ -41,7 +41,7 @@ mkdir -p "$out"
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/controller.cpp" "$here/src/peer.cpp" "$here/src/peripheral.cpp" \
-    "$here/src/aes.cpp" \
+    "$here/src/aes.cpp" "$here/src/secure_connections.cpp" \
     "$here/tests/bluetooth_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/bluetooth_test"
 "$out/bluetooth_test" "$protocol"

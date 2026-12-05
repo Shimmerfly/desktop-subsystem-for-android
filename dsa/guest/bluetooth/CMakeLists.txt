@@ -78,6 +78,7 @@ add_executable(dsa-bluetooth
     src/peer.cpp
     src/peripheral.cpp
     src/aes.cpp
+    src/secure_connections.cpp
     ${BLUETOOTH_AIDL_SOURCES}
     ${CHANNEL_AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc

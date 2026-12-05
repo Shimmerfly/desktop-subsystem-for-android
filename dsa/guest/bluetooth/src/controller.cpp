@@ -1278,9 +1278,17 @@ void Controller::leCommand(uint16_t opcode, Reader& in, int64_t nowMs) {
         case op::LE_REMOTE_CONNECTION_PARAMETER_REQUEST_REPLY:
         case op::LE_REMOTE_CONNECTION_PARAMETER_REQUEST_NEGATIVE_REPLY: {
             const uint16_t handle = static_cast<uint16_t>(in.u16() & 0x0FFF);
-            Bytes out{link(handle) ? kSuccess : kUnknownConnection};
+            Link* found = link(handle);
+            Bytes out{found ? kSuccess : kUnknownConnection};
             put16(out, handle);
             complete(opcode, out);
+            // The stack answered the key request of a remote central this side plays: the
+            // link is encrypted with the key it gave, or stays as it was without one.
+            if (found != nullptr && found->peripheral && found->keyAsked &&
+                (opcode == op::LE_LONG_TERM_KEY_REQUEST_REPLY ||
+                 opcode == op::LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY)) {
+                keyAnswered(*found, opcode == op::LE_LONG_TERM_KEY_REQUEST_REPLY, nowMs);
+            }
             return;
         }
         default:
@@ -1332,7 +1340,7 @@ void Controller::hostMessage(const v1::Envelope& envelope, int64_t nowMs) {
             adapter(envelope.host_bluetooth_adapter(), nowMs);
             return;
         case v1::Envelope::kBluetoothCentralRequest:
-            centralRequest(envelope.bluetooth_central_request());
+            centralRequest(envelope.bluetooth_central_request(), nowMs);
             return;
         case v1::Envelope::kBluetoothCentralGone:
             centralGone(envelope.bluetooth_central_gone().central());
@@ -1623,6 +1631,19 @@ void Controller::tick(int64_t nowMs) {
     if (mInquiry && nowMs >= mInquiryEndMs) {
         endInquiry(true);
     }
+    // A pairing or encryption the stack never finished: the central's requests go on with the
+    // protection the link has.
+    std::vector<uint16_t> unsecured;
+    for (const auto& [handle, link] : mLinks) {
+        if (link.securing && nowMs - link.securingSinceMs >= kSecuringTimeoutMs) unsecured.push_back(handle);
+    }
+    for (uint16_t handle : unsecured) {
+        Link* found = link(handle);
+        if (found == nullptr) continue;
+        found->central = CentralPairing{};
+        found->keyAsked = false;
+        securityDone(*found, nowMs);
+    }
     std::vector<uint32_t> expired;
     for (const auto& [id, pending] : mPending) {
         if (!pending.wait && nowMs - pending.sentMs >= kHostTimeoutMs) expired.push_back(id);
@@ -1687,6 +1708,9 @@ int64_t Controller::nextDeadline() const {
     if (mInquiry) sooner(mInquiryEndMs);
     for (const auto& [id, pending] : mPending) {
         if (!pending.wait) sooner(pending.sentMs + kHostTimeoutMs);
+    }
+    for (const auto& [handle, link] : mLinks) {
+        if (link.securing) sooner(link.securingSinceMs + kSecuringTimeoutMs);
     }
     return next;
 }

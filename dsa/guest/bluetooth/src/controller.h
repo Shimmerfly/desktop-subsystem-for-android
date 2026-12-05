@@ -30,6 +30,7 @@
 #include "aes.h"
 #include "bytes.h"
 #include "control.pb.h"
+#include "secure_connections.h"
 
 namespace dsa::bluetooth {
 
@@ -103,6 +104,57 @@ struct Smp {
     uint8_t responderKeys = 0;
 };
 
+// How a link where this side plays a remote central is protected, as the stack was told:
+// unencrypted, encrypted with a key from a pairing without protection from a man in the
+// middle, or with one from a pairing with it.
+constexpr uint8_t kSecurityNone = 0;
+constexpr uint8_t kSecurityEncrypted = 1;
+constexpr uint8_t kSecurityAuthenticated = 2;
+
+// The pairing this side starts with the stack while it plays a remote central, so the stack
+// holds a key as strong as the one that protects the central's own connection to the host.
+// LE Secure Connections with numeric comparison (which the agent confirms for a device the
+// host paired) gives an authenticated key, Just Works an unauthenticated one; a stack without
+// Secure Connections pairs with legacy Just Works.
+struct CentralPairing {
+    enum class State {
+        Idle,
+        WaitingForResponse,
+        WaitingForPublicKey,
+        WaitingForConfirm,
+        WaitingForRandom,
+        WaitingForCheck,
+        WaitingForEncryption,
+        WaitingForKeys,
+    };
+    State state = State::Idle;
+    uint8_t level = kSecurityNone;  // what the pairing gives once the link is encrypted
+    uint8_t wanted = kSecurityNone;
+    bool secure = false;     // LE Secure Connections
+    bool justWorks = false;  // asked again without protection from a man in the middle
+    std::array<uint8_t, 7> preq{};
+    std::array<uint8_t, 7> pres{};
+    Block nonce{};  // this side's Na (most significant first), or its Mrand (least first, as c1 takes it)
+    Block peerConfirm{};  // the stack's Cb (most significant first) or Sconfirm (least first)
+    Block peerNonce{};    // the stack's Nb
+    bool keyed = false;   // the stack keeps a key to encrypt with next time
+    Key256 privateKey{};
+    Key256 ownX{}, ownY{};
+    Key256 peerX{};
+    Key256 shared{};  // the Diffie-Hellman key
+    Block macKey{};
+    uint16_t ediv = 0;  // legacy: the key the stack handed over, to encrypt with next time
+    std::array<uint8_t, 8> rand{};
+};
+
+// A key the stack keeps for a remote central this side paired it with: what it gives, and what
+// names it in an LE Long Term Key Request (both 0 for Secure Connections).
+struct CentralBond {
+    uint8_t level = kSecurityNone;
+    uint16_t ediv = 0;
+    std::array<uint8_t, 8> rand{};
+};
+
 // Something this side asks of the stack's GATT server, over a link where it plays a remote
 // central that connected through the host: that central's request the host passed on.
 struct ClientOp {
@@ -123,12 +175,13 @@ struct ClientOp {
 
 // An element of a service of the stack's GATT server, as the stack's Bluetooth app hands it
 // over (DSA_GATT_SERVICE): its type (0 primary service, 1 secondary, 2 included, 3
-// characteristic, 4 descriptor), its handle (a characteristic's value handle), its properties
-// and its UUID as the protocol carries one.
+// characteristic, 4 descriptor), its handle (a characteristic's value handle), its properties,
+// its permissions and its UUID as the protocol carries one.
 struct ServedElement {
     uint8_t type = 0;
     uint16_t handle = 0;
     uint8_t properties = 0;
+    uint16_t permissions = 0;
     std::string uuid;
 };
 
@@ -153,6 +206,17 @@ struct Link {
     std::deque<ClientOp> clientOps;  // what this side asks of the stack, one at a time
     bool clientBusy = false;
     uint32_t indicationRequest = 0;  // the host's notify request an indication waits on
+    // The protection the stack was told the link has, the most the host said the central's
+    // own connection has, and whether the requests wait while this side pairs or encrypts.
+    uint8_t security = kSecurityNone;
+    uint8_t wantedSecurity = kSecurityNone;
+    bool securing = false;
+    uint8_t securingFor = kSecurityNone;  // the protection being given now
+    int64_t securingSinceMs = 0;
+    // An LE Long Term Key Request is out, and the protection the key gives once answered.
+    bool keyAsked = false;
+    uint8_t keyLevel = kSecurityNone;
+    CentralPairing central;
     uint8_t peerType = 0;    // LE: 0 public, 1 random
     uint8_t ownType = 0;     // LE: the stack's own address type for this connection
     uint64_t ownAddress = 0; // LE: the stack's own address for this connection
@@ -200,6 +264,9 @@ class Controller {
    public:
     // How long the host has to answer before the request fails in Android.
     static constexpr int64_t kHostTimeoutMs = 30000;
+    // How long a pairing or an encryption with the stack may take before the requests that
+    // wait on it go on without it: SMP's own time limit, and a little more.
+    static constexpr int64_t kSecuringTimeoutMs = 35000;
     // How long the controller waits for the host's adapter before it starts without it.
     static constexpr int64_t kAdapterWaitMs = 3000;
     // The advertising sets the controller offers through Android's multi-advertising, as a
@@ -325,7 +392,17 @@ class Controller {
     void clientNext(Link& link);
     void clientAsk(Link& link, ClientOp op);
     void clientAnswer(Link& link, const Bytes& pdu);
-    void centralRequest(const v1::BluetoothCentralRequest& request);
+    void centralRequest(const v1::BluetoothCentralRequest& request, int64_t nowMs);
+    // A central's connection to the stack is given the protection the host said the
+    // central's own connection has (peripheral.cpp).
+    void raiseSecurity(Link& link, uint8_t wanted, int64_t nowMs);
+    void askKey(Link& link, uint16_t ediv, const std::array<uint8_t, 8>& rand, uint8_t level);
+    void startPairing(Link& link, bool justWorks);
+    void centralSmp(Link& link, const Bytes& pdu, int64_t nowMs);
+    void keyAnswered(Link& link, bool given, int64_t nowMs);
+    void pairingDone(Link& link, bool paired, int64_t nowMs);
+    void failPairing(Link& link, uint8_t reason, int64_t nowMs);
+    void securityDone(Link& link, int64_t nowMs);
     void centralGone(uint64_t central);
     void serverNotified(const v1::BluetoothServerNotified& notified);
     void serverValue(Link& link, const Bytes& pdu);
@@ -386,6 +463,8 @@ class Controller {
     std::map<uint16_t, std::vector<v1::BluetoothGattAttribute>> mServed;
     std::vector<ServedElement> mServing;
     uint32_t mNextNotify = 1;
+    // The keys the stack keeps for remote centrals this side paired it with, by address.
+    std::map<uint64_t, CentralBond> mCentralBonds;
     // The host's connected audio devices and their profiles, as the stack was last told.
     std::vector<std::pair<uint64_t, uint8_t>> mHostAudio;
     bool mBusyTold = false;

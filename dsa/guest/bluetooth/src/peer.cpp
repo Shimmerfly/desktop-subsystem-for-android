@@ -320,7 +320,13 @@ void Controller::l2capFrame(Link& link, const Bytes& frame, int64_t nowMs) {
         if (cid == kAttCid) {
             att(link, payload, nowMs);
         } else if (cid == kSmpCid) {
-            smp(link, payload, nowMs);
+            // Where this side plays a remote central, it is the one that pairs
+            // (peripheral.cpp).
+            if (link.peripheral) {
+                centralSmp(link, payload, nowMs);
+            } else {
+                smp(link, payload, nowMs);
+            }
         } else if (cid == kLeSignallingCid) {
             Reader commands(payload);
             leSignalling(link, commands);

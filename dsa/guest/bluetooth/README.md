@@ -71,6 +71,16 @@ Over each connection the controller plays the remote device's side of what the s
   connects to the stack to learn the database, so apps see only real centrals. Each real
   central's request comes back from the host and is made of the stack over a connection of that
   central's own (`src/peripheral.cpp`).
+- That connection is as protected as the central's own connection to the host, so the stack
+  grants or refuses an attribute that asks for encryption as a phone would. The host asks a
+  central for the protection the stack gives each attribute, and says with each request how the
+  central's connection is protected. The controller then encrypts the stack's link as a
+  central would: with the key the stack keeps for that central (an LE Long Term Key Request),
+  or after pairing with the stack first. It pairs with LE Secure Connections
+  (`src/secure_connections.cpp`): numeric comparison for a connection protected from a man in the
+  middle, which the agent confirms for a device the host paired, and Just Works otherwise; a
+  stack without Secure Connections gets legacy Just Works. The stack hears an Encryption Change
+  event, or an Encryption Key Refresh Complete event when an encrypted link takes a new key.
 - The audio devices the host has connected over BR/EDR (headphones, a headset, a speaker, by
   their Class of Device) are listed to the stack's Bluetooth app in a vendor event
   (`DSA_HOST_AUDIO`, `0xA0`) after each reset and whenever they change, and apps see them
