@@ -868,7 +868,7 @@ mod tests {
         let Step::Document(done) = assembler.chunk(piece(7, 1, 5, &PDF[5..])) else {
             panic!("the document is whole");
         };
-        assert_eq!(*done.pdf, PDF);
+        assert_eq!(&*done.pdf, PDF);
         assert_eq!(
             (done.job_id, done.layout_id, done.page_count),
             (job_id, 1, 2)
