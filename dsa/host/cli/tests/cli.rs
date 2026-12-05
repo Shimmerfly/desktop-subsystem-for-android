@@ -2144,19 +2144,19 @@ fn nfr3_dsa_memory_watch_is_one_process_that_the_memory_page_follows() {
     assert_eq!(invocation.command, Cmd::Memory);
     assert!(invocation.watch);
     assert!(!parse(&args("memory")).unwrap().watch);
-    assert_eq!(dsa_cli::MEMORY_WATCH_EVERY, Duration::from_secs(1));
+    assert_eq!(dsa_cli::MEMORY_SAMPLE_EVERY, Duration::from_secs(1));
 }
 
 #[test]
-fn nfr3_dsa_memory_watch_reads_over_one_connection_and_says_only_what_changed() {
+fn nfr3_dsa_memory_watch_samples_only_the_working_sets_and_says_only_what_changed() {
     let ((listener, mut connector, _), endpoint) = local_pair();
     let _service = settings_service(listener);
     let stop = dsa_transport::Stop::new();
     let stopper = {
         let stop = stop.clone();
         std::thread::spawn(move || {
-            // Long enough for three reads at the watch's rate.
-            std::thread::sleep(dsa_cli::MEMORY_WATCH_EVERY * 5 / 2);
+            // Long enough for two samples of the working sets.
+            std::thread::sleep(dsa_cli::MEMORY_SAMPLE_EVERY * 5 / 2);
             stop.stop();
         })
     };

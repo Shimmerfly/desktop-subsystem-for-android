@@ -316,90 +316,97 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     limit_group.add(&limit.row);
     page.add(&limit_group);
 
-    // One read at a time: a tick that comes while the last read still runs is let pass.
+    // What the page shows of one report, or why it has none.
+    let show: Rc<dyn Fn(Result<crate::model::Memory, crate::api::Failure>)> = {
+        let page = page.clone();
+        let (host_rows, guest_rows) = (host_rows.clone(), guest_rows.clone());
+        let (kernel_rows, process_rows) = (kernel_rows.clone(), process_rows.clone());
+        let (total_label, vm_label) = (total_label.clone(), vm_label.clone());
+        let (available_label, level) = (available_label.clone(), level.clone());
+        let available_row = available_row.clone();
+        Rc::new(
+            move |r: Result<crate::model::Memory, crate::api::Failure>| {
+                page.show_failure(&tr("The memory could not be measured"), r.as_ref().err());
+                host_rows.clear();
+                guest_rows.clear();
+                kernel_rows.clear();
+                process_rows.clear();
+                let Ok(memory) = r else { return };
+                total_label.set_label(&view::size_kb(view::page_total_kb(&memory)));
+                vm_label.set_label(
+                    &match (view::vm_size_kb(&memory), memory.vm_beyond_guest_kb) {
+                        (Some(vm), Some(beyond)) => trf(
+                            "{0}: used by Android {1}, free, not yet returned {2}",
+                            &[
+                                &view::size_kb(vm),
+                                &view::size_kb(vm.saturating_sub(beyond)),
+                                &view::size_kb(beyond),
+                            ],
+                        ),
+                        (Some(vm), None) => view::size_kb(vm),
+                        (None, _) => String::new(),
+                    },
+                );
+                if !view::android_running(&memory) {
+                    host_rows.note(&tr(
+                        "Android is not running, so it takes no memory on this computer.",
+                    ));
+                }
+                for row in view::host_rows(&memory) {
+                    host_rows.add(&memory_row(&row));
+                }
+                match &memory.guest {
+                    None => {
+                        available_row.set_visible(false);
+                        guest_rows.note(&tr("No report yet. Android reports how it uses its memory a few minutes after it starts."));
+                    }
+                    Some(guest) => {
+                        available_row.set_visible(true);
+                        available_row.set_subtitle(&trf(
+                            "Reported {0} seconds ago",
+                            &[&guest.age_seconds.to_string()],
+                        ));
+                        available_label.set_label(&trf(
+                            "{0} available of {1}",
+                            &[
+                                &view::size_kb(guest.available_kb),
+                                &view::size_kb(guest.total_kb),
+                            ],
+                        ));
+                        level.set_value(view::guest_used_fraction(guest));
+                        for row in view::guest_rows(guest) {
+                            guest_rows.add(&memory_row(&row));
+                        }
+                        for row in view::kernel_rows(guest) {
+                            kernel_rows.add(&memory_row(&row));
+                        }
+                        for row in view::process_rows(guest) {
+                            process_rows.add(&memory_row(&row));
+                        }
+                    }
+                }
+                kernel_rows
+                    .group
+                    .set_visible(memory.guest.as_ref().is_some_and(|g| g.kernel.is_some()));
+                process_rows.group.set_visible(memory.guest.is_some());
+            },
+        )
+    };
+    // Refresh reads it once, asking Android for a new report; one read at a time.
     let asking = Rc::new(std::cell::Cell::new(false));
     let read_memory: Rc<dyn Fn()> = {
-        let ctx = ctx.clone();
-        let page = page.clone();
+        let (ctx, show) = (ctx.clone(), show.clone());
         Rc::new(move || {
             if asking.replace(true) {
                 return;
             }
-            let asking = asking.clone();
-            let page = page.clone();
-            let (host_rows, guest_rows) = (host_rows.clone(), guest_rows.clone());
-            let (kernel_rows, process_rows) = (kernel_rows.clone(), process_rows.clone());
-            let (total_label, vm_label) = (total_label.clone(), vm_label.clone());
-            let (available_label, level) = (available_label.clone(), level.clone());
-            let available_row = available_row.clone();
+            let (asking, show) = (asking.clone(), show.clone());
             request(
                 &ctx,
                 |c| c.memory(),
                 move |r| {
                     asking.set(false);
-                    page.show_failure(&tr("The memory could not be measured"), r.as_ref().err());
-                    host_rows.clear();
-                    guest_rows.clear();
-                    kernel_rows.clear();
-                    process_rows.clear();
-                    let Ok(memory) = r else { return };
-                    total_label.set_label(&view::size_kb(view::page_total_kb(&memory)));
-                    vm_label.set_label(
-                        &match (view::vm_size_kb(&memory), memory.vm_beyond_guest_kb) {
-                            (Some(vm), Some(beyond)) => trf(
-                                "{0}: used by Android {1}, free, not yet returned {2}",
-                                &[
-                                    &view::size_kb(vm),
-                                    &view::size_kb(vm.saturating_sub(beyond)),
-                                    &view::size_kb(beyond),
-                                ],
-                            ),
-                            (Some(vm), None) => view::size_kb(vm),
-                            (None, _) => String::new(),
-                        },
-                    );
-                    if !view::android_running(&memory) {
-                        host_rows.note(&tr(
-                            "Android is not running, so it takes no memory on this computer.",
-                        ));
-                    }
-                    for row in view::host_rows(&memory) {
-                        host_rows.add(&memory_row(&row));
-                    }
-                    match &memory.guest {
-                        None => {
-                            available_row.set_visible(false);
-                            guest_rows.note(&tr("No report yet. Android reports how it uses its memory a few minutes after it starts."));
-                        }
-                        Some(guest) => {
-                            available_row.set_visible(true);
-                            available_row.set_subtitle(&trf(
-                                "Reported {0} seconds ago",
-                                &[&guest.age_seconds.to_string()],
-                            ));
-                            available_label.set_label(&trf(
-                                "{0} available of {1}",
-                                &[
-                                    &view::size_kb(guest.available_kb),
-                                    &view::size_kb(guest.total_kb),
-                                ],
-                            ));
-                            level.set_value(view::guest_used_fraction(guest));
-                            for row in view::guest_rows(guest) {
-                                guest_rows.add(&memory_row(&row));
-                            }
-                            for row in view::kernel_rows(guest) {
-                                kernel_rows.add(&memory_row(&row));
-                            }
-                            for row in view::process_rows(guest) {
-                                process_rows.add(&memory_row(&row));
-                            }
-                        }
-                    }
-                    kernel_rows
-                        .group
-                        .set_visible(memory.guest.as_ref().is_some_and(|g| g.kernel.is_some()));
-                    process_rows.group.set_visible(memory.guest.is_some());
+                    show(r);
                 },
             );
         })
@@ -434,10 +441,38 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
             read_limit();
         });
     }
-    // The numbers are live: read when the page is seen and then once a second while it stays
-    // seen, and not at all while it is left or its window is minimised or hidden. The memory
-    // limit is read once, when the page is made, and again with Refresh.
-    live(&page.root, read_memory);
+    // The numbers are live while the page is seen: one `dsa memory --watch` says the report at
+    // once and again at each change the service tells of, and reads the host processes'
+    // working sets, which nothing tells, once a second. It ends the moment the page is left or
+    // its window is minimised or hidden. The memory limit is read once, when the page is made,
+    // and again with Refresh.
+    {
+        let show = show.clone();
+        live(
+            &page.root,
+            Rc::new(move || {
+                let show = show.clone();
+                let sink = line_sink(
+                    move |batch| {
+                        // Only the last report of a batch is shown; it is the newest.
+                        let last = batch
+                            .into_iter()
+                            .filter_map(|item| match item {
+                                Ok(line) => crate::model::Memory::from_watch_line(&line),
+                                Err(failure) => Some(Err(failure)),
+                            })
+                            .last();
+                        if let Some(memory) = last {
+                            show(memory);
+                        }
+                        true
+                    },
+                    || {},
+                );
+                crate::api::spawn_lines(&["memory".to_string(), "--watch".to_string()], sink).ok()
+            }),
+        );
+    }
     read_limit();
     page.root.clone().upcast()
 }

@@ -664,26 +664,26 @@ fn tell(line: &serde_json::Value) {
     }
 }
 
-/// Keeps a page of live numbers current while it is seen ([`view::LiveRefresh`]): `tick` runs
-/// at once when `widget` is mapped in a window that is not suspended, then every
-/// [`view::LIVE_REFRESH`] while that holds, and the timer is removed the moment the widget is
-/// unmapped or its window is suspended (minimised, hidden or fully covered; GTK's
-/// `GtkWindow:suspended`). The widget's and its window's own signals drive it.
-pub fn live(widget: &impl IsA<gtk::Widget>, tick: Rc<dyn Fn()>) {
+/// Keeps a page of live numbers current while it is seen ([`view::LiveRefresh`]): `start`
+/// starts the page's watch (a `dsa ... --watch` that says each change as it comes) when
+/// `widget` is mapped in a window that is not suspended, and the watch is ended the moment the
+/// widget is unmapped or its window is suspended (minimised, hidden or fully covered; GTK's
+/// `GtkWindow:suspended`). The widget's and its window's own signals drive it; no timer does.
+pub fn live(widget: &impl IsA<gtk::Widget>, start: Rc<dyn Fn() -> Option<std::process::Child>>) {
     struct Live {
         rule: view::LiveRefresh,
-        timer: Option<glib::SourceId>,
+        watch: Option<std::process::Child>,
         window: Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>,
     }
     let state = Rc::new(RefCell::new(Live {
         rule: view::LiveRefresh::default(),
-        timer: None,
+        watch: None,
         window: None,
     }));
     let widget = widget.upcast_ref::<gtk::Widget>().clone();
 
     let update: Rc<dyn Fn(&gtk::Widget)> = {
-        let (state, tick) = (state.clone(), tick.clone());
+        let (state, start) = (state.clone(), start.clone());
         Rc::new(move |widget: &gtk::Widget| {
             let suspended = widget
                 .root()
@@ -692,17 +692,13 @@ pub fn live(widget: &impl IsA<gtk::Widget>, tick: Rc<dyn Fn()>) {
             let step = state.borrow_mut().rule.seen(widget.is_mapped(), suspended);
             match step {
                 view::LiveStep::Start => {
-                    let tick = tick.clone();
-                    let timer = glib::timeout_add_local(view::LIVE_REFRESH, move || {
-                        tick();
-                        glib::ControlFlow::Continue
-                    });
-                    state.borrow_mut().timer = Some(timer);
-                    tick();
+                    let watch = start();
+                    state.borrow_mut().watch = watch;
                 }
                 view::LiveStep::Stop => {
-                    if let Some(timer) = state.borrow_mut().timer.take() {
-                        timer.remove();
+                    if let Some(mut watch) = state.borrow_mut().watch.take() {
+                        let _ = watch.kill();
+                        let _ = watch.wait();
                     }
                 }
                 view::LiveStep::Keep => {}

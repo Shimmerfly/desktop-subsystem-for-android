@@ -6842,10 +6842,15 @@ pub fn follow_status_json(
     );
 }
 
-/// How often `dsa memory --watch` reads the memory report: Task Manager's normal update speed.
-/// Nothing tells a client when a VM's memory changes, so a page that shows it live reads it at
-/// this rate, through the one process.
-pub const MEMORY_WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How often `dsa memory --watch` reads the figures no event tells: the working sets of the
+/// host processes that run the user's Android. No OS tells a program when another process's
+/// working set changes: Windows gives it only when asked (`GetProcessMemoryInfo`,
+/// `QueryWorkingSetEx`), Linux only in files read on demand (`/proc/<pid>/status`,
+/// `smaps_rollup`), and macOS only through `proc_pid_rusage`; none has a notification of it.
+/// So a page that shows them reads them at the rate it shows them, Task Manager's normal
+/// update speed, and only while it is seen (the settings apps run the watch only then).
+/// Everything else the report holds is pushed by the service as it changes.
+pub const MEMORY_SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
 /// `dsa memory --watch`: prints each line [`follow_memory_json`] gives, and ends the process
 /// once its output is closed.
@@ -6867,14 +6872,19 @@ fn watch_memory(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
     std::process::exit(0)
 }
 
-/// Follows the memory of the caller's Android over one connection to the service at the
-/// platform's usual place, or at `endpoint`, until `stop`: it reads the report every
-/// [`MEMORY_WATCH_EVERY`] and hands `said` the report (what `dsa memory --json` prints, with
-/// `"event": "memory"`) each time it differs from the last one said, an answer the service
-/// refused (`"event": "error"`, with `reason`), and that the service cannot be reached
-/// (`"event": "unreachable"`, with `reason`). Between connections it waits for the service to
-/// start listening, as every follower does, and it never starts the service. A settings app
-/// runs `dsa memory --watch` while its memory page is seen, and ends it when the page is not.
+/// Follows the memory of the caller's Android through the service at the platform's usual
+/// place, or at `endpoint`, until `stop`, and hands `said` the report (what `dsa memory
+/// --json` prints, with `"event": "memory"`) each time it differs from the last one said, an
+/// answer the service refused (`"event": "error"`, with `reason`), and that the service cannot
+/// be reached (`"event": "unreachable"`, with `reason`).
+///
+/// It reads the report once a watch of the memory begins (asking the guest for a new report),
+/// then once each time the watch says the report changed (a new report of the guest's
+/// memory, the VM's memory grown or given back, a change of state, an app window opened or
+/// closed), and every [`MEMORY_SAMPLE_EVERY`] for the host processes' working sets, which no
+/// event tells. Between connections it waits for the service to start listening, as every
+/// follower does, and it never starts the service. A settings app follows it while its
+/// memory page is seen, and ends it when the page is not.
 pub fn follow_memory_json(
     endpoint: Option<&str>,
     connector: &mut dyn Connector,
@@ -6884,29 +6894,32 @@ pub fn follow_memory_json(
     let mut starts = service_starts(endpoint);
     let mut reach = dsa_host_core::follower::Reconnect::new(&mut *starts);
     while reach.next(stop) {
-        let mut client = match HostApiClient::connect(connector, &build(), Duration::from_secs(10))
-        {
-            Ok(client) => client,
+        let opened = HostApiClient::connect(&mut *connector, &build(), Duration::from_secs(10))
+            .and_then(|client| {
+                let watch =
+                    HostApiClient::connect(&mut *connector, &build(), Duration::from_secs(10))?
+                        .watch_memory()?;
+                Ok((client, watch))
+            });
+        let (mut client, mut watch) = match opened {
+            Ok(opened) => opened,
             Err(why) => {
                 said(json!({ "event": "unreachable", "reason": why.to_string() }));
                 continue;
             }
         };
+        // The stop ends the wait on the watch at once.
+        let _closing = watch.closer().ok().map(|closer| stop.close_on_stop(closer));
         let mut told: Option<MemorySnapshot> = None;
-        loop {
-            match client.memory() {
-                Ok(now) => {
-                    if told.as_ref() != Some(&now) {
-                        let mut line = memory_json(&now);
-                        line["event"] = "memory".into();
-                        said(line);
-                        told = Some(now);
-                    }
-                }
-                Err(why @ ClientError::Service { .. }) => {
-                    said(json!({ "event": "error", "reason": why.to_string() }));
-                    told = None;
-                }
+        let mut reading = read_memory_once(&mut client, true, &mut told, stop, &mut said);
+        let mut sample = Instant::now() + MEMORY_SAMPLE_EVERY;
+        while reading {
+            let left = sample.saturating_duration_since(Instant::now());
+            match watch.next(left) {
+                // Word of a change: read it now.
+                Ok(true) => {}
+                // Time to read the working sets again.
+                Ok(false) => sample = Instant::now() + MEMORY_SAMPLE_EVERY,
                 Err(why) => {
                     if !stop.is_stopped() {
                         said(json!({ "event": "unreachable", "reason": why.to_string() }));
@@ -6914,11 +6927,50 @@ pub fn follow_memory_json(
                     break;
                 }
             }
-            if stop.wait_timeout(MEMORY_WATCH_EVERY) {
+            if stop.is_stopped() {
                 return;
             }
+            reading = read_memory_once(&mut client, false, &mut told, stop, &mut said);
         }
         reach.ended();
+    }
+}
+
+/// Reads the memory report once for [`follow_memory_json`], asking the guest for a new report
+/// when `fresh`, and hands `said` what changed since `told`. False once the connection ended.
+fn read_memory_once(
+    client: &mut HostApiClient,
+    fresh: bool,
+    told: &mut Option<MemorySnapshot>,
+    stop: &dsa_transport::Stop,
+    said: &mut impl FnMut(Value),
+) -> bool {
+    let read = if fresh {
+        client.memory()
+    } else {
+        client.last_memory()
+    };
+    match read {
+        Ok(now) => {
+            if told.as_ref() != Some(&now) {
+                let mut line = memory_json(&now);
+                line["event"] = "memory".into();
+                said(line);
+                *told = Some(now);
+            }
+            true
+        }
+        Err(why @ ClientError::Service { .. }) => {
+            said(json!({ "event": "error", "reason": why.to_string() }));
+            *told = None;
+            true
+        }
+        Err(why) => {
+            if !stop.is_stopped() {
+                said(json!({ "event": "unreachable", "reason": why.to_string() }));
+            }
+            false
+        }
     }
 }
 

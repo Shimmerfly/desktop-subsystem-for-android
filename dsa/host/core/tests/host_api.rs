@@ -1133,3 +1133,126 @@ fn nfr3_opening_an_app_waits_on_the_watch_and_asks_nothing_while_android_starts(
         "the state was read {reads} times while it did not change"
     );
 }
+
+/// An Android whose agent answers a request for a memory report a moment later, and which
+/// rings for each report as a session does.
+#[derive(Default)]
+struct Reporting {
+    bells: dsa_host_core::queue::Bells,
+    reported: std::sync::Mutex<Option<std::time::Instant>>,
+    asked: std::sync::atomic::AtomicU32,
+}
+
+impl Reporting {
+    fn report(&self) {
+        *self.reported.lock().unwrap() = Some(std::time::Instant::now());
+        self.bells.ring();
+    }
+}
+
+impl UserAndroid for Reporting {
+    fn state(&self) -> SessionState {
+        SessionState::Active
+    }
+    fn last_reason(&self) -> Option<String> {
+        None
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn share_clipboard(&self, _: bool) {}
+    fn host_clipboard(&self, _: String) {}
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
+    }
+    fn guest_memory(&self) -> Option<dsa_host_core::memory::GuestMemoryReport> {
+        self.reported
+            .lock()
+            .unwrap()
+            .map(|at| dsa_host_core::memory::GuestMemoryReport {
+                memory: dsa_host_core::memory::GuestMemory::default(),
+                age: at.elapsed(),
+            })
+    }
+    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn ring_on_memory_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.bells.add(bell.clone());
+    }
+}
+
+fn reporting_service(android: &Arc<Reporting>) -> (MemoryLocalConnector, RunningService) {
+    let (listener, connector) = local::pair();
+    let android = Arc::clone(android);
+    let androids = Arc::new(PerUser::new(move |_: &str| {
+        Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
+    }));
+    (
+        connector,
+        RunningService::start(Box::new(listener), androids),
+    )
+}
+
+#[test]
+fn nfr3_the_memory_watch_tells_each_change_once_and_nothing_while_none_comes() {
+    let android = Arc::new(Reporting::default());
+    let (mut connector, _service) = reporting_service(&android);
+    let mut watch = HostApiClient::connect(&mut connector, "test", WAIT)
+        .unwrap()
+        .watch_memory()
+        .unwrap();
+    let quiet = Duration::from_millis(400);
+    // Nothing changes: nothing is said.
+    assert!(!watch.next(quiet).unwrap());
+    // A report comes: it is said once, and nothing follows it.
+    android.report();
+    assert!(watch.next(WAIT).unwrap());
+    assert!(!watch.next(quiet).unwrap());
+    // The client reads it with the last report as it is: the guest is asked for nothing.
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    let memory = client.last_memory().unwrap();
+    assert!(memory.guest.is_some());
+    assert_eq!(
+        android.asked.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a read of the last report asked the guest for a new one"
+    );
+}
+
+#[test]
+fn nfr3_a_read_of_the_memory_ends_as_the_new_report_comes() {
+    let android = Arc::new(Reporting::default());
+    let (mut connector, _service) = reporting_service(&android);
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    let answering = {
+        let android = Arc::clone(&android);
+        std::thread::spawn(move || {
+            // The agent answers once it was asked.
+            while android.asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            android.report();
+        })
+    };
+    let started = std::time::Instant::now();
+    let memory = client.memory().unwrap();
+    answering.join().unwrap();
+    assert!(memory.guest.is_some(), "the new report was not waited for");
+    // The service's wait for a report is 3 s; the report's coming ended it.
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the read took {:?}",
+        started.elapsed()
+    );
+}

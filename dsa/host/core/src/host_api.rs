@@ -264,6 +264,14 @@ pub trait UserAndroid: Send + Sync {
             "this Android does not report its memory".into(),
         ))
     }
+    /// Rings `bell` whenever what the memory report says of this Android may have changed:
+    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
+    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a request that waits for a new report, wait on it instead of asking every so often. An
+    /// Android that tells nothing more rings it where its state changes.
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        self.ring_on_status_change(bell);
+    }
     /// Lets this Android be frozen once it has been in Doze a while (`on`), or never, as the
     /// user's freeze setting says.
     fn freeze_when_idle(&self, on: bool) {
@@ -1046,6 +1054,9 @@ impl UserAndroid for Session {
     }
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         Session::request_guest_memory(self).map_err(request_error)
+    }
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        Session::ring_on_memory_change(self, bell)
     }
     fn share_clipboard(&self, on: bool) {
         Session::share_clipboard(self, on)
@@ -2280,6 +2291,7 @@ stream_handles!(
     LinkStream,
     WidgetStream,
     StatusStream,
+    MemoryStream,
     PasskeyCeremonyWatch,
     BackgroundStream,
     crate::app_audio::AppAudioStream
@@ -3517,6 +3529,9 @@ impl HostApiService {
             if let Some(request::Body::WatchStatus(_)) = request.body {
                 return self.watch_status(connection, &peer, request.id);
             }
+            if let Some(request::Body::WatchMemory(_)) = request.body {
+                return self.watch_memory(connection, &peer, request.id);
+            }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
                 return self.watch_print_jobs(connection, &peer, request.id);
             }
@@ -4639,6 +4654,52 @@ impl HostApiService {
                 true
             },
             |frame, _| nothing_expected(&frame, peer, "watches the status"),
+        );
+    }
+
+    /// Answers a WatchMemory request, then sends a MemoryChanged each time what GetMemory
+    /// answers may have changed, as the Android rings for it
+    /// ([`UserAndroid::ring_on_memory_change`]): one for the rings that came while the last
+    /// was sent. Nothing is sent, and nothing wakes, while none of it changes. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be
+    /// read, which is dropped.
+    fn watch_memory(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
+        // The first turn is the watch's start, which the client read already.
+        let mut started = false;
+        carry_stream(
+            connection,
+            peer,
+            "watches the memory",
+            bell,
+            |out| {
+                if !std::mem::replace(&mut started, true) {
+                    return true;
+                }
+                out.send(Body::MemoryChanged(types::MemoryChanged {}))
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches the memory"),
         );
     }
 
@@ -6340,10 +6401,14 @@ impl HostApiService {
             Some(request::Body::SetDeviceIdentity(set)) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))
             }
-            Some(request::Body::GetMemory(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::GetMemory(get)) => match self.androids.android(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
-                    let memory = self.memory_of(&peer.user, &*android);
+                    let memory = if get.last_report {
+                        self.last_memory_of(&peer.user, &*android)
+                    } else {
+                        self.memory_of(&peer.user, &*android)
+                    };
                     response::Body::Memory(snapshot_to_wire(&memory))
                 }
             },
@@ -6651,6 +6716,7 @@ impl HostApiService {
                         | request::Body::OpenFile(_)
                         | request::Body::WatchNotifications(_)
                         | request::Body::WatchStatus(_)
+                        | request::Body::WatchMemory(_)
                         | request::Body::ActOnNotification(_)
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
@@ -6785,21 +6851,36 @@ impl HostApiService {
         }
     }
 
-    /// The memory of `user`'s Android now. A running Android is asked for a fresh report,
-    /// which is waited for a moment; a slow one leaves the last report in its place.
+    /// What the memory of `user`'s Android is now: the guest's report, after asking it for a
+    /// new one and waiting at most the service's memory wait for it, and the host's processes
+    /// as the platform measures them. The wait ends as soon as the report comes: it sleeps on
+    /// [`UserAndroid::ring_on_memory_change`], not on a timer.
     pub fn memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let before = android.guest_memory().map(|report| report.age);
+        let bell = Bell::new();
+        android.ring_on_memory_change(&bell);
         if android.request_guest_memory().is_ok() {
             let deadline = Instant::now() + self.memory_wait;
-            while Instant::now() < deadline {
+            let mut seen = 0;
+            loop {
                 let now = android.guest_memory().map(|report| report.age);
                 // A report younger than the one before arrived since the request.
-                if now.is_some_and(|age| before.is_none_or(|before| age < before)) {
+                if now.is_some_and(|age| before.is_none_or(|age_before| age < age_before)) {
                     break;
                 }
-                thread::sleep(Duration::from_millis(50));
+                if Instant::now() >= deadline || !bell.wait_until(&mut seen, Some(deadline)) {
+                    break;
+                }
             }
         }
+        // Let go by the Android at its next ring.
+        bell.close();
+        self.last_memory_of(user, android)
+    }
+
+    /// What the memory of `user`'s Android is now, with the guest's last report as it is: what
+    /// a client that follows the watch of the memory reads.
+    pub fn last_memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let vm_id = android.vm_id();
         MemorySnapshot {
             guest: android.guest_memory(),
@@ -8966,10 +9047,46 @@ impl HostApiClient {
     /// asks Android for a fresh report first, so this takes a moment.
     pub fn memory(&mut self) -> Result<MemorySnapshot, ClientError> {
         let timeout = self.timeout + MEMORY_WAIT;
-        match self.exchange(request::Body::GetMemory(types::GetMemory {}), timeout)? {
+        self.get_memory(false, timeout)
+    }
+
+    /// How much memory the caller's Android takes, with the guest's last report as it is: what
+    /// a client that follows [`HostApiClient::watch_memory`] reads at each change.
+    pub fn last_memory(&mut self) -> Result<MemorySnapshot, ClientError> {
+        let timeout = self.timeout;
+        self.get_memory(true, timeout)
+    }
+
+    fn get_memory(
+        &mut self,
+        last_report: bool,
+        timeout: Duration,
+    ) -> Result<MemorySnapshot, ClientError> {
+        match self.exchange(
+            request::Body::GetMemory(types::GetMemory { last_report }),
+            timeout,
+        )? {
             response::Body::Memory(memory) => Ok(snapshot_from_wire(memory)),
             _ => Err(ClientError::Malformed(
                 "expected the memory of the caller's Android".into(),
+            )),
+        }
+    }
+
+    /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
+    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
+    /// here on, so the client is used up.
+    pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
+        match self.exchange(
+            request::Body::WatchMemory(types::WatchMemory {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(MemoryStream {
+                connection: self.connection,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the memory is watched".into(),
             )),
         }
     }
@@ -11348,6 +11465,34 @@ fn next_status(
         None => Err(ClientError::Malformed(
             "the watch of the status ended".into(),
         )),
+    }
+}
+
+/// Word of changes to the memory of the caller's Android, from
+/// [`HostApiClient::watch_memory`].
+pub struct MemoryStream {
+    connection: Box<dyn Connection>,
+}
+
+impl MemoryStream {
+    /// Waits at most `timeout` ([`UNTIL_CLOSED`]: with no limit) for word that the memory
+    /// changed. `Ok(true)` when it came, `Ok(false)` when nothing came in time; an error means
+    /// the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<bool, ClientError> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(false),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::MemoryChanged(_)),
+            }) => Ok(true),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected word that the memory changed".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
     }
 }
 

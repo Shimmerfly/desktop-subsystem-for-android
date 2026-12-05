@@ -854,6 +854,10 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// Rung at each change the memory report shows besides the state: a new report of the
+    /// guest's memory, the VM's memory set anew, a task opening or ending
+    /// ([`Session::ring_on_memory_change`]).
+    memory_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
@@ -1329,10 +1333,18 @@ impl Shared {
             )),
             (memory, _) => memory,
         };
+        drop(kept);
+        self.memory_bells.ring();
     }
 
     fn set_vm_memory_mb(&self, mb: Option<u64>) {
-        *self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner()) = mb;
+        let mut kept = self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *kept != mb;
+        *kept = mb;
+        drop(kept);
+        if changed {
+            self.memory_bells.ring();
+        }
     }
 
     /// Records a task message and hands it to the watchers, unless it changes nothing.
@@ -1347,8 +1359,18 @@ impl Shared {
 
     fn publish_task(&self, event: TaskEvent) {
         let mut hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // A task that opens or ends opens or closes its window, whose process the memory
+        // report counts.
+        let opens_or_ends = match &event {
+            TaskEvent::Updated(task) => !hub.table.has_task(task.task_id),
+            TaskEvent::Removed { task_id } => hub.table.has_task(*task_id),
+            _ => false,
+        };
         if !hub.table.apply(&event) {
             return;
+        }
+        if opens_or_ends {
+            self.memory_bells.ring();
         }
         // A task that outlived the agent which reported it gets its display back.
         let restored = match &event {
@@ -1790,6 +1812,7 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
             guest_memory: Mutex::new(None),
@@ -2459,6 +2482,14 @@ impl Session {
     /// and other things at once. A closed bell is let go.
     pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
         self.shared.state_bells.add(bell.clone());
+    }
+
+    /// Rings `bell` at every change the memory report shows from now on: each change of
+    /// state (Doze among them), each report of the guest's memory, each time the VM's memory
+    /// grows or is given back, and each task that opens or ends. A closed bell is let go.
+    pub fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
+        self.shared.state_bells.add(bell.clone());
+        self.shared.memory_bells.add(bell.clone());
     }
 
     /// Subscribes to state changes from now on.
