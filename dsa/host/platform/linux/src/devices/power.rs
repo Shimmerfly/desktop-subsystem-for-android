@@ -25,6 +25,12 @@
 //!   since that is when memory comes back. So it turns no longer short at the first process
 //!   exit after 20 percent is available again, rather than up to 10 seconds after.
 //!
+//! A kernel without pressure stall information (built without `CONFIG_PSI`, or booted with
+//! `psi=0`) has no `/proc/pressure/memory`, or refuses the trigger, so there is no event to
+//! wait on at all. There, and only there, the memory is read every [`POLL_WITHOUT_PSI`] as it
+//! was before the trigger, so the guest still hears when the host runs short. The choice is
+//! made once, when the follower starts ([`MemoryWatch::choose`]).
+//!
 //! cgroup v2's `memory.events` is not used: the root cgroup has none, and the others raise
 //! events only against limits a user set (`Documentation/admin-guide/cgroup-v2.rst`), which
 //! say nothing of the computer's memory as a whole.
@@ -48,7 +54,11 @@ use super::dbus::proxy;
 pub const PSI_TRIGGER: &str = "some 70000 1000000";
 
 /// Where the kernel takes the trigger and raises it.
-const PSI_MEMORY: &str = "/proc/pressure/memory";
+pub const PSI_MEMORY: &str = "/proc/pressure/memory";
+
+/// How often the memory is read on a kernel without pressure stall information, which has no
+/// event to wait on. Never used where the trigger is taken.
+pub const POLL_WITHOUT_PSI: Duration = Duration::from_secs(10);
 
 /// The kernel's process connector: its netlink group and the events of interest.
 const CN_IDX_PROC: u32 = 1;
@@ -366,37 +376,93 @@ pub fn follow(hub: Arc<PowerHub>, stop: Arc<AtomicBool>) {
             eprintln!("power: the power's changes are not followed: {why}");
         }
     }
-    if let Err(why) = follow_memory(&hub, &stop) {
+    let followed = match MemoryWatch::choose(Path::new(PSI_MEMORY)) {
+        MemoryWatch::Trigger(trigger) => follow_memory(trigger, &hub, &stop),
+        MemoryWatch::Poll { why } => {
+            eprintln!(
+                "power: the kernel has no memory pressure trigger ({why}); the memory is read \
+                 every {} s instead",
+                POLL_WITHOUT_PSI.as_secs()
+            );
+            poll_memory(&hub, &stop, POLL_WITHOUT_PSI, read_meminfo);
+            Ok(())
+        }
+    };
+    if let Err(why) = followed {
         eprintln!("power: Android will not hear when the computer runs short of memory: {why}");
+    }
+}
+
+/// How the memory is followed, chosen once when the follower starts.
+#[derive(Debug)]
+pub enum MemoryWatch {
+    /// The kernel took the pressure trigger: the memory is read on its events alone.
+    Trigger(fs::File),
+    /// The kernel has no pressure stall information or refused the trigger (`why`), so there is
+    /// no event to wait on and the memory is read every [`POLL_WITHOUT_PSI`].
+    Poll { why: String },
+}
+
+impl MemoryWatch {
+    /// Sets [`PSI_TRIGGER`] on `psi` (`/proc/pressure/memory`). Where that file does not exist
+    /// or the kernel refuses the trigger, the memory is read on a timer instead.
+    pub fn choose(psi: &Path) -> MemoryWatch {
+        use std::io::Write;
+        let mut trigger = match fs::OpenOptions::new().read(true).write(true).open(psi) {
+            Ok(trigger) => trigger,
+            Err(e) => {
+                return MemoryWatch::Poll {
+                    why: format!("{} cannot be opened: {e}", psi.display()),
+                }
+            }
+        };
+        // The kernel reads the trigger up to its NUL (psi.rst's example writes it with the NUL).
+        match trigger.write_all(format!("{PSI_TRIGGER}\0").as_bytes()) {
+            Ok(()) => MemoryWatch::Trigger(trigger),
+            Err(e) => MemoryWatch::Poll {
+                why: format!("the kernel took no memory pressure trigger: {e}"),
+            },
+        }
+    }
+}
+
+/// The computer's memory and the memory available, in KiB, from `/proc/meminfo`.
+fn read_meminfo() -> Option<(u64, u64)> {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| parse_meminfo(&t))
+}
+
+/// Reads the memory from `read` into `hub` now and every `every` until `stop` is set. Only for
+/// a kernel with no pressure trigger, where nothing else says when the memory changed.
+pub fn poll_memory(
+    hub: &PowerHub,
+    stop: &AtomicBool,
+    every: Duration,
+    mut read: impl FnMut() -> Option<(u64, u64)>,
+) {
+    let mut pressure = MemoryPressure::new();
+    while !stop.load(Ordering::Relaxed) {
+        if let Some((total_kb, available_kb)) = read() {
+            pressure.observe(hub, total_kb, available_kb);
+        }
+        thread::sleep(every);
     }
 }
 
 /// Reads the computer's memory into `pressure` and `hub`.
 fn read_memory(pressure: &mut MemoryPressure, hub: &PowerHub) {
-    if let Some((total_kb, available_kb)) = fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|t| parse_meminfo(&t))
-    {
+    if let Some((total_kb, available_kb)) = read_meminfo() {
         pressure.observe(hub, total_kb, available_kb);
     }
 }
 
-/// Reads the memory now, and again each time the kernel says it got tight or, while the host
-/// is short, may have come back. Returns only when the kernel's pressure trigger cannot be
-/// set or fails.
-fn follow_memory(hub: &PowerHub, stop: &AtomicBool) -> Result<(), String> {
-    use std::io::Write;
+/// Reads the memory now, and again each time the kernel says through `trigger` (the pressure
+/// trigger [`MemoryWatch::choose`] set) that it got tight or, while the host is short, may have
+/// come back. Returns only when the trigger fails.
+fn follow_memory(trigger: fs::File, hub: &PowerHub, stop: &AtomicBool) -> Result<(), String> {
     use std::os::fd::AsRawFd;
 
-    let mut trigger = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(PSI_MEMORY)
-        .map_err(|e| format!("{PSI_MEMORY} cannot be opened: {e}"))?;
-    // The kernel reads the trigger up to its NUL (psi.rst's example writes it with the NUL).
-    trigger
-        .write_all(format!("{PSI_TRIGGER}\0").as_bytes())
-        .map_err(|e| format!("the kernel took no memory pressure trigger: {e}"))?;
     let mut pressure = MemoryPressure::new();
     read_memory(&mut pressure, hub);
     let mut exits: Option<ProcessExits> = None;
@@ -738,6 +804,54 @@ mod tests {
         assert!(stall < window);
         // The kernel takes windows from 500 ms to 10 s.
         assert!((500_000..=10_000_000).contains(&window));
+    }
+
+    #[test]
+    fn nfr3_a_kernel_with_the_pressure_file_is_followed_by_its_trigger_not_a_timer() {
+        // A file that takes the trigger stands for /proc/pressure/memory on a kernel with
+        // pressure stall information.
+        let psi = std::env::temp_dir().join(format!("dsa-psi-{}", std::process::id()));
+        fs::write(&psi, b"").unwrap();
+        let watch = MemoryWatch::choose(&psi);
+        let written = fs::read(&psi).unwrap();
+        let _ = fs::remove_file(&psi);
+        assert!(matches!(watch, MemoryWatch::Trigger(_)), "{watch:?}");
+        assert_eq!(written, format!("{PSI_TRIGGER}\0").into_bytes());
+    }
+
+    #[test]
+    fn nfr3_a_kernel_without_the_pressure_file_reads_the_memory_on_a_timer() {
+        let watch = MemoryWatch::choose(Path::new("/nonexistent/pressure/memory"));
+        assert!(matches!(watch, MemoryWatch::Poll { .. }), "{watch:?}");
+        assert_eq!(POLL_WITHOUT_PSI, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn nfr3_a_kernel_that_refuses_the_trigger_reads_the_memory_on_a_timer() {
+        // /dev/full opens for writing and refuses every write, as a kernel booted with psi=0
+        // refuses the trigger.
+        let watch = MemoryWatch::choose(Path::new("/dev/full"));
+        match watch {
+            MemoryWatch::Poll { why } => assert!(why.contains("trigger"), "{why}"),
+            other => panic!("the refused trigger was taken: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nfr3_without_the_trigger_the_memory_is_read_until_stopped_and_short_memory_is_told() {
+        let hub = PowerHub::new();
+        let stop = AtomicBool::new(false);
+        let mut reads = 0;
+        // 16 GiB with 1 GiB available: below the 10 percent line.
+        poll_memory(&hub, &stop, Duration::from_millis(1), || {
+            reads += 1;
+            if reads == 3 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            Some((16 * 1024 * 1024, 1024 * 1024))
+        });
+        assert_eq!(reads, 3);
+        assert!(hub.memory_low());
     }
 
     #[test]
