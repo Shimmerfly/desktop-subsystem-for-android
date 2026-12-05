@@ -112,8 +112,8 @@ public class CliParityTests
     public async Task Fr17_memory_page_shows_the_vm_size_guest_use_and_kernel_breakdown()
     {
         var cli = new FakeCli().Answer("memory --json",
-            "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":1048576,\"private_kb\":1000}]," +
-            "\"host_total_kb\":1048576,\"vm_beyond_guest_kb\":262144," +
+            "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":1048576,\"private_kb\":1000,\"on_memory_page\":true}]," +
+            "\"host_total_kb\":1048576,\"memory_page_total_kb\":1048576,\"vm_beyond_guest_kb\":262144," +
             "\"guest\":{\"mem_total_kb\":2097152,\"mem_available_kb\":1310720,\"mem_free_kb\":1000000," +
             "\"age_seconds\":3,\"top_processes\":[]," +
             "\"kernel\":{\"slab_unreclaimable_kb\":51200,\"kernel_stack_kb\":10240,\"page_tables_kb\":20480," +
@@ -136,8 +136,8 @@ public class CliParityTests
         // 1336 MiB resident, 478 MiB of them pages of the directly mapped disks.
         var cli = new FakeCli().Answer("memory --json",
             "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":1368064,\"private_kb\":1000000," +
-            "\"mapped_kb\":489472},{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960," +
-            "\"private_kb\":30000}],\"host_total_kb\":1409024,\"host_mapped_kb\":489472," +
+            "\"mapped_kb\":489472,\"on_memory_page\":true},{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960," +
+            "\"private_kb\":30000,\"on_memory_page\":true}],\"host_total_kb\":1409024,\"memory_page_total_kb\":919552,\"host_mapped_kb\":489472," +
             "\"guest\":{\"mem_total_kb\":2097152,\"top_processes\":[]}}");
         var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
         await vm.RefreshAsync();
@@ -150,9 +150,10 @@ public class CliParityTests
     /// <summary>A report with every row the memory page can show: host processes, Google Play
     /// services, the guest breakdown, the kernel's parts and a guest process.</summary>
     internal const string FullMemoryReport =
-        "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":1048576,\"private_kb\":1000}," +
-        "{\"role\":\"window manager\",\"pid\":11,\"working_set_kb\":2048,\"private_kb\":1024}]," +
-        "\"host_total_kb\":1050624,\"vm_beyond_guest_kb\":262144," +
+        "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":1048576,\"private_kb\":1000,\"on_memory_page\":true}," +
+        "{\"role\":\"window manager\",\"pid\":11,\"working_set_kb\":2048,\"private_kb\":1024,\"on_memory_page\":true}," +
+        "{\"role\":\"service\",\"pid\":2,\"working_set_kb\":31744,\"private_kb\":30000,\"on_memory_page\":true}]," +
+        "\"host_total_kb\":1082368,\"memory_page_total_kb\":1082368,\"vm_beyond_guest_kb\":262144," +
         "\"guest\":{\"mem_total_kb\":2097152,\"mem_available_kb\":1310720,\"mem_free_kb\":1000000," +
         "\"total_pss_kb\":409600,\"cached_kb\":1024,\"buffers_kb\":0,\"shmem_kb\":2048," +
         "\"zram_original_kb\":4096,\"zram_used_kb\":1024,\"age_seconds\":3," +

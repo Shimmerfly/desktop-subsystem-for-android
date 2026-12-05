@@ -239,7 +239,7 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
     <value>Digunakan di PC ini</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi.</value>
+    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android tidak berjalan, jadi tidak memakai memori di PC ini.</value>
@@ -274,8 +274,17 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Jendela aplikasi</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Layanan</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Proses lain</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Proses {0}, {1} privat</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna PC ini.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Dilaporkan {0} detik yang lalu</value>

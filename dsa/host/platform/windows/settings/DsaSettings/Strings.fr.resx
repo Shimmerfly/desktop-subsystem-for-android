@@ -239,7 +239,7 @@ Pour réessayer, choisissez une version ou sélectionnez Rechercher maintenant (
     <value>Utilisée sur ce PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM occupée actuellement par la machine virtuelle, le gestionnaire de fenêtres et les fenêtres d'applications.</value>
+    <value>La RAM occupée maintenant par la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'applications et le service.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android n'est pas en cours d'exécution et n'utilise donc pas de mémoire sur ce PC.</value>
@@ -274,8 +274,17 @@ Pour réessayer, choisissez une version ou sélectionnez Rechercher maintenant (
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Fenêtre d'application</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Service</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Autre processus</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Processus {0}, {1} privée</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Processus {0}, {1} privée. Partagé par tous les utilisateurs de ce PC.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Rapport reçu il y a {0} secondes</value>

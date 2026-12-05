@@ -22,8 +22,12 @@ public final class MemoryViewModel: ObservableObject {
         self.text = text
     }
 
-    public var hostTotal: String { Format.size(report?.hostTotalKb ?? 0) }
-    public var hostRunning: Bool { !(report?.host.isEmpty ?? true) }
+    /// The page's total: the processes it shows as rows, each as its row shows it. dsa adds it
+    /// up from the same processes.
+    public var hostTotal: String { Format.size(report?.pageTotalKb ?? 0) }
+    /// Whether a process of the user's Android runs: the service, which runs for the whole
+    /// Mac, does not count.
+    public var hostRunning: Bool { (report?.host ?? []).contains { $0.role != .service } }
     /// Whether the report says no host process of the user's Android runs.
     public var hostNotRunning: Bool { report != nil && !hostRunning }
     public var guestReported: Bool { report?.guest != nil }
@@ -49,7 +53,7 @@ public final class MemoryViewModel: ObservableObject {
     /// What the VM holds on the host now, or empty without a VM.
     public var vmSize: String {
         let vm = (report?.host ?? []).filter { $0.role == .vm }
-        return vm.isEmpty ? "" : Format.size(vm.reduce(0) { $0 + $1.workingSetKb })
+        return vm.isEmpty ? "" : Format.size(vm.reduce(0) { $0 + $1.ownKb })
     }
 
     public var hasVmSize: Bool { !vmSize.isEmpty }
@@ -62,11 +66,14 @@ public final class MemoryViewModel: ObservableObject {
     public var hasVmBeyondGuest: Bool { report?.vmBeyondGuestKb != nil }
     public var kernelReported: Bool { report?.guest?.kernel != nil }
 
+    /// A row for every process the report puts on the page, so the rows add up to `hostTotal`.
+    /// A role this app does not know still gets its row, under a general label.
     public var hostRows: [MemoryRow] {
-        (report?.host ?? []).map {
-            MemoryRow(label: text.get("Role_\($0.role.rawValue)"),
-                      detail: text.format("Memory_ProcessDetail", $0.pid, Format.size($0.privateKb)),
-                      size: Format.size($0.workingSetKb))
+        (report?.host ?? []).map { p in
+            MemoryRow(label: text.get(p.role.map { role in "Role_\(role.rawValue)" } ?? "Role_Other"),
+                      detail: text.format(p.role == .service ? "Memory_ServiceDetail" : "Memory_ProcessDetail",
+                                          p.pid, Format.size(p.privateKb)),
+                      size: Format.size(p.ownKb))
         }
     }
 

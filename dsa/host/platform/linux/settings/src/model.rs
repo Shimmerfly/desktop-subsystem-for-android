@@ -448,19 +448,15 @@ impl Settings {
     }
 }
 
-/// What a host process does for the user's Android.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostRole {
-    Vm,
-    WindowManager,
-    /// The graphics renderer (`dsa-gfx`), which the window manager starts.
-    Renderer,
-    AppWindow,
-}
+/// What a host process does for the user's Android, as the service names it.
+pub use dsa_host_core::memory::HostRole;
 
+/// One host process the Memory page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProcess {
-    pub role: HostRole,
+    /// `None` for a role this app does not know: the page still shows the process, under a
+    /// general label, because the page's total counts it.
+    pub role: Option<HostRole>,
     pub pid: u64,
     pub working_set_kb: u64,
     pub private_kb: u64,
@@ -554,8 +550,10 @@ pub struct GuestMemory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memory {
     pub guest: Option<GuestMemory>,
+    /// The processes the Memory page shows, as the service decides them.
     pub host: Vec<HostProcess>,
-    pub host_total_kb: u64,
+    /// The page's total, which the service adds up from exactly those processes.
+    pub page_total_kb: u64,
     pub vm_beyond_guest_kb: Option<u64>,
 }
 
@@ -563,21 +561,15 @@ impl Memory {
     pub fn read(json: &Value) -> Memory {
         let host = items(json, "host")
             .iter()
-            .filter_map(|p| {
-                let role = match p["role"].as_str()? {
-                    "vm" => HostRole::Vm,
-                    "window manager" => HostRole::WindowManager,
-                    "graphics renderer" => HostRole::Renderer,
-                    "app window" => HostRole::AppWindow,
-                    _ => return None,
-                };
-                Some(HostProcess {
-                    role,
-                    pid: number(p, "pid"),
-                    working_set_kb: number(p, "working_set_kb"),
-                    private_kb: number(p, "private_kb"),
-                    mapped_kb: number(p, "mapped_kb"),
-                })
+            // The service says which processes the page shows and adds exactly those into
+            // memory_page_total_kb, so every one gets a row and no other does.
+            .filter(|p| p["on_memory_page"].as_bool() == Some(true))
+            .map(|p| HostProcess {
+                role: p["role"].as_str().and_then(HostRole::from_name),
+                pid: number(p, "pid"),
+                working_set_kb: number(p, "working_set_kb"),
+                private_kb: number(p, "private_kb"),
+                mapped_kb: number(p, "mapped_kb"),
             })
             .collect();
         let guest = json.get("guest").filter(|g| g.is_object()).map(|g| {
@@ -633,7 +625,7 @@ impl Memory {
         Memory {
             guest,
             host,
-            host_total_kb: number(json, "host_total_kb"),
+            page_total_kb: number(json, "memory_page_total_kb"),
             vm_beyond_guest_kb: json["vm_beyond_guest_kb"].as_u64(),
         }
     }

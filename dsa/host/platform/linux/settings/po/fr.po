@@ -63,8 +63,17 @@ msgstr "Moteur de rendu graphique"
 msgid "App window"
 msgstr "Fenêtre d'application"
 
+msgid "Service"
+msgstr "Service"
+
+msgid "Other process"
+msgstr "Autre processus"
+
 msgid "Process {0}, {1} private"
 msgstr "Processus {0}, {1} en mémoire privée"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Processus {0}, {1} en mémoire privée. Partagé par tous les utilisateurs de cet ordinateur."
 
 msgid "Apps and system"
 msgstr "Applications et système"
@@ -666,8 +675,8 @@ msgstr "Sur cet ordinateur"
 msgid "In use on this computer"
 msgstr "Utilisé sur cet ordinateur"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "La RAM qu'occupent actuellement la machine virtuelle, le gestionnaire de fenêtres et les fenêtres d'application."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "La RAM qu'occupent maintenant la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'application et le service."
 
 msgid "Android's VM now"
 msgstr "VM d'Android actuellement"
