@@ -627,7 +627,8 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let sensor_socket = crate::sensor_buffers::socket_beside(&config.socket);
     if let Err(why) = crate::sensor_buffers::serve(&sensor_socket, build) {
         eprintln!(
-            "{build}: {why}; the sensors the guest shares are read at the rate an app asks for,              and a hinge is not shared"
+            "{build}: {why}; the sensors the guest shares are read at the rate an app asks \
+             for, and a hinge is not shared"
         );
     }
     if !crate::users::is_root() {
