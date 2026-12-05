@@ -390,18 +390,18 @@ mod windows_host {
         }
     }
 
-    static CONSOLE_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    static CONSOLE_STOP: OnceLock<dsa_transport::Stop> = OnceLock::new();
 
     unsafe extern "system" fn on_console_control(_kind: u32) -> BOOL {
         if let Some(stop) = CONSOLE_STOP.get() {
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         }
         1
     }
 
     fn serve_in_foreground(config: HostConfig) -> Result<(), String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let _ = CONSOLE_STOP.set(Arc::clone(&stop));
+        let stop = dsa_transport::Stop::new();
+        let _ = CONSOLE_STOP.set(stop.clone());
         // SAFETY: a handler with the right signature, installed once.
         unsafe { SetConsoleCtrlHandler(Some(on_console_control), 1) };
         service::serve(config, &build(), stop)

@@ -15,7 +15,6 @@
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,7 +45,7 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
-use dsa_transport::Listener;
+use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::{BootPlan, MacVmLauncher, VmSlot};
 use crate::fetch::CurlFetch;
@@ -331,17 +330,15 @@ impl Planner {
 /// serves it: the window manager for graphics, the device lender for the devices. A socket
 /// that is missing, or that is not the user's own, takes nothing: the guest's connection is
 /// closed, which its HAL reads as a device that is not there.
-fn relay_port(listener: VsockListenerRaw, socket: PathBuf, stop: Arc<AtomicBool>) {
+fn relay_port(mut listener: VsockListener, socket: PathBuf, stop: Stop) {
     let owner = dsa_host_unix::socket::current_uid();
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
-        let fd = {
-            let rx = listener.lock().unwrap_or_else(|e| e.into_inner());
-            match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(fd) => fd,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+    // The wait sleeps until the guest connects; the stop ends it at once.
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let fd = match listener.accept_fd(None) {
+            Ok(fd) => fd,
+            Err(_) => return,
         };
         let guest = UnixStream::from(fd);
         let host = dsa_host_unix::device_socket::owned_by(&socket, owner)
@@ -366,8 +363,6 @@ fn relay_port(listener: VsockListenerRaw, socket: PathBuf, stop: Arc<AtomicBool>
         pump(guest, host);
     }
 }
-
-type VsockListenerRaw = Arc<Mutex<std::sync::mpsc::Receiver<std::os::fd::OwnedFd>>>;
 
 /// Copies bytes both ways between `a` and `b` until either side ends.
 fn pump(a: UnixStream, b: UnixStream) {
@@ -397,7 +392,7 @@ struct Shared {
     process: VmProcess,
     /// The Mac's power and sleep, handed to the user's Android.
     power: Arc<PowerHub>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
 }
 
 impl Shared {
@@ -479,9 +474,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     );
     for port in RELAYED_PORTS {
         let (rx, socket, stop) = (
-            channels.receiver(port),
+            VsockListener::new(channels.receiver(port), Framing::Raw),
             relay_socket(&shared.user, port),
-            Arc::clone(&shared.stop),
+            shared.stop.clone(),
         );
         if let Err(why) = thread::Builder::new()
             .name(format!("dsa-relay-{port}"))
@@ -681,8 +676,11 @@ pub fn serve(
     config: MacHostConfig,
     home: &Path,
     build: &str,
-    stop: Arc<AtomicBool>,
+    stop_signal: Stop,
 ) -> Result<(), String> {
+    // The workers below read the flag between pieces of work; the local API's accept and
+    // the relayed ports' waits are ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     let user = config.user(home);
     for dir in [
         &user.root,
@@ -771,7 +769,7 @@ pub fn serve(
         settings: Arc::clone(&settings),
         process: process.clone(),
         power,
-        stop: Arc::clone(&stop),
+        stop: stop_signal.clone(),
     });
     let me = local_user();
     let factory = Arc::clone(&shared);
@@ -932,7 +930,7 @@ pub fn serve(
         service = service.with_android_versions(Arc::new(disabled));
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), Arc::clone(&stop));
+    service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserAndroids::stop_all(&*androids, grace);

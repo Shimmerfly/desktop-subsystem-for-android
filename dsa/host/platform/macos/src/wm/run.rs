@@ -40,6 +40,7 @@ use dsa_host_core::android_presence::{follow_in_background as follow_presence, S
 use dsa_host_core::compositor::window_sizing::{MANAGER_TICK, PRESENT_WAIT};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
+use dsa_transport::Stop;
 
 /// How long to wait for the service before trying again.
 const RETRY: Duration = Duration::from_secs(2);
@@ -337,7 +338,7 @@ fn serve_requests(
 /// Runs the window manager until `stop` is set, on the main thread: the widgets placed on the
 /// desktop are AppKit panels, which the main thread runs ([`super::widgets`]), and the rest
 /// runs on a thread of its own.
-pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn run(places: Places, stop: Stop) -> Result<(), String> {
     // One window manager per user: a second one leaves the first in charge.
     if std::os::unix::net::UnixStream::connect(&places.window_manager).is_ok() {
         log("another window manager is running for this user; this one ends");
@@ -354,7 +355,7 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
     let host_api = places.host_api.clone();
     let done = Arc::new(AtomicBool::new(false));
     let manager = {
-        let (stop, done) = (Arc::clone(&stop), Arc::clone(&done));
+        let (stop, done) = (stop.clone(), Arc::clone(&done));
         thread::Builder::new()
             .name("dsa-wm-manager".into())
             .spawn(move || {
@@ -365,7 +366,7 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
             .map_err(|e| format!("the window manager could not start: {e}"))?
     };
     // The widget panels run until the window manager stops or its manager ends.
-    if let Err(why) = super::widgets::run_main(host_api, Arc::clone(&stop), Arc::clone(&done)) {
+    if let Err(why) = super::widgets::run_main(host_api, stop.shared_flag(), Arc::clone(&done)) {
         log(&format!("the widgets are not shown on the desktop: {why}"));
     }
     manager
@@ -374,7 +375,10 @@ pub fn run(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
 }
 
 /// The window manager but its widget panels, until `stop` is set.
-fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
+fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
+    // The threads below read the flag between pieces of work; the app windows' listener is
+    // ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     let ports = match SurfacePorts::check_in(WM_LABEL) {
         Ok(ports) => Some(ports),
         Err(why) => {
@@ -437,7 +441,7 @@ fn serve(places: Places, stop: Arc<AtomicBool>) -> Result<(), String> {
         Arc::clone(&links),
         events.clone(),
         Arc::clone(&presenter),
-        Arc::clone(&stop),
+        stop_signal.clone(),
     )?;
     let (requests, to_send) = channel();
     serve_requests(

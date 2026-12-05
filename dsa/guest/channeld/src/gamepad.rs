@@ -12,8 +12,8 @@
 //! makes the devices ([`PadMaker`]), so the rules run and are tested on any platform.
 //! [`uinput`] is the Linux one.
 
+use crate::to_host::ToHost;
 use std::collections::BTreeMap;
-use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 use dsa_protocol::control::envelope::Body;
@@ -152,11 +152,7 @@ pub trait VirtualPad: Send {
 /// Makes the guest's devices. `rumble` is where a device sends the rumble effects apps play
 /// on it, as frames for the host.
 pub trait PadMaker: Send + Sync {
-    fn make(
-        &self,
-        pad: &GamepadConnected,
-        rumble: Sender<Vec<u8>>,
-    ) -> Result<Box<dyn VirtualPad>, String>;
+    fn make(&self, pad: &GamepadConnected, rumble: ToHost) -> Result<Box<dyn VirtualPad>, String>;
 }
 
 /// The frame that tells the host to run a controller's motors.
@@ -182,12 +178,12 @@ struct Pad {
 /// A device for each of the host's controllers.
 pub struct GamepadDevices {
     maker: Box<dyn PadMaker>,
-    to_host: Sender<Vec<u8>>,
+    to_host: ToHost,
     pads: Mutex<BTreeMap<u32, Pad>>,
 }
 
 impl GamepadDevices {
-    pub fn new(maker: Box<dyn PadMaker>, to_host: Sender<Vec<u8>>) -> GamepadDevices {
+    pub fn new(maker: Box<dyn PadMaker>, to_host: ToHost) -> GamepadDevices {
         GamepadDevices {
             maker,
             to_host,
@@ -265,13 +261,13 @@ impl GamepadDevices {
 /// Gamepad devices through Linux's uinput.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uinput {
+    use crate::to_host::ToHost;
     use std::collections::HashMap;
     use std::ffi::c_ulong;
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::mpsc::Sender;
     use std::sync::Arc;
 
     use dsa_protocol::control::GamepadConnected;
@@ -422,7 +418,7 @@ pub mod uinput {
         fn make(
             &self,
             pad: &GamepadConnected,
-            rumble: Sender<Vec<u8>>,
+            rumble: ToHost,
         ) -> Result<Box<dyn VirtualPad>, String> {
             let file = OpenOptions::new()
                 .read(true)
@@ -489,7 +485,7 @@ pub mod uinput {
 
     /// Takes the effects apps upload to the device, and passes each one they play to the host,
     /// until the device is destroyed.
-    fn serve_effects(file: &Arc<File>, pad_id: u32, rumble: &Sender<Vec<u8>>) {
+    fn serve_effects(file: &Arc<File>, pad_id: u32, rumble: &ToHost) {
         let mut effects: HashMap<i16, (u16, u16, u16)> = HashMap::new();
         let mut buffer = [0u8; EVENT_SIZE];
         let mut reader: &File = file;
@@ -572,7 +568,6 @@ pub mod uinput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::sync::{Arc, Mutex as StdMutex};
 
     /// What each fake device was given, by controller.
@@ -600,11 +595,7 @@ mod tests {
     struct FakeMaker(Written);
 
     impl PadMaker for FakeMaker {
-        fn make(
-            &self,
-            pad: &GamepadConnected,
-            _: Sender<Vec<u8>>,
-        ) -> Result<Box<dyn VirtualPad>, String> {
+        fn make(&self, pad: &GamepadConnected, _: ToHost) -> Result<Box<dyn VirtualPad>, String> {
             Ok(Box::new(FakePad {
                 pad_id: pad.pad_id,
                 written: self.0.clone(),
@@ -682,7 +673,7 @@ mod tests {
     #[test]
     fn fr30_each_controller_gets_a_device_until_it_is_disconnected() {
         let written = Written::default();
-        let (to_host, _) = mpsc::channel();
+        let (to_host, _from_guest) = crate::to_host::channel();
         let devices = GamepadDevices::new(Box::new(FakeMaker(written.clone())), to_host);
         assert!(devices.handle(&connected(1)));
         assert!(devices.handle(&connected(1)));

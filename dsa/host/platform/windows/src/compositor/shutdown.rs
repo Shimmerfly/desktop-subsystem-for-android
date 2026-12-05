@@ -6,8 +6,10 @@
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
+
+use dsa_transport::Stop;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -19,6 +21,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 static GLOBAL_STOP: AtomicBool = AtomicBool::new(false);
+
+/// The window manager's stop, which signing out or a console close sets at once.
+static SIGNED_OUT: OnceLock<Stop> = OnceLock::new();
+
+/// Ends the listener's loop and stops the window manager.
+fn end() {
+    GLOBAL_STOP.store(true, Ordering::SeqCst);
+    if let Some(stop) = SIGNED_OUT.get() {
+        stop.stop();
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -34,13 +47,13 @@ unsafe extern "system" fn window_proc(
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
-                GLOBAL_STOP.store(true, Ordering::SeqCst);
+                end();
                 PostQuitMessage(0);
             }
             0
         }
         WM_CLOSE => {
-            GLOBAL_STOP.store(true, Ordering::SeqCst);
+            end();
             PostQuitMessage(0);
             0
         }
@@ -51,7 +64,7 @@ unsafe extern "system" fn window_proc(
 unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> i32 {
     // 2: CTRL_CLOSE_EVENT, 5: CTRL_LOGOFF_EVENT, 6: CTRL_SHUTDOWN_EVENT
     if ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6 {
-        GLOBAL_STOP.store(true, Ordering::SeqCst);
+        end();
         1
     } else {
         0
@@ -65,11 +78,12 @@ pub struct SignOutListener {
 
 impl SignOutListener {
     /// Starts the sign-out listener thread, which sets `stop` when sign-out is detected.
-    pub fn start(stop: Arc<AtomicBool>) -> SignOutListener {
+    pub fn start(stop: Stop) -> SignOutListener {
         // SAFETY: registering console control handler for sign-out/shutdown events.
         unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) };
 
-        let flag = Arc::clone(&stop);
+        let _ = SIGNED_OUT.set(stop.clone());
+        let flag = stop.clone();
         let thread = thread::Builder::new()
             .name("dsa-signout-listener".into())
             .spawn(move || {
@@ -114,7 +128,7 @@ impl SignOutListener {
                 };
 
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
-                while !flag.load(Ordering::Relaxed) && !GLOBAL_STOP.load(Ordering::Relaxed) {
+                while !flag.is_stopped() && !GLOBAL_STOP.load(Ordering::Relaxed) {
                     // SAFETY: message loop.
                     let result = unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) };
                     if result <= 0 {
@@ -125,7 +139,7 @@ impl SignOutListener {
                         DispatchMessageW(&msg);
                     }
                 }
-                flag.store(true, Ordering::SeqCst);
+                flag.stop();
 
                 if !hwnd.is_null() {
                     // SAFETY: destroy window before exit.

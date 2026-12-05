@@ -19,7 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_transport::{check_frame_len, Connection, FrameSender, TransportError};
+use dsa_transport::{check_frame_len, Closer, Connection, FrameSender, TransportError};
 
 /// The most descriptors one frame carries.
 pub const MAX_FDS: usize = 8;
@@ -285,6 +285,14 @@ impl Connection for FdConnection {
 
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
         Some(Box::new(self.sender.clone()))
+    }
+
+    /// Shuts a second handle on the socket down, which wakes the `poll` a `recv` waits in.
+    fn closer(&self) -> Result<Closer, TransportError> {
+        let second = self.stream.try_clone()?;
+        Ok(Closer::new(move || {
+            let _ = second.shutdown(std::net::Shutdown::Both);
+        }))
     }
 }
 

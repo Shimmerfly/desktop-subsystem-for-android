@@ -14,7 +14,7 @@ use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{RejectReason, Role};
 use dsa_protocol::handshake::{host_accept, local_hello};
 use dsa_transport::memory::{self, MemoryConnector, MemoryListener};
-use dsa_transport::{Connection, Connector, FrameSender, Listener, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Listener, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -44,7 +44,7 @@ fn guest_hello() -> dsa_protocol::control::Hello {
 
 /// Accepts one connection and runs the host side of the handshake on it.
 fn host_accepts(listener: &mut MemoryListener) -> Box<dyn Connection> {
-    let mut connection = listener.accept(WAIT).expect("the daemon connects");
+    let mut connection = listener.accept(Some(WAIT)).expect("the daemon connects");
     host_accept(
         connection.as_mut(),
         &local_hello(Role::Host, "dsa-hostd test"),
@@ -87,7 +87,7 @@ fn fr2_the_daemon_connects_once_the_host_listens() {
         attempts: Arc::clone(&attempts),
     };
     let host = thread::spawn(move || host_accepts(&mut listener));
-    let stop = AtomicBool::new(false);
+    let stop = Stop::new();
     let (_connection, host_hello) =
         connect(&mut flaky, &credentials(guest_hello()), fast(), &stop).expect("connects");
     assert_eq!(host_hello.build, "dsa-hostd test");
@@ -103,15 +103,15 @@ fn fr2_the_daemon_connects_once_the_host_listens() {
 fn fr2_a_refusing_host_is_not_retried() {
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
-        let mut connection = listener.accept(WAIT).unwrap();
+        let mut connection = listener.accept(Some(WAIT)).unwrap();
         let host = local_hello(Role::Host, "dsa-hostd test");
         let _ = host_accept(connection.as_mut(), &host, &secret(), WAIT);
         // A second attempt would show up here.
-        listener.accept(Duration::from_millis(200)).is_ok()
+        listener.accept(Some(Duration::from_millis(200))).is_ok()
     });
     let mut stale = guest_hello();
     stale.schema_hash = vec![0x11; 32];
-    let stop = AtomicBool::new(false);
+    let stop = Stop::new();
     match connect(&mut connector, &credentials(stale.clone()), fast(), &stop) {
         Err(ChannelError::Refused { reason, detail }) => {
             assert_eq!(reason, RejectReason::SchemaHashMismatch);
@@ -135,12 +135,12 @@ fn fr2_stopping_ends_the_retries() {
         failures_left: Arc::new(AtomicU32::new(u32::MAX)),
         attempts: Arc::new(AtomicU32::new(0)),
     };
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let stopper = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         })
     };
     assert_eq!(
@@ -154,11 +154,11 @@ fn fr2_stopping_ends_the_retries() {
 fn fr2_frames_flow_both_ways_and_a_lost_channel_is_reconnected() {
     let (mut listener, mut connector) = memory::pair();
     let (to_guest_tx, to_guest_rx) = mpsc::channel();
-    let (from_guest_tx, from_guest_rx) = mpsc::channel::<Vec<u8>>();
+    let (from_guest_tx, from_guest_rx) = dsa_guest_channeld::to_host::channel();
     let (events_tx, events_rx) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let daemon = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             run(
                 &mut connector,
@@ -199,13 +199,15 @@ fn fr2_frames_flow_both_ways_and_a_lost_channel_is_reconnected() {
     from_guest_tx.send(b"again".to_vec()).unwrap();
     assert_eq!(second.recv(Some(WAIT)).unwrap(), b"again");
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     assert_eq!(daemon.join().unwrap(), ChannelError::Stopped);
 }
 
 /// A connection whose host says nothing until the test lets it, however long the wait asked.
 struct SilentHost {
     release: mpsc::Receiver<()>,
+    /// What its closer uses to end the wait, as a real connection's closer does.
+    ends: mpsc::Sender<()>,
     sent: mpsc::Sender<Vec<u8>>,
 }
 
@@ -233,18 +235,26 @@ impl Connection for SilentHost {
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
         Some(Box::new(SilentHostSender(self.sent.clone())))
     }
+    fn closer(&self) -> Result<Closer, TransportError> {
+        let ends = std::sync::Mutex::new(self.ends.clone());
+        Ok(Closer::new(move || {
+            let _ = ends.lock().unwrap().send(());
+        }))
+    }
 }
 
 #[test]
 fn fr5_a_frame_for_the_host_does_not_wait_for_the_hosts_next_frame() {
     let (release, released) = mpsc::channel();
+    let ends = release.clone();
     let (sent_tx, sent) = mpsc::channel();
-    let (to_host, from_guest) = mpsc::channel();
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
     let (to_guest, _from_host) = mpsc::channel();
     let pumping = thread::spawn(move || {
-        let stop = AtomicBool::new(false);
+        let stop = Stop::new();
         let mut host = SilentHost {
             release: released,
+            ends,
             sent: sent_tx,
         };
         pump(&mut host, &to_guest, &from_guest, &stop)
@@ -266,11 +276,11 @@ fn fr5_the_daemon_answers_a_clock_probe_itself_with_the_guests_clock() {
     let (mut listener, mut connector) = memory::pair();
     let (to_guest_tx, to_guest_rx) = mpsc::channel();
     // Nobody in the guest sends or reads anything: the answer waits on no one.
-    let (_from_guest_tx, from_guest_rx) = mpsc::channel::<Vec<u8>>();
+    let (_from_guest_tx, from_guest_rx) = dsa_guest_channeld::to_host::channel();
     let (events_tx, _events_rx) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let daemon = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             run(
                 &mut connector,
@@ -304,7 +314,7 @@ fn fr5_the_daemon_answers_a_clock_probe_itself_with_the_guests_clock() {
         .recv_timeout(Duration::from_millis(200))
         .is_err());
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     assert_eq!(daemon.join().unwrap(), ChannelError::Stopped);
 }
 
@@ -359,4 +369,80 @@ fn fr10_the_daemon_writes_the_guests_data_and_answers_before_the_host_sleeps() {
         dsa_guest_channeld::sleep_answer(b"not a message", || {}),
         None
     );
+}
+
+/// Runs the pump over `near` on a thread of its own, with frames for the host on a channel
+/// the test keeps.
+fn pump_in_background(
+    mut near: memory::MemoryConnection,
+    stop: Stop,
+) -> (
+    mpsc::Receiver<TransportError>,
+    dsa_guest_channeld::to_host::ToHost,
+) {
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        let (to_guest, _from_host) = mpsc::channel();
+        let _ = done.send(pump(&mut near, &to_guest, &from_guest, &stop));
+    });
+    (finished, to_host)
+}
+
+/// With nothing to carry, the pump's threads sleep: the one waiting for the host is not woken
+/// once, and the stop ends both at once.
+#[test]
+fn nfr3_an_idle_pump_waits_without_waking_and_a_stop_ends_it() {
+    let (near, _far) = memory::connection_pair();
+    let wakeups = near.wakeups();
+    let stop = Stop::new();
+    let (finished, _to_host) = pump_in_background(near, stop.clone());
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(wakeups.count(), 0, "the idle pump was woken");
+    assert!(finished.try_recv().is_err(), "the pump ended on its own");
+    stop.stop();
+    assert_eq!(
+        finished
+            .recv_timeout(WAIT)
+            .expect("the stop ended the pump"),
+        TransportError::Closed
+    );
+}
+
+/// A lost connection ends the pump at once: the thread waiting for the guest's next frame is
+/// woken by the one that saw the connection go, not by a timer.
+#[test]
+fn pr1_a_lost_connection_ends_the_pump_at_once() {
+    let (near, far) = memory::connection_pair();
+    let (finished, _to_host) = pump_in_background(near, Stop::new());
+    thread::sleep(Duration::from_millis(100));
+    drop(far);
+    assert_eq!(
+        finished.recv_timeout(WAIT).expect("the pump ended"),
+        TransportError::Closed
+    );
+}
+
+/// Frames handed over while no connection is up wait in the channel and go to the next one.
+#[test]
+fn pr1_a_frame_handed_over_between_connections_goes_to_the_next() {
+    let (near, far) = memory::connection_pair();
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
+    drop(far);
+    let (to_guest, _from_host) = mpsc::channel();
+    let mut near = near;
+    assert_eq!(
+        pump(&mut near, &to_guest, &from_guest, &Stop::new()),
+        TransportError::Closed
+    );
+    to_host.send(b"later".to_vec()).unwrap();
+    let (mut next, mut host) = memory::connection_pair();
+    let stop = Stop::new();
+    let pumping = {
+        let stop = stop.clone();
+        thread::spawn(move || pump(&mut next, &to_guest, &from_guest, &stop))
+    };
+    assert_eq!(host.recv(Some(WAIT)).unwrap(), b"later");
+    stop.stop();
+    assert_eq!(pumping.join().unwrap(), TransportError::Closed);
 }

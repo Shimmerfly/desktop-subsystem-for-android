@@ -5,24 +5,42 @@
 //! makes a fresh listener and a connector that reaches it. The in-memory fake runs the
 //! same suite, which is what lets tests above the transport trust the fake.
 
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crate::{Connection, Connector, Listener, TransportError, MAX_FRAME_LEN};
+use crate::{Connection, Connector, Listener, Stop, TransportError, MAX_FRAME_LEN};
 
 /// Makes a fresh listener and a connector that reaches it.
 pub type MakeTransport<'a> = &'a mut dyn FnMut() -> (Box<dyn Listener>, Box<dyn Connector>);
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How long a test lets a thread wait before it ends the wait, so the thread is asleep in
+/// the platform's wait rather than still on its way there.
+const SETTLE: Duration = Duration::from_millis(100);
+
 /// Generates one `#[test]` per conformance check, named after the requirement it defends.
 ///
 /// ```text
 /// dsa_transport::transport_conformance!(memory_pair());
 /// ```
+///
+/// `transport_conformance!(framing_only: make())` leaves out the check that a closer ends a
+/// `recv` waiting with no limit, for a test vehicle that only exercises the shared framing
+/// and whose socket cannot be woken that way (a TCP socket on Windows). Every transport the
+/// product uses runs the full suite.
 #[macro_export]
 macro_rules! transport_conformance {
     ($make:expr) => {
+        $crate::transport_conformance!(framing_only: $make);
+
+        #[test]
+        fn pr1_a_closer_ends_a_recv_that_waits_without_a_limit() {
+            $crate::conformance::a_closer_ends_a_recv_that_waits_without_a_limit(&mut || $make);
+        }
+    };
+    (framing_only: $make:expr) => {
         #[test]
         fn pr1_frames_arrive_whole_and_in_order() {
             $crate::conformance::frames_arrive_whole_and_in_order(&mut || $make);
@@ -53,6 +71,20 @@ macro_rules! transport_conformance {
         fn pr1_accept_times_out_when_nobody_connects() {
             $crate::conformance::accept_times_out_when_nobody_connects(&mut || $make);
         }
+        #[test]
+        fn nfr3_a_stop_ends_an_accept_that_waits_without_a_limit() {
+            $crate::conformance::a_stop_ends_an_accept_that_waits_without_a_limit(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn pr1_a_closed_listener_accepts_nothing_more() {
+            $crate::conformance::a_closed_listener_accepts_nothing_more(&mut || $make);
+        }
+        #[test]
+        fn pr1_an_accept_without_a_limit_takes_a_connection() {
+            $crate::conformance::an_accept_without_a_limit_takes_a_connection(&mut || $make);
+        }
     };
 }
 
@@ -61,7 +93,7 @@ fn connect(
 ) -> (Box<dyn Listener>, Box<dyn Connection>, Box<dyn Connection>) {
     let (mut listener, mut connector) = make();
     let client = connector.connect(WAIT).expect("connect");
-    let server = listener.accept(WAIT).expect("accept");
+    let server = listener.accept(Some(WAIT)).expect("accept");
     (listener, server, client)
 }
 
@@ -165,9 +197,88 @@ pub fn an_oversized_frame_is_refused_before_sending(make: MakeTransport<'_>) {
 
 pub fn accept_times_out_when_nobody_connects(make: MakeTransport<'_>) {
     let (mut listener, _connector) = make();
-    match listener.accept(Duration::from_millis(50)) {
+    match listener.accept(Some(Duration::from_millis(50))) {
         Err(TransportError::Timeout) => {}
         Err(other) => panic!("expected a timeout, got {other}"),
         Ok(_) => panic!("expected a timeout, got a connection"),
     }
+}
+
+/// An `accept` with no time limit sleeps until the listener's closer, through a [`Stop`],
+/// ends it; it returns `Closed` at once rather than at the next look at a flag. A wait that
+/// does not wake would leave the thread asleep and the test failing after [`WAIT`].
+pub fn a_stop_ends_an_accept_that_waits_without_a_limit(make: MakeTransport<'_>) {
+    let (mut listener, _connector) = make();
+    let stop = Stop::new();
+    let _registered = stop.close_on_stop(listener.closer());
+    let (done, finished) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let result = listener.accept(None).map(|_| ());
+        let _ = done.send(result);
+    });
+    thread::sleep(SETTLE);
+    assert!(
+        finished.try_recv().is_err(),
+        "accept returned before anyone connected or stopped it"
+    );
+    stop.stop();
+    match finished.recv_timeout(WAIT) {
+        Ok(Err(TransportError::Closed)) => {}
+        Ok(other) => panic!("expected the stopped accept to report Closed, got {other:?}"),
+        Err(_) => panic!("the stop did not wake the accept"),
+    }
+    waiter.join().expect("accepting thread");
+}
+
+/// Once closed, a listener reports `Closed` at once, even with a connection waiting.
+pub fn a_closed_listener_accepts_nothing_more(make: MakeTransport<'_>) {
+    let (mut listener, mut connector) = make();
+    let _client = connector.connect(WAIT);
+    listener.closer().close();
+    match listener.accept(Some(WAIT)) {
+        Err(TransportError::Closed) => {}
+        Err(other) => panic!("expected Closed, got {other}"),
+        Ok(_) => panic!("a closed listener accepted a connection"),
+    }
+}
+
+/// An `accept` with no time limit returns the connection that comes.
+pub fn an_accept_without_a_limit_takes_a_connection(make: MakeTransport<'_>) {
+    let (mut listener, mut connector) = make();
+    let dialler = thread::spawn(move || {
+        thread::sleep(SETTLE);
+        let mut client = connector.connect(WAIT).expect("connect");
+        client.send(b"hello").expect("send");
+        (client, connector)
+    });
+    let mut server = listener.accept(None).expect("accept");
+    assert_eq!(server.recv(Some(WAIT)).expect("recv"), b"hello");
+    drop(dialler.join().expect("dialling thread"));
+}
+
+/// A `recv` with no time limit sleeps until the connection's closer ends it, and returns
+/// `Closed` at once; later calls report `Closed` too.
+pub fn a_closer_ends_a_recv_that_waits_without_a_limit(make: MakeTransport<'_>) {
+    let (_listener, mut server, _client) = connect(make);
+    let closer = server.closer().expect("closer");
+    let (done, finished) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let first = server.recv(None);
+        let later = server.recv(Some(Duration::ZERO));
+        let _ = done.send((first, later));
+    });
+    thread::sleep(SETTLE);
+    assert!(
+        finished.try_recv().is_err(),
+        "recv returned before anything arrived or it was closed"
+    );
+    closer.close();
+    match finished.recv_timeout(WAIT) {
+        Ok((first, later)) => {
+            assert_eq!(first, Err(TransportError::Closed));
+            assert_eq!(later, Err(TransportError::Closed));
+        }
+        Err(_) => panic!("the closer did not wake the recv"),
+    }
+    waiter.join().expect("receiving thread");
 }

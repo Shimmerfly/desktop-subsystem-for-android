@@ -8,16 +8,17 @@
 //! every boot of the user's VM. The host dials the guest's ports (adb, Android's files)
 //! through [`crate::vz::VirtualMachine::connect`].
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_bridge::BridgeStream;
 use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Closer, Connection, Listener, TransportError};
 
 /// One vsock connection. The descriptor is a connected stream socket, which `UnixStream`
 /// reads, writes, times and shuts down whatever its family.
@@ -74,35 +75,132 @@ pub enum Framing {
     Raw,
 }
 
+/// Where the guest's connections to one host port wait for its listener. The framework's
+/// listener delegate puts each one here; it outlives each VM, so one listener serves every
+/// boot. A listener's thread sleeps on it until a connection comes or that listener's closer
+/// is used.
+#[derive(Clone, Default)]
+pub struct PortConnections {
+    inner: Arc<PortInner>,
+}
+
+#[derive(Default)]
+struct PortInner {
+    queue: Mutex<VecDeque<OwnedFd>>,
+    changed: Condvar,
+}
+
+impl PortConnections {
+    pub fn new() -> PortConnections {
+        PortConnections::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<OwnedFd>> {
+        self.inner.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hands a connection to the port's listener.
+    pub fn push(&self, fd: OwnedFd) {
+        self.lock().push_back(fd);
+        self.inner.changed.notify_all();
+    }
+
+    /// Drops the connections waiting now, which a previous VM left unaccepted.
+    pub fn drain(&self) {
+        self.lock().clear();
+    }
+
+    /// Whether `other` is the same port's queue.
+    pub fn same_as(&self, other: &PortConnections) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Takes the next connection, waiting at most `timeout` (with no limit when `None`);
+    /// `Closed` once `closed` is set.
+    fn take(
+        &self,
+        closed: &AtomicBool,
+        timeout: Option<Duration>,
+    ) -> Result<OwnedFd, TransportError> {
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+        let mut queue = self.lock();
+        loop {
+            if closed.load(Ordering::SeqCst) {
+                return Err(TransportError::Closed);
+            }
+            if let Some(fd) = queue.pop_front() {
+                return Ok(fd);
+            }
+            queue = match deadline {
+                None => self
+                    .inner
+                    .changed
+                    .wait(queue)
+                    .unwrap_or_else(|e| e.into_inner()),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(TransportError::Timeout);
+                    }
+                    self.inner
+                        .changed
+                        .wait_timeout(queue, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+        }
+    }
+
+    /// Wakes the threads waiting on the port, to look at their own `closed` again.
+    fn wake(&self) {
+        let _queue = self.lock();
+        self.inner.changed.notify_all();
+    }
+}
+
 /// The guest's connections to one host port.
 pub struct VsockListener {
-    connections: Arc<Mutex<Receiver<OwnedFd>>>,
+    connections: PortConnections,
     framing: Framing,
+    /// Set by this listener's closer; the port and its other listeners go on.
+    closed: Arc<AtomicBool>,
 }
 
 impl VsockListener {
-    pub fn new(connections: Arc<Mutex<Receiver<OwnedFd>>>, framing: Framing) -> VsockListener {
+    pub fn new(connections: PortConnections, framing: Framing) -> VsockListener {
         VsockListener {
             connections,
             framing,
+            closed: Arc::default(),
         }
     }
 }
 
+impl VsockListener {
+    /// The next connection as the descriptor the framework handed over, for a port passed on
+    /// whole (relayed to the user's programs). Waits at most `timeout` (with no limit when
+    /// `None`); `Closed` once the closer was used.
+    pub fn accept_fd(&mut self, timeout: Option<Duration>) -> Result<OwnedFd, TransportError> {
+        self.connections.take(&self.closed, timeout)
+    }
+}
+
 impl Listener for VsockListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let fd = {
-            let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            match connections.recv_timeout(timeout) {
-                Ok(fd) => fd,
-                Err(RecvTimeoutError::Timeout) => return Err(TransportError::Timeout),
-                Err(RecvTimeoutError::Disconnected) => return Err(TransportError::Closed),
-            }
-        };
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let fd = self.connections.take(&self.closed, timeout)?;
         let stream = VsockStream::from_fd(fd);
         Ok(match self.framing {
             Framing::Framed => Box::new(FramedConnection::new(stream)),
             Framing::Raw => Box::new(RawStreamConnection::new(stream)),
+        })
+    }
+
+    fn closer(&self) -> Closer {
+        let (connections, closed) = (self.connections.clone(), Arc::clone(&self.closed));
+        Closer::new(move || {
+            closed.store(true, Ordering::SeqCst);
+            connections.wake();
         })
     }
 }

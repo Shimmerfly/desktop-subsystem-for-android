@@ -1713,7 +1713,7 @@ mod tests {
             conn.close();
         });
 
-        let conn = server.accept(Duration::from_secs(1)).expect("accept");
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
         let result = adapter.serve_stream(GraphicsStreamKind::Command, conn);
         assert!(result.is_ok());
     }
@@ -1735,7 +1735,7 @@ mod tests {
             conn.close();
         });
 
-        let conn = server.accept(Duration::from_secs(1)).expect("accept");
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
         let result = adapter.serve_stream(GraphicsStreamKind::ProcessPipe, conn);
         assert!(result.is_ok());
 
@@ -1761,7 +1761,7 @@ mod tests {
             conn.close();
         });
 
-        let conn = server.accept(Duration::from_secs(1)).expect("accept");
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
         let result = adapter.serve_stream(GraphicsStreamKind::ProcessPipe, conn);
         assert!(result.is_ok(), "{result:?}");
         client_thread.join().expect("client thread join");
@@ -1781,7 +1781,7 @@ mod tests {
             conn.close();
         });
 
-        let conn = server.accept(Duration::from_secs(1)).expect("accept");
+        let conn = server.accept(Some(Duration::from_secs(1))).expect("accept");
         let result = adapter.serve_stream(GraphicsStreamKind::Command, conn);
         assert!(result.is_ok());
 

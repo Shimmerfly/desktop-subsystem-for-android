@@ -22,7 +22,7 @@ type Hello = dsa_protocol::renderer::types::Hello;
 fn connected() -> (Box<dyn Connection>, Box<dyn Connection>) {
     let (mut listener, mut connector) = memory::pair();
     let renderer = connector.connect(WAIT).unwrap();
-    let window_manager = listener.accept(WAIT).unwrap();
+    let window_manager = listener.accept(Some(WAIT)).unwrap();
     (window_manager, renderer)
 }
 

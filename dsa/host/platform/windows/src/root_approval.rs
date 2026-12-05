@@ -55,7 +55,7 @@ use dsa_host_core::ui_language::UiLanguage;
 use dsa_transport::local::LocalListener;
 
 use dsa_host_core::ui_text::root_approval::AskedWords;
-use dsa_transport::TransportError;
+use dsa_transport::{Closer, TransportError};
 
 /// The argument the service starts an app's window program with to ask for approval. The
 /// pipe's name follows.
@@ -154,9 +154,6 @@ pub const RECEIVED: &[u8] = b"received";
 
 /// How long the service waits for a connected client to say the pipe's name.
 const ANSWER_READ: Duration = Duration::from_secs(5);
-
-/// How often the service looks at the program while it waits for a connection.
-const POLL: Duration = Duration::from_millis(200);
 
 /// How the window program ends when it asks for approval.
 pub mod exit {
@@ -311,12 +308,18 @@ pub trait PromptProcess {
     fn exit_code(&mut self) -> Option<u32>;
     /// Ends it, when nobody answered in time.
     fn end(&mut self);
+    /// Uses `closer` once it has ended (at once, when it already has), from whatever thread
+    /// the system tells of the end on, so a wait for its answer ends with it.
+    fn close_on_exit(&mut self, closer: Closer) -> Result<(), String>;
 }
 
 /// Waits at most `timeout` for the approval on `listener`: a client Windows says is an
 /// administrator, that sends `secret` (the pipe's name). The program's exit before that says
 /// why there is no approval. A client that is not an administrator, or says something else, is
 /// ignored, so only a real elevation approves.
+///
+/// The accept sleeps until a client connects, the time is up or the program ends: its end
+/// closes the listener through [`PromptProcess::close_on_exit`].
 pub fn wait_for_answer(
     listener: &mut dyn LocalListener,
     secret: &[u8],
@@ -324,13 +327,19 @@ pub fn wait_for_answer(
     timeout: Duration,
 ) -> PromptAnswer {
     let deadline = Instant::now() + timeout;
+    if let Err(why) = helper.close_on_exit(listener.closer()) {
+        helper.end();
+        return PromptAnswer::Unavailable(format!(
+            "the approval program's end cannot be followed: {why}"
+        ));
+    }
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             helper.end();
             return PromptAnswer::TimedOut;
         }
-        match listener.accept(left.min(POLL)) {
+        match listener.accept(Some(left)) {
             Ok((mut connection, peer)) => {
                 if !peer.administrator {
                     continue;
@@ -345,6 +354,8 @@ pub fn wait_for_answer(
                 continue;
             }
             Err(TransportError::Timeout) => {}
+            // The program ended, which closed the listener.
+            Err(TransportError::Closed) if helper.exit_code().is_some() => {}
             Err(error) => {
                 helper.end();
                 return PromptAnswer::Unavailable(format!("the approval's pipe failed: {error}"));
@@ -365,7 +376,7 @@ mod os {
     use std::time::Duration;
 
     use dsa_host_core::root_approval::{ApprovalPrompt, ApprovalRequest, PromptAnswer};
-    use dsa_transport::Connector;
+    use dsa_transport::{Closer, Connector};
     use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
@@ -377,6 +388,7 @@ mod os {
         APPROVED_ARGUMENT, RECEIVED, SCREEN_READER_ARGUMENT,
     };
     use crate::pipe::{wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
+    use crate::stop_event::CloseOnSignal;
     use dsa_host_core::ui_text::root_approval::confirm_text_for;
 
     /// How long the elevated copy tries to reach the service.
@@ -539,22 +551,29 @@ mod os {
                     Ok(process) => process,
                     Err(why) => return PromptAnswer::Unavailable(why),
                 };
-            let mut helper = WindowsProcess(process);
+            let mut helper = WindowsProcess {
+                watch: None,
+                process,
+            };
             wait_for_answer(&mut listener, pipe.as_bytes(), &mut helper, timeout)
         }
     }
 
-    struct WindowsProcess(OwnedHandle);
+    struct WindowsProcess {
+        /// The wait for the end; declared first, so it goes before the handle it waits on.
+        watch: Option<CloseOnSignal>,
+        process: OwnedHandle,
+    }
 
     impl PromptProcess for WindowsProcess {
         fn exit_code(&mut self) -> Option<u32> {
             // SAFETY: a process handle this struct owns.
-            if unsafe { WaitForSingleObject(self.0 .0, 0) } != WAIT_OBJECT_0 {
+            if unsafe { WaitForSingleObject(self.process.0, 0) } != WAIT_OBJECT_0 {
                 return None;
             }
             let mut code = 0u32;
             // SAFETY: the same handle, and an out pointer that outlives the call.
-            if unsafe { GetExitCodeProcess(self.0 .0, &mut code) } == 0 {
+            if unsafe { GetExitCodeProcess(self.process.0, &mut code) } == 0 {
                 return Some(exit::FAILED);
             }
             Some(code)
@@ -562,7 +581,13 @@ mod os {
 
         fn end(&mut self) {
             // SAFETY: a process handle this struct owns; ending an ended process does nothing.
-            unsafe { TerminateProcess(self.0 .0, exit::FAILED) };
+            unsafe { TerminateProcess(self.process.0, exit::FAILED) };
+        }
+
+        fn close_on_exit(&mut self, closer: Closer) -> Result<(), String> {
+            let watch = CloseOnSignal::new(self.process.0, closer).map_err(|e| e.to_string())?;
+            self.watch = Some(watch);
+            Ok(())
         }
     }
 

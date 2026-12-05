@@ -50,7 +50,7 @@ use dsa_host_core::memory::IdleTrim;
 use dsa_host_core::tasks::{AppInfo, TaskEvent, TaskRequest};
 use dsa_protocol::window_host::types::{envelope::Body, Frame, SurfaceAnswer, SurfaceCall};
 use dsa_protocol::window_host::{decode, encode_body};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_DUP_HANDLE,
@@ -738,27 +738,33 @@ pub fn accept_hosts(
     events: Sender<ManagerEvent>,
     adapter_luid: impl Fn() -> Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let mut next = 1u64;
-    while !stop.load(Ordering::Relaxed) {
-        let connection = match listener.accept(Duration::from_millis(200)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 note(
                     logger.as_deref(),
                     &format!("could not take an app window's connection: {error}"),
                 );
-                thread::sleep(Duration::from_millis(200));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_millis(200))
+                {
+                    break;
+                }
                 continue;
             }
         };
         let id = HostId(next);
         next += 1;
         let events = events.clone();
-        let stop = Arc::clone(&stop);
+        let stop = stop.shared_flag();
         let logger = logger.clone();
         let gpu = gpu.clone();
         let adapter_luid = adapter_luid();

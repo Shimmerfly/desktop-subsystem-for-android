@@ -1,7 +1,6 @@
 //! The guest's log stream and the diagnostics, through the session's public API and the
 //! local API, over the in-memory transport.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -19,7 +18,7 @@ use dsa_protocol::handshake::{guest_connect, local_hello};
 use dsa_protocol::{decode, encode};
 use dsa_transport::local::{MemoryLocalConnector, Peer};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Connection, Connector, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -632,7 +631,7 @@ impl Connector for AsUser {
 }
 
 /// The local API in front of two users' Androids.
-fn service_for(alice: &Guest, bob: &Guest) -> (MemoryLocalConnector, Arc<AtomicBool>) {
+fn service_for(alice: &Guest, bob: &Guest) -> (MemoryLocalConnector, Stop) {
     use dsa_host_core::host_api::{HostApiService, PerUser, UserAndroid};
     let (alice_session, bob_session) = (Arc::clone(&alice.session), Arc::clone(&bob.session));
     let androids = PerUser::new(move |user: &str| -> Result<Arc<dyn UserAndroid>, String> {
@@ -644,8 +643,8 @@ fn service_for(alice: &Guest, bob: &Guest) -> (MemoryLocalConnector, Arc<AtomicB
     });
     let service = Arc::new(HostApiService::new(Arc::new(androids), "test service"));
     let (listener, connector) = dsa_transport::local::pair();
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = Stop::new();
+    let flag = stop.clone();
     thread::spawn(move || service.serve(Box::new(listener), flag));
     (connector, stop)
 }
@@ -686,7 +685,7 @@ fn fr21_the_local_api_gives_each_caller_only_their_own_androids_log() {
     // The reader leaving stops Android's log.
     drop(reader);
     assert!(!alice.next_stream().on);
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
 }
 
 #[test]
@@ -735,7 +734,7 @@ fn fr21_the_local_api_saves_the_diagnostics_as_one_zip() {
             "summary.txt"
         ]
     );
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
 }
 
 #[test]
@@ -874,5 +873,5 @@ fn pr2_a_log_reader_is_told_why_android_sends_nothing_when_the_guest_speaks_anot
         why.contains("dsa-hostd host-build"),
         "this host's build: {why}"
     );
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
 }

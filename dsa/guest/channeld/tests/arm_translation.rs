@@ -3,7 +3,6 @@
 //! in for the user's disk.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::Arc;
 
 use dsa_guest_channeld::arm_translation::{ArmTranslation, BootFacts, IMAGE};
@@ -20,8 +19,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn router(dir: &Path) -> (Router, mpsc::Receiver<Vec<u8>>) {
-    let (to_host, from_guest) = mpsc::channel();
+fn router(dir: &Path) -> (Router, dsa_guest_channeld::to_host::FromGuest) {
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
     let facts = BootFacts {
         active: Box::new(|| false),
         abilist: Box::new(|| "x86_64".to_string()),
@@ -35,7 +34,7 @@ fn send(router: &Router, body: Body) {
     router.from_host(&dsa_protocol::encode(&Envelope { body: Some(body) }));
 }
 
-fn answer(from_guest: &mpsc::Receiver<Vec<u8>>) -> ArmTranslationState {
+fn answer(from_guest: &dsa_guest_channeld::to_host::FromGuest) -> ArmTranslationState {
     let frame = from_guest.try_recv().expect("the daemon answers");
     match dsa_protocol::decode(&frame).unwrap().body {
         Some(Body::ArmTranslationState(state)) => state,

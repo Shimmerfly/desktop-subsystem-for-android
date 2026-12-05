@@ -7,12 +7,15 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_transport::stream::{
-    accept_with_timeout, FramedConnection, RawStreamConnection, StreamSocket,
+    accept_when_ready, FramedConnection, RawStreamConnection, Readiness, StreamSocket,
 };
-use dsa_transport::{Connection, Connector, Listener, TransportError, MAX_FRAME_LEN};
+use dsa_transport::{Closer, Connection, Connector, Listener, TransportError, MAX_FRAME_LEN};
 
 struct Tcp(TcpStream);
 
@@ -43,13 +46,42 @@ impl StreamSocket for Tcp {
     }
 }
 
-struct TcpLoopbackListener(TcpListener);
+/// The standard library has no readiness wait for a TCP listener, so the fixture accepts
+/// on a thread of its own, blocked in `accept`, and hands each connection over a channel
+/// that the closer can also end. The thread is the test vehicle's, not the product's.
+struct TcpLoopbackListener {
+    accepted: Receiver<Option<TcpStream>>,
+    wake: Arc<Mutex<Sender<Option<TcpStream>>>>,
+    closed: Arc<AtomicBool>,
+}
 
 impl Listener for TcpLoopbackListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let (stream, _) = accept_with_timeout(timeout, || self.0.accept())?;
-        stream.set_nonblocking(false)?;
-        Ok(Box::new(FramedConnection::new(Tcp(stream))))
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(TransportError::Closed);
+        }
+        let next = match timeout {
+            None => self.accepted.recv().map_err(|_| TransportError::Closed)?,
+            Some(timeout) => match self.accepted.recv_timeout(timeout) {
+                Ok(next) => next,
+                Err(RecvTimeoutError::Timeout) => return Err(TransportError::Timeout),
+                Err(RecvTimeoutError::Disconnected) => return Err(TransportError::Closed),
+            },
+        };
+        match next {
+            Some(stream) if !self.closed.load(Ordering::SeqCst) => {
+                Ok(Box::new(FramedConnection::new(Tcp(stream))))
+            }
+            _ => Err(TransportError::Closed),
+        }
+    }
+
+    fn closer(&self) -> Closer {
+        let (wake, closed) = (Arc::clone(&self.wake), Arc::clone(&self.closed));
+        Closer::new(move || {
+            closed.store(true, Ordering::SeqCst);
+            let _ = wake.lock().unwrap().send(None);
+        })
     }
 }
 
@@ -64,15 +96,75 @@ impl Connector for TcpLoopbackConnector {
 
 fn tcp_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().expect("address");
+    let (send, accepted) = mpsc::channel();
+    let wake = Arc::new(Mutex::new(send.clone()));
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if send.send(Some(stream)).is_err() {
+                return;
+            }
+        }
+    });
     (
-        Box::new(TcpLoopbackListener(listener)),
+        Box::new(TcpLoopbackListener {
+            accepted,
+            wake,
+            closed: Arc::default(),
+        }),
         Box::new(TcpLoopbackConnector(address)),
     )
 }
 
-dsa_transport::transport_conformance!(tcp_pair());
+// Winsock does not wake a read blocked on a TCP socket when another thread shuts it down,
+// so this vehicle leaves out the check of a connection's closer; the product's transports
+// each run it.
+dsa_transport::transport_conformance!(framing_only: tcp_pair());
+
+/// The shared accept sleeps in the platform's wait between tries and tries again only when
+/// that wait says a connection may be there: an idle listener makes no calls in between.
+#[test]
+fn nfr3_an_idle_listener_waits_without_waking() {
+    let tries = std::cell::Cell::new(0);
+    let waits = std::cell::RefCell::new(Vec::new());
+    let script = std::cell::RefCell::new(vec![Readiness::Ready, Readiness::Closed]);
+    let result: Result<(), TransportError> = accept_when_ready(
+        None,
+        || {
+            tries.set(tries.get() + 1);
+            Err(io::ErrorKind::WouldBlock.into())
+        },
+        |timeout| {
+            waits.borrow_mut().push(timeout);
+            if timeout == Some(Duration::ZERO) {
+                // The first look, before any try: nothing waits yet.
+                return Ok(Readiness::TimedOut);
+            }
+            Ok(script.borrow_mut().remove(0))
+        },
+    );
+    assert_eq!(result, Err(TransportError::Closed));
+    // One look, then one wait with no limit per try: never a timed wait or a spin.
+    assert_eq!(tries.get(), 2);
+    assert_eq!(*waits.borrow(), [Some(Duration::ZERO), None, None]);
+}
+
+#[test]
+fn pr1_a_closed_listener_is_reported_before_a_waiting_connection_is_taken() {
+    let result: Result<(), TransportError> =
+        accept_when_ready(None, || Ok(()), |_| Ok(Readiness::Closed));
+    assert_eq!(result, Err(TransportError::Closed));
+}
+
+#[test]
+fn pr1_a_timed_accept_reports_the_timeout_its_wait_found() {
+    let result: Result<(), TransportError> = accept_when_ready(
+        Some(Duration::from_secs(5)),
+        || Err(io::ErrorKind::WouldBlock.into()),
+        |_| Ok(Readiness::TimedOut),
+    );
+    assert_eq!(result, Err(TransportError::Timeout));
+}
 
 /// A raw socket on the far side, so a test can put arbitrary bytes on the wire.
 fn framed_and_raw() -> (Box<dyn Connection>, TcpStream) {
@@ -216,7 +308,9 @@ fn pr3_a_raw_stream_sends_while_another_thread_waits_to_receive() {
 fn pr1_a_framed_connection_sends_from_a_clone_while_another_thread_receives() {
     let (mut listener, mut connector) = tcp_pair();
     let mut near = connector.connect(Duration::from_secs(5)).expect("connect");
-    let mut far = listener.accept(Duration::from_secs(5)).expect("accept");
+    let mut far = listener
+        .accept(Some(Duration::from_secs(5)))
+        .expect("accept");
     let mut sender = near
         .try_clone_sender()
         .expect("a framed connection can share its socket");

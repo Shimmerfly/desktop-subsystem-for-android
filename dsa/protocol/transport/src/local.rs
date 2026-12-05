@@ -7,11 +7,11 @@
 //! [`LocalListener`] therefore hands back the [`Peer`] with each connection.
 
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::memory;
-use crate::{Connection, Connector, Listener, TransportError};
+use crate::memory::{self, Mailbox, Wakeups};
+use crate::{Closer, Connection, Connector, Listener, TransportError};
 
 /// The user on the other end of a local connection, as the OS identified them: a SID
 /// (`S-1-5-21-...`) on Windows, `uid:<n>` on Linux and macOS.
@@ -32,8 +32,17 @@ impl fmt::Display for Peer {
 
 /// The accepting side of the local API.
 pub trait LocalListener: Send {
-    /// Waits at most `timeout` for the next connection and says who made it.
-    fn accept(&mut self, timeout: Duration) -> Result<(Box<dyn Connection>, Peer), TransportError>;
+    /// Waits at most `timeout` (with no limit when `None`) for the next connection and says
+    /// who made it. The thread sleeps until a connection comes, the time passes or the
+    /// listener's [`Closer`] is used.
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError>;
+
+    /// A handle that ends this listener from another thread: the `accept` waiting now
+    /// returns [`TransportError::Closed`] at once, and so does every later one.
+    fn closer(&self) -> Closer;
 }
 
 /// Uses a [`LocalListener`] where a plain [`Listener`] is expected, dropping the peer. For
@@ -41,28 +50,63 @@ pub trait LocalListener: Send {
 pub struct PeerIgnoringListener<L: LocalListener>(pub L);
 
 impl<L: LocalListener> Listener for PeerIgnoringListener<L> {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
         self.0.accept(timeout).map(|(connection, _)| connection)
     }
+
+    fn closer(&self) -> Closer {
+        self.0.closer()
+    }
 }
+
+type Accepted = (Box<dyn Connection>, Peer);
 
 /// The in-memory local transport: the test says who each connection comes from, standing
 /// in for what the OS would report.
 pub fn pair() -> (MemoryLocalListener, MemoryLocalConnector) {
-    let (tx, rx) = mpsc::channel();
+    let incoming = Mailbox::new();
     (
-        MemoryLocalListener { incoming: rx },
-        MemoryLocalConnector { listener: tx },
+        MemoryLocalListener {
+            incoming: Arc::clone(&incoming),
+        },
+        MemoryLocalConnector { listener: incoming },
     )
 }
 
 pub struct MemoryLocalListener {
-    incoming: Receiver<(Box<dyn Connection>, Peer)>,
+    incoming: Arc<Mailbox<Accepted>>,
 }
 
-#[derive(Clone)]
+impl MemoryLocalListener {
+    /// Counts the wakeups of the thread waiting in [`LocalListener::accept`] on this listener.
+    pub fn wakeups(&self) -> Wakeups {
+        self.incoming.wakeups()
+    }
+}
+
+impl Drop for MemoryLocalListener {
+    fn drop(&mut self) {
+        self.incoming.close();
+    }
+}
+
 pub struct MemoryLocalConnector {
-    listener: Sender<(Box<dyn Connection>, Peer)>,
+    listener: Arc<Mailbox<Accepted>>,
+}
+
+impl Clone for MemoryLocalConnector {
+    fn clone(&self) -> MemoryLocalConnector {
+        self.listener.add_writer();
+        MemoryLocalConnector {
+            listener: Arc::clone(&self.listener),
+        }
+    }
+}
+
+impl Drop for MemoryLocalConnector {
+    fn drop(&mut self) {
+        self.listener.remove_writer();
+    }
 }
 
 impl MemoryLocalConnector {
@@ -70,9 +114,9 @@ impl MemoryLocalConnector {
     pub fn connect_as(&mut self, peer: Peer) -> Result<Box<dyn Connection>, TransportError> {
         let (mut listener, mut connector) = memory::pair();
         let ours = connector.connect(Duration::ZERO)?;
-        let theirs = listener.accept(Duration::ZERO)?;
+        let theirs = listener.accept(Some(Duration::ZERO))?;
         self.listener
-            .send((theirs, peer))
+            .put((theirs, peer))
             .map_err(|_| TransportError::Closed)?;
         Ok(ours)
     }
@@ -89,11 +133,14 @@ impl Connector for MemoryLocalConnector {
 }
 
 impl LocalListener for MemoryLocalListener {
-    fn accept(&mut self, timeout: Duration) -> Result<(Box<dyn Connection>, Peer), TransportError> {
-        match self.incoming.recv_timeout(timeout) {
-            Ok(accepted) => Ok(accepted),
-            Err(RecvTimeoutError::Timeout) => Err(TransportError::Timeout),
-            Err(RecvTimeoutError::Disconnected) => Err(TransportError::Closed),
-        }
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        self.incoming.take(timeout)
+    }
+
+    fn closer(&self) -> Closer {
+        self.incoming.closer()
     }
 }

@@ -53,7 +53,7 @@ use dsa_host_core::update::service::{
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::WindowManagerKeeper;
-use dsa_transport::Listener;
+use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
@@ -1014,7 +1014,7 @@ pub fn hypervisor_present() -> Option<bool> {
 }
 
 /// Serves the local API until `stop` is set, then stops every user's VM.
-pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(), String> {
+pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> {
     // A service, yet every pointer event passes through this process.
     if let Err(why) = crate::scheduling::raise_this_process() {
         eprintln!("{why}");
@@ -1026,12 +1026,15 @@ pub fn serve(config: HostConfig, build: &str, stop: Arc<AtomicBool>) -> Result<(
 pub fn serve_with<F>(
     config: HostConfig,
     build: &str,
-    stop: Arc<AtomicBool>,
+    stop_signal: Stop,
     register_graphics_services: F,
 ) -> Result<(), String>
 where
     F: FnOnce() -> Result<(), String>,
 {
+    // The workers below read the flag between pieces of work; the local API's accept is
+    // ended by `stop_signal` itself, at once.
+    let stop = stop_signal.shared_flag();
     if let Err(error) = register_graphics_services() {
         eprintln!("{build}: registering graphics service GUIDs: {error}");
     }
@@ -1393,7 +1396,7 @@ where
         // Setup replaces this program's file; the service reads its version from there and
         // restarts into it when it is newer than this process.
         let installer = match std::env::current_exe() {
-            Ok(program) => SetupInstaller::for_service(program, Arc::clone(&stop)),
+            Ok(program) => SetupInstaller::for_service(program, stop_signal.clone()),
             Err(error) => {
                 eprintln!("{build}: this service cannot find its own program file: {error}");
                 SetupInstaller::default()
@@ -1430,7 +1433,7 @@ where
         }
     }
     let service = Arc::new(service);
-    service.serve(Box::new(listener), stop);
+    service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
     if not_stopped.is_empty() {

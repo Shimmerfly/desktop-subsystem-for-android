@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::stream::{accept_with_timeout, FramedConnection, StreamSocket};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::stream::{accept_when_ready, FramedConnection, StreamSocket};
+use dsa_transport::{Closer, Connection, Connector, TransportError};
+
+use crate::wake::ListenWake;
 
 struct Socket(UnixStream);
 
@@ -86,6 +88,7 @@ pub fn current_uid() -> u32 {
 pub struct UnixLocalListener {
     listener: UnixListener,
     path: PathBuf,
+    wake: ListenWake,
 }
 
 impl UnixLocalListener {
@@ -111,6 +114,7 @@ impl UnixLocalListener {
         Ok(UnixLocalListener {
             listener,
             path: path.to_path_buf(),
+            wake: ListenWake::new()?,
         })
     }
 }
@@ -122,8 +126,16 @@ impl Drop for UnixLocalListener {
 }
 
 impl LocalListener for UnixLocalListener {
-    fn accept(&mut self, timeout: Duration) -> Result<(Box<dyn Connection>, Peer), TransportError> {
-        let (stream, _) = accept_with_timeout(timeout, || self.listener.accept())?;
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        let fd = self.listener.as_raw_fd();
+        let (stream, _) = accept_when_ready(
+            timeout,
+            || self.listener.accept(),
+            |timeout| self.wake.wait(fd, timeout),
+        )?;
         stream.set_nonblocking(false)?;
         let uid = peer_uid(&stream)?;
         let peer = Peer {
@@ -131,6 +143,10 @@ impl LocalListener for UnixLocalListener {
             administrator: uid == 0,
         };
         Ok((Box::new(FramedConnection::new(Socket(stream))), peer))
+    }
+
+    fn closer(&self) -> Closer {
+        self.wake.closer()
     }
 }
 

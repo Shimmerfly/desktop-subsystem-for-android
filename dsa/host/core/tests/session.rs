@@ -33,7 +33,7 @@ use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
 use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::stream::{accept_with_timeout, FramedConnection, StreamSocket};
+use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Connection, Connector, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -2172,25 +2172,61 @@ impl StreamSocket for Tcp {
     }
 }
 
-struct TcpListener(std::net::TcpListener);
+/// The standard library has no readiness wait for a TCP listener, so this test vehicle
+/// accepts on a thread of its own, blocked in `accept`, and hands each connection over a
+/// channel the closer can also end.
+struct TcpListener {
+    accepted: std::sync::mpsc::Receiver<Option<std::net::TcpStream>>,
+    wake: Arc<Mutex<std::sync::mpsc::Sender<Option<std::net::TcpStream>>>>,
+}
+
+impl TcpListener {
+    fn new(listener: std::net::TcpListener) -> TcpListener {
+        let (send, accepted) = std::sync::mpsc::channel();
+        let wake = Arc::new(Mutex::new(send.clone()));
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                if send.send(Some(stream)).is_err() {
+                    return;
+                }
+            }
+        });
+        TcpListener { accepted, wake }
+    }
+}
 
 impl dsa_transport::Listener for TcpListener {
-    fn accept(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
-        let (stream, _) = accept_with_timeout(timeout, || self.0.accept())?;
-        stream.set_nonblocking(false)?;
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let next = match timeout {
+            None => self.accepted.recv().map_err(|_| TransportError::Closed)?,
+            Some(timeout) => match self.accepted.recv_timeout(timeout) {
+                Ok(next) => next,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(TransportError::Timeout)
+                }
+                Err(_) => return Err(TransportError::Closed),
+            },
+        };
+        let stream = next.ok_or(TransportError::Closed)?;
         Ok(Box::new(FramedConnection::new(Tcp(stream))))
+    }
+
+    fn closer(&self) -> dsa_transport::Closer {
+        let wake = Arc::clone(&self.wake);
+        dsa_transport::Closer::new(move || {
+            let _ = wake.lock().unwrap().send(None);
+        })
     }
 }
 
 #[test]
 fn fr5_pointer_input_does_not_wait_for_the_session_to_stop_reading_the_channel() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().unwrap();
     let launcher = FakeLauncher::default();
     let session = Session::new(
         launcher.clone(),
-        Box::new(TcpListener(listener)),
+        Box::new(TcpListener::new(listener)),
         ControlHandshake::new("dsa-host test", WAIT),
         SessionConfig {
             connect_timeout: WAIT,
