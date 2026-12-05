@@ -1,7 +1,7 @@
 //! `dsa`, the command line client of the local API.
 //!
 //! ```text
-//! dsa status [--no-start]
+//! dsa status [--no-start | --watch]
 //! dsa start [--wait]
 //! dsa stop [--wait]
 //! dsa freeze
@@ -535,7 +535,7 @@ use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
     ArmTranslationStatus, ClientError, GappsStatus, HostApiClient, NetworkStatus, SettingsReport,
-    Status, TaskList,
+    Status, StatusNews, TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -551,7 +551,8 @@ use dsa_host_core::widgets::{
 use dsa_transport::Connector;
 use serde_json::{json, Value};
 
-pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze | update | \
+pub const USAGE: &str =
+    "usage: dsa <status [--no-start | --watch] | start | stop | freeze | update | \
      launch <package> [--wait-first-frame] | tap <package> <x> <y> | stop-app <package> | \
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
@@ -1151,6 +1152,11 @@ pub struct Invocation {
     /// app follows an update this way while setup has stopped the service, so it does not
     /// start the old service again under setup.
     pub no_start: bool,
+    /// `dsa status --watch`: print the status as it is, then again at each change, one JSON
+    /// line each, and say when settings or the Android versions changed, until the process is
+    /// ended. A settings app follows the service this way instead of asking every few
+    /// seconds. Never starts the service.
+    pub watch: bool,
     /// `dsa backup key import <key>`: the recovery key to keep.
     pub backup_key: Option<String>,
     /// `dsa backup off --delete-backups`: remove the backups made so far and their key.
@@ -1202,6 +1208,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut android = None;
     let mut erase_data = false;
     let mut no_start = false;
+    let mut watch = false;
     let mut backup_key = None;
     let mut delete_backups = false;
     let mut progress = false;
@@ -1847,6 +1854,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 erase_data = true
             }
             "--no-start" if command == Some(Command::Status) => no_start = true,
+            "--watch" if command == Some(Command::Status) => watch = true,
             "--delete-backups" if command == Some(Command::BackupOff) => delete_backups = true,
             "reset-data" if command.is_none() => command = Some(Command::ResetData),
             "--progress"
@@ -2068,6 +2076,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         android,
         erase_data,
         no_start,
+        watch,
         backup_key,
         delete_backups,
         virtualization,
@@ -6495,6 +6504,9 @@ pub fn run_with_starter(
             )
         });
     }
+    if invocation.command == Command::Status && invocation.watch {
+        watch_status(invocation, connector);
+    }
     // Stopping or freezing needs an Android that runs, so neither starts the service.
     let can_start =
         !invocation.no_start && !matches!(invocation.command, Command::Stop | Command::Freeze);
@@ -6704,6 +6716,76 @@ pub fn run_with_starter(
         }
         thread::sleep(Duration::from_millis(250));
         status = client.status().map_err(|e| e.to_string())?;
+    }
+}
+
+/// `dsa status --watch`: prints one JSON line for the status when each watch begins and at
+/// each change (`"event": "status"`, with what `dsa status --json` prints and `vm_id`), one
+/// when settings were saved or adb auto-connect moved (`"event": "settings"`), one when the
+/// Android versions changed (`"event": "android_versions"`), and one when the service cannot
+/// be reached (`"event": "unreachable"`, with `reason`). Between watches it waits for the
+/// service to start listening; nothing in it runs on a timer. It never starts the service,
+/// and ends the process once its output is closed.
+fn watch_status(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
+    use std::io::Write;
+    let say = |line: Value| {
+        let mut out = std::io::stdout().lock();
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            // Whoever read the lines has gone.
+            std::process::exit(0);
+        }
+    };
+    let mut starts = service_starts(invocation.endpoint.as_deref());
+    let forever = dsa_transport::Stop::new();
+    let connector = std::cell::RefCell::new(connector);
+    dsa_host_core::follower::follow_status(
+        &forever,
+        &mut *starts,
+        || {
+            HostApiClient::connect(*connector.borrow_mut(), &build(), Duration::from_secs(10))
+                .map_err(|why| why.to_string())
+        },
+        |news| match news {
+            StatusNews::Status(now) => {
+                let mut line = status_json(&now.status());
+                line["event"] = "status".into();
+                line["vm_id"] = now.vm_id.into();
+                say(line);
+            }
+            StatusNews::SettingsChanged => say(json!({ "event": "settings" })),
+            StatusNews::AndroidVersionsChanged => say(json!({ "event": "android_versions" })),
+        },
+        |why| say(json!({ "event": "unreachable", "reason": why })),
+    );
+    std::process::exit(0)
+}
+
+/// What tells `dsa status --watch` that the service at the platform's usual place, or at
+/// `endpoint`, has begun listening.
+fn service_starts(endpoint: Option<&str>) -> Box<dyn dsa_host_core::follower::ServiceStarts> {
+    #[cfg(windows)]
+    {
+        let _ = endpoint;
+        Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
+            dsa_host_windows::scm::SERVICE_NAME,
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let path = endpoint
+            .map(str::to_string)
+            .or_else(|| std::env::var("DSA_SOCKET").ok())
+            .map(std::path::PathBuf::from)
+            .or_else(|| default_socket().ok());
+        match path {
+            Some(path) => Box::new(dsa_host_unix::socket_starts::SocketStarts::new(path)),
+            None => Box::new(dsa_host_core::follower::NoStarts),
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = endpoint;
+        Box::new(dsa_host_core::follower::NoStarts)
     }
 }
 

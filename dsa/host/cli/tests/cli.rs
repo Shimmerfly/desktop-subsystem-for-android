@@ -2060,6 +2060,18 @@ fn fr15_dsa_status_no_start_asks_a_running_service_only() {
 }
 
 #[test]
+fn nfr3_dsa_status_watch_is_one_process_that_follows_the_status() {
+    let invocation = parse(&args("status --watch")).unwrap();
+    assert_eq!(invocation.command, Cmd::Status);
+    assert!(invocation.watch);
+    assert!(!parse(&args("status")).unwrap().watch);
+    assert!(
+        parse(&args("start --watch")).is_err(),
+        "only the status is watched"
+    );
+}
+
+#[test]
 fn fr17_dsa_settings_reads_and_changes_the_settings_through_the_service() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
