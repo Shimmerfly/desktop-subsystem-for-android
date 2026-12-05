@@ -141,6 +141,7 @@ fn updating(session: Arc<Session>) -> Arc<dyn UserAndroid> {
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     })
 }
 

@@ -303,6 +303,7 @@ fn updating_android_on(
             trial_running: Arc::new(AtomicBool::new(false)),
             rollback: Default::default(),
             image_restart: Default::default(),
+            check_now: Default::default(),
         },
         done,
     )
@@ -482,6 +483,7 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     };
     let began = Instant::now();
     android.start();
@@ -580,6 +582,7 @@ fn fr14_a_new_image_on_a_disk_from_other_keys_is_neither_blamed_nor_kept() {
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     };
     android.start();
 
@@ -661,6 +664,7 @@ fn undecided_android(
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     });
     dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
     (android, connector, secret)
@@ -1130,6 +1134,7 @@ fn fr14_a_host_failure_of_an_earlier_start_does_not_excuse_the_next_trial() {
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     };
     let wait_for = |what: &str| {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -1243,6 +1248,7 @@ fn android_without_virtualization_reading(
             trial_running: Arc::new(AtomicBool::new(false)),
             rollback: Default::default(),
             image_restart: Default::default(),
+            check_now: Default::default(),
         },
         starts,
     )
@@ -1913,6 +1919,7 @@ fn dozing_android(
         trial_running: Arc::new(AtomicBool::new(false)),
         rollback: Default::default(),
         image_restart: Default::default(),
+        check_now: Default::default(),
     });
     dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
     (android, boots, done)
@@ -2155,4 +2162,113 @@ fn fr14_a_default_install_writes_no_pin() {
     let state = store.state().unwrap();
     assert_eq!(state.preset_major, None);
     assert_eq!(state.pinned_major(), None);
+}
+
+/// Waits until the user's news satisfies `wanted`, and returns it.
+fn wait_for_notice_that(android: &UpdatingAndroid, wanted: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let notice = android.update_notice().unwrap_or_default();
+        if wanted(&notice) {
+            return notice;
+        }
+        assert!(Instant::now() < deadline, "the last news was: {notice}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_restarts_into_it() {
+    // 16.0.1 started here, but never under this DSA's protocol definition, so a trial cannot
+    // go back to it.
+    let store = fresh_store();
+    let root = store
+        .image_dir("x")
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .to_path_buf();
+    std::fs::remove_file(root.join(dsa_host_core::update::store::SCHEMAS_FILE)).unwrap();
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+
+    let (listener, mut connector) = memory::pair();
+    let secret = Arc::new(Mutex::new(None));
+    let session = Arc::new(Session::new(
+        StoreLauncher {
+            store: Arc::clone(&store),
+            broken: Vec::new(),
+            other_keys: false,
+            host_refuses: false,
+            secret: Arc::clone(&secret),
+            boots: Default::default(),
+        },
+        Box::new(listener),
+        ControlHandshake::new("test host", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            agent_timeout: Duration::from_millis(100),
+            ..SessionConfig::default()
+        },
+    ));
+    let check_now = Arc::new(CheckNow::default());
+    let android = Arc::new(UpdatingAndroid {
+        session,
+        store: Arc::clone(&store),
+        notices: Arc::new(UpdateNotices::default()),
+        boot_timeout: WAIT,
+        trial_running: Arc::new(AtomicBool::new(false)),
+        rollback: Default::default(),
+        image_restart: Default::default(),
+        check_now: Arc::clone(&check_now),
+    });
+    dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
+    android.start();
+
+    // Android finishes booting from 16.0.2, but its agent never connects: the session stalls
+    // for the image's sake.
+    let (_first, first_secret) = daemon_of_next_boot(&mut connector, &secret, None, false);
+    let notice = wait_for_notice_that(&android, |notice| notice.contains("did not start"));
+    assert!(
+        notice.contains("16.0.2")
+            && notice.contains("recorded as failed")
+            && notice.contains("16.0.1")
+            && notice.contains("newer Android image replaces it")
+            && notice.contains("dsa android install-image")
+            && notice.contains("Installing DSA again"),
+        "{notice}"
+    );
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.failed_trial().is_some(), "recorded as failed");
+    assert!(check_now.take(), "a newer image is looked for at once");
+    assert_eq!(android.session.state(), SessionState::Stalled);
+
+    // The check finds 16.0.3, which takes 16.0.2's place.
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2), ("16.0.3", 16, 3)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.3");
+    assert!(state.on_trial);
+    assert_eq!(state.previous, Some(first()));
+    assert_eq!(state.failed, ["16.0.2"]);
+
+    // The stalled Android restarts into it by itself, and it is kept once it has started.
+    let (_second, _) = daemon_of_next_boot(&mut connector, &secret, Some(&first_secret), true);
+    let notice = wait_for_notice_that(&android, |notice| notice.contains("updated to 16.0.3"));
+    assert_eq!(notice, "Android was updated to 16.0.3");
+    let state = store.state().unwrap();
+    assert!(!state.on_trial);
+    assert_eq!(state.previous, Some(first()));
 }
