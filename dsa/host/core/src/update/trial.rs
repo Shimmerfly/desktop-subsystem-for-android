@@ -4,7 +4,8 @@
 //! did not finish starting ([`Boot::image_to_blame`]). A start the host could not make (its
 //! disk, hypervisor or memory) leaves the image on trial. And the image goes back only to one
 //! whose Android this host can talk to ([`ImageStore::way_back_problem`]); when there is none,
-//! the new image is kept and the reason it did not start is reported.
+//! the new image is kept, its failure is recorded so that a newer image may replace it, and
+//! the reason it did not start is reported.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -73,8 +74,9 @@ pub enum Outcome {
         reason: String,
     },
     /// The new image did not boot, for `reason`, but the previous one cannot be gone back to,
-    /// for `no_way_back`: this host could not talk to it. The new image stays current and on
-    /// trial, so the next start tries it again.
+    /// for `no_way_back`: this host could not talk to it, or there is none. The new image
+    /// stays current and on trial, so the next start tries it again, and its failure is
+    /// recorded ([`ImageStore::fail_trial`]), so a newer image replaces it.
     KeptNoWayBack {
         image: InstalledImage,
         reason: String,
@@ -109,7 +111,9 @@ pub fn start(
         Err(reason) if state.on_trial => {
             if let Some(no_way_back) = store.way_back_problem(schema)? {
                 // The guest is left as it is: the image stays, and its own account of the
-                // failed boot is what the user needs.
+                // failed boot is what the user needs. The failure is recorded, so that a newer
+                // image replaces it instead of waiting for a trial that cannot succeed.
+                store.fail_trial(&reason)?;
                 return Ok(Outcome::KeptNoWayBack {
                     image: state.current,
                     reason,

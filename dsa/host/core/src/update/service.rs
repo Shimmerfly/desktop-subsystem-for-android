@@ -243,7 +243,9 @@ fn apply_list(
     let manifest = manifest::verify(list, signature, keys)?;
     let moved_up = store.follow_supported(&manifest.supported_majors)?;
     let state = store.state()?;
-    if state.on_trial {
+    // An image on trial that may still start is waited for; one that failed with no image to
+    // go back to is replaced by a newer one, which is the way out of it.
+    if state.trial_holds_updates() {
         return Ok(moved_up);
     }
     if let Some(pinned) = state.pinned_major() {
@@ -680,11 +682,18 @@ fn alert_of(outcome: &Outcome) -> Option<UpdateAlert> {
             image.version.clone(),
             format!(
                 "it did not start ({reason}), and it stays in use because the Android before \
-                 it cannot be gone back to: {no_way_back}"
+                 it cannot be gone back to: {no_way_back}. {WAY_OUT}"
             ),
         )),
     }
 }
+
+/// What gets a computer out of an image on trial that does not start and cannot be gone back
+/// from: any image that replaces it.
+const WAY_OUT: &str = "A newer Android image replaces it: the service downloads one as soon as \
+     it is published, and `dsa android install-image <folder>` installs one from a folder. \
+     Installing DSA again also puts back the Android image its installer brings, which this \
+     DSA can talk to";
 
 /// The news that `image`, new on trial, booted and is kept: the first image since an
 /// installation without a bundled one is installed, any later one is an update.
@@ -745,6 +754,10 @@ pub struct UpdatingAndroid {
     /// The image this user's running Android booted from, and its restart into one downloaded
     /// since ([`follow_waiting_image`]).
     pub image_restart: Arc<ImageRestart>,
+    /// The update check's request to run now ([`Updates::check_now`]): asked for once an image
+    /// on trial failed with no image to go back to, since only a newer image gets the user out
+    /// of it.
+    pub check_now: Arc<CheckNow>,
 }
 
 /// How often a user's Android looks whether a downloaded image waits for it.
@@ -897,17 +910,25 @@ impl UpdatingAndroid {
     }
 
     /// The image the running Android waits to restart into: the current one, when it booted
-    /// from another.
+    /// from another. A guest stalled on an image that has been given up since (an image on
+    /// trial that failed and that a newer image replaced) waits for it too: it cannot finish
+    /// starting, so restarting it loses nothing.
     fn waiting_image(&self) -> Option<String> {
-        if !Self::running(self.session.state()) {
+        let session = self.session.state();
+        let stalled = session == SessionState::Stalled;
+        if !Self::running(session) && !stalled {
             return None;
         }
-        let current = self.store.state().ok()?.current.version;
+        let state = self.store.state().ok()?;
+        let current = state.current.version;
         if !self.store.has_image(&current) {
             return None;
         }
         let booted = self.image_restart.booted()?;
-        (booted != current).then_some(current)
+        if booted == current || (stalled && !state.failed.contains(&booted)) {
+            return None;
+        }
+        Some(current)
     }
 
     /// Applies the image downloaded since this Android started, if one waits: restarts into it
@@ -934,7 +955,10 @@ impl UpdatingAndroid {
             return;
         }
         match self.session.state() {
-            SessionState::Dozing | SessionState::Frozen => self.restart_into(&version),
+            // A stalled guest shows no app window: it is stuck on an image given up since.
+            SessionState::Dozing | SessionState::Frozen | SessionState::Stalled => {
+                self.restart_into(&version)
+            }
             // Asked once for each image; the question then stands until it is answered.
             SessionState::Active if self.image_restart.ask(&version) => eprintln!(
                 "update: Android {version} waits for this user's app windows to close, or for \
@@ -1309,6 +1333,7 @@ impl UserAndroid for UpdatingAndroid {
         let timeout = self.boot_timeout;
         let rollback = Arc::clone(&self.rollback);
         let image_restart = Arc::clone(&self.image_restart);
+        let check_now = Arc::clone(&self.check_now);
         thread::spawn(move || {
             let mut guest = TrialBoot {
                 session: SessionBoot::new(session),
@@ -1373,12 +1398,19 @@ impl UserAndroid for UpdatingAndroid {
                     image,
                     reason,
                     no_way_back,
-                }) => format!(
-                    "Android {} did not start ({reason}). It stays in use, and the next start \
-                     tries it again, because the Android before it cannot be gone back to: \
-                     {no_way_back}",
-                    image.version
-                ),
+                }) => {
+                    let notice = format!(
+                        "Android {} did not start ({reason}), and is recorded as failed. It \
+                         stays in use, and the next start tries it again, because the Android \
+                         before it cannot be gone back to: {no_way_back}. {WAY_OUT}.",
+                        image.version
+                    );
+                    eprintln!("update: {notice}");
+                    // A newer image is what gets the user out: look for one now rather than
+                    // at the next scheduled check.
+                    check_now.request();
+                    notice
+                }
                 Err(error) => error.to_string(),
             });
             running.store(false, Ordering::SeqCst);
@@ -1842,10 +1874,17 @@ impl UpdateChecker {
             return false;
         }
         let waiting_for_first = self.no_image();
+        // An image on trial that failed with no image to go back to leaves no Android that
+        // starts either: only a newer image gets the user out.
+        let trial_failed = updates
+            .store
+            .state()
+            .is_ok_and(|state| state.failed_trial().is_some());
         // Turned off in the settings, the list is not read, except for the first image,
         // without which no Android can start. A minute later it looks again, so turning
         // updates back on takes effect soon.
         if !waiting_for_first
+            && !trial_failed
             && !updates.store.switch_pending()
             && !self.check.store.machine().image_updates
         {
