@@ -667,3 +667,75 @@ fn fr35_silent_elevation_asks_the_owner_check() {
         vec!["admin", "owner"]
     );
 }
+
+#[test]
+fn fr35_the_owner_check_takes_the_challenge_and_returns_proof_through_the_pipe() {
+    use dsa_host_core::owner_proof::{KeyStep, OwnerChallenge, OwnerProof};
+    use dsa_host_windows::root_approval::wait_for_owner_proof;
+    let pipe = secret();
+    let challenge = OwnerChallenge {
+        step: KeyStep::Sign,
+        message: b"the challenge for this request".to_vec(),
+    };
+    let session = || Peer {
+        user: SESSION_USER.into(),
+        administrator: false,
+    };
+
+    // The session user's program says the pipe's name, gets the challenge, and answers it
+    // with the signature Windows Hello made.
+    let (mut listener, connector) = local::pair();
+    let client = {
+        let (mut connector, pipe) = (connector.clone(), pipe.clone());
+        thread::spawn(move || {
+            let mut client = connector.connect_as(session()).unwrap();
+            client.send(pipe.as_bytes()).unwrap();
+            let asked = client.recv(Some(Duration::from_secs(5))).unwrap();
+            let asked = OwnerChallenge::decode(&asked).unwrap();
+            let proof = OwnerProof::Signed {
+                challenge: asked.message,
+                signature: b"signed".to_vec(),
+            };
+            client.send(&proof.encode().unwrap()).unwrap();
+            client.recv(Some(Duration::from_secs(5))).unwrap()
+        })
+    };
+    let mut program = FakeProgram::running();
+    let got = wait_for_owner_proof(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_secs(5),
+        &|peer| peer.user == SESSION_USER,
+        &challenge,
+    );
+    assert_eq!(client.join().unwrap(), RECEIVED);
+    assert_eq!(
+        got,
+        Ok(OwnerProof::Signed {
+            challenge: challenge.message.clone(),
+            signature: b"signed".to_vec(),
+        })
+    );
+    drop(connector);
+
+    // Another account never gets the challenge, and a bare "passed" is no proof: both are
+    // ignored until the time runs out.
+    let (mut listener, mut connector) = local::pair();
+    let mut stranger = connector.connect_as(administrator()).unwrap();
+    stranger.send(pipe.as_bytes()).unwrap();
+    let mut own = connector.connect_as(session()).unwrap();
+    own.send(pipe.as_bytes()).unwrap();
+    own.send(b"passed").unwrap();
+    let mut program = FakeProgram::running();
+    let got = wait_for_owner_proof(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_millis(400),
+        &|peer| peer.user == SESSION_USER,
+        &challenge,
+    );
+    assert_eq!(got, Err(PromptAnswer::TimedOut));
+    assert!(stranger.recv(Some(Duration::from_millis(50))).is_err());
+}
