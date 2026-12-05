@@ -152,6 +152,36 @@ fn nfr3_a_save_of_settings_is_told_on_the_watch() {
 }
 
 #[test]
+fn nfr3_a_saved_key_map_is_told_on_the_watch_so_no_window_reads_it_on_a_timer() {
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    let (_service, _androids, connector) = service();
+    let client = HostApiClient::connect(&mut As(connector.clone(), "gina"), "test", WAIT).unwrap();
+    let mut stream = client.watch_status().unwrap();
+    status(stream.next(WAIT).unwrap());
+    assert!(matches!(stream.next(QUIET), Ok(None)));
+
+    let mut games = HostApiClient::connect(&mut As(connector, "gina"), "test", WAIT).unwrap();
+    games
+        .set_key_map(&KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![KeyControl {
+                keys: vec![dsa_host_core::keys::keycode::SPACE],
+                ..KeyControl::new(ControlKind::Tap, 0.75, 0.5)
+            }],
+        })
+        .unwrap();
+    assert_eq!(
+        stream.next(WAIT).unwrap(),
+        Some(StatusNews::SettingsChanged)
+    );
+    assert!(
+        matches!(stream.next(QUIET), Ok(None)),
+        "one save, one frame"
+    );
+}
+
+#[test]
 fn nfr3_a_follower_hears_the_state_without_asking_and_ends_at_once_on_stop() {
     let (_service, androids, connector) = service();
     let stop = Stop::new();

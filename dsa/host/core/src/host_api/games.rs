@@ -142,6 +142,9 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
+            // Every window of the app reads its map again when the watches of the status say
+            // the settings were saved, so none of them reads it on a timer.
+            self.settings_saves.saved();
         }
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
