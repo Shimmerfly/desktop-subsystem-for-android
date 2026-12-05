@@ -2906,6 +2906,98 @@ fn nfr2_a_host_short_of_memory_tells_the_guest_when_it_changes_and_when_the_agen
     assert_eq!(next_body(&mut agent), host_memory(true));
 }
 
+#[test]
+fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
+    use dsa_host_core::power::{MemoryFollow, MemoryMoment, MemoryWake};
+    let hub = Arc::new(PowerHub::new());
+    // The host's available memory, in percent of 1000 KiB, as the platform would read it.
+    let available = Arc::new(Mutex::new(500u64));
+    let moments = Arc::new(Mutex::new(Vec::new()));
+    {
+        // The platform: at each moment it reads the memory, as a real host's thread does.
+        let (watched, available, moments) = (
+            Arc::downgrade(&hub),
+            Arc::clone(&available),
+            Arc::clone(&moments),
+        );
+        let follow = MemoryFollow::new();
+        hub.on_memory_moment(move |moment| {
+            moments.lock().unwrap().push(moment);
+            if let Some(hub) = watched.upgrade() {
+                let now = *available.lock().unwrap();
+                follow.woke(&hub, MemoryWake::Moment, std::time::Instant::now(), || {
+                    Some((1000, now))
+                });
+            }
+        });
+    }
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let session = Arc::new(session);
+    session.windows_shown(true).unwrap();
+    hub.attach(&session);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert!(!hub.memory_low());
+
+    // Another program took memory while nothing happened; the app that opens now is the
+    // moment the host's memory is read again.
+    *available.lock().unwrap() = 50;
+    send_body(&mut agent, task_updated(7, "Clock"));
+    assert_eq!(
+        host_memory_words(&mut agent, Duration::from_secs(1)),
+        [host_memory(true)]
+    );
+    // Closing it brings 20% back, which clears it at once.
+    *available.lock().unwrap() = 200;
+    send_body(
+        &mut agent,
+        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+    );
+    assert_eq!(
+        host_memory_words(&mut agent, Duration::from_secs(1)),
+        [host_memory(false)]
+    );
+    let seen = moments.lock().unwrap().clone();
+    assert!(seen.contains(&MemoryMoment::VmStarted), "{seen:?}");
+    assert!(seen.contains(&MemoryMoment::WindowOpened), "{seen:?}");
+    assert!(seen.contains(&MemoryMoment::WindowClosed), "{seen:?}");
+}
+
+#[test]
+fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
+    use dsa_host_core::power::MemoryMoment;
+    let hub = PowerHub::new();
+    let moments = Arc::new(Mutex::new(Vec::new()));
+    {
+        let moments = Arc::clone(&moments);
+        hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+    }
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let session = Arc::new(session);
+    hub.attach(&session);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    send_body(
+        &mut agent,
+        Body::GuestMemory(dsa_protocol::control::GuestMemory::default()),
+    );
+    wait_until("the report is a moment", || {
+        moments
+            .lock()
+            .unwrap()
+            .contains(&MemoryMoment::GuestMemoryReport)
+    });
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    wait_until("the stop is a moment", || {
+        moments.lock().unwrap().contains(&MemoryMoment::VmStopped)
+    });
+}
+
 /// The host-memory words the guest is sent within `within`, skipping everything else.
 fn host_memory_words(agent: &mut Box<dyn Connection>, within: Duration) -> Vec<Body> {
     let deadline = std::time::Instant::now() + within;

@@ -69,6 +69,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 mod windows_host {
     use std::io::BufRead;
+    use std::os::windows::io::IntoRawHandle;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread;
@@ -538,9 +539,9 @@ mod windows_host {
                 )
             });
         }
-        let power_stop = Arc::new(AtomicBool::new(false));
+        let power_stop = dsa_transport::Stop::new();
         {
-            let (power, stop) = (Arc::clone(&power), Arc::clone(&power_stop));
+            let (power, stop) = (Arc::clone(&power), power_stop.clone());
             thread::spawn(move || dsa_host_windows::power::follow(power, stop));
         }
         // And the computer's sleep, for as long as this runs.
@@ -584,7 +585,7 @@ mod windows_host {
             }
         }
 
-        power_stop.store(true, Ordering::Relaxed);
+        power_stop.stop();
         session.stop();
         let grace = Duration::from_secs(config.stop_timeout_secs + 15);
         if !session.wait_for(SessionState::Stopped, grace) {

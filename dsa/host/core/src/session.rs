@@ -864,6 +864,9 @@ struct Shared {
     /// at once instead of waiting for the worker to stop waiting on the channel, and frames
     /// from different threads never interleave.
     sender: Mutex<Option<Box<dyn FrameSender>>>,
+    /// What the platform does when the session changes how much of the host's memory it uses:
+    /// asks for a reading of it ([`crate::power::PowerHub::attach`]).
+    memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
@@ -1251,8 +1254,10 @@ impl Shared {
         // Holding the subscriber list across the update means a subscriber sees exactly the
         // changes made after it subscribed, never one from just before.
         let mut subscribers = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let previous;
         {
             let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            previous = status.0;
             status.0 = state;
             if reason.is_some() {
                 status.1 = reason.clone();
@@ -1266,6 +1271,23 @@ impl Shared {
         subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
         drop(subscribers);
         self.state_bells.ring();
+        // Doze and the VM's start and stop change how much memory the guest holds.
+        if let Some(moment) = crate::power::MemoryMoment::for_state_change(previous, state) {
+            self.memory_moment(moment);
+        }
+    }
+
+    /// Says that the session changed how much of the host's memory it uses, so the platform
+    /// reads the host's memory.
+    fn memory_moment(&self, moment: crate::power::MemoryMoment) {
+        let hook = self
+            .memory_moments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(moment);
+        }
     }
 
     /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
@@ -1815,6 +1837,7 @@ impl Session {
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
+            memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
@@ -3033,6 +3056,18 @@ impl Session {
     /// when its agent connects while the host is short, so it gives back what it can spare.
     pub fn host_memory_low(&self, low: bool) {
         let _ = self.commands.send(Command::HostMemoryLow(low));
+    }
+
+    /// What to do each time this session changes how much of the host's memory it uses (an
+    /// app's window opens or closes, the guest grows or gives memory back, reports its memory,
+    /// enters or leaves Doze, its VM starts or stops): the power hub asks the platform for a
+    /// reading of the host's memory then.
+    pub(crate) fn on_memory_moment(&self, hook: crate::power::MemoryMomentHook) {
+        *self
+            .shared
+            .memory_moments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     /// Records that the host has just started listening on the guest's device port `port`.
@@ -7107,6 +7142,11 @@ impl Worker {
             Ok(()) => {
                 growth.applied();
                 self.shared.set_vm_memory_mb(Some(mb));
+                self.shared.memory_moment(if mb > before {
+                    crate::power::MemoryMoment::GuestGrew
+                } else {
+                    crate::power::MemoryMoment::GuestShrank
+                });
                 // The growth's reason after a colon, so a line that starts as before still
                 // reads as before.
                 let reason = reason.map(|why| format!(": {why}")).unwrap_or_default();
@@ -8092,6 +8132,8 @@ impl Worker {
                 // the user sizes.
                 if update.overlay.is_none() && !self.shared.has_task(update.task_id) {
                     self.window_opens((update.max_width, update.max_height));
+                    self.shared
+                        .memory_moment(crate::power::MemoryMoment::WindowOpened);
                 }
                 let bounds = update.bounds.unwrap_or_default();
                 let orientation = match update.orientation() {
@@ -8157,6 +8199,8 @@ impl Worker {
                 self.shared.publish_task(TaskEvent::Removed {
                     task_id: removed.task_id,
                 });
+                self.shared
+                    .memory_moment(crate::power::MemoryMoment::WindowClosed);
             }
             Some(Body::TaskFrames(frames)) => {
                 self.shared.publish_task(TaskEvent::Frames {
@@ -8268,6 +8312,8 @@ impl Worker {
             Some(Body::GuestMemory(memory)) => {
                 let memory = GuestMemory::from_control(memory);
                 self.shared.set_guest_memory(Some((memory, Instant::now())));
+                self.shared
+                    .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::GuestMemoryPressure(pressure)) => {
                 self.guest_memory_pressure(GuestPressure::from_control(&pressure))
