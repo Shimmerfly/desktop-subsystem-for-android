@@ -16,7 +16,8 @@
 //! controllers        the GameController framework     [`gamepads`], [`front`]
 //! permissions        AVFoundation's prompts           [`permissions`]
 //! settings           time zone, languages, format,    [`settings`]
-//!                    dark mode and accent color
+//!                    dark mode, accent color and
+//!                    text size
 //! folders            the user's home folders          [`shared_folders`]
 //! speech             AVSpeechSynthesizer and          [`language`]
 //!                    SFSpeechRecognizer
@@ -55,6 +56,8 @@ pub mod video;
 pub mod audio;
 #[cfg(target_os = "macos")]
 pub mod passkeys;
+#[cfg(target_os = "macos")]
+pub mod prefs_watch;
 #[cfg(target_os = "macos")]
 pub mod print;
 

@@ -4,7 +4,8 @@
 //!
 //! The text size is the size of the body text style (`NSFont.preferredFontForTextStyle:`)
 //! over its default of 13 points, which the accessibility text size changes; 100% when it
-//! cannot be read.
+//! cannot be read. macOS posts no notice when that setting changes, so its preference files
+//! are watched instead (`prefs_watch`).
 
 use dsa_host_core::system_settings::SystemSettings;
 
@@ -132,6 +133,7 @@ mod source {
     use objc2::runtime::AnyObject;
 
     use super::{system_settings, MacSettings};
+    use crate::devices::prefs_watch::{text_size_preference_files, PrefsWatch};
     use crate::objc::{class, ns_string, string_of};
 
     type CFTypeRef = *const c_void;
@@ -165,6 +167,112 @@ mod source {
             suspension: isize,
         );
         fn CFNotificationCenterRemoveEveryObserver(center: CFTypeRef, observer: *const c_void);
+        fn CFFileDescriptorCreate(
+            allocator: CFTypeRef,
+            fd: i32,
+            close_on_invalidate: u8,
+            callout: extern "C" fn(CFTypeRef, usize, *mut c_void),
+            context: *const FileDescriptorContext,
+        ) -> CFTypeRef;
+        fn CFFileDescriptorEnableCallBacks(descriptor: CFTypeRef, types: usize);
+        fn CFFileDescriptorCreateRunLoopSource(
+            allocator: CFTypeRef,
+            descriptor: CFTypeRef,
+            order: isize,
+        ) -> CFTypeRef;
+        fn CFFileDescriptorInvalidate(descriptor: CFTypeRef);
+    }
+
+    /// `CFFileDescriptorContext`, version 0: only `info` is used.
+    #[repr(C)]
+    struct FileDescriptorContext {
+        version: isize,
+        info: *mut c_void,
+        retain: *const c_void,
+        release: *const c_void,
+        copy_description: *const c_void,
+    }
+
+    /// `kCFFileDescriptorReadCallBack`.
+    const READ_CALLBACK: usize = 1;
+
+    /// The text size's preference files, watched on the settings thread's run loop.
+    struct PrefsWatched {
+        watch: PrefsWatch,
+        changed: Arc<AtomicBool>,
+    }
+
+    extern "C" fn prefs_readable(descriptor: CFTypeRef, _types: usize, info: *mut c_void) {
+        // SAFETY: the info is the boxed watch the source keeps until it invalidates the
+        // descriptor, and the callback runs on the thread that owns both.
+        let watched = unsafe { &mut *(info as *mut PrefsWatched) };
+        if watched.watch.take() {
+            watched.changed.store(true, Ordering::SeqCst);
+        }
+        // Read callbacks are one-shot (CFFileDescriptor reference): enabled again for the next.
+        // SAFETY: the descriptor this callback was made for, still valid while it runs.
+        unsafe { CFFileDescriptorEnableCallBacks(descriptor, READ_CALLBACK) };
+    }
+
+    /// The watch's descriptor and run loop source, and the watch itself, which they point at.
+    struct PrefsOnRunLoop {
+        descriptor: CFTypeRef,
+        source: CFTypeRef,
+        _watched: Box<PrefsWatched>,
+    }
+
+    impl PrefsOnRunLoop {
+        /// Puts `watch` on this thread's run loop; `None` if Core Foundation refuses it.
+        fn new(watch: PrefsWatch, changed: Arc<AtomicBool>) -> Option<PrefsOnRunLoop> {
+            let mut watched = Box::new(PrefsWatched { watch, changed });
+            let context = FileDescriptorContext {
+                version: 0,
+                info: &mut *watched as *mut PrefsWatched as *mut c_void,
+                retain: std::ptr::null(),
+                release: std::ptr::null(),
+                copy_description: std::ptr::null(),
+            };
+            // SAFETY: the queue's descriptor, which the watch keeps open and closes itself
+            // (so not closed on invalidation); the context is copied by the call and its info
+            // lives in the box kept beside the descriptor.
+            unsafe {
+                let descriptor = CFFileDescriptorCreate(
+                    std::ptr::null(),
+                    watched.watch.fd(),
+                    0,
+                    prefs_readable,
+                    &context,
+                );
+                if descriptor.is_null() {
+                    return None;
+                }
+                let source = CFFileDescriptorCreateRunLoopSource(std::ptr::null(), descriptor, 0);
+                if source.is_null() {
+                    CFFileDescriptorInvalidate(descriptor);
+                    CFRelease(descriptor);
+                    return None;
+                }
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+                CFFileDescriptorEnableCallBacks(descriptor, READ_CALLBACK);
+                Some(PrefsOnRunLoop {
+                    descriptor,
+                    source,
+                    _watched: watched,
+                })
+            }
+        }
+    }
+
+    impl Drop for PrefsOnRunLoop {
+        fn drop(&mut self) {
+            // SAFETY: made by `new`; invalidated before the box its info points at goes.
+            unsafe {
+                CFRunLoopSourceInvalidate(self.source);
+                CFRelease(self.source);
+                CFFileDescriptorInvalidate(self.descriptor);
+                CFRelease(self.descriptor);
+            }
+        }
     }
 
     /// `CFRunLoopSourceContext`, version 0: only `perform` is used.
@@ -325,6 +433,8 @@ mod source {
         run_loop: Arc<RunLoop>,
         /// The notice names, kept while they are registered.
         _names: Vec<Retained<AnyObject>>,
+        /// The text size's preference files: macOS posts no notice for that setting.
+        _prefs: Option<PrefsOnRunLoop>,
     }
 
     impl MacSettingsSource {
@@ -380,11 +490,16 @@ mod source {
                 CFRunLoopAddSource(run_loop, source, kCFRunLoopDefaultMode);
                 RunLoop { run_loop, source }
             };
+            let prefs = std::env::var_os("HOME")
+                .map(|home| text_size_preference_files(std::path::Path::new(&home)))
+                .and_then(|files| PrefsWatch::new(files).ok())
+                .and_then(|watch| PrefsOnRunLoop::new(watch, Arc::clone(&changed)));
             MacSettingsSource {
                 changed,
                 woken: Arc::new(AtomicBool::new(false)),
                 run_loop: Arc::new(run_loop),
                 _names: names,
+                _prefs: prefs,
             }
         }
     }
