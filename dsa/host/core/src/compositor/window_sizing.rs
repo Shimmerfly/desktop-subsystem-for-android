@@ -33,6 +33,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::manager_looks::earliest;
 use super::task_windows::{fit_within, window_size};
 pub use crate::app_windows::ScalingMode;
 use crate::tasks::{Bounds, Task, TaskRequest};
@@ -182,9 +183,12 @@ pub const DENSITY_AT_BASE_DPI: u32 = 130;
 /// guest that cannot give the size at all.
 pub const SETTLE: Duration = Duration::from_secs(2);
 
-/// How often a window manager looks at its windows' timers ([`WindowSizing::tick`],
-/// [`WindowSizing::settle`]) and for window hosts that are late. A quarter of [`SETTLE`], so a
-/// size the guest did not take is followed within a little more than [`SETTLE`] on every host.
+/// The pace of a window manager's looks at its windows' timers ([`WindowSizing::tick`],
+/// [`WindowSizing::settle`]) and for window hosts that are late: at most one look in this
+/// time. A quarter of [`SETTLE`], so a size the guest did not take is followed within a
+/// little more than [`SETTLE`] on every host. A window manager that looks only when an event
+/// came or a timer is due paces its looks with
+/// [`ManagerLooks`](super::manager_looks::ManagerLooks).
 pub const MANAGER_TICK: Duration = Duration::from_millis(500);
 
 /// How long a window host may take to show a frame before the next one goes to it without
@@ -1423,6 +1427,20 @@ impl WindowSizing {
         self.view = shown;
         Some(shown)
     }
+
+    /// When [`tick`](Self::tick) has something to do next if nothing else happens: the
+    /// earliest of a size asked for, a scale shown while a density is awaited, and the late
+    /// reports of an ended drag reaching [`SETTLE`]. `None` while it waits only for an event
+    /// (the task's report, the end of a drag).
+    pub fn next_due(&self) -> Option<Instant> {
+        let mut due = None;
+        if !self.dragging {
+            earliest(&mut due, self.interim_asked.map(|since| since + SETTLE));
+            earliest(&mut due, self.asked.map(|(_, since)| since + SETTLE));
+        }
+        earliest(&mut due, self.drag_ended.map(|ended| ended + SETTLE));
+        due
+    }
 }
 
 /// What a window's outer rectangle becomes when the desktop proposes `requested` (x, y, width,
@@ -1939,6 +1957,27 @@ mod tests {
         // it does not keep the configuration the live size held.
         assert_eq!(sizing.tick(start + SETTLE), Some((608, 1080)));
         assert_eq!(sizing.reconfigure(start + SETTLE), resize(608, 1080));
+    }
+
+    #[test]
+    fn nfr3_a_size_asked_for_is_due_once_when_the_guest_has_had_its_time() {
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let start = Instant::now();
+        assert_eq!(sizing.next_due(), None, "nothing waits");
+        sizing.view_resized((1920, 1080), start);
+        assert_eq!(sizing.next_due(), Some(start + SETTLE));
+        assert_eq!(sizing.tick(start + SETTLE), Some((608, 1080)));
+        assert_eq!(sizing.next_due(), None, "given up once, nothing waits");
+        // While the user drags, a size asked for is not due: the drag's end is an event.
+        let dragged = start + SETTLE * 2;
+        sizing.dragging(true, dragged);
+        sizing.view_resized((900, 1080), dragged);
+        assert_eq!(sizing.next_due(), None);
+        let ended = dragged + SETTLE / 4;
+        sizing.dragging(false, ended);
+        assert!(sizing
+            .next_due()
+            .is_some_and(|due| due >= dragged && due <= ended + SETTLE));
     }
 
     #[test]

@@ -84,6 +84,20 @@ impl BlankWatch {
         self.blank_since.remove(&task_id);
     }
 
+    /// When [`due`](Self::due) has something to do next if no frame changes: the earliest a
+    /// watched task has been one colour for [`BLANK_AFTER`], and the end of the watch, which
+    /// lets the frames go unread. `None` while no inherited task is watched.
+    pub fn next_due(&self) -> Option<Instant> {
+        if self.inherited.is_empty() {
+            return None;
+        }
+        self.blank_since
+            .values()
+            .map(|since| *since + BLANK_AFTER)
+            .chain(std::iter::once(self.started + WATCH_FOR))
+            .min()
+    }
+
     /// The tasks whose newest frame has been one colour for [`BLANK_AFTER`] at `now`. Each is
     /// returned once and is not watched afterwards.
     pub fn due(&mut self, now: Instant) -> Vec<i32> {
@@ -123,6 +137,19 @@ mod tests {
         assert_eq!(watch.due(after(start, 11)), vec![87]);
         // Once: the window is closed, so it is not named again.
         assert!(watch.due(after(start, 30)).is_empty());
+    }
+
+    #[test]
+    fn nfr3_a_blank_watch_is_due_only_when_a_window_stayed_one_colour_or_the_watch_ends() {
+        let start = Instant::now();
+        let mut watch = BlankWatch::new(start);
+        assert_eq!(watch.next_due(), None, "nothing inherited, nothing waits");
+        watch.inherit(&[87], after(start, 2));
+        assert_eq!(watch.next_due(), Some(start + WATCH_FOR));
+        watch.frame(87, true, after(start, 3));
+        assert_eq!(watch.next_due(), Some(after(start, 3) + BLANK_AFTER));
+        assert_eq!(watch.due(after(start, 11)), vec![87]);
+        assert_eq!(watch.next_due(), None, "closed, nothing waits");
     }
 
     #[test]

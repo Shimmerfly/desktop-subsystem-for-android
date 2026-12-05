@@ -792,3 +792,21 @@ fn fr18_the_service_focus_trace_line_reaches_only_its_users_diagnostics() {
     assert_eq!(lines_of_user(log.as_bytes(), user), log.as_bytes());
     assert!(lines_of_user(log.as_bytes(), "S-1-5-21-1-2-3-1002").is_empty());
 }
+
+#[test]
+fn nfr3_a_watch_kept_for_a_screen_reader_is_looked_at_only_when_its_grace_ends() {
+    let grace = Duration::from_secs(30);
+    let mut demand = ClientDemand::new(grace, Duration::from_secs(5));
+    // Nothing watched: nothing is due.
+    assert_eq!(demand.due(false), None);
+    let start = Instant::now();
+    assert!(demand.asked(start, true, false).is_some());
+    // While a client listens nothing is due: only its going starts the grace.
+    assert_eq!(demand.due(true), None);
+    // Its going is told with one look while it still listened.
+    assert_eq!(demand.poll(start + grace, true, true), None);
+    assert_eq!(demand.due(false), Some(start + grace + grace));
+    // Looked at once when due, the watch stops, and nothing is due after it.
+    assert!(demand.poll(start + grace + grace, false, true).is_some());
+    assert_eq!(demand.due(false), None);
+}

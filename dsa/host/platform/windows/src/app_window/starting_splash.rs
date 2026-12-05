@@ -56,7 +56,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::MARGINS;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForSystem, GetDpiForWindow, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_ESCAPE,
 };
@@ -245,6 +248,24 @@ impl State {
     fn layout(&self) -> SplashLayout {
         boot_splash::layout(self.view, title_bar_height(STYLE, 0, self.dpi), self.dpi)
     }
+
+    /// The frame for now: the animation at the client area's size in physical pixels and the
+    /// window's DPI, so its shapes are drawn sharp at the monitor's scale.
+    fn frame(&self) -> Frame {
+        let view = self.layout().view;
+        match self.animation {
+            Some(animation) => {
+                let t = animation.time_at(self.started.elapsed(), self.reduce_motion);
+                animation.frame(t, view, self.dpi, self.dark)
+            }
+            None => Frame {
+                size: view,
+                dpi: self.dpi,
+                background: boot_splash::background(self.dark),
+                commands: Vec::new(),
+            },
+        }
+    }
 }
 
 thread_local! {
@@ -290,11 +311,20 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
-/// Takes the window's size and DPI for the next frames, and fits the client area to it.
+/// Makes the windows this thread creates from now on per-monitor DPI aware (v2): their sizes
+/// are the monitor's physical pixels, `GetDpiForWindow` says the monitor's DPI, and a move to
+/// a monitor of another scale sends `WM_DPICHANGED` instead of having Windows stretch a 96 dpi
+/// bitmap. The waiting window opens before the program's task windows make the whole process
+/// aware, on a thread of its own, so it says it for its own thread.
+fn use_monitor_dpi() {
+    // SAFETY: a plain call that changes only this thread's awareness.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// Takes the window's size for the next frames, and fits the client area to it. Its DPI is
+/// taken when it opens and on `WM_DPICHANGED`, the only times it changes.
 fn rebuild(hwnd: HWND, state: &mut State) {
     state.view = client_size(hwnd);
-    // SAFETY: a window of this thread.
-    state.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     if !state.child.is_null() {
         // SAFETY: the child of this window, on this thread.
         unsafe {
@@ -383,6 +413,40 @@ pub fn run(
     control: Arc<SplashControl>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
+    let Some(window) = open(title, purpose, &control, logger) else {
+        return;
+    };
+    // SAFETY: this thread's window and its message loop.
+    unsafe {
+        ShowWindow(window, SW_SHOW);
+        let mut message: MSG = std::mem::zeroed();
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    // Nothing of the window outlives it.
+    if let Some(state) = STATE.with(|cell| cell.borrow_mut().take()) {
+        note(
+            state.logger.as_deref(),
+            &state
+                .stats
+                .faded_line(state.view, state.dpi, state.started.elapsed()),
+        );
+    }
+}
+
+/// Opens the window, titled `title`, for `purpose` on the calling thread, hidden, sized for
+/// the monitor it opens on: its client area is the waiting window's size in that monitor's
+/// physical pixels, and the animation is asked for its frames at that size and DPI. `None`
+/// when it could not be made.
+fn open(
+    title: &str,
+    purpose: SplashPurpose,
+    control: &Arc<SplashControl>,
+    logger: Option<Arc<CompositorLogger>>,
+) -> Option<HWND> {
+    use_monitor_dpi();
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
     let app_name = title.to_string();
@@ -418,7 +482,7 @@ pub fn run(
             hIconSm: icon,
         };
         if RegisterClassExW(&frame_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return;
+            return None;
         }
         let child_class = WNDCLASSEXW {
             lpfnWndProc: Some(splash_proc),
@@ -428,7 +492,7 @@ pub fn run(
             ..frame_class
         };
         if RegisterClassExW(&child_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return;
+            return None;
         }
         // Sized for the system DPI first and corrected for the monitor it opens on below.
         let outer = outer_size(GetDpiForSystem());
@@ -456,7 +520,7 @@ pub fn run(
                 icon_look: None,
                 text: None,
                 band: None,
-                control: Arc::clone(&control),
+                control: Arc::clone(control),
                 done: Asked::default(),
             })
         });
@@ -476,10 +540,13 @@ pub fn run(
         );
         if window.is_null() {
             STATE.with(|cell| cell.borrow_mut().take());
-            return;
+            return None;
         }
         style_frame(window, dark);
+        // The DPI of the monitor Windows opened it on; from here on only WM_DPICHANGED
+        // changes it.
         let dpi = GetDpiForWindow(window).max(96);
+        with_state(|state| state.dpi = dpi);
         let outer = outer_size(dpi);
         // The frame is worked out again, so the client area reaches the window's top edge.
         SetWindowPos(
@@ -529,21 +596,7 @@ pub fn run(
         // What was asked while the window opened is done now; what is asked later comes as a
         // message.
         do_asked(window, control.opened(window as isize));
-        ShowWindow(window, SW_SHOW);
-        let mut message: MSG = std::mem::zeroed();
-        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-    }
-    // Nothing of the window outlives it.
-    if let Some(state) = STATE.with(|cell| cell.borrow_mut().take()) {
-        note(
-            state.logger.as_deref(),
-            &state
-                .stats
-                .faded_line(state.view, state.dpi, state.started.elapsed()),
-        );
+        Some(window)
     }
 }
 
@@ -764,6 +817,8 @@ unsafe extern "system" fn window_proc(
             // The waiting window's own size at the new DPI, where Windows suggests; WM_SIZE
             // then takes the new size and DPI.
             let dpi = u32::from((wparam >> 16) as u16).max(96);
+            // The next frames, the band and the name are made at the new DPI.
+            with_state(|state| state.dpi = dpi);
             let outer = outer_size(dpi);
             // SAFETY: this thread's window.
             unsafe {
@@ -777,6 +832,8 @@ unsafe extern "system" fn window_proc(
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            // Drawn again at the new DPI even when the size in pixels came out the same.
+            invalidate(hwnd);
             0
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
@@ -1044,19 +1101,7 @@ unsafe fn draw_frame(dc: HDC, state: &mut State) {
     }
     let built = Instant::now();
     // The animation covers the whole window, under the band: its centre is the window's.
-    let view = state.layout().view;
-    let frame = match state.animation {
-        Some(animation) => {
-            let t = animation.time_at(state.started.elapsed(), state.reduce_motion);
-            animation.frame(t, view, state.dpi, state.dark)
-        }
-        None => Frame {
-            size: view,
-            dpi: state.dpi,
-            background: boot_splash::background(state.dark),
-            commands: Vec::new(),
-        },
-    };
+    let frame = state.frame();
     let build = built.elapsed();
     let drawn = Instant::now();
     if state.painter.is_none() {
@@ -1384,6 +1429,88 @@ mod tests {
         control.opened(7);
         control.gone();
         assert_eq!(wakes(&control, |asked| asked.close = true), 0);
+    }
+
+    /// Opens the waiting window hidden on this test's thread, which starts DPI unaware as the
+    /// window program's own threads do.
+    fn open_hidden() -> HWND {
+        open(
+            "Clock",
+            SplashPurpose::Launch,
+            &Arc::new(SplashControl::default()),
+            None,
+        )
+        .expect("the waiting window opens")
+    }
+
+    /// Closes the window [`open_hidden`] opened and lets its state go.
+    fn close(window: HWND) {
+        // SAFETY: this thread's window.
+        unsafe { DestroyWindow(window) };
+        STATE.with(|cell| cell.borrow_mut().take());
+    }
+
+    /// The effective DPI of the monitor `window` is on, as a per-monitor aware thread reads it.
+    fn monitor_dpi(window: HWND) -> u32 {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let (mut x, mut y) = (0u32, 0u32);
+        // SAFETY: a window of this thread and two numbers to fill.
+        unsafe {
+            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        }
+        x.max(96)
+    }
+
+    #[test]
+    fn fr4_waiting_window_asks_the_animation_for_physical_pixels_at_the_monitors_dpi() {
+        use windows_sys::Win32::UI::HiDpi::{
+            GetAwarenessFromDpiAwarenessContext, GetWindowDpiAwarenessContext,
+            DPI_AWARENESS_PER_MONITOR_AWARE,
+        };
+        let window = open_hidden();
+        // A window that is not per-monitor aware is told 96 dpi on every monitor and is
+        // stretched by Windows, blurred and clipped.
+        // SAFETY: a window of this thread.
+        let awareness =
+            unsafe { GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(window)) };
+        assert_eq!(awareness, DPI_AWARENESS_PER_MONITOR_AWARE);
+        let dpi = monitor_dpi(window);
+        let frame = with_state(|state| state.frame()).expect("the window has its state");
+        assert_eq!(frame.dpi, dpi);
+        assert_eq!(frame.size, boot_splash::window_size(dpi));
+        assert_eq!(frame.size, client_size(window));
+        close(window);
+    }
+
+    #[test]
+    fn fr4_waiting_window_redraws_at_the_new_dpi_on_a_dpi_change() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let window = open_hidden();
+        let before = with_state(|state| state.frame()).expect("the window has its state");
+        let dpi = if before.dpi == 192 { 144 } else { 192 };
+        let outer = outer_size(dpi);
+        let mut suggested = RECT {
+            left: 0,
+            top: 0,
+            right: outer.0,
+            bottom: outer.1,
+        };
+        // SAFETY: this thread's window, and the rectangle Windows would suggest.
+        unsafe {
+            SendMessageW(
+                window,
+                WM_DPICHANGED,
+                ((dpi << 16) | dpi) as WPARAM,
+                &mut suggested as *mut RECT as LPARAM,
+            );
+        }
+        let after = with_state(|state| state.frame()).expect("the window has its state");
+        assert_eq!(after.dpi, dpi);
+        assert_eq!(after.size, client_size(window));
+        assert_ne!(after.size, before.size);
+        close(window);
     }
 
     #[test]

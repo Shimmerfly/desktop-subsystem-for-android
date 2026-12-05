@@ -6411,16 +6411,20 @@ pub fn first_frame_json(package: &str, frame: &FirstFrame) -> Value {
     })
 }
 
-/// How often `dsa launch --wait-first-frame` asks the service for the tasks.
-#[cfg(windows)]
-const TASK_POLL: Duration = Duration::from_millis(100);
-
 /// How long `dsa launch --wait-first-frame` waits for a presented frame to be said to be shown.
 #[cfg(windows)]
 const SHOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// Launches `package` and waits until a window of it opened after this started has presented
 /// its first frame and that frame was shown.
+///
+/// The windows are read again only when one of them says something new about itself (its
+/// task, its first frame presented or shown: [`MarksChanged`]), and the service is asked for
+/// the tasks only when a new window shows a task not asked about yet. The command's time limit,
+/// and once a frame was presented the time to hear it was shown, are the wait's only
+/// deadlines.
+///
+/// [`MarksChanged`]: dsa_host_windows::compositor::window_marks::MarksChanged
 #[cfg(windows)]
 fn launch_and_wait_first_frame(
     invocation: &Invocation,
@@ -6429,30 +6433,35 @@ fn launch_and_wait_first_frame(
 ) -> Result<String, String> {
     use dsa_host_windows::compositor::log::host_clock;
     use dsa_host_windows::compositor::window_marks::{
-        read_time, task_windows, FIRST_FRAME_PROPERTY, FIRST_SHOWN_PROPERTY,
+        read_time, task_windows, MarksChanged, FIRST_FRAME_PROPERTY, FIRST_SHOWN_PROPERTY,
     };
+    let marks = MarksChanged::new()?;
     let before: Vec<isize> = task_windows().into_iter().map(|(hwnd, _)| hwnd).collect();
     let start = host_clock();
     client.launch_app(package).map_err(|e| e.to_string())?;
     let answered = host_clock();
     let deadline = Instant::now() + invocation.timeout;
+    // The app's tasks, and every task the service was asked about.
     let mut tasks: Vec<i32> = Vec::new();
-    let mut listed: Option<Instant> = None;
+    let mut asked: Vec<i32> = Vec::new();
     let mut presented_at: Option<Instant> = None;
     loop {
-        if listed.is_none_or(|at| at.elapsed() >= TASK_POLL) {
-            tasks = client
-                .tasks()
-                .map_err(|e| e.to_string())?
-                .tasks
+        marks.arm();
+        let fresh: Vec<(isize, i32)> = task_windows()
+            .into_iter()
+            .filter(|(hwnd, _)| !before.contains(hwnd))
+            .collect();
+        if fresh.iter().any(|(_, task_id)| !asked.contains(task_id)) {
+            let listed = client.tasks().map_err(|e| e.to_string())?.tasks;
+            tasks = listed
                 .iter()
                 .filter(|task| task.package_name == package)
                 .map(|task| task.task_id)
                 .collect();
-            listed = Some(Instant::now());
+            asked.extend(fresh.iter().map(|(_, task_id)| *task_id));
         }
-        for (hwnd, task_id) in task_windows() {
-            if before.contains(&hwnd) || !tasks.contains(&task_id) {
+        for (hwnd, task_id) in fresh {
+            if !tasks.contains(&task_id) {
                 continue;
             }
             let Some(presented) = read_time(hwnd, FIRST_FRAME_PROPERTY) else {
@@ -6478,7 +6487,8 @@ fn launch_and_wait_first_frame(
                 invocation.timeout.as_secs()
             ));
         }
-        thread::sleep(Duration::from_millis(2));
+        let until = presented_at.map_or(deadline, |at| (at + SHOWN_WAIT).min(deadline));
+        marks.wait_until(until);
     }
 }
 
@@ -6498,20 +6508,19 @@ fn launch_and_wait_first_frame(
 #[cfg(windows)]
 fn ensure_window_manager() -> Result<(), String> {
     use dsa_host_windows::app_window::launch::{
-        ensure_window_manager, pipe_exists, run_program, window_manager_path, POLL,
-        START_WINDOW_MANAGER,
+        ensure_window_manager, pipe_exists, run_program, window_manager_path, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::compositor::{current_session, hosts::pipe_name};
     let pipe = pipe_name(current_session());
     let program = std::env::current_exe().ok();
     ensure_window_manager(
+        &mut dsa_host_windows::pipe::PipeStarts::new(&pipe),
         || pipe_exists(&pipe),
         || match window_manager_path(program.as_deref()) {
             Some(window_manager) => run_program(&window_manager, ""),
             None => Err("the DSA Window Manager is not installed".into()),
         },
         START_WINDOW_MANAGER,
-        POLL,
     )
 }
 
