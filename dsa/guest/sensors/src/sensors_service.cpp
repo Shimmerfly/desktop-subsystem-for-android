@@ -116,6 +116,10 @@ std::set<int32_t> wakeUpHandles(const std::vector<SensorDef>& defs) {
 // thread to end.
 constexpr uint32_t kStopWaiting = 1u << 31;
 
+// Another such bit: wake-up events were written while the waiting thread slept without a
+// deadline, so it takes the one they set.
+constexpr uint32_t kLookAgain = 1u << 30;
+
 }  // namespace
 
 Sensors::Sensors(std::vector<SensorDef> sensors, Sender send)
@@ -138,13 +142,25 @@ void Sensors::stopWaiting() {
 void Sensors::waitForHandled(WakeLockQueue* queue) {
     const uint32_t written = static_cast<uint32_t>(ISensors::WAKE_LOCK_QUEUE_FLAG_BITS_DATA_WRITTEN);
     for (;;) {
-        const uint32_t bits = queue->wait(written | kStopWaiting);
+        // While wake-up events wait, the sleep ends at the interface's timeout; otherwise it
+        // has no end but the framework's answer, the HAL's own call to look again (new
+        // events), or the stop.
+        std::optional<int64_t> deadline;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            deadline = mWakeUps.deadline();
+        }
+        const uint32_t bits = queue->wait(written | kLookAgain | kStopWaiting, deadline);
         if ((bits & kStopWaiting) != 0) {
             return;
         }
-        const uint64_t handled = queue->take();
         std::lock_guard<std::mutex> lock(mMutex);
-        if (mWakeUps.handled(handled)) {
+        if ((bits & written) != 0 && mWakeUps.handled(queue->take())) {
+            mWakeLock.release();
+        }
+        if (mWakeUps.expire(monotonicNowNs())) {
+            SENSORS_LOGW("the framework did not say it handled wake-up events within a second; the wake lock is "
+                         "let go");
             mWakeLock.release();
         }
     }
@@ -200,9 +216,15 @@ void Sensors::writeLocked(const std::vector<Event>& events) {
     }
     if (wakeUps) {
         const auto end = events.begin() + static_cast<std::ptrdiff_t>(written);
-        mWakeUps.written(static_cast<uint64_t>(std::count_if(events.begin(), end, isWakeUpEvent)));
+        const bool hadDeadline = mWakeUps.deadline().has_value();
+        mWakeUps.written(static_cast<uint64_t>(std::count_if(events.begin(), end, isWakeUpEvent)),
+                         monotonicNowNs());
         if (mWakeUps.pending() == 0) {
             mWakeLock.release();
+        } else if (!hadDeadline) {
+            // The waiting thread sleeps with no deadline; it takes this one. One that already
+            // has a deadline finds the later one when it wakes.
+            mWakeLockQueue->wake(kLookAgain);
         }
     }
     if (written > 0) {

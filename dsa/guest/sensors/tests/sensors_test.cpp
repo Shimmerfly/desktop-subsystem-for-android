@@ -376,17 +376,53 @@ TEST(fr26_the_framework_says_through_its_wake_lock_queue_how_many_wake_up_events
 
 TEST(fr26_the_wake_lock_is_held_until_every_wake_up_event_is_handled) {
     WakeUpCount count;
-    count.written(2);
+    EXPECT_TRUE(!count.deadline().has_value());
+    count.written(2, 0);
     EXPECT_EQ(count.pending(), 2u);
     EXPECT_TRUE(!count.handled(1));
     EXPECT_TRUE(count.handled(1));
     // A count the HAL did not make never leaves it waiting for more.
-    count.written(1);
+    count.written(1, 0);
     EXPECT_TRUE(count.handled(5));
     EXPECT_EQ(count.pending(), 0u);
-    count.written(3);
+    count.written(3, 0);
     count.reset();
     EXPECT_EQ(count.pending(), 0u);
+}
+
+TEST(fr26_the_wake_lock_goes_a_second_after_the_last_wake_up_event_the_framework_did_not_answer) {
+    WakeUpCount count;
+    count.written(0, 0);
+    // No event, no deadline: the waiting thread sleeps without one.
+    EXPECT_TRUE(!count.deadline().has_value());
+    count.written(1, 5'000'000'000);
+    EXPECT_TRUE(count.deadline().has_value());
+    if (!count.deadline()) return;
+    EXPECT_EQ(*count.deadline(), 6'000'000'000);
+    // Another event before then moves the deadline on.
+    count.written(1, 5'500'000'000);
+    EXPECT_TRUE(!count.expire(6'000'000'000));
+    EXPECT_EQ(count.pending(), 2u);
+    EXPECT_TRUE(count.expire(6'500'000'000));
+    EXPECT_EQ(count.pending(), 0u);
+    EXPECT_TRUE(!count.deadline().has_value());
+    // Handled in time: nothing is left to expire.
+    count.written(1, 7'000'000'000);
+    EXPECT_TRUE(count.handled(1));
+    EXPECT_TRUE(!count.expire(9'000'000'000));
+}
+
+TEST(fr26_a_wait_on_the_wake_lock_queue_ends_at_its_deadline) {
+    std::atomic<uint64_t> read{0};
+    std::atomic<uint64_t> write{0};
+    std::vector<uint8_t> ring(4 * sizeof(int32_t), 0);
+    std::atomic<uint32_t> flag{0};
+    WakeLockQueue queue(&read, &write, ring.data(), ring.size(), &flag);
+    // A deadline already past: no bit, and no sleep.
+    EXPECT_EQ(queue.wait(1, monotonicNowNs() - 1), 0u);
+    // A bit set before the deadline is returned.
+    queue.wake(1);
+    EXPECT_EQ(queue.wait(1, monotonicNowNs() + 1'000'000'000), 1u);
 }
 
 int main(int argc, char** argv) {

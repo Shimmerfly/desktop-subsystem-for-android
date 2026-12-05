@@ -28,8 +28,10 @@ The proximity and hinge angle sensors are wake-up sensors, because Android's
 `SensorManager.getDefaultSensor` gives apps only the wake-up sensor of those two types. While
 one of their events waits for the framework, the HAL holds a wake lock
 (`dsa-sensors-wakeup`); a thread that sleeps on the framework's wake lock queue lets it go
-once the framework says it has handled them. That thread runs only when the host lends one of
-the two.
+once the framework says it has handled them, or a second after the last one it wrote if the
+framework has not (the interface's `WAKE_LOCK_TIMEOUT_SECONDS`), so a framework that never
+answers cannot keep the system awake. That thread runs only when the host lends one of the
+two, and it sleeps with a deadline only while such an event waits.
 
 ## How a reading travels
 

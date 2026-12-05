@@ -7,6 +7,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <time.h>
+
+#include <cerrno>
 #include <climits>
 #include <cstring>
 
@@ -37,9 +40,15 @@ uint64_t WakeLockQueue::take() {
     return sum;
 }
 
-uint32_t WakeLockQueue::wait(uint32_t bits) {
+uint32_t WakeLockQueue::wait(uint32_t bits, std::optional<int64_t> deadlineNs) {
     if (mFlag == nullptr || bits == 0) {
         return 0;
+    }
+    // FUTEX_WAIT_BITSET takes an absolute time on CLOCK_MONOTONIC.
+    timespec until{};
+    if (deadlineNs) {
+        until.tv_sec = static_cast<time_t>(*deadlineNs / 1'000'000'000);
+        until.tv_nsec = static_cast<long>(*deadlineNs % 1'000'000'000);
     }
     for (;;) {
         // As libfmq's EventFlag waits: take the bits that are set; if none is, sleep until
@@ -48,9 +57,18 @@ uint32_t WakeLockQueue::wait(uint32_t bits) {
         if ((old & bits) != 0) {
             return old & bits;
         }
-        syscall(SYS_futex, reinterpret_cast<uint32_t*>(mFlag), FUTEX_WAIT_BITSET, old & ~bits, nullptr, nullptr,
-                bits);
+        const long slept = syscall(SYS_futex, reinterpret_cast<uint32_t*>(mFlag), FUTEX_WAIT_BITSET, old & ~bits,
+                                   deadlineNs ? &until : nullptr, nullptr, bits);
+        if (slept != 0 && errno == ETIMEDOUT) {
+            return 0;
+        }
     }
+}
+
+int64_t monotonicNowNs() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<int64_t>(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
 }
 
 void WakeLockQueue::wake(uint32_t bits) {
