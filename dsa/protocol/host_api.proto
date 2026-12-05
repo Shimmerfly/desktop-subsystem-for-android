@@ -3207,6 +3207,12 @@ message KeyMaps {
   repeated KeyMap maps = 1;
 }
 
+// Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
+// the connection then carries a Response with id 0 and KeyMaps each time one of them changes,
+// so the windows that show an app take its new map without asking again. The client sends
+// nothing more; closing the connection ends the watch.
+message WatchKeyMaps {}
+
 // The user's window settings for one app.
 message AppWindowSettings {
   string package_name = 1;
@@ -3423,6 +3429,7 @@ message Request {
     TestGamepadRumble test_gamepad_rumble = 762;
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
+    WatchKeyMaps watch_key_maps = 765;
     ServeBluetooth serve_bluetooth = 800;
   }
 }
