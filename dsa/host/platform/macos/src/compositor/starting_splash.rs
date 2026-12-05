@@ -17,13 +17,21 @@
 //! stay where AppKit puts them, and the app's name stands after them as on a task window's
 //! title bar ([`super::title_bar::title_layout`]), in the text colour of the appearance the
 //! animation's background calls for. Dragging the title bar moves the window, as AppKit does.
+//!
+//! The same window plays the animation on its own for the settings app's About page
+//! ([`run_preview`], `dsa-app-window --boot-animation`): titled and named as core's
+//! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button or
+//! Esc), goes at once without the fade, and the program ends with it. Its size, its frames, its
+//! frame timer and its appearance are the waiting window's. As it stays open as long as the user
+//! likes, its timer also stops whenever AppKit reports that no part of the window can be seen
+//! (minimized, covered or on another Space) and starts again when it can.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
-use dsa_host_core::compositor::boot_splash;
+use dsa_host_core::compositor::boot_splash::{self, SplashPurpose};
 use dsa_host_core::compositor::splash;
 use objc2::encode::{Encoding, RefEncode};
 use objc2::msg_send;
@@ -83,6 +91,10 @@ struct Shown {
     _view: Retained<AnyObject>,
     _name: Option<Retained<AnyObject>>,
     timer: *mut AnyObject,
+    /// How often the timer fires; `None` when the first frame stands still.
+    interval: Option<Duration>,
+    /// Why the window is open: an app waiting for Android, or the preview.
+    purpose: SplashPurpose,
     animation: Option<&'static BootAnimation>,
     started: Instant,
     dark: bool,
@@ -141,6 +153,22 @@ fn view_class() -> Result<&'static AnyClass, String> {
                 sel!(bootAnimationTick:),
                 tick as unsafe extern "C-unwind" fn(_, _, _),
             );
+            builder.add_method(
+                sel!(acceptsFirstResponder),
+                accepts_first_responder as unsafe extern "C-unwind" fn(_, _) -> _,
+            );
+            builder.add_method(
+                sel!(keyDown:),
+                key_down as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(bootAnimationWindowWillClose:),
+                window_will_close as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(bootAnimationOcclusionChanged:),
+                occlusion_changed as unsafe extern "C-unwind" fn(_, _, _),
+            );
             Ok(builder.register())
         })
         .clone()
@@ -148,6 +176,128 @@ fn view_class() -> Result<&'static AnyClass, String> {
 
 unsafe extern "C-unwind" fn is_flipped(_this: &AnyObject, _: Sel) -> Bool {
     Bool::YES
+}
+
+/// The purpose of the window shown now, if one is.
+fn shown_purpose() -> Option<SplashPurpose> {
+    SHOWN.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|shown| shown.as_ref().map(|s| s.purpose))
+    })
+}
+
+/// The view takes the keyboard only when Esc closes the window (the preview); the waiting
+/// window of a launch takes no keys, as before.
+unsafe extern "C-unwind" fn accepts_first_responder(_this: &AnyObject, _: Sel) -> Bool {
+    Bool::new(shown_purpose().is_some_and(SplashPurpose::closes_on_escape))
+}
+
+/// `kVK_Escape`, the key code AppKit reports for Esc.
+const KEY_ESCAPE: u16 = 53;
+
+/// Esc closes the preview, as its close button does. No other key does anything.
+unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    if event.is_null() || !shown_purpose().is_some_and(SplashPurpose::closes_on_escape) {
+        return;
+    }
+    let code: u16 = msg_send![event, keyCode];
+    if code != KEY_ESCAPE {
+        return;
+    }
+    let window: *mut AnyObject = msg_send![this, window];
+    if !window.is_null() {
+        let _: () = msg_send![window, performClose: std::ptr::null::<AnyObject>()];
+    }
+}
+
+/// The preview's window is closing: the program ends with it, so nothing of it is left.
+unsafe extern "C-unwind" fn window_will_close(_this: &AnyObject, _: Sel, _note: *mut AnyObject) {
+    if shown_purpose() != Some(SplashPurpose::Preview) {
+        return;
+    }
+    // The window stays AppKit's until it has closed; only its timer is stopped here, and the
+    // program's end lets go of the rest.
+    SHOWN.with(|cell| {
+        let Ok(mut shown) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(shown) = shown.as_mut() else {
+            return;
+        };
+        eprintln!(
+            "dsa-app-window: {}",
+            shown
+                .stats
+                .faded_line(shown.size, shown.dpi, shown.started.elapsed())
+        );
+        if !shown.timer.is_null() {
+            // SAFETY: a timer this scheduled and still holds; it is let go once.
+            let _: () = unsafe { msg_send![shown.timer, invalidate] };
+            shown.timer = std::ptr::null_mut();
+        }
+    });
+    let Ok(app_class) = class(c"NSApplication") else {
+        std::process::exit(0);
+    };
+    let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+    let _: () = msg_send![app, terminate: std::ptr::null::<AnyObject>()];
+}
+
+/// AppKit says whether any of the preview's window can be seen: its frame timer runs only
+/// while some can, and a frame for now is drawn when it can be seen again.
+unsafe extern "C-unwind" fn occlusion_changed(this: &AnyObject, _: Sel, _note: *mut AnyObject) {
+    let window: *mut AnyObject = msg_send![this, window];
+    if window.is_null() {
+        return;
+    }
+    let occlusion: usize = msg_send![window, occlusionState];
+    let visible = occlusion & OCCLUSION_VISIBLE != 0;
+    SHOWN.with(|cell| {
+        let Ok(mut shown) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(shown) = shown.as_mut() else {
+            return;
+        };
+        match (visible, shown.timer.is_null(), shown.interval) {
+            (false, false, _) => {
+                // SAFETY: a timer this scheduled and still holds; it is let go once.
+                let _: () = unsafe { msg_send![shown.timer, invalidate] };
+                shown.timer = std::ptr::null_mut();
+            }
+            (true, true, Some(every)) => {
+                // SAFETY: the main thread, with the view this window shows.
+                unsafe {
+                    shown.timer = schedule_frames(this, every);
+                    let _: () = msg_send![this, setNeedsDisplay: true];
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// A timer on the main run loop that asks `view` for a frame `every` so often; null when
+/// Foundation has no timers.
+///
+/// # Safety
+/// On the main thread, with a live view of the boot animation's class.
+unsafe fn schedule_frames(view: &AnyObject, every: Duration) -> *mut AnyObject {
+    let Ok(timers) = class(c"NSTimer") else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: as the caller promises.
+    unsafe {
+        msg_send![
+            timers,
+            scheduledTimerWithTimeInterval: every.as_secs_f64(),
+            target: view,
+            selector: sel!(bootAnimationTick:),
+            userInfo: std::ptr::null::<AnyObject>(),
+            repeats: true
+        ]
+    }
 }
 
 /// The timer: asks for the next frame while some of the window can be seen. A window that
@@ -330,12 +480,32 @@ unsafe fn paint(c: CGContextRef, scale: f64, frame: &Frame) {
 /// Shows the window, titled `title`, on the main thread. It stays until [`dismiss`].
 pub fn show(title: &str) {
     // SAFETY: AppKit calls on the main thread, on objects this keeps alive.
-    if let Err(why) = unsafe { open(title) } {
+    if let Err(why) = unsafe { open(title, SplashPurpose::Launch) } {
         eprintln!("dsa-app-window: the starting window could not be shown: {why}");
     }
 }
 
-unsafe fn open(title: &str) -> Result<(), String> {
+/// Plays the boot animation in the waiting window until the user closes it, for the settings
+/// app's About page: Android is not started and the service is not asked anything. It runs
+/// the application's run loop on the main thread, and the program ends when the window closes.
+pub fn run_preview() -> Result<(), String> {
+    if !crate::objc::is_main_thread() {
+        return Err("the boot animation must run on the main thread".into());
+    }
+    let purpose = SplashPurpose::Preview;
+    let title = purpose.title("", crate::ui_language::current());
+    // SAFETY: AppKit calls on the main thread, on objects this keeps alive.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class(c"NSApplication")?, sharedApplication];
+        // A regular app: in the Dock, and taking the keyboard, so Esc reaches the window.
+        let _: bool = msg_send![app, setActivationPolicy: 0isize];
+        open(&title, purpose)?;
+        let _: () = msg_send![app, run];
+    }
+    Ok(())
+}
+
+unsafe fn open(title: &str, purpose: SplashPurpose) -> Result<(), String> {
     let app: *mut AnyObject = msg_send![class(c"NSApplication")?, sharedApplication];
     let (width, height) = boot_splash::WINDOW_DIP;
     let rect = CGRect {
@@ -368,9 +538,7 @@ unsafe fn open(title: &str) -> Result<(), String> {
     let view = view.ok_or("AppKit could not make the starting window's view")?;
     let _: () = msg_send![&*window, setContentView: &*view];
     // Screen readers hear what the window waits for; nothing of it is drawn.
-    let label = ns_string(dsa_host_core::ui_text::caption::starting_android(
-        crate::ui_language::current(),
-    ));
+    let label = ns_string(purpose.accessible_name(crate::ui_language::current()));
     let _: () = msg_send![&*view, setAccessibilityLabel: &*label];
     let _: () = msg_send![&*window, setAccessibilityLabel: &*label];
 
@@ -407,15 +575,9 @@ unsafe fn open(title: &str) -> Result<(), String> {
     );
     let dpi = (96.0 * scale).round() as u32;
     let interval = animation.and_then(|a| a.frame_interval(reduce, true));
+    class(c"NSTimer")?;
     let timer: *mut AnyObject = match interval {
-        Some(every) => msg_send![
-            class(c"NSTimer")?,
-            scheduledTimerWithTimeInterval: every.as_secs_f64(),
-            target: &*view,
-            selector: sel!(bootAnimationTick:),
-            userInfo: std::ptr::null::<AnyObject>(),
-            repeats: true
-        ],
+        Some(every) => schedule_frames(&view, every),
         None => std::ptr::null_mut(),
     };
     eprintln!(
@@ -429,6 +591,8 @@ unsafe fn open(title: &str) -> Result<(), String> {
             _view: view,
             _name: name,
             timer,
+            interval,
+            purpose,
             animation,
             started: Instant::now(),
             dark,
@@ -439,10 +603,52 @@ unsafe fn open(title: &str) -> Result<(), String> {
         })
     });
 
+    if purpose == SplashPurpose::Preview {
+        watch_preview(&window)?;
+    }
+
     let _: () = msg_send![&*window, center];
     let _: () = msg_send![&*window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
     if !app.is_null() {
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
+    }
+    Ok(())
+}
+
+/// Lets the preview's view hear what AppKit says of its window: that it closes, which ends the
+/// program, and whether any of it can be seen, which starts and stops the frame timer. The view
+/// also takes the keyboard, so Esc reaches it.
+///
+/// # Safety
+/// AppKit calls on the main thread, on a live window whose content view is the animation's.
+unsafe fn watch_preview(window: &AnyObject) -> Result<(), String> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let view: *mut AnyObject = msg_send![window, contentView];
+        if view.is_null() {
+            return Err("the window has no view to watch it".into());
+        }
+        let center: *mut AnyObject = msg_send![class(c"NSNotificationCenter")?, defaultCenter];
+        for (selector, name) in [
+            (
+                sel!(bootAnimationWindowWillClose:),
+                "NSWindowWillCloseNotification",
+            ),
+            (
+                sel!(bootAnimationOcclusionChanged:),
+                "NSWindowDidChangeOcclusionStateNotification",
+            ),
+        ] {
+            let name = ns_string(name);
+            let _: () = msg_send![
+                center,
+                addObserver: view,
+                selector: selector,
+                name: &*name,
+                object: window
+            ];
+        }
+        let _: bool = msg_send![window, makeFirstResponder: view];
     }
     Ok(())
 }
