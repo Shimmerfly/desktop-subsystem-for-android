@@ -2557,6 +2557,33 @@ Yönetici olarak değiştir'i kullanın, Windows izin ister.</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Her istek; uygulama, zaman, onaylanıp onaylanmadığı ve komutla birlikte hizmet günlüğünde tutulur.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Root isteklerini kim onaylar</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Hesabınıza ait bir ayar. Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Bir yönetici (varsayılan)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Yalnızca siz</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Root isteklerini aç</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Android uygulamalarınızın root isteklerini kimin onaylayacağını seçin. Daha sonra bu sayfada değiştirebilirsiniz.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Kullanıcı Hesabı Denetimi her seferinde bir yöneticiye sorar. Başka bir hesap onaylarsa ardından Windows Hello siz olduğunuzu doğrular.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Her seferinde Windows Hello (veya Windows parolanız) yalnızca siz olduğunuzu doğrular. Bu seçimi bir yönetici bir kez onaylar.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Aç</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Her uygulamanın düzeyini Uygulamalar sayfasında seçin. Her kullanıcı kendi Android'indeki uygulamalar için seçer.</value>
   </data>

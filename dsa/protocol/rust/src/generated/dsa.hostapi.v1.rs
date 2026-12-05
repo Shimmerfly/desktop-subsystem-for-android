@@ -1947,6 +1947,23 @@ pub struct SetAppRoot {
     #[prost(string, tag = "2")]
     pub level: ::prost::alloc::string::String,
 }
+/// Sets how one account's root requests are approved: "admin" (the default: the host's
+/// administrator approval, and a check that the account's owner is present only when another
+/// account gave that approval) or "owner" (only the check that the account's owner is present).
+/// Switching an account to "owner" takes one administrator approval: a caller that is an
+/// administrator gives it by asking, and a caller that is not one is asked for it in its own
+/// session, through the prompt su calls use. Switching to "admin" needs no approval. `account`
+/// names the account whose mode is set, as the service names accounts (the caller's own when
+/// empty); only an administrator may name another account. The answer is Done, or
+/// ERROR_CODE_NOT_ALLOWED when the approval was not given or the caller may not name the
+/// account, or ERROR_CODE_INVALID_SETTING for a mode that is neither.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetRootApproval {
+    #[prost(string, tag = "1")]
+    pub mode: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub account: ::prost::alloc::string::String,
+}
 /// The answer to SetAppRoot.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppRootResult {
@@ -2506,6 +2523,10 @@ pub struct Settings {
     /// cannot change it here: SetAppRoot with the package "com.android.shell" sets it.
     #[prost(string, tag = "38")]
     pub adb_shell_root: ::prost::alloc::string::String,
+    /// How the caller's root requests are approved: "admin" (the default) or "owner". A client
+    /// cannot change it here: SetRootApproval sets it.
+    #[prost(string, tag = "48")]
+    pub root_approval: ::prost::alloc::string::String,
     /// Whether the caller's Android restarts by itself into an Android image the service has
     /// downloaded: at once while no app window is open (Dozing), and otherwise after the user's
     /// desktop asks, or once every window is closed and Android dozes. On unless the user turned
@@ -3890,7 +3911,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4048,6 +4069,8 @@ pub mod request {
         SetRunAsArm(super::SetRunAsArm),
         #[prost(message, tag = "341")]
         SetAppRoot(super::SetAppRoot),
+        #[prost(message, tag = "342")]
+        SetRootApproval(super::SetRootApproval),
         #[prost(message, tag = "350")]
         ReportTouchGestures(super::ReportTouchGestures),
         #[prost(message, tag = "351")]

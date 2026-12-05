@@ -1830,6 +1830,21 @@ message SetAppRoot {
   string level = 2;
 }
 
+// Sets how one account's root requests are approved: "admin" (the default: the host's
+// administrator approval, and a check that the account's owner is present only when another
+// account gave that approval) or "owner" (only the check that the account's owner is present).
+// Switching an account to "owner" takes one administrator approval: a caller that is an
+// administrator gives it by asking, and a caller that is not one is asked for it in its own
+// session, through the prompt su calls use. Switching to "admin" needs no approval. `account`
+// names the account whose mode is set, as the service names accounts (the caller's own when
+// empty); only an administrator may name another account. The answer is Done, or
+// ERROR_CODE_NOT_ALLOWED when the approval was not given or the caller may not name the
+// account, or ERROR_CODE_INVALID_SETTING for a mode that is neither.
+message SetRootApproval {
+  string mode = 1;
+  string account = 2;
+}
+
 // How a SetAppRoot went.
 enum AppRootStatus {
   APP_ROOT_STATUS_UNSPECIFIED = 0;
@@ -2283,6 +2298,9 @@ message Settings {
   // is closed and the level does nothing; "unavailable" while root_elevation is off. A client
   // cannot change it here: SetAppRoot with the package "com.android.shell" sets it.
   string adb_shell_root = 38;
+  // How the caller's root requests are approved: "admin" (the default) or "owner". A client
+  // cannot change it here: SetRootApproval sets it.
+  string root_approval = 48;
   // Whether the caller's Android restarts by itself into an Android image the service has
   // downloaded: at once while no app window is open (Dozing), and otherwise after the user's
   // desktop asks, or once every window is closed and Android dozes. On unless the user turned
@@ -3569,6 +3587,7 @@ message Request {
     RemoveGapps remove_gapps = 402;
     SetRunAsArm set_run_as_arm = 340;
     SetAppRoot set_app_root = 341;
+    SetRootApproval set_root_approval = 342;
     ReportTouchGestures report_touch_gestures = 350;
     ReportGraphics report_graphics = 351;
     ServeLanguageServices serve_language_services = 620;

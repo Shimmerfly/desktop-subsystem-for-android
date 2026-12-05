@@ -14,6 +14,13 @@
 //! macOS has no call that takes the dialog down, so a prompt that times out stays until the
 //! person answers it, and that late answer is ignored: the request has already failed.
 //!
+//! After an approval the agent reads which account the dialog authenticated
+//! (`AuthorizationCopyInfo`, its `username`) and the account it runs as (the session user), and
+//! reports both to the core ([`answer_of_rights`]); the core asks the owner check only when they
+//! differ. The owner check is LocalAuthentication's `LAPolicyDeviceOwnerAuthentication`: Touch
+//! ID, or the login password, of the account the agent runs as. Its dialog is withdrawn
+//! (`invalidate`) when it times out.
+//!
 //! The rules (the right, the prompt's words, what each status means) are plain functions,
 //! tested on every host through a fake [`Authorization`]; the calls into the Security framework
 //! behind [`SecurityAuthorization`] are macOS only.
@@ -22,7 +29,9 @@ use std::path::{Path, PathBuf};
 
 use std::time::Duration;
 
-use dsa_host_core::root_approval::{ApprovalPrompt, ApprovalRequest, PromptAnswer, PromptIcon};
+use dsa_host_core::root_approval::{
+    Account, AdminApproval, ApprovalPrompt, ApprovalRequest, Approver, PromptAnswer, PromptIcon,
+};
 use dsa_host_core::ui_language::UiLanguage;
 
 /// The words macOS's dialog shows: the sentence naming who asks in the user's language (an
@@ -72,6 +81,64 @@ pub fn answer_of(status: i32) -> PromptAnswer {
     }
 }
 
+/// Which account an approval in the rights dialog authenticated, as Authorization Services
+/// said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Authenticated {
+    /// The implementation does not report it, and the approval counts as the session user's
+    /// own, as it did before accounts were compared. Only a stand-in that shows no dialog
+    /// answers this.
+    NotReported,
+    /// The account's name, as the dialog took it.
+    Named(String),
+    /// Authorization Services did not say.
+    Unknown(String),
+}
+
+/// What the rights dialog's `status` and the account it authenticated mean for the request:
+/// an approval names who gave it, and `session`, the account the agent runs as, so the core can
+/// tell whether the owner check has to follow. `id_of` gives an account's ID (its uid) for a
+/// name, so a long name and a short name of one account are the same account.
+pub fn answer_of_rights(
+    status: i32,
+    authenticated: Authenticated,
+    session: Option<Account>,
+    id_of: &dyn Fn(&str) -> Option<String>,
+) -> PromptAnswer {
+    if status != SUCCESS {
+        return answer_of(status);
+    }
+    let owner = session.unwrap_or_default();
+    let approver = match authenticated {
+        Authenticated::NotReported => return PromptAnswer::Approved,
+        Authenticated::Named(name) => match id_of(&name) {
+            Some(id) => Approver::Account(Account::new(&id, &name)),
+            None => Approver::Unnamed {
+                trace: format!("macOS named the account {name:?}, which it does not know"),
+            },
+        },
+        Authenticated::Unknown(why) => Approver::Unnamed { trace: why },
+    };
+    PromptAnswer::ApprovedBy(AdminApproval { approver, owner })
+}
+
+/// What LocalAuthentication's answer means for the owner check: `error` is the `LAError` code
+/// of a failure.
+pub fn owner_answer_of(success: bool, error: i64, detail: &str) -> PromptAnswer {
+    if success {
+        return PromptAnswer::Approved;
+    }
+    match error {
+        // LAErrorAuthenticationFailed.
+        -1 => PromptAnswer::Denied,
+        // LAErrorUserCancel, LAErrorSystemCancel, LAErrorAppCancel, LAErrorUserFallback.
+        -2 | -4 | -9 | -3 => PromptAnswer::Cancelled,
+        _ => PromptAnswer::Unavailable(format!(
+            "macOS could not check that it is you ({error}): {detail}"
+        )),
+    }
+}
+
 /// Authorization Services, as the prompt uses it.
 pub trait Authorization: Send + Sync {
     /// Adds DSA's right to the authorization database unless it is there.
@@ -79,6 +146,25 @@ pub trait Authorization: Send + Sync {
     /// Asks for DSA's right with the dialog showing `prompt` and the image at `icon`, and
     /// returns the status.
     fn copy_right(&self, prompt: &str, icon: Option<&Path>) -> i32;
+    /// [`Self::copy_right`], with the account the dialog authenticated.
+    fn copy_right_as(&self, prompt: &str, icon: Option<&Path>) -> (i32, Authenticated) {
+        (self.copy_right(prompt, icon), Authenticated::NotReported)
+    }
+    /// The account the agent runs as, as macOS says now, and the ID of a named account.
+    fn session_account(&self) -> Option<Account> {
+        None
+    }
+    /// The ID (uid) of the account named `name`, when macOS knows it.
+    fn account_id(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+    /// Asks the account's owner to confirm it is them (Touch ID or the login password) with
+    /// `reason`, and waits at most `timeout`.
+    fn check_owner(&self, reason: &str, timeout: Duration) -> PromptAnswer {
+        let _ = (reason, timeout);
+        PromptAnswer::Unavailable("this Mac cannot check who is at it".to_string())
+    }
 }
 
 /// The administrator prompt of the user's Android, through Authorization Services.
@@ -154,7 +240,85 @@ impl<A: Authorization> ApprovalPrompt for AuthorizationPrompt<A> {
             Some(language) => prompt_text(&request.clone().with_language(language().tag())),
             None => prompt_text(request),
         };
-        answer_of(self.api.copy_right(&text, icon.as_deref()))
+        let (status, authenticated) = self.api.copy_right_as(&text, icon.as_deref());
+        answer_of_rights(status, authenticated, self.api.session_account(), &|name| {
+            self.api.account_id(name)
+        })
+    }
+
+    fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+        let request = match self.language {
+            Some(language) => request.clone().with_language(language().tag()),
+            None => request.clone(),
+        };
+        let reason = request.owner_check_text_in(request.language());
+        self.api.check_owner(&reason, timeout)
+    }
+
+    fn owner(&self) -> Option<Account> {
+        self.api.session_account()
+    }
+}
+
+/// Asks LocalAuthentication to check that the person at the Mac is the account's owner
+/// (`LAPolicyDeviceOwnerAuthentication`: Touch ID, or the login password), naming the request
+/// with `reason`, and waits at most `timeout` for the reply, which macOS delivers to a block.
+/// Past its time the check is withdrawn (`invalidate`) and has timed out.
+#[cfg(target_os = "macos")]
+pub fn local_authentication(reason: &str, timeout: Duration) -> PromptAnswer {
+    use block2::RcBlock;
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+
+    #[link(name = "LocalAuthentication", kind = "framework")]
+    extern "C" {}
+    /// LAPolicyDeviceOwnerAuthentication.
+    const DEVICE_OWNER_AUTHENTICATION: isize = 2;
+
+    let class = match crate::objc::class(c"LAContext") {
+        Ok(class) => class,
+        Err(why) => return PromptAnswer::Unavailable(why),
+    };
+    // SAFETY: a fresh LAContext, owned by `context`.
+    let context: Option<Retained<AnyObject>> = unsafe { msg_send![class, new] };
+    let Some(context) = context else {
+        return PromptAnswer::Unavailable("macOS gave no LocalAuthentication context".into());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reply = RcBlock::new(move |success: Bool, error: *mut AnyObject| {
+        let (code, detail) = if error.is_null() {
+            (0, String::new())
+        } else {
+            // SAFETY: an NSError macOS handed the reply.
+            unsafe {
+                let code: isize = msg_send![error, code];
+                let text: *mut AnyObject = msg_send![error, localizedDescription];
+                (code as i64, crate::objc::string_of(text))
+            }
+        };
+        let _ = tx.send(owner_answer_of(success.as_bool(), code, &detail));
+    });
+    let reason = crate::objc::ns_string(reason);
+    // SAFETY: the context, the policy, a string and a block that outlive the call; macOS keeps
+    // the block until it replies.
+    unsafe {
+        let _: () = msg_send![
+            &*context,
+            evaluatePolicy: DEVICE_OWNER_AUTHENTICATION,
+            localizedReason: &*reason,
+            reply: &*reply
+        ];
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(answer) => answer,
+        Err(_) => {
+            // SAFETY: the same context; its dialog is taken down and its reply is ignored.
+            unsafe {
+                let _: () = msg_send![&*context, invalidate];
+            }
+            PromptAnswer::TimedOut
+        }
     }
 }
 
@@ -194,7 +358,9 @@ mod security {
     use std::path::Path;
     use std::ptr;
 
-    use super::{Authorization, DENIED, DESCRIPTION, RIGHT, RULE, SUCCESS};
+    use dsa_host_core::root_approval::{Account, PromptAnswer};
+
+    use super::{Authenticated, Authorization, DENIED, DESCRIPTION, RIGHT, RULE, SUCCESS};
 
     #[repr(C)]
     struct AuthorizationItem {
@@ -234,6 +400,12 @@ mod security {
             authorized_rights: *mut *mut AuthorizationItemSet,
         ) -> i32;
         fn AuthorizationFree(authorization: AuthorizationRef, flags: u32) -> i32;
+        fn AuthorizationCopyInfo(
+            authorization: AuthorizationRef,
+            tag: *const c_char,
+            info: *mut *mut AuthorizationItemSet,
+        ) -> i32;
+        fn AuthorizationFreeItemSet(set: *mut AuthorizationItemSet) -> i32;
         fn AuthorizationRightGet(right_name: *const c_char, definition: *mut CFTypeRef) -> i32;
         fn AuthorizationRightSet(
             authorization: AuthorizationRef,
@@ -354,60 +526,154 @@ mod security {
         }
 
         fn copy_right(&self, prompt: &str, icon: Option<&Path>) -> i32 {
-            let Ok(right) = CString::new(RIGHT) else {
-                return -60008;
-            };
+            match Session::create() {
+                Ok(session) => copy_right_in(&session, prompt, icon),
+                Err(status) => status,
+            }
+        }
+        fn copy_right_as(&self, prompt: &str, icon: Option<&Path>) -> (i32, Authenticated) {
+            // The right is asked on a session of its own, so the account it authenticated is
+            // read from that session before it is freed.
             let session = match Session::create() {
                 Ok(session) => session,
-                Err(status) => return status,
+                Err(status) => return (status, Authenticated::Unknown(String::new())),
             };
-            let mut right_item = AuthorizationItem {
-                name: right.as_ptr(),
-                value_length: 0,
-                value: ptr::null_mut(),
+            let status = copy_right_in(&session, prompt, icon);
+            if status != SUCCESS {
+                return (status, Authenticated::Unknown(String::new()));
+            }
+            (status, authenticated_user(&session))
+        }
+
+        fn session_account(&self) -> Option<Account> {
+            // SAFETY: plain queries of this process's user.
+            let uid = unsafe { libc::getuid() };
+            let name = user_name(uid).unwrap_or_default();
+            Some(Account::new(&uid.to_string(), &name))
+        }
+
+        fn account_id(&self, name: &str) -> Option<String> {
+            let name = CString::new(name).ok()?;
+            // SAFETY: a NUL-terminated name; the record is read at once.
+            let record = unsafe { libc::getpwnam(name.as_ptr()) };
+            if record.is_null() {
+                return None;
+            }
+            // SAFETY: a record getpwnam returned.
+            Some(unsafe { (*record).pw_uid }.to_string())
+        }
+
+        fn check_owner(&self, reason: &str, timeout: std::time::Duration) -> PromptAnswer {
+            super::local_authentication(reason, timeout)
+        }
+    }
+
+    /// Asks for DSA's right on `session`, with the dialog showing `prompt` and the image at
+    /// `icon`, and returns the status.
+    fn copy_right_in(session: &Session, prompt: &str, icon: Option<&Path>) -> i32 {
+        let Ok(right) = CString::new(RIGHT) else {
+            return -60008;
+        };
+        let mut right_item = AuthorizationItem {
+            name: right.as_ptr(),
+            value_length: 0,
+            value: ptr::null_mut(),
+            flags: 0,
+        };
+        let rights = AuthorizationItemSet {
+            count: 1,
+            items: &mut right_item,
+        };
+        // The dialog's text and icon: kAuthorizationEnvironmentPrompt and
+        // kAuthorizationEnvironmentIcon.
+        let prompt_key = c"prompt";
+        let icon_key = c"icon";
+        let mut prompt_bytes = prompt.as_bytes().to_vec();
+        let mut icon_bytes = icon
+            .map(|path| path.to_string_lossy().into_owned().into_bytes())
+            .unwrap_or_default();
+        let mut environment_items = vec![AuthorizationItem {
+            name: prompt_key.as_ptr(),
+            value_length: prompt_bytes.len(),
+            value: prompt_bytes.as_mut_ptr().cast(),
+            flags: 0,
+        }];
+        if !icon_bytes.is_empty() {
+            environment_items.push(AuthorizationItem {
+                name: icon_key.as_ptr(),
+                value_length: icon_bytes.len(),
+                value: icon_bytes.as_mut_ptr().cast(),
                 flags: 0,
-            };
-            let rights = AuthorizationItemSet {
-                count: 1,
-                items: &mut right_item,
-            };
-            // The dialog's text and icon: kAuthorizationEnvironmentPrompt and
-            // kAuthorizationEnvironmentIcon.
-            let prompt_key = c"prompt";
-            let icon_key = c"icon";
-            let mut prompt_bytes = prompt.as_bytes().to_vec();
-            let mut icon_bytes = icon
-                .map(|path| path.to_string_lossy().into_owned().into_bytes())
-                .unwrap_or_default();
-            let mut environment_items = vec![AuthorizationItem {
-                name: prompt_key.as_ptr(),
-                value_length: prompt_bytes.len(),
-                value: prompt_bytes.as_mut_ptr().cast(),
-                flags: 0,
-            }];
-            if !icon_bytes.is_empty() {
-                environment_items.push(AuthorizationItem {
-                    name: icon_key.as_ptr(),
-                    value_length: icon_bytes.len(),
-                    value: icon_bytes.as_mut_ptr().cast(),
-                    flags: 0,
+            });
+        }
+        let environment = AuthorizationItemSet {
+            count: environment_items.len() as u32,
+            items: environment_items.as_mut_ptr(),
+        };
+        // SAFETY: the sets and the strings they point to live until the call returns;
+        // the granted rights are not asked for back.
+        unsafe {
+            AuthorizationCopyRights(
+                session.0,
+                &rights,
+                &environment,
+                FLAG_INTERACTION_ALLOWED | FLAG_EXTEND_RIGHTS,
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    /// The name of the account with `uid`, as the directory has it.
+    fn user_name(uid: u32) -> Option<String> {
+        // SAFETY: the record is read at once, before another lookup can replace it.
+        unsafe {
+            let record = libc::getpwuid(uid);
+            if record.is_null() || (*record).pw_name.is_null() {
+                return None;
+            }
+            Some(
+                std::ffi::CStr::from_ptr((*record).pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    }
+
+    /// The account the rights dialog authenticated on `session`: Authorization Services' side
+    /// information `username`.
+    fn authenticated_user(session: &Session) -> Authenticated {
+        let mut info: *mut AuthorizationItemSet = ptr::null_mut();
+        // SAFETY: a live session and the tag of the username; the set is freed below.
+        let status = unsafe { AuthorizationCopyInfo(session.0, c"username".as_ptr(), &mut info) };
+        if status != SUCCESS || info.is_null() {
+            return Authenticated::Unknown(format!(
+                "macOS did not say which account authenticated ({status}); the system log of \
+                 authd names it"
+            ));
+        }
+        // SAFETY: the set macOS handed back, read before it is freed once.
+        let name = unsafe {
+            let set = &*info;
+            let items = std::slice::from_raw_parts(set.items, set.count as usize);
+            let found = items
+                .iter()
+                .find(|item| std::ffi::CStr::from_ptr(item.name).to_bytes() == b"username")
+                .map(|item| {
+                    let bytes =
+                        std::slice::from_raw_parts(item.value as *const u8, item.value_length);
+                    String::from_utf8_lossy(bytes)
+                        .trim_end_matches('\0')
+                        .to_string()
                 });
-            }
-            let environment = AuthorizationItemSet {
-                count: environment_items.len() as u32,
-                items: environment_items.as_mut_ptr(),
-            };
-            // SAFETY: the sets and the strings they point to live until the call returns;
-            // the granted rights are not asked for back.
-            unsafe {
-                AuthorizationCopyRights(
-                    session.0,
-                    &rights,
-                    &environment,
-                    FLAG_INTERACTION_ALLOWED | FLAG_EXTEND_RIGHTS,
-                    ptr::null_mut(),
-                )
-            }
+            AuthorizationFreeItemSet(info);
+            found
+        };
+        match name {
+            Some(name) if !name.is_empty() => Authenticated::Named(name),
+            _ => Authenticated::Unknown(
+                "macOS gave no account name for the approval; the system log of authd names it"
+                    .to_string(),
+            ),
         }
     }
 }
@@ -617,5 +883,93 @@ mod tests {
             PromptAnswer::Unavailable(_)
         ));
         assert!(prompt.api.asked.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn fr35_the_account_the_dialog_authenticated_decides_whether_the_owner_is_checked() {
+        let session = Account::new("501", "ann");
+        let id_of = |name: &str| match name {
+            "ann" | "Ann Example" => Some("501".to_string()),
+            "admin" => Some("502".to_string()),
+            _ => None,
+        };
+        // The person approved with their own account, by its short or long name: one dialog.
+        for name in ["ann", "Ann Example"] {
+            let answer = answer_of_rights(
+                SUCCESS,
+                Authenticated::Named(name.into()),
+                Some(session.clone()),
+                &id_of,
+            );
+            let PromptAnswer::ApprovedBy(approval) = answer else {
+                panic!("{name} did not approve");
+            };
+            assert!(!approval.needs_owner_check(), "{name}");
+        }
+        // An administrator's name and password for a standard user: the owner check follows.
+        let PromptAnswer::ApprovedBy(approval) = answer_of_rights(
+            SUCCESS,
+            Authenticated::Named("admin".into()),
+            Some(session.clone()),
+            &id_of,
+        ) else {
+            panic!("the administrator did not approve");
+        };
+        assert!(approval.needs_owner_check());
+        assert_eq!(approval.approver_shown(), "admin (502)");
+        // macOS did not say who: the owner is checked.
+        let PromptAnswer::ApprovedBy(approval) = answer_of_rights(
+            SUCCESS,
+            Authenticated::Unknown("no username".into()),
+            Some(session),
+            &id_of,
+        ) else {
+            panic!("not approved");
+        };
+        assert!(approval.needs_owner_check());
+        // A refusal stays a refusal.
+        assert_eq!(
+            answer_of_rights(CANCELED, Authenticated::NotReported, None, &id_of),
+            PromptAnswer::Cancelled
+        );
+    }
+
+    #[test]
+    fn fr35_local_authentication_answers_map_to_the_owner_check() {
+        assert_eq!(owner_answer_of(true, 0, ""), PromptAnswer::Approved);
+        assert_eq!(owner_answer_of(false, -1, "wrong"), PromptAnswer::Denied);
+        assert_eq!(
+            owner_answer_of(false, -2, "cancel"),
+            PromptAnswer::Cancelled
+        );
+        assert!(matches!(
+            owner_answer_of(false, -5, "no password"),
+            PromptAnswer::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn fr35_the_owner_check_names_the_app_in_the_macs_language() {
+        struct Owner(Mutex<Vec<String>>);
+        impl Authorization for Owner {
+            fn ensure_right(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn copy_right(&self, _prompt: &str, _icon: Option<&Path>) -> i32 {
+                SUCCESS
+            }
+            fn check_owner(&self, reason: &str, _timeout: Duration) -> PromptAnswer {
+                self.0.lock().unwrap().push(reason.to_string());
+                PromptAnswer::Approved
+            }
+        }
+        fn korean() -> UiLanguage {
+            UiLanguage::Korean
+        }
+        let prompt = AuthorizationPrompt::new(Owner(Mutex::new(Vec::new())), icons("owner"))
+            .in_language_of(korean);
+        assert_eq!(prompt.check_owner(&request(), WAIT), PromptAnswer::Approved);
+        let reasons = prompt.api.0.lock().unwrap();
+        assert!(reasons[0].contains("Backup"), "{}", reasons[0]);
+        assert!(reasons[0].contains("본인"), "{}", reasons[0]);
     }
 }

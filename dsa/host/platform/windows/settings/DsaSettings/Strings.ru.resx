@@ -2557,6 +2557,33 @@ Android сейчас остановится, а при следующем зап
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Каждый запрос записывается в журнал службы: приложение, время, одобрен ли он и команда.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Кто одобряет запросы root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Настройка вашей учётной записи. Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Администратор (по умолчанию)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Только вы</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Включить запросы root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Выберите, кто одобряет запросы root ваших приложений Android. Позже это можно изменить на этой странице.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Каждый раз контроль учётных записей спрашивает администратора. Если одобряет другая учётная запись, затем Windows Hello проверяет, что это вы.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Каждый раз Windows Hello (или ваш пароль Windows) только проверяет, что это вы. Этот выбор один раз одобряет администратор.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Включить</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Уровень для каждого приложения выбирается на странице «Приложения». Каждый пользователь выбирает его для приложений в своём Android.</value>
   </data>

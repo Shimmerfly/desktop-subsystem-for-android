@@ -2027,3 +2027,17 @@ msgstr "Impor pemetaan tombol"
 
 msgid "DSA key maps (*.json)"
 msgstr "Pemetaan tombol DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Siapa yang menyetujui permintaan root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Pengaturan akun Anda sendiri. Administrator menyetujui setiap permintaan, lalu kata sandi Anda sendiri jika akun lain yang menyetujui. Dengan Hanya Anda, hanya kata sandi Anda yang memeriksa bahwa ini Anda.
+Beralih ke Hanya Anda memerlukan persetujuan administrator sekali; beralih kembali tidak memerlukannya."
+
+msgid "An administrator (default)"
+msgstr "Administrator (default)"
+
+msgid "Only you"
+msgstr "Hanya Anda"

@@ -387,6 +387,15 @@
 //! `root-elevation` (off by default, the computer's, so an administrator changes it) lets apps
 //! elevate to root through the computer's administrator approval, from the next start of
 //! Android; `dsa apps root <package>` then sets each app's level.
+//! `root-approval` (`admin` by default, each account's own) says how the account's root
+//! requests are approved: `admin` asks the computer's administrator approval, and also checks
+//! that the account's owner is present when another account gave it; `owner` asks only that
+//! check. Switching to `owner` takes one administrator approval, which a caller that is not an
+//! administrator is asked for in its own session; switching back to `admin` needs none. An
+//! administrator names another account with `--account <id>` (its SID on Windows, `uid:<n>` on
+//! Linux and macOS), to switch it back to `admin`. `dsa settings set root-elevation on
+//! --root-approval owner --account <id>`, run as an administrator, turns the feature on and
+//! sets the account's mode with the one approval.
 //! `dsa settings set <name> <value>` changes one;
 //! the switches take `on` or `off`. `dsa memory` shows how much memory the user's Android
 //! takes, on the host and inside Android. `dsa network` shows how the user's Android reaches
@@ -909,6 +918,8 @@ pub enum Change {
     ImageAutoRestart(bool),
     HostCertificates(bool),
     RootElevation(bool),
+    /// How the account's root requests are approved: "admin" or "owner".
+    RootApproval(String),
 }
 
 impl Change {
@@ -934,6 +945,9 @@ impl Change {
             "input-trace" => switch().map(Change::InputTrace),
             "resize-trace" => switch().map(Change::ResizeTrace),
             "root-elevation" => switch().map(Change::RootElevation),
+            "root-approval" => dsa_host_core::root_approval::ApprovalMode::from_code(value)
+                .map(|mode| Change::RootApproval(mode.code().to_string()))
+                .ok_or_else(|| format!("root-approval is admin or owner, not {value:?}")),
             "memory-limit" => parse_memory_limit(value).map(Change::MemoryLimit),
             "developer-mode" => switch().map(Change::DeveloperMode),
             "adb-auto-connect" => switch().map(Change::AdbAutoConnect),
@@ -957,7 +971,7 @@ impl Change {
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
-                 image-updates, input-trace, resize-trace, root-elevation, memory-limit, developer-mode, adb-port, adb-auto-connect, \
+                 image-updates, input-trace, resize-trace, root-elevation, root-approval, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
@@ -1174,6 +1188,11 @@ pub struct Invocation {
     /// `dsa virtualization fix --from-setup`: setup runs it, as the system, after the user
     /// agreed (or an unattended installation set `DSA_ENABLE_VIRTUALIZATION`).
     pub from_setup: bool,
+    /// `dsa settings set ... --account <id>`: the account whose root approval mode is set.
+    pub account: Option<String>,
+    /// `dsa settings set root-elevation on --root-approval <mode>`: the root approval mode to
+    /// set with turning the feature on.
+    pub root_approval: Option<String>,
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1226,6 +1245,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut virtualization = Vec::new();
     let mut lang = None;
     let mut from_setup = false;
+    let mut account = None;
+    let mut root_approval = None;
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1926,6 +1947,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 lang = Some(tag.clone());
             }
             "--from-setup" if command == Some(Command::VirtualizationFix) => from_setup = true,
+            "--account" if command == Some(Command::Settings) => {
+                let id = args
+                    .next()
+                    .filter(|id| !id.starts_with("--"))
+                    .ok_or("--account needs the account's ID: its SID on Windows, uid:<n> on Linux and macOS")?;
+                account = Some(id.to_string());
+            }
+            "--root-approval" if command == Some(Command::Settings) => {
+                let mode = args.next().map(String::as_str).unwrap_or_default();
+                let mode = dsa_host_core::root_approval::ApprovalMode::from_code(mode)
+                    .ok_or_else(|| format!("--root-approval is admin or owner, not {mode:?}"))?;
+                root_approval = Some(mode.code().to_string());
+            }
             word if matches!(
                 command,
                 Some(Command::VirtualizationPlan | Command::VirtualizationFix)
@@ -2087,6 +2121,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         virtualization,
         lang,
         from_setup,
+        account,
+        root_approval,
     })
 }
 
@@ -3337,6 +3373,14 @@ pub fn status_json(status: &Status) -> Value {
 
 /// The settings as one JSON object.
 pub fn settings_json(report: &SettingsReport) -> Value {
+    let mut settings = settings_json_fields(report);
+    // Set apart from the rest, as one object of every field is past what the json! macro
+    // expands.
+    settings["root_approval"] = Value::from(report.root_approval.as_str());
+    settings
+}
+
+fn settings_json_fields(report: &SettingsReport) -> Value {
     json!({
         "render_gpu": report.settings.render_gpu,
         "vulkan_driver": report.settings.vulkan_driver,
@@ -4193,6 +4237,16 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             describe_root_level(&report.adb_shell_root)
         ),
         format!(
+            "Root approval: {}",
+            match report.root_approval.as_str() {
+                "owner" => "owner (each request asks only that you confirm it is you)",
+                "admin" => {
+                    "admin (each request asks the computer's administrator approval, and that you                      confirm it is you when another account gave it)"
+                }
+                _ => "not reported",
+            }
+        ),
+        format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
                 0 => "automatic".to_string(),
@@ -4558,6 +4612,17 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
     {
         return device::run(change, invocation.json, client);
     }
+    let turning_on = matches!(invocation.change, Some(Change::RootElevation(true)));
+    let setting_mode = matches!(invocation.change, Some(Change::RootApproval(_)));
+    if invocation.root_approval.is_some() && !turning_on {
+        return Err("--root-approval goes with dsa settings set root-elevation on".to_string());
+    }
+    if invocation.account.is_some() && !setting_mode && invocation.root_approval.is_none() {
+        return Err(
+            "--account goes with dsa settings set root-approval, or with --root-approval"
+                .to_string(),
+        );
+    }
     let mut report = client.settings().map_err(|e| e.to_string())?;
     if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
@@ -4593,8 +4658,25 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
+            Change::RootApproval(_) => {}
         }
-        report = client.set_settings(&wanted).map_err(|e| e.to_string())?;
+        let account = invocation.account.as_deref().unwrap_or_default();
+        if let Change::RootApproval(mode) = change {
+            client
+                .set_root_approval(mode, account)
+                .map_err(|e| e.to_string())?;
+            report = client.settings().map_err(|e| e.to_string())?;
+        } else {
+            report = client.set_settings(&wanted).map_err(|e| e.to_string())?;
+            // Set in the same run, so the one administrator approval that turning the
+            // feature on takes also gives the mode.
+            if let Some(mode) = &invocation.root_approval {
+                client
+                    .set_root_approval(mode, account)
+                    .map_err(|e| e.to_string())?;
+                report = client.settings().map_err(|e| e.to_string())?;
+            }
+        }
     }
     Ok(if invocation.json {
         settings_json(&report).to_string()

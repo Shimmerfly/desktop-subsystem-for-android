@@ -261,6 +261,25 @@ public final class SettingsViewModel: ObservableObject {
         await change { try await service.setRootElevation(on) }
     }
 
+    /// The two ways this account's root requests are approved, "admin" first, the default.
+    public static let rootApprovals = ["admin", "owner"]
+    /// Their words, in the same order.
+    public var rootApprovalChoices: [String] { [text.get("RootApproval_Admin"), text.get("RootApproval_Owner")] }
+    /// How this account's root requests are approved: "admin" unless it switched.
+    public var rootApproval: String { settings?.rootApproval ?? "admin" }
+    public var rootApprovalIndex: Int { rootApproval == "owner" ? 1 : 0 }
+    /// The mode is this account's own, so any user changes it while root elevation is on.
+    public var canChangeRootApproval: Bool { canChange && rootElevation }
+
+    /// Switches this account's approval mode to the one at `index`.
+    public func setRootApproval(_ index: Int) async {
+        guard Self.rootApprovals.indices.contains(index), Self.rootApprovals[index] != rootApproval else {
+            return
+        }
+        let mode = Self.rootApprovals[index]
+        await change { try await service.setRootApproval(mode) }
+    }
+
     // MARK: Network
 
     /// The network as last read: from `dsa network` after a refresh, else with the settings.

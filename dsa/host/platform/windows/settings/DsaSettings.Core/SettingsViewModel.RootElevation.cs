@@ -35,4 +35,41 @@ public sealed partial class SettingsViewModel
 
     public Task SetRootElevationAsync(bool on) =>
         on == RootElevation && Loaded ? Task.CompletedTask : ChangeAsync(() => _service.SetRootElevationAsync(on));
+
+    /// <summary>The two ways an account's root requests are approved, in the order the page
+    /// and the dialog show them: "admin" first, the default.</summary>
+    public static readonly IReadOnlyList<string> RootApprovals = ["admin", "owner"];
+
+    /// <summary>The choices of the approval mode, with their words.</summary>
+    public IReadOnlyList<GpuChoice> RootApprovalChoices =>
+    [
+        new GpuChoice(_text.Get("RootApproval_Admin"), "admin"),
+        new GpuChoice(_text.Get("RootApproval_Owner"), "owner"),
+    ];
+
+    /// <summary>How this account's root requests are approved: "admin" unless it switched.</summary>
+    public string RootApproval => _settings?.RootApproval ?? "admin";
+
+    /// <summary>The chosen mode's place among <see cref="RootApprovals"/>.</summary>
+    public int RootApprovalIndex => RootApproval == "owner" ? 1 : 0;
+
+    /// <summary>The mode is this account's own, so any user changes it while root elevation is
+    /// on; switching to "owner" waits for an administrator's approval.</summary>
+    public bool CanChangeRootApproval => Loaded && !_busy && RootElevation;
+
+    /// <summary>Switches this account's approval mode to the one at <paramref name="index"/>.</summary>
+    public Task SetRootApprovalAsync(int index)
+    {
+        if (index < 0 || index >= RootApprovals.Count || RootApprovals[index] == RootApproval)
+        {
+            return Task.CompletedTask;
+        }
+        var mode = RootApprovals[index];
+        return ChangeAsync(() => _service.SetRootApprovalAsync(mode));
+    }
+
+    /// <summary>Turns root elevation on with the mode chosen in the dialog, as an app that runs
+    /// as an administrator does it: one run of dsa.</summary>
+    public Task TurnRootElevationOnAsync(string mode, string account) =>
+        ChangeAsync(() => _service.TurnRootElevationOnAsync(mode, account));
 }

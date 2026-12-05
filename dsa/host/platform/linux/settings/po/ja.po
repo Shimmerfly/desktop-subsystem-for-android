@@ -2027,3 +2027,17 @@ msgstr "キー割り当てのインポート"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA キー割り当て (*.json)"
+
+msgid "Who approves root requests"
+msgstr "root 要求を承認する人"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "このアカウントだけの設定です。要求のたびに管理者が承認し、別のアカウントが承認した場合は続けて自分のパスワードで確認します。本人のみでは、自分のパスワードで本人であることだけを確認します。
+本人のみに切り替えるには管理者の承認が 1 回必要で、元に戻すときは不要です。"
+
+msgid "An administrator (default)"
+msgstr "管理者 (既定)"
+
+msgid "Only you"
+msgstr "本人のみ"

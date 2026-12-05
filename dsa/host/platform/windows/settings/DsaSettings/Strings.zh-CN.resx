@@ -2557,6 +2557,33 @@ Android 映像、其构建属性和 SELinux 保持不变。</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>每个请求都会记录在服务日志中，包括应用、时间、是否获得批准以及命令。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>由谁批准 root 请求</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>这是你自己的设置。切换为仅限本人需要管理员批准一次，切换回来则不需要。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>管理员 (默认)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>仅限本人</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>开启 root 请求</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>选择由谁批准你的 Android 应用的 root 请求。以后可以在此页面更改。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>每次请求都由用户帐户控制询问管理员。如果是其他帐户批准，随后会用 Windows Hello 验证是你本人。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>每次请求只用 Windows Hello (或你的 Windows 密码) 验证是你本人。此选择需管理员批准一次。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>开启</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>请在“应用”页面上为每个应用选择级别。每个用户为自己 Android 中的应用进行选择。</value>
   </data>

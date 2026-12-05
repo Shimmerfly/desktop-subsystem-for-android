@@ -2557,6 +2557,33 @@ Wählen Sie „Als Administrator ändern“, und Windows fragt nach der Berechti
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Jede Anfrage steht im Dienstprotokoll, mit App, Uhrzeit, ob sie genehmigt wurde, und dem Befehl.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Wer Root-Anfragen genehmigt</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Eine Einstellung Ihres Kontos. Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Ein Administrator (Standard)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Nur Sie</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Root-Anfragen einschalten</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Wählen Sie, wer die Root-Anfragen Ihrer Android-Apps genehmigt. Sie können es später auf dieser Seite ändern.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Die Benutzerkontensteuerung fragt jedes Mal einen Administrator. Genehmigt ein anderes Konto, prüft Windows Hello danach, dass Sie es sind.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Windows Hello (oder Ihr Windows-Kennwort) prüft jedes Mal nur, dass Sie es sind. Ein Administrator genehmigt diese Wahl einmal.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Einschalten</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Wählen Sie die Stufe jeder App auf der Seite Apps. Jeder Benutzer wählt für die Apps in seinem eigenen Android.</value>
   </data>

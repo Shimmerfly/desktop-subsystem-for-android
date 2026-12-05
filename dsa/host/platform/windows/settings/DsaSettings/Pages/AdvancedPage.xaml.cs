@@ -237,11 +237,53 @@ public partial class AdvancedPage : Page
     private async void OnResizeTraceToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetResizeTraceAsync(ResizeTraceSwitch.IsChecked == true);
 
-    private async void OnRootElevationToggled(object sender, RoutedEventArgs e) =>
-        await ViewModel.SetRootElevationAsync(RootElevationSwitch.IsChecked == true);
+    /// <summary>Turning root elevation on first asks which approval mode to use; cancelling
+    /// leaves it off. The chosen mode is saved with the feature in one run of dsa, so the one
+    /// administrator approval that turning it on needs gives both.</summary>
+    private async void OnRootElevationToggled(object sender, RoutedEventArgs e)
+    {
+        var on = RootElevationSwitch.IsChecked == true;
+        if (on && !ViewModel.RootElevation)
+        {
+            var mode = await Shell.ChooseRootApproval();
+            if (mode is null)
+            {
+                RootElevationSwitch.IsChecked = false;
+                return;
+            }
+            await ViewModel.TurnRootElevationOnAsync(mode, Shell.CurrentUserSid());
+            return;
+        }
+        await ViewModel.SetRootElevationAsync(on);
+    }
 
-    private void OnRootElevationAsAdministrator(object sender, RoutedEventArgs e) =>
-        ChangeAsAdministrator("root-elevation", !ViewModel.RootElevation);
+    private async void OnRootElevationAsAdministrator(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.RootElevation)
+        {
+            ChangeAsAdministrator("root-elevation", false);
+            return;
+        }
+        var mode = await Shell.ChooseRootApproval();
+        if (mode is null)
+        {
+            return;
+        }
+        var problem = await Shell.RunDsaElevated(DsaService.RootElevationOnArguments(mode, Shell.CurrentUserSid()));
+        if (problem is not null)
+        {
+            await Shell.Tell(App.Text.Get("SettingsErrorBar.Title"), problem);
+        }
+        await ViewModel.LoadAsync();
+    }
+
+    private async void OnRootApprovalChosen(object sender, SelectionChangedEventArgs e)
+    {
+        if (RootApprovalBox.SelectedIndex >= 0 && ViewModel.Loaded && !ViewModel.IsBusy)
+        {
+            await ViewModel.SetRootApprovalAsync(RootApprovalBox.SelectedIndex);
+        }
+    }
 
     private void OnInputTraceAsAdministrator(object sender, RoutedEventArgs e) =>
         ChangeAsAdministrator("input-trace", !ViewModel.InputTrace);

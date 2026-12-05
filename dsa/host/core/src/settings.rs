@@ -526,6 +526,27 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, package, level);
         Err("this service keeps no app root levels".into())
     }
+    /// How `user`'s root requests are approved: `admin` unless the account switched.
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        let _ = user;
+        Ok(crate::root_approval::ApprovalMode::Admin)
+    }
+    /// Records how `user`'s root requests are approved. `admin`, the default, forgets it.
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let _ = (user, mode);
+        Err("this service keeps no root approval mode".into())
+    }
+}
+
+/// An account's stored root approval mode, kept per user in
+/// `<dir>/users/<user>.root-approval.json` while it is not the default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RootApprovalFile {
+    mode: String,
 }
 
 /// One app's stored root elevation level: the package and its level ("off", "ask" or
@@ -669,6 +690,13 @@ impl FileSettings {
             .dir
             .join("users")
             .join(format!("{}.root-apps.json", user_file_stem(user)?)))
+    }
+
+    fn root_approval_file(&self, user: &str) -> Result<PathBuf, String> {
+        Ok(self
+            .dir
+            .join("users")
+            .join(format!("{}.root-approval.json", user_file_stem(user)?)))
     }
 
     fn arm_translation_boot_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -950,6 +978,45 @@ impl SettingsStore for FileSettings {
             write_json(&file, &apps)
         }
     }
+
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match read_json::<RootApprovalFile>(&file)? {
+            None => Ok(crate::root_approval::ApprovalMode::Admin),
+            Some(stored) => {
+                crate::root_approval::ApprovalMode::from_code(&stored.mode).ok_or_else(|| {
+                    format!(
+                        "{} names the root approval mode {:?}, which is neither admin nor owner",
+                        file.display(),
+                        stored.mode
+                    )
+                })
+            }
+        }
+    }
+
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if mode == crate::root_approval::ApprovalMode::Admin {
+            return match std::fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("removing {}: {e}", file.display())),
+            };
+        }
+        write_json(
+            &file,
+            &RootApprovalFile {
+                mode: mode.code().to_string(),
+            },
+        )
+    }
 }
 
 /// Sets `package`'s level among `apps`. The adb shell item is kept only while it differs from
@@ -981,6 +1048,7 @@ pub struct MemorySettings {
     gapps: Mutex<std::collections::HashMap<String, GappsPackage>>,
     widevine: Mutex<std::collections::HashMap<String, WidevinePackage>>,
     root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
+    root_approval: Mutex<std::collections::HashMap<String, crate::root_approval::ApprovalMode>>,
 }
 
 impl SettingsStore for MemorySettings {
@@ -1155,6 +1223,30 @@ impl SettingsStore for MemorySettings {
         let mut all = self.root_apps.lock().unwrap_or_else(|e| e.into_inner());
         let apps = all.entry(user.to_string()).or_default();
         update_root_apps(apps, package, level);
+        Ok(())
+    }
+
+    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
+        Ok(self
+            .root_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: crate::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        let mut all = self.root_approval.lock().unwrap_or_else(|e| e.into_inner());
+        if mode == crate::root_approval::ApprovalMode::Admin {
+            all.remove(user);
+        } else {
+            all.insert(user.to_string(), mode);
+        }
         Ok(())
     }
 }

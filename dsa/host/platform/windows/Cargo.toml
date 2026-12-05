@@ -33,6 +33,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The owner check of a root request when Windows Hello is not set up for the account: the
+    # account's own Windows credential prompt (CredUI).
+    "Win32_Security_Credentials",
     # Each user's backup key and KeyMint root key: DPAPI, and the TPM through NCrypt.
     "Win32_Security_Cryptography",
     # Passkeys through Windows Hello: webauthn.dll's structures (its functions are loaded at
@@ -189,6 +192,9 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Networking",
     "Networking_Sockets",
+    # The owner check of a root request: Windows Hello (UserConsentVerifier), shown over the
+    # app's own window program through IUserConsentVerifierInterop.
+    "Security_Credentials_UI",
 ] }
 
 [build-dependencies]

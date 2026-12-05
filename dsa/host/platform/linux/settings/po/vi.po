@@ -2027,3 +2027,17 @@ msgstr "Nhập gán phím"
 
 msgid "DSA key maps (*.json)"
 msgstr "Gán phím DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Ai phê duyệt yêu cầu root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Cài đặt riêng của tài khoản bạn. Quản trị viên phê duyệt mỗi yêu cầu, và nếu tài khoản khác phê duyệt thì tiếp theo là mật khẩu của chính bạn. Với Chỉ bạn, chỉ mật khẩu của bạn xác minh đó là bạn.
+Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần."
+
+msgid "An administrator (default)"
+msgstr "Quản trị viên (mặc định)"
+
+msgid "Only you"
+msgstr "Chỉ bạn"

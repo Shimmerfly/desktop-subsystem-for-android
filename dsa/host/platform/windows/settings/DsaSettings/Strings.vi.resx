@@ -2557,6 +2557,33 @@ Hãy dùng Thay đổi với tư cách quản trị viên, và Windows sẽ hỏ
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>Mỗi yêu cầu được giữ trong nhật ký dịch vụ kèm ứng dụng, thời gian, việc có được chấp thuận hay không và lệnh.</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>Ai phê duyệt yêu cầu root</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>Cài đặt riêng của tài khoản bạn. Chuyển sang Chỉ bạn cần quản trị viên phê duyệt một lần; chuyển lại thì không cần.</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>Quản trị viên (mặc định)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>Chỉ bạn</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>Bật yêu cầu root</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>Chọn ai phê duyệt yêu cầu root của các ứng dụng Android. Bạn có thể đổi sau trên trang này.</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>Mỗi lần, Kiểm soát Tài khoản Người dùng hỏi quản trị viên. Nếu tài khoản khác phê duyệt, Windows Hello sẽ xác minh đó là bạn.</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>Mỗi lần, Windows Hello (hoặc mật khẩu Windows) chỉ xác minh đó là bạn. Quản trị viên phê duyệt lựa chọn này một lần.</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>Bật</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>Chọn cấp của từng ứng dụng trên trang Ứng dụng. Mỗi người dùng chọn cho các ứng dụng trong Android của riêng mình.</value>
   </data>

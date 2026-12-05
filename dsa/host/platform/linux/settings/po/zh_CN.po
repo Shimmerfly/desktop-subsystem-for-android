@@ -2027,3 +2027,17 @@ msgstr "导入按键映射"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA 按键映射 (*.json)"
+
+msgid "Who approves root requests"
+msgstr "由谁批准 root 请求"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "这是你自己的设置。每次请求都由管理员批准，如果是其他帐户批准，随后用你自己的密码验证。选择仅限本人时，只用你自己的密码验证是你本人。
+切换为仅限本人需要管理员批准一次，切换回来则不需要。"
+
+msgid "An administrator (default)"
+msgstr "管理员 (默认)"
+
+msgid "Only you"
+msgstr "仅限本人"

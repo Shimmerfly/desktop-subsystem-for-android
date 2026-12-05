@@ -121,7 +121,8 @@ public sealed record SettingsInfo(
     string VulkanDriver = "auto",
     GraphicsState Graphics = GraphicsState.Unknown,
     string? GraphicsDetail = null,
-    bool AppTopEdgeReveal = false)
+    bool AppTopEdgeReveal = false,
+    string RootApproval = "admin")
 {
     /// <summary>The Windows folders that can be shared with Android, in the order the service
     /// keeps them.</summary>

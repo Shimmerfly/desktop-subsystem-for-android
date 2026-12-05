@@ -2557,6 +2557,33 @@ Android 映像、其組建屬性與 SELinux 都會保持原狀。</value>
   <data name="RootElevation_LogUnknown" xml:space="preserve">
     <value>每次要求都會連同應用程式、時間、是否核准與指令一起保存在服務記錄中。</value>
   </data>
+  <data name="RootApprovalCard.Header" xml:space="preserve">
+    <value>由誰核准 root 要求</value>
+  </data>
+  <data name="RootApprovalCard.Description" xml:space="preserve">
+    <value>這是您自己的設定。切換為僅限本人需要系統管理員核准一次，切換回來則不需要。</value>
+  </data>
+  <data name="RootApproval_Admin" xml:space="preserve">
+    <value>系統管理員 (預設)</value>
+  </data>
+  <data name="RootApproval_Owner" xml:space="preserve">
+    <value>僅限本人</value>
+  </data>
+  <data name="RootApprovalDialog.Title" xml:space="preserve">
+    <value>開啟 root 要求</value>
+  </data>
+  <data name="RootApprovalDialog.Message" xml:space="preserve">
+    <value>選擇由誰核准您的 Android 應用程式的 root 要求。之後可以在此頁面變更。</value>
+  </data>
+  <data name="RootApprovalDialog.AdminLine" xml:space="preserve">
+    <value>每次要求都由使用者帳戶控制詢問系統管理員。如果是其他帳戶核准，接著會用 Windows Hello 驗證是您本人。</value>
+  </data>
+  <data name="RootApprovalDialog.OwnerLine" xml:space="preserve">
+    <value>每次要求只用 Windows Hello (或您的 Windows 密碼) 驗證是您本人。此選擇需系統管理員核准一次。</value>
+  </data>
+  <data name="RootApprovalDialog.TurnOn" xml:space="preserve">
+    <value>開啟</value>
+  </data>
   <data name="RootNote.Text" xml:space="preserve">
     <value>請在「應用程式」頁面上為每個應用程式選擇等級。每位使用者為自己 Android 中的應用程式選擇。</value>
   </data>

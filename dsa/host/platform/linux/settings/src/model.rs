@@ -306,6 +306,10 @@ pub struct Settings {
     /// Whether apps in Android may ask for root through an administrator's approval. The
     /// machine's, off by default; it applies from the next start of Android.
     pub root_elevation: bool,
+    /// How this account's root requests are approved: "admin" (an administrator's approval,
+    /// and a check that it is you when another account gave it) or "owner" (only that check).
+    /// "admin" from a service that does not say.
+    pub root_approval: String,
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// computer. On by default; it applies at once.
     pub host_certificates: bool,
@@ -425,6 +429,10 @@ impl Settings {
             prerelease_updates: flag(json, "prerelease_updates", false),
             update_channel_available: flag(json, "update_channel_available", false),
             root_elevation: flag(json, "root_elevation", false),
+            root_approval: match text(json, "root_approval").as_str() {
+                "" => "admin".to_string(),
+                mode => mode.to_string(),
+            },
             host_certificates: flag(json, "host_certificates", true),
             app_fullscreen: FullScreenPlace::read_or(
                 json["app_fullscreen"].as_str().unwrap_or_default(),

@@ -21,9 +21,23 @@
 //!    an administrator acting with its rights. Nothing the unelevated program says can approve:
 //!    its exit code can only refuse.
 //!
-//! With UAC turned off, Windows shows no prompt. The program then asks in its own dialog, with
-//! the app's name and icon, and only when the user is one of the computer's administrators;
-//! otherwise it refuses ([`exit::NOT_ADMINISTRATOR`]).
+//! The service reads the elevated copy's token user (its SID) from the pipe's client, as
+//! Windows reports it at that moment, and the session user's from the unelevated program's own
+//! token. When they differ (an administrator typed their password for a standard user), the
+//! core asks the owner check after the approval ([`admin_approval`] reports which account it
+//! was; the core decides).
+//!
+//! With UAC turned off, Windows shows no prompt. A user who is not one of the computer's
+//! administrators is refused ([`exit::NOT_ADMINISTRATOR`]); for an administrator the program
+//! delivers the approval saying no dialog was shown ([`NO_DIALOG`]), and the owner check is the
+//! one check.
+//!
+//! The owner check ([`OWNER_ARGUMENT`]) runs the app's window program in the user's session as
+//! the user: it asks Windows Hello (`UserConsentVerifier`, over a window of its own that carries
+//! the app's name and icon), and when Hello is not set up for the account, the account's own
+//! Windows credential prompt, whose password it checks with Windows and whose account must be
+//! the one it runs as. Its pass comes back through a pipe only SYSTEM and the session user may
+//! open, from a client Windows says is the session user.
 //!
 //! A prompt nobody answers in time is ended, and the request times out. The UAC dialog itself
 //! belongs to Windows and may stay open; answering it after that runs nothing, as the pipe is
@@ -48,7 +62,9 @@
 use dsa_host_core::hex::encode as hex;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer, PromptIcon};
+use dsa_host_core::root_approval::{
+    Account, AdminApproval, ApprovalRequest, Approver, PromptAnswer, PromptIcon,
+};
 use dsa_host_core::root_requester::{GenericIcon, Requester};
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::ui_language::UiLanguage;
@@ -63,6 +79,14 @@ pub const APPROVAL_ARGUMENT: &str = "--root-approval";
 
 /// The argument the elevated copy runs with. The pipe's name follows.
 pub const APPROVED_ARGUMENT: &str = "--root-approved";
+
+/// The argument the service starts an app's window program with to ask the account's owner to
+/// confirm it is them. The pipe's name follows, then the same words as [`APPROVAL_ARGUMENT`].
+pub const OWNER_ARGUMENT: &str = "--root-owner-check";
+
+/// What follows the pipe's name in an approval delivered without an administrator dialog
+/// (User Account Control off).
+pub const NO_DIALOG: &[u8] = b"\nno-dialog";
 
 /// The argument with the app's name, hex-encoded UTF-8, for the program's own dialog.
 pub const LABEL_ARGUMENT: &str = "--root-label";
@@ -175,6 +199,9 @@ pub mod exit {
     pub const SCREEN_READER_RUNNING: u32 = 7;
     /// Asked with [`super::SCREEN_READER_ARGUMENT`]: no screen reader runs in this session.
     pub const NO_SCREEN_READER: u32 = 8;
+    /// Asked with [`super::OWNER_ARGUMENT`]: neither Windows Hello nor the credential prompt
+    /// could be shown.
+    pub const OWNER_CHECK_UNAVAILABLE: u32 = 9;
 }
 
 /// Whether the window program's exit `code`, asked with [`SCREEN_READER_ARGUMENT`], says a
@@ -201,6 +228,9 @@ pub fn answer_of_exit(code: u32) -> PromptAnswer {
         exit::BAD_ARGUMENTS => {
             PromptAnswer::Unavailable("the approval prompt was started wrongly".to_string())
         }
+        exit::OWNER_CHECK_UNAVAILABLE => PromptAnswer::Unavailable(
+            "Windows could not show Windows Hello or the account's credential prompt".to_string(),
+        ),
         other => PromptAnswer::Unavailable(format!("the approval prompt ended with code {other}")),
     }
 }
@@ -223,8 +253,18 @@ pub fn is_pipe_name(name: &str) -> bool {
 
 /// The arguments that start an app's window program to ask for approval on `pipe`.
 pub fn approval_arguments(pipe: &str, words: &AskedWords) -> String {
+    arguments_with(APPROVAL_ARGUMENT, pipe, words)
+}
+
+/// The arguments that start an app's window program to ask the account's owner to confirm it
+/// is them, answering on `pipe`.
+pub fn owner_arguments(pipe: &str, words: &AskedWords) -> String {
+    arguments_with(OWNER_ARGUMENT, pipe, words)
+}
+
+fn arguments_with(mode: &str, pipe: &str, words: &AskedWords) -> String {
     format!(
-        "{APPROVAL_ARGUMENT} {pipe} {LABEL_ARGUMENT} {} {DETAIL_ARGUMENT} {} \
+        "{mode} {pipe} {LABEL_ARGUMENT} {} {DETAIL_ARGUMENT} {} \
          {COMMAND_ARGUMENT} {} {LANGUAGE_ARGUMENT} {} {TIME_ARGUMENT} {}",
         argument_hex(&words.label),
         argument_hex(&words.detail),
@@ -251,6 +291,8 @@ pub enum HelperMode {
     Ask { pipe: String, words: AskedWords },
     /// Elevated: deliver the approval.
     Deliver { pipe: String },
+    /// Ask the account's owner to confirm it is them, and deliver the pass.
+    Owner { pipe: String, words: AskedWords },
     /// An approval was asked for, but not with a valid pipe.
     Invalid,
     /// Asked whether a screen reader runs in this session: answer with the exit code.
@@ -280,21 +322,31 @@ pub fn helper_mode(args: &[String]) -> Option<HelperMode> {
             _ => HelperMode::Invalid,
         });
     }
+    let words = || AskedWords {
+        label: text(LABEL_ARGUMENT),
+        detail: text(DETAIL_ARGUMENT),
+        command: text(COMMAND_ARGUMENT),
+        language: UiLanguage::from_tag_or_english(
+            value(LANGUAGE_ARGUMENT).as_deref().unwrap_or_default(),
+        ),
+        seconds: value(TIME_ARGUMENT)
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(0),
+    };
+    if args.iter().any(|arg| arg == OWNER_ARGUMENT) {
+        return Some(match value(OWNER_ARGUMENT) {
+            Some(pipe) if is_pipe_name(&pipe) => HelperMode::Owner {
+                pipe,
+                words: words(),
+            },
+            _ => HelperMode::Invalid,
+        });
+    }
     if args.iter().any(|arg| arg == APPROVAL_ARGUMENT) {
         return Some(match value(APPROVAL_ARGUMENT) {
             Some(pipe) if is_pipe_name(&pipe) => HelperMode::Ask {
                 pipe,
-                words: AskedWords {
-                    label: text(LABEL_ARGUMENT),
-                    detail: text(DETAIL_ARGUMENT),
-                    command: text(COMMAND_ARGUMENT),
-                    language: UiLanguage::from_tag_or_english(
-                        value(LANGUAGE_ARGUMENT).as_deref().unwrap_or_default(),
-                    ),
-                    seconds: value(TIME_ARGUMENT)
-                        .and_then(|seconds| seconds.parse().ok())
-                        .unwrap_or(0),
-                },
+                words: words(),
             },
             _ => HelperMode::Invalid,
         });
@@ -326,29 +378,60 @@ pub fn wait_for_answer(
     helper: &mut dyn PromptProcess,
     timeout: Duration,
 ) -> PromptAnswer {
+    match wait_for_delivery(listener, secret, helper, timeout, &|peer| {
+        peer.administrator
+    }) {
+        Ok(_) => PromptAnswer::Approved,
+        Err(answer) => answer,
+    }
+}
+
+/// What came through the pipe with an accepted answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivered {
+    /// The SID of the client's token user, as Windows reported it when the client connected.
+    pub sid: String,
+    /// Whether the client said no administrator dialog was shown ([`NO_DIALOG`]).
+    pub no_dialog: bool,
+}
+
+/// [`wait_for_answer`] for a client `accepted` admits, which says who delivered: the SID of
+/// its token's user, as Windows reports it for the connection, and whether it said no dialog
+/// was shown. `Err` is the answer when nothing was delivered.
+pub fn wait_for_delivery(
+    listener: &mut dyn LocalListener,
+    secret: &[u8],
+    helper: &mut dyn PromptProcess,
+    timeout: Duration,
+    accepted: &dyn Fn(&dsa_transport::local::Peer) -> bool,
+) -> Result<Delivered, PromptAnswer> {
     let deadline = Instant::now() + timeout;
     if let Err(why) = helper.close_on_exit(listener.closer()) {
         helper.end();
-        return PromptAnswer::Unavailable(format!(
+        return Err(PromptAnswer::Unavailable(format!(
             "the approval program's end cannot be followed: {why}"
-        ));
+        )));
     }
+    let no_dialog: Vec<u8> = [secret, NO_DIALOG].concat();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             helper.end();
-            return PromptAnswer::TimedOut;
+            return Err(PromptAnswer::TimedOut);
         }
         match listener.accept(Some(left)) {
             Ok((mut connection, peer)) => {
-                if !peer.administrator {
+                if !accepted(&peer) {
                     continue;
                 }
                 let read = left.min(ANSWER_READ);
                 if let Ok(frame) = connection.recv(Some(read)) {
-                    if frame == secret {
+                    if frame == secret || frame == no_dialog {
                         let _ = connection.send(RECEIVED);
-                        return PromptAnswer::Approved;
+                        return Ok(Delivered {
+                            sid: peer.user,
+                            no_dialog: frame == no_dialog,
+                        });
                     }
                 }
                 continue;
@@ -358,13 +441,46 @@ pub fn wait_for_answer(
             Err(TransportError::Closed) if helper.exit_code().is_some() => {}
             Err(error) => {
                 helper.end();
-                return PromptAnswer::Unavailable(format!("the approval's pipe failed: {error}"));
+                return Err(PromptAnswer::Unavailable(format!(
+                    "the approval's pipe failed: {error}"
+                )));
             }
         }
         if let Some(code) = helper.exit_code() {
-            return answer_of_exit(code);
+            return Err(answer_of_exit(code));
         }
     }
+}
+
+/// The administrator approval `delivered` gave, for Android of the account with SID
+/// `session_sid`: the account the elevated copy ran as, or no dialog at all. `name_of` names a
+/// SID for the log. The core decides from it whether the owner check follows.
+pub fn admin_approval(
+    delivered: &Delivered,
+    session_sid: &str,
+    name_of: &dyn Fn(&str) -> String,
+) -> AdminApproval {
+    let approver = if delivered.no_dialog {
+        Approver::NoDialog
+    } else {
+        Approver::Account(Account::new(&delivered.sid, &name_of(&delivered.sid)))
+    };
+    AdminApproval {
+        approver,
+        owner: Account::new(session_sid, &name_of(session_sid)),
+    }
+}
+
+/// Whether User Account Control is on, from the `EnableLUA` policy value as the registry holds
+/// it (`None` when it cannot be read): on unless it is 0, as Windows has it by default.
+pub fn uac_on(enable_lua: Option<u32>) -> bool {
+    enable_lua != Some(0)
+}
+
+/// The security descriptor of the owner check's pipe: only SYSTEM and the account with SID
+/// `sid` may open it.
+pub fn owner_pipe_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})")
 }
 
 #[cfg(windows)]
@@ -375,21 +491,24 @@ mod os {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use dsa_host_core::root_approval::{ApprovalPrompt, ApprovalRequest, PromptAnswer};
+    use dsa_host_core::root_approval::{
+        Account, ApprovalPrompt, ApprovalRequest, PromptAnswer, Purpose,
+    };
     use dsa_transport::{Closer, Connector};
-    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+        GetExitCodeProcess, OpenProcessToken, TerminateProcess, WaitForSingleObject,
     };
 
     use super::{
-        approval_arguments, exit, helper_mode, pipe_name, prompt_program, screen_reader_of_exit,
-        wait_for_answer, AskedWords, HelperMode, PromptProcess, APPROVAL_PIPE_SDDL,
-        APPROVED_ARGUMENT, RECEIVED, SCREEN_READER_ARGUMENT,
+        admin_approval, approval_arguments, exit, helper_mode, owner_arguments, owner_pipe_sddl,
+        pipe_name, prompt_program, screen_reader_of_exit, uac_on, wait_for_delivery, AskedWords,
+        HelperMode, PromptProcess, APPROVAL_PIPE_SDDL, APPROVED_ARGUMENT, NO_DIALOG, RECEIVED,
+        SCREEN_READER_ARGUMENT,
     };
-    use crate::pipe::{wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
+    use crate::pipe::{token_user_sid, wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
     use crate::stop_event::CloseOnSignal;
-    use dsa_host_core::ui_text::root_approval::confirm_text_for;
+    use dsa_host_core::ui_text::root_approval::owner_check_text_for;
 
     /// How long the elevated copy tries to reach the service.
     const DELIVER_WAIT: Duration = Duration::from_secs(5);
@@ -488,6 +607,10 @@ mod os {
         /// still brings up the prompt, under DSA's own name and icon.
         fn program(&self, request: &ApprovalRequest) -> Result<PathBuf, String> {
             let template = window_host()?;
+            // Switching to owner-only approval is DSA's own request, under its own name.
+            if request.purpose == Purpose::OwnerMode {
+                return Ok(template);
+            }
             let (package, app) = prompt_program(request);
             let package = &package;
             let apps_dir = crate::host_config::local_app_data(&self.sid)
@@ -526,37 +649,144 @@ mod os {
         }
     }
 
-    impl ApprovalPrompt for UacPrompt {
-        fn ask(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
-            let secret = match dsa_protocol::auth::nonce() {
-                Ok(secret) => secret,
-                Err(why) => return PromptAnswer::Unavailable(why),
-            };
+    impl UacPrompt {
+        /// Starts the program `request` is asked under in the user's session with the arguments
+        /// `arguments` makes for a fresh pipe, which `sddl` (made from the session user's SID)
+        /// guards, and waits at most `timeout` for a client `accepted` admits. The session
+        /// user's SID is read from the started program's own token, as Windows holds it now.
+        fn run(
+            &self,
+            request: &ApprovalRequest,
+            timeout: Duration,
+            sddl: &str,
+            arguments: impl Fn(&str) -> String,
+            accepted: &dyn Fn(&dsa_transport::local::Peer, &str) -> bool,
+        ) -> Result<(super::Delivered, String), PromptAnswer> {
+            let secret = dsa_protocol::auth::nonce().map_err(PromptAnswer::Unavailable)?;
             let pipe = pipe_name(&secret);
-            let mut listener = match NamedPipeListener::bind(&pipe, APPROVAL_PIPE_SDDL) {
-                Ok(listener) => listener,
-                Err(error) => {
-                    return PromptAnswer::Unavailable(format!("the approval pipe: {error}"))
-                }
-            };
-            let program = match self.program(request) {
-                Ok(program) => program,
-                Err(why) => return PromptAnswer::Unavailable(why),
-            };
-            // The program's own dialog says how long it has, which is longer while a screen
-            // reader runs.
-            let arguments = approval_arguments(&pipe, &AskedWords::of(request).within(timeout));
+            let mut listener = NamedPipeListener::bind(&pipe, sddl).map_err(|error| {
+                PromptAnswer::Unavailable(format!("the approval pipe: {error}"))
+            })?;
+            let program = self.program(request).map_err(PromptAnswer::Unavailable)?;
             let process =
-                match crate::window_manager::start_as_user(&self.sid, &program, &arguments) {
-                    Ok(process) => process,
-                    Err(why) => return PromptAnswer::Unavailable(why),
-                };
+                crate::window_manager::start_as_user(&self.sid, &program, &arguments(&pipe))
+                    .map_err(PromptAnswer::Unavailable)?;
             let mut helper = WindowsProcess {
                 watch: None,
                 process,
             };
-            wait_for_answer(&mut listener, pipe.as_bytes(), &mut helper, timeout)
+            let session_sid = match process_user_sid(helper.process.0) {
+                Ok(sid) => sid,
+                Err(why) => {
+                    helper.end();
+                    return Err(PromptAnswer::Unavailable(format!(
+                        "the account the prompt runs as cannot be read: {why}"
+                    )));
+                }
+            };
+            let delivered = wait_for_delivery(
+                &mut listener,
+                pipe.as_bytes(),
+                &mut helper,
+                timeout,
+                &|peer| accepted(peer, &session_sid),
+            )?;
+            Ok((delivered, session_sid))
         }
+    }
+
+    impl ApprovalPrompt for UacPrompt {
+        fn ask(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+            // The program's own words say how long it has, which is longer while a screen
+            // reader runs.
+            let words = AskedWords::of(request).within(timeout);
+            let answered = self.run(
+                request,
+                timeout,
+                APPROVAL_PIPE_SDDL,
+                |pipe| approval_arguments(pipe, &words),
+                &|peer, _| peer.administrator,
+            );
+            match answered {
+                Ok((delivered, session_sid)) => PromptAnswer::ApprovedBy(admin_approval(
+                    &delivered,
+                    &session_sid,
+                    &account_name,
+                )),
+                Err(answer) => answer,
+            }
+        }
+
+        fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+            let words = AskedWords::of(request).within(timeout);
+            // Only the account Android belongs to can pass: its pipe admits only that account
+            // and SYSTEM, and the client has to be the account the program was started as.
+            let answered = self.run(
+                request,
+                timeout,
+                &owner_pipe_sddl(&self.sid),
+                |pipe| owner_arguments(pipe, &words),
+                &|peer, session_sid| peer.user == session_sid && peer.user == self.sid,
+            );
+            match answered {
+                Ok((delivered, _)) if !delivered.no_dialog => PromptAnswer::Approved,
+                Ok(_) => PromptAnswer::Denied,
+                Err(answer) => answer,
+            }
+        }
+
+        fn owner(&self) -> Option<Account> {
+            Some(Account::new(&self.sid, &account_name(&self.sid)))
+        }
+    }
+
+    /// The SID of the user the process `process` runs as, read from its token now.
+    fn process_user_sid(process: HANDLE) -> Result<String, String> {
+        use windows_sys::Win32::Security::TOKEN_QUERY;
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: a process handle the caller owns, opened by the service with full access.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        token_user_sid(&OwnedHandle(token)).map_err(|e| e.to_string())
+    }
+
+    /// The account with SID `sid` as `DOMAIN\name`, for the log; empty when Windows cannot
+    /// name it.
+    pub(super) fn account_name(sid: &str) -> String {
+        use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::{LookupAccountSidW, PSID};
+        let text = wide(sid);
+        let mut binary: PSID = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated string; the SID is freed below.
+        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut binary) } == 0 {
+            return String::new();
+        }
+        let mut name = [0u16; 256];
+        let mut domain = [0u16; 256];
+        let (mut name_len, mut domain_len, mut kind) = (256u32, 256u32, 0);
+        // SAFETY: a valid SID and buffers of the sizes given.
+        let found = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                binary,
+                name.as_mut_ptr(),
+                &mut name_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut kind,
+            )
+        } != 0;
+        // SAFETY: the SID ConvertStringSidToSidW allocated, freed once.
+        unsafe { LocalFree(binary as HLOCAL) };
+        if !found {
+            return String::new();
+        }
+        let text = |buffer: &[u16], len: u32| {
+            String::from_utf16_lossy(&buffer[..(len as usize).min(buffer.len())])
+        };
+        format!("{}\\{}", text(&domain, domain_len), text(&name, name_len))
     }
 
     struct WindowsProcess {
@@ -603,31 +833,41 @@ mod os {
                     exit::NO_SCREEN_READER
                 }
             }
-            HelperMode::Deliver { pipe } => deliver(&pipe),
-            HelperMode::Ask { pipe, words } => {
+            HelperMode::Deliver { pipe } => deliver(&pipe, pipe.as_bytes()),
+            HelperMode::Ask { pipe, words: _ } => {
                 if uac_enabled() {
                     elevate(program, &pipe)
                 } else if !crate::pipe::current_process_is_administrator() {
                     exit::NOT_ADMINISTRATOR
-                } else if confirm(&words) {
-                    // With UAC off an administrator's programs run with its rights already.
-                    deliver(&pipe)
                 } else {
-                    exit::REFUSED
+                    // With UAC off there is no administrator dialog: an administrator's
+                    // programs run with its rights already, and the service asks the owner
+                    // check as the one check.
+                    let said: Vec<u8> = [pipe.as_bytes(), NO_DIALOG].concat();
+                    deliver(&pipe, &said)
                 }
             }
+            HelperMode::Owner { pipe, words } => match owner_check::verify(&words) {
+                owner_check::Checked::Passed => deliver(&pipe, pipe.as_bytes()),
+                owner_check::Checked::Refused => exit::REFUSED,
+                owner_check::Checked::Unavailable(why) => {
+                    eprintln!("root: the owner check could not be shown: {why}");
+                    exit::OWNER_CHECK_UNAVAILABLE
+                }
+            },
         })
     }
 
-    /// Sends the approval to the service, as the elevated copy.
-    fn deliver(pipe: &str) -> u32 {
+    /// Sends `said` to the service on `pipe`: the approval, as the elevated copy, or the owner
+    /// check's pass.
+    fn deliver(pipe: &str, said: &[u8]) -> u32 {
         let mut connector = NamedPipeConnector {
             name: pipe.to_string(),
         };
         let Ok(mut connection) = connector.connect(DELIVER_WAIT) else {
             return exit::NOT_DELIVERED;
         };
-        if connection.send(pipe.as_bytes()).is_err() {
+        if connection.send(said).is_err() {
             return exit::NOT_DELIVERED;
         }
         match connection.recv(Some(DELIVER_WAIT)) {
@@ -639,6 +879,12 @@ mod os {
     /// Whether UAC is on: `EnableLUA` is not 0. On when it cannot be read, as Windows has it by
     /// default.
     fn uac_enabled() -> bool {
+        uac_on(enable_lua())
+    }
+
+    /// The `EnableLUA` policy value as the registry holds it now, or `None` when it cannot be
+    /// read.
+    fn enable_lua() -> Option<u32> {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
         };
@@ -658,7 +904,7 @@ mod os {
                 &mut size,
             )
         };
-        status != 0 || data != 0
+        (status == 0).then_some(data)
     }
 
     /// Runs this program elevated to deliver the approval, which brings up the UAC prompt with
@@ -713,36 +959,324 @@ mod os {
         code
     }
 
-    /// Asks in the program's own dialog, with its icon (the app's, or the generic one of a
-    /// requester that is not an app), when UAC is off. True on Yes.
-    ///
-    /// The dialog is a standard message box, so a screen reader and the keyboard can use it
-    /// as they use any of Windows': it takes the foreground, so its caption and text are read
-    /// as it opens; its buttons are Windows' own Yes and No, named as such; the focus starts on
-    /// No (`MB_DEFBUTTON2`), the safe answer, so a stray Enter refuses; Esc is not taken, as a
-    /// Yes/No box has no Cancel, and the person answers with Y, N, Tab or the arrow keys. How
-    /// long it has is one sentence in its text rather than a countdown, which a screen reader
-    /// would announce every time it changed.
-    fn confirm(words: &AskedWords) -> bool {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            MessageBoxIndirectW, IDYES, MB_DEFBUTTON2, MB_SETFOREGROUND, MB_TOPMOST, MB_USERICON,
-            MB_YESNO, MSGBOXPARAMSW,
-        };
-        let shown = confirm_text_for(words);
-        let caption = wide(&shown.caption);
-        let text = wide(&shown.text);
-        // SAFETY: plain data, zero is its documented initial state.
-        let mut params: MSGBOXPARAMSW = unsafe { std::mem::zeroed() };
-        params.cbSize = std::mem::size_of::<MSGBOXPARAMSW>() as u32;
-        // SAFETY: this program's own module, which carries the app's icon.
-        params.hInstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        params.lpszText = text.as_ptr();
-        params.lpszCaption = caption.as_ptr();
-        params.dwStyle = MB_YESNO | MB_DEFBUTTON2 | MB_USERICON | MB_SETFOREGROUND | MB_TOPMOST;
-        // The icon group by its resource number, as MAKEINTRESOURCE gives it.
-        params.lpszIcon = dsa_exe_resources::ICON_GROUP_ID as usize as *const u16;
-        // SAFETY: a filled structure whose strings outlive the call.
-        unsafe { MessageBoxIndirectW(&params) == IDYES }
+    /// The owner check the window program runs in the user's session, as the user: Windows
+    /// Hello, or the account's own Windows credential prompt when Hello is not set up for it.
+    mod owner_check {
+        use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE, HWND};
+
+        use super::{owner_check_text_for, wide, AskedWords, OwnedHandle};
+
+        /// How the owner check ended.
+        pub(super) enum Checked {
+            Passed,
+            Refused,
+            Unavailable(String),
+        }
+
+        /// Asks the account's owner to confirm it is them, over a window of this program that
+        /// carries the app's name and icon, so Windows names the app the check is for.
+        pub(super) fn verify(words: &AskedWords) -> Checked {
+            let message = owner_check_text_for(words);
+            let caption = match words.label.trim() {
+                "" => "Desktop Subsystem for Android".to_string(),
+                label => label.to_string(),
+            };
+            let window = match OwnerWindow::new(&caption) {
+                Ok(window) => window,
+                Err(why) => return Checked::Unavailable(why),
+            };
+            match hello(window.0, &message) {
+                Some(checked) => checked,
+                None => credentials(window.0, &caption, &message),
+            }
+        }
+
+        /// A small window of this program, in front, with the app's name and icon, that the
+        /// owner check's dialog belongs to. Taken down when dropped.
+        struct OwnerWindow(HWND);
+
+        impl OwnerWindow {
+            fn new(caption: &str) -> Result<OwnerWindow, String> {
+                use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, GetSystemMetrics, LoadIconW, SendMessageW,
+                    SetForegroundWindow, ICON_BIG, ICON_SMALL, SM_CXSCREEN, SM_CYSCREEN,
+                    WM_SETICON, WS_POPUP, WS_VISIBLE,
+                };
+                let class = wide("STATIC");
+                let title = wide(caption);
+                // SAFETY: this program's own module.
+                let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+                // SAFETY: plain metrics queries.
+                let (x, y) = unsafe {
+                    (
+                        GetSystemMetrics(SM_CXSCREEN) / 2,
+                        GetSystemMetrics(SM_CYSCREEN) / 2,
+                    )
+                };
+                // SAFETY: a system window class and NUL-terminated strings that outlive the
+                // call; the window is destroyed when dropped.
+                let window = unsafe {
+                    CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        title.as_ptr(),
+                        WS_POPUP | WS_VISIBLE,
+                        x,
+                        y,
+                        1,
+                        1,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        module,
+                        std::ptr::null(),
+                    )
+                };
+                if window.is_null() {
+                    return Err(format!(
+                        "no window for the owner check: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                // The icon group by its resource number, as MAKEINTRESOURCE gives it: the app's,
+                // as this program is the app's window program.
+                let icon_name = dsa_exe_resources::ICON_GROUP_ID as usize as *const u16;
+                // SAFETY: this program's module and its own icon resource.
+                let icon = unsafe { LoadIconW(module, icon_name) };
+                if !icon.is_null() {
+                    // SAFETY: a window this thread made, and an icon loaded above.
+                    unsafe {
+                        SendMessageW(window, WM_SETICON, ICON_BIG as usize, icon as isize);
+                        SendMessageW(window, WM_SETICON, ICON_SMALL as usize, icon as isize);
+                    }
+                }
+                // SAFETY: the same window.
+                unsafe { SetForegroundWindow(window) };
+                Ok(OwnerWindow(window))
+            }
+        }
+
+        impl Drop for OwnerWindow {
+            fn drop(&mut self) {
+                use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+                // SAFETY: a window this thread made, destroyed once.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        /// Asks Windows Hello over `window`. `None` when Hello is not set up for the account
+        /// (or not on this computer), and the credential prompt asks instead. The answer is
+        /// waited for while this thread handles its window's messages; Windows' completion of
+        /// the request ends the wait.
+        fn hello(window: HWND, message: &str) -> Option<Checked> {
+            use windows::core::HSTRING;
+            use windows::Security::Credentials::UI::{
+                UserConsentVerificationResult as Verification, UserConsentVerifier,
+                UserConsentVerifierAvailability,
+            };
+            use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+            use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
+            use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_QUIT,
+            };
+            let available = UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join());
+            match available {
+                Ok(available) if available == UserConsentVerifierAvailability::Available => {}
+                Ok(_) => return None,
+                Err(error) => {
+                    eprintln!("root: Windows Hello cannot be asked, so the credential prompt asks: {error}");
+                    return None;
+                }
+            }
+            let interop = match windows::core::factory::<
+                UserConsentVerifier,
+                IUserConsentVerifierInterop,
+            >() {
+                Ok(interop) => interop,
+                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
+            };
+            // SAFETY: a window of this thread, and a message that outlives the call.
+            let asked: windows::core::Result<IAsyncOperation<Verification>> = unsafe {
+                interop.RequestVerificationForWindowAsync(
+                    windows::Win32::Foundation::HWND(window),
+                    &HSTRING::from(message),
+                )
+            };
+            let operation = match asked {
+                Ok(operation) => operation,
+                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
+            };
+            // SAFETY: a plain query.
+            let thread = unsafe { GetCurrentThreadId() };
+            let done = AsyncOperationCompletedHandler::new(move |_, _| {
+                // SAFETY: a message to this program's own thread, which ends its loop below.
+                unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+                Ok(())
+            });
+            if let Err(error) = operation.SetCompleted(&done) {
+                return Some(Checked::Unavailable(format!("Windows Hello: {error}")));
+            }
+            loop {
+                // SAFETY: plain data, zero is its documented initial state.
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                // SAFETY: a message for any window of this thread; it waits without polling.
+                if unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } <= 0 {
+                    break;
+                }
+                // SAFETY: the message just taken.
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let result = match operation.GetResults() {
+                Ok(result) => result,
+                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
+            };
+            if result == Verification::Verified {
+                Some(Checked::Passed)
+            } else if result == Verification::NotConfiguredForUser
+                || result == Verification::DeviceNotPresent
+                || result == Verification::DisabledByPolicy
+            {
+                None
+            } else if result == Verification::DeviceBusy {
+                Some(Checked::Unavailable("Windows Hello is busy".to_string()))
+            } else {
+                // Cancelled, or too many tries.
+                Some(Checked::Refused)
+            }
+        }
+
+        /// Asks the account's own Windows credentials, as Windows' credential prompt shows them
+        /// for the signed-in account, checks them with Windows, and passes only when they are
+        /// this program's own account's.
+        fn credentials(window: HWND, caption: &str, message: &str) -> Checked {
+            use windows_sys::Win32::Security::Credentials::{
+                CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
+                CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW,
+            };
+            use windows_sys::Win32::Security::{
+                LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+            };
+            use windows_sys::Win32::System::Com::CoTaskMemFree;
+            let caption = wide(caption);
+            let text = wide(message);
+            let info = CREDUI_INFOW {
+                cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
+                hwndParent: window,
+                pszMessageText: text.as_ptr(),
+                pszCaptionText: caption.as_ptr(),
+                hbmBanner: std::ptr::null_mut(),
+            };
+            let mut package = 0u32;
+            let mut buffer: *mut core::ffi::c_void = std::ptr::null_mut();
+            let mut size = 0u32;
+            // SAFETY: a filled structure whose strings outlive the call; the buffer it hands
+            // back is cleared and freed below.
+            let status = unsafe {
+                CredUIPromptForWindowsCredentialsW(
+                    &info,
+                    0,
+                    &mut package,
+                    std::ptr::null(),
+                    0,
+                    &mut buffer,
+                    &mut size,
+                    std::ptr::null_mut(),
+                    CREDUIWIN_ENUMERATE_CURRENT_USER,
+                )
+            };
+            if status == ERROR_CANCELLED {
+                return Checked::Refused;
+            }
+            if status != 0 {
+                return Checked::Unavailable(format!(
+                    "the credential prompt failed: {}",
+                    std::io::Error::from_raw_os_error(status as i32)
+                ));
+            }
+            let mut user = [0u16; 514];
+            let mut domain = [0u16; 256];
+            let mut password = [0u16; 512];
+            let (mut user_len, mut domain_len, mut password_len) = (514u32, 256u32, 512u32);
+            // SAFETY: the buffer the prompt gave, of its size, and output buffers of the sizes
+            // given.
+            let unpacked = unsafe {
+                CredUnPackAuthenticationBufferW(
+                    0,
+                    buffer,
+                    size,
+                    user.as_mut_ptr(),
+                    &mut user_len,
+                    domain.as_mut_ptr(),
+                    &mut domain_len,
+                    password.as_mut_ptr(),
+                    &mut password_len,
+                )
+            } != 0;
+            // SAFETY: the prompt's buffer, cleared before it is freed once.
+            unsafe {
+                std::ptr::write_bytes(buffer.cast::<u8>(), 0, size as usize);
+                CoTaskMemFree(buffer);
+            }
+            if !unpacked {
+                clear(&mut password);
+                return Checked::Unavailable("the credentials could not be read".to_string());
+            }
+            // "DOMAIN\name" or "name@domain" as the person typed it, split as Windows splits it.
+            let mut name = [0u16; 514];
+            let mut realm = [0u16; 256];
+            // SAFETY: a NUL-terminated name and buffers of the sizes given.
+            let parsed = unsafe {
+                CredUIParseUserNameW(
+                    user.as_ptr(),
+                    name.as_mut_ptr(),
+                    514,
+                    realm.as_mut_ptr(),
+                    256,
+                )
+            } == 0;
+            let (account, realm_ptr) = if parsed && realm[0] != 0 {
+                (name.as_ptr(), realm.as_ptr())
+            } else {
+                (user.as_ptr(), std::ptr::null())
+            };
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: NUL-terminated strings; the token is closed by OwnedHandle.
+            let logged_on = unsafe {
+                LogonUserW(
+                    account,
+                    realm_ptr,
+                    password.as_ptr(),
+                    LOGON32_LOGON_INTERACTIVE,
+                    LOGON32_PROVIDER_DEFAULT,
+                    &mut token,
+                )
+            } != 0;
+            clear(&mut password);
+            if !logged_on {
+                return Checked::Refused;
+            }
+            let token = OwnedHandle(token);
+            let theirs = crate::pipe::token_user_sid(&token);
+            let mine = crate::pipe::current_user_sid();
+            match (theirs, mine) {
+                (Ok(theirs), Ok(mine)) if theirs == mine => Checked::Passed,
+                (Ok(_), Ok(_)) => Checked::Refused,
+                (Err(error), _) | (_, Err(error)) => {
+                    Checked::Unavailable(format!("the account cannot be compared: {error}"))
+                }
+            }
+        }
+
+        /// Overwrites a password buffer so it does not stay in memory.
+        fn clear(buffer: &mut [u16]) {
+            for unit in buffer.iter_mut() {
+                // SAFETY: a valid element of the buffer; volatile so the write is kept.
+                unsafe { std::ptr::write_volatile(unit, 0) };
+            }
+        }
     }
 }

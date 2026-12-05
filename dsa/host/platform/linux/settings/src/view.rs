@@ -960,6 +960,22 @@ pub fn run_as_arm_next(label: &str, on: bool, outcome: &Outcome) -> RunAsArmNext
 /// page lists them.
 pub const ROOT_LEVELS: [&str; 3] = ["off", "ask", "remember"];
 
+/// The two ways an account's root requests are approved, "admin" first, the default.
+pub const ROOT_APPROVALS: [&str; 2] = ["admin", "owner"];
+
+/// The approval modes as the Advanced page lists them, in the order of [`ROOT_APPROVALS`].
+pub fn root_approval_choices() -> Vec<String> {
+    vec![tr("An administrator (default)"), tr("Only you")]
+}
+
+/// Where `mode` is among [`ROOT_APPROVALS`]; an unknown mode shows as the default.
+pub fn root_approval_index(mode: &str) -> u32 {
+    ROOT_APPROVALS
+        .iter()
+        .position(|known| *known == mode)
+        .unwrap_or(0) as u32
+}
+
 /// The root levels as the Apps page lists them.
 pub fn root_choices() -> Vec<String> {
     vec![
