@@ -1036,6 +1036,10 @@ Microsoft나 Google과 제휴하거나 그들의 보증 또는 후원을 받지 
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>폴더를 열 수 없습니다</value>
   </data>

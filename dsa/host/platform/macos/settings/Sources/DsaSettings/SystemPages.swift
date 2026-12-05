@@ -552,6 +552,7 @@ struct AboutPage: View {
             Section {
                 Note(text: T("AboutIndependent.Text"))
                 Note(text: T("AboutTrademark.Text"))
+                Note(text: T("AboutRobotAttribution.Text"))
             }
         }
         .settingsPage()

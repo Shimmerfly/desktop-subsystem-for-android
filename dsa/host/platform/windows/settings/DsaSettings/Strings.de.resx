@@ -1036,6 +1036,10 @@ Es steht in keiner Verbindung zu Microsoft oder Google und wird von ihnen weder 
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android ist eine Marke von Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Der Ordner konnte nicht geöffnet werden</value>
   </data>

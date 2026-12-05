@@ -1036,6 +1036,10 @@ DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Mic
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android is a trademark of Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Folder tidak dapat dibuka</value>
   </data>

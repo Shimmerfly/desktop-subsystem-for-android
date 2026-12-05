@@ -3475,6 +3475,95 @@
         }
       }
     },
+    "AboutRobotAttribution.Text": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Android robot is reproduced or modified from work created and shared by Google\nand used according to terms described in the Creative Commons 3.0 Attribution License."
+          }
+        }
+      }
+    },
     "AdbAutoConnectCard.Description": {
       "extractionState": "manual",
       "localizations": {

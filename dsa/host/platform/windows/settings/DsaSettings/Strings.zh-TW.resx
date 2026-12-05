@@ -1036,6 +1036,10 @@ DSA 不保留任何已下載的套件：映像製作完成後立即刪除。</va
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android 是 Google LLC 的商標。</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>無法開啟資料夾</value>
   </data>

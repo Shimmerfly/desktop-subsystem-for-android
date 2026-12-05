@@ -489,6 +489,11 @@ DSA는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 Android는 Google LLC의 상표입니다. Windows는 Microsoft 그룹의 상표입니다. DSA는 Microsoft나
 Google과 제휴하거나 그들의 보증, 후원을 받지 않습니다.
 
+Android 로봇은 Google이 만들어 공유한 저작물을 복제하거나 수정한 것이며, 크리에이티브 커먼즈
+3.0 저작자표시 라이선스에 설명된 조건에 따라 사용합니다. 원문: The Android robot is reproduced
+or modified from work created and shared by Google and used according to terms described in the
+Creative Commons 3.0 Attribution License.
+
 ## 스타 추이
 
 <a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-android&Date">

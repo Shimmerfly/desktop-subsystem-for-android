@@ -14,10 +14,17 @@
 //! The animation fills the whole window from its top edge, so its centre is the window's
 //! centre (`boot_splash::layout`), and the window draws its title bar band over it, as a task
 //! window draws its decorations over its app ([`super::title_bar::TitleBar::paint`]): the
-//! app's icon and name from its desktop entry at the left, minimize and close at the right,
-//! in the tone the animation's background calls for. A press on the band moves the window, a
-//! press on the icon or a right click opens the desktop's window menu, and the buttons
-//! minimize and close it, by pointer and by touch.
+//! robot head and the title at the left, minimize and close at the right, in the tone the
+//! animation's background calls for. A press on the band moves the window, a press on the icon
+//! or a right click opens the desktop's window menu, and the buttons minimize and close it, by
+//! pointer and by touch.
+//!
+//! The window closes when the app's own window opens, so it does not show the app: its title
+//! says that Android is starting, and its band carries core's green robot head
+//! (`dsa_host_core::compositor::robot_head`), drawn from the same geometry at the band's icon
+//! size for the window's scale. It opens under an app ID of its own, which the boot splash
+//! desktop entry carries with the robot head as a scalable icon, so the desktop's taskbar or
+//! dock shows it as its own item with the robot, apart from the app's.
 //!
 //! The same window plays the animation on its own for the settings app's About page
 //! ([`run_preview`], `dsa-compositor --boot-animation`): titled and named as core's
@@ -67,7 +74,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
-use super::title_bar::{place_text, BandArt, CaptionIcon, TitleBar};
+use super::title_bar::{place_text, BandArt, TitleBar};
 
 /// `xdg_toplevel`'s `activated` state: the window has the focus.
 const ACTIVATED: u32 = 4;
@@ -97,9 +104,9 @@ pub struct StartingWindow {
 }
 
 impl StartingWindow {
-    /// Shows the window for `package`'s app, on a thread of its own. When the desktop has no
-    /// Wayland display, nothing is shown and the launch goes on.
-    pub fn show(package: &str) -> StartingWindow {
+    /// Shows the window on a thread of its own. When the desktop has no Wayland display,
+    /// nothing is shown and the launch goes on.
+    pub fn show() -> StartingWindow {
         let stop = match Stop::new() {
             Ok(stop) => Arc::new(stop),
             Err(why) => {
@@ -112,11 +119,10 @@ impl StartingWindow {
             }
         };
         let shared = Arc::clone(&stop);
-        let package = package.to_string();
         let thread = std::thread::Builder::new()
             .name("dsa-starting-window".into())
             .spawn(move || {
-                if let Err(why) = run(SplashPurpose::Launch, &package, &shared) {
+                if let Err(why) = run(SplashPurpose::Launch, &shared) {
                     super::session::log(&format!("the starting window is not shown: {why}"));
                 }
             })
@@ -129,7 +135,7 @@ impl StartingWindow {
 /// it, for the settings app's About page. Android is not started and the service is not asked
 /// anything.
 pub fn run_preview() -> Result<(), String> {
-    run(SplashPurpose::Preview, "", &Stop::never())
+    run(SplashPurpose::Preview, &Stop::never())
 }
 
 /// How the launch tells the window's loop to fade out and close: a flag, and an eventfd the
@@ -247,10 +253,6 @@ fn wake_after(
     (fading || (moving && frame_due && !suspended)).then_some(every)
 }
 
-/// `xdg_toplevel`'s app ID for the preview, which no app's desktop entry carries: DSA's own,
-/// so the desktop shows DSA's icon for it.
-const PREVIEW_APP_ID: &str = crate::root_approval::ICON_NAME;
-
 /// `KEY_ESC` of `linux/input-event-codes.h`, as `wl_keyboard` reports it.
 const KEY_ESC: u32 = 1;
 
@@ -364,24 +366,30 @@ impl State {
     }
 }
 
-/// The app's name and icon as its desktop entry gives them, for the band; empty when the
-/// entry cannot be read.
-fn app_name_and_icon(package: &str) -> (String, CaptionIcon) {
-    let Some(folders) = crate::shell::desktop_entry::Folders::from_env() else {
-        return (String::new(), CaptionIcon::default());
-    };
-    let path = folders
-        .applications
-        .join(crate::shell::desktop_entry::file_name(package));
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (String::new(), CaptionIcon::default());
-    };
-    let (name, icon) = crate::shell::desktop_entry::name_and_icon(&text);
-    let icon = icon
-        .and_then(|path| std::fs::read(path).ok())
-        .map(|png| CaptionIcon::new(&png))
-        .unwrap_or_default();
-    (name.unwrap_or_default(), icon)
+/// Gives the window its own item on the desktop's taskbar or dock: writes the boot splash
+/// entry and its robot head icon, when they are not there as they should be, and returns the
+/// app ID that matches them. Without the user's folders the window still opens under that ID,
+/// and the desktop shows its generic icon.
+fn own_item() -> String {
+    let folders = crate::shell::desktop_entry::Folders::of_user(
+        std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    );
+    let program = std::env::current_exe().unwrap_or_default();
+    match folders {
+        Some(folders) => {
+            if let Err(why) = crate::shell::desktop_entry::write_boot_splash(&folders, &program) {
+                super::session::log(&format!(
+                    "the starting window's entry was not written ({why}); the desktop may show \
+                     no robot head for it"
+                ));
+            }
+        }
+        None => super::session::log(
+            "the starting window's entry has no folder (neither XDG_DATA_HOME nor HOME is set)",
+        ),
+    }
+    crate::shell::desktop_entry::boot_splash_app_id()
 }
 
 /// What the band was drawn from, so a frame that changes none of it draws it from its pixels.
@@ -515,7 +523,7 @@ fn announce(
     shared
 }
 
-fn run(purpose: SplashPurpose, package: &str, stop: &Stop) -> Result<(), String> {
+fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&connection)
@@ -539,21 +547,20 @@ fn run(purpose: SplashPurpose, package: &str, stop: &Stop) -> Result<(), String>
 
     let (dark, reduce_motion) = crate::devices::settings::starting_look();
     let language = crate::interface_language::ui_language();
-    // The app's name and icon while it opens; the animation's name for the preview, which
-    // shows no app.
-    let (app_name, mut app_icon) = match purpose {
-        SplashPurpose::Launch => app_name_and_icon(package),
-        SplashPurpose::Preview => (purpose.title("", language), CaptionIcon::default()),
-    };
+    // That Android is starting, or the animation's name for the preview; never the app's
+    // name, as the window closes when the app's own window opens.
+    let title = purpose.title(language).to_string();
+    // The robot head in the band, drawn from core's geometry at the band's icon size, its
+    // eyes in the animation's background; drawn again only when that size changes.
+    let eyes = boot_splash::background(dark);
+    let mut robot: Option<(u32, Vec<u8>)> = None;
     let text = crate::compositor::text::Text::load().ok();
     let tone = boot_splash::title_bar_tone(boot_splash::background(dark));
     let surface = compositor.create_surface(&qh, ());
     let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
-    toplevel.set_app_id(match purpose {
-        SplashPurpose::Launch => crate::shell::desktop_entry::app_id(package),
-        SplashPurpose::Preview => PREVIEW_APP_ID.to_string(),
-    });
+    // Its own item on the taskbar or dock, with the robot head, apart from the app's.
+    toplevel.set_app_id(own_item());
     // The window draws its own band over the animation, as a task window draws its
     // decorations; a desktop that would draw its own title bar is asked not to.
     let decoration = decorations.as_ref().map(|manager| {
@@ -561,9 +568,7 @@ fn run(purpose: SplashPurpose, package: &str, stop: &Stop) -> Result<(), String>
         decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
         decoration
     });
-    if !app_name.is_empty() {
-        toplevel.set_title(app_name.clone());
-    }
+    toplevel.set_title(title.clone());
     // A screen reader hears what the window waits for from its frame on the accessibility bus.
     let access = announce(purpose, language);
     surface.commit();
@@ -697,21 +702,24 @@ fn run(purpose: SplashPurpose, package: &str, stop: &Stop) -> Result<(), String>
                         if title_text.as_ref().map(|(size, _)| *size) != Some((width, height)) {
                             let px = f64::from(scaled(TITLE_TEXT_AT_100, dpi));
                             title_text = text
-                                .line(&app_name, px, Some(width))
+                                .line(&title, px, Some(width))
                                 .map(|line| ((width, height), place_text(&line, width, height)));
                         }
                         title_text.as_ref().map(|(_, coverage)| coverage.as_slice())
                     }
                     _ => None,
                 };
-                let icon = app_icon.at(layout.icon).map(<[u8]>::to_vec);
+                if robot.as_ref().map(|(side, _)| *side) != Some(layout.icon) {
+                    robot = Some((layout.icon, purpose.band_icon(layout.icon, eyes)));
+                }
+                let icon = robot.as_ref().map(|(_, pixels)| pixels.as_slice());
                 let painted = TitleBar::default().paint(
                     &layout,
                     dpi,
                     tone,
                     &caption,
                     BandArt {
-                        icon: icon.as_deref(),
+                        icon,
                         title,
                         fill: None,
                     },

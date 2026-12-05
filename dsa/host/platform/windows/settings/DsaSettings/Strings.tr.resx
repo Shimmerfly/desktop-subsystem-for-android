@@ -1036,6 +1036,10 @@ Microsoft veya Google ile bağlantılı değildir; onlar tarafından onaylanmaz 
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android, Google LLC'nin ticari markasıdır.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Klasör açılamadı</value>
   </data>

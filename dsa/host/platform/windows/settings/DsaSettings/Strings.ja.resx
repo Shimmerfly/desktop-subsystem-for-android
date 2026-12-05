@@ -1036,6 +1036,10 @@ Microsoft および Google とは提携しておらず、両社による承認�
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android は Google LLC の商標です。</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>フォルダーを開けませんでした</value>
   </data>

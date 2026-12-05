@@ -130,7 +130,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+                        || starting = Some(StartingWindow::show(logger.clone())),
                     )
                 },
             )?;
@@ -207,7 +207,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+                        || starting = Some(StartingWindow::show(logger.clone())),
                     )
                 },
             )?;
@@ -260,7 +260,7 @@ fn main() -> std::process::ExitCode {
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
-            || starting = Some(StartingWindow::show(TITLE, logger.clone())),
+            || starting = Some(StartingWindow::show(logger.clone())),
         )
         .and_then(|()| {
             // The files door first, the address the navigation pane keeps; then the session's
@@ -414,7 +414,7 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
-                    || starting = Some(StartingWindow::show(&title, logger.clone())),
+                    || starting = Some(StartingWindow::show(logger.clone())),
                 )
             },
         );
@@ -429,9 +429,11 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    // The waiting window stays until the app's first window opens, so the taskbar never loses
-    // the app in between: the windows' thread closes it as that window opens. An app that never
-    // opens a window does not leave it on the screen for longer than core's wait.
+    // The waiting window stays until the app's first window opens, so something the user
+    // opened is never missing from the screen and the taskbar in between: the windows' thread
+    // closes it as that window opens, and the app's own button appears beside the waiting
+    // window's. An app that never opens a window does not leave it on the screen for longer
+    // than core's wait.
     let first_window = starting.map(|window| {
         let control = window.detach();
         control.close_after(dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT);

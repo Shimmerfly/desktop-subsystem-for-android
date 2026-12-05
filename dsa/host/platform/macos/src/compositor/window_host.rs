@@ -887,7 +887,7 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
         if !shown && waiting_rx.try_recv().is_ok() {
             shown = true;
             eprintln!("dsa-app-window: starting Android for {}", setup.package);
-            super::starting_splash::show(&setup.package);
+            super::starting_splash::show();
         }
         match done_rx.try_recv() {
             Ok(outcome) => break outcome,
