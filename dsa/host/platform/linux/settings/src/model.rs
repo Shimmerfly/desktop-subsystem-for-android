@@ -1048,6 +1048,134 @@ impl GameApp {
     }
 }
 
+/// The arguments of the watch of the game controllers, which prints the list again each time
+/// a controller comes, goes or reports other values.
+pub const GAMEPADS_WATCH: [&str; 3] = ["gamepads", "watch", "--json"];
+
+/// A controller's buttons, sticks and triggers at one moment, as `dsa gamepads` reports them:
+/// the names of the buttons held, the sticks from -32768 to 32767 and the triggers from 0 to
+/// 255.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GamepadInput {
+    pub held: Vec<String>,
+    pub left_x: i64,
+    pub left_y: i64,
+    pub right_x: i64,
+    pub right_y: i64,
+    pub left_trigger: i64,
+    pub right_trigger: i64,
+}
+
+/// One controller the host sees, whether Android has it or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gamepad {
+    /// What names the controller to `dsa gamepads android` and `rumble`.
+    pub key: String,
+    pub name: String,
+    /// How the host reads it, such as evdev.
+    pub interface: String,
+    /// `wired`, `wireless`, `bluetooth`, or anything else for a link not known.
+    pub link: String,
+    /// The charge in percent, or `None` when the controller does not say.
+    pub battery_percent: Option<u64>,
+    /// Whether it can vibrate.
+    pub rumble: bool,
+    /// Whether the user gives it to Android.
+    pub android: bool,
+    pub input: GamepadInput,
+}
+
+/// The controllers, and whether DSA's window manager reads them now.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GamepadList {
+    pub watched: bool,
+    pub controllers: Vec<Gamepad>,
+}
+
+impl GamepadList {
+    /// What `dsa gamepads ... --json` printed: `watched` and `controllers`.
+    pub fn read(json: &Value) -> GamepadList {
+        GamepadList {
+            watched: flag(json, "watched", false),
+            controllers: items(json, "controllers")
+                .iter()
+                .map(|c| {
+                    let state = &c["state"];
+                    Gamepad {
+                        key: text(c, "key"),
+                        name: text(c, "name"),
+                        interface: text(c, "interface"),
+                        link: text(c, "link"),
+                        battery_percent: c["battery_percent"].as_u64(),
+                        rumble: flag(c, "rumble", false),
+                        android: flag(c, "android", false),
+                        input: GamepadInput {
+                            held: texts(state, "held"),
+                            left_x: signed(state, "left_x"),
+                            left_y: signed(state, "left_y"),
+                            right_x: signed(state, "right_x"),
+                            right_y: signed(state, "right_y"),
+                            left_trigger: signed(state, "left_trigger"),
+                            right_trigger: signed(state, "right_trigger"),
+                        },
+                    }
+                })
+                .filter(|c| !c.key.is_empty())
+                .collect(),
+        }
+    }
+
+    /// The list a line of `dsa gamepads watch --json` carries; `None` for a line that is not
+    /// one.
+    pub fn read_watch_line(line: &str) -> Option<GamepadList> {
+        let json: Value = serde_json::from_str(line).ok()?;
+        json.get("controllers")?;
+        Some(GamepadList::read(&json))
+    }
+}
+
+/// One control of a key map, as the Games page names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapControl {
+    /// What it does on the screen, such as `tap` or `joystick`.
+    pub kind: String,
+    /// The keys it takes, as the map's hints show them.
+    pub label: String,
+}
+
+/// One app's keyboard to touch map, as `dsa keymap` prints it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapEntry {
+    pub package: String,
+    pub label: String,
+    pub icon_png: Vec<u8>,
+    pub on: bool,
+    pub controls: Vec<KeyMapControl>,
+}
+
+impl KeyMapEntry {
+    /// The maps of what `dsa keymap ... --json` printed.
+    pub fn read_list(json: &Value) -> Vec<KeyMapEntry> {
+        items(json, "maps")
+            .iter()
+            .map(|m| KeyMapEntry {
+                package: text(m, "package"),
+                label: text(m, "label"),
+                icon_png: base64_decode(m["icon_png"].as_str().unwrap_or_default()),
+                on: flag(m, "on", false),
+                controls: items(m, "controls")
+                    .iter()
+                    .map(|c| KeyMapControl {
+                        kind: text(c, "kind"),
+                        label: text(c, "label"),
+                    })
+                    .collect(),
+            })
+            .filter(|m| !m.package.is_empty())
+            .collect()
+    }
+}
+
 /// An app that keeps running in the background, with the notification it keeps shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundApp {
@@ -2670,6 +2798,62 @@ impl Client {
     pub fn games_remove(&self, package: &str) -> Result<Vec<GameApp>, Failure> {
         Ok(GameApp::read_list(
             &self.json(&["games", "remove", package])?,
+        ))
+    }
+}
+
+/// The Games page's controllers and key maps: `dsa gamepads` and `dsa keymap`.
+impl Client {
+    /// Every controller the host sees, and whether the window manager reads them now.
+    pub fn gamepads(&self) -> Result<GamepadList, Failure> {
+        Ok(GamepadList::read(&self.json(&["gamepads", "list"])?))
+    }
+
+    /// Gives Android the controller `key`, or keeps it away, and gives the list then.
+    pub fn gamepads_android(&self, key: &str, on: bool) -> Result<GamepadList, Failure> {
+        Ok(GamepadList::read(&self.json(&[
+            "gamepads",
+            "android",
+            key,
+            on_off(on),
+        ])?))
+    }
+
+    /// Runs the motors of the controller `key` for a moment.
+    pub fn gamepads_rumble(&self, key: &str) -> Result<(), Failure> {
+        self.json(&["gamepads", "rumble", key]).map(|_| ())
+    }
+
+    /// Every app's key map.
+    pub fn key_maps(&self) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(&self.json(&["keymap", "list"])?))
+    }
+
+    /// Turns `package`'s key map on or off, and gives the maps then.
+    pub fn key_map_on(&self, package: &str, on: bool) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(&self.json(&[
+            "keymap",
+            on_off(on),
+            package,
+        ])?))
+    }
+
+    /// Deletes `package`'s key map, and gives the maps then.
+    pub fn key_map_delete(&self, package: &str) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(
+            &self.json(&["keymap", "delete", package])?,
+        ))
+    }
+
+    /// Writes `package`'s key map to `file`.
+    pub fn key_map_export(&self, package: &str, file: &str) -> Result<(), Failure> {
+        self.json(&["keymap", "export", package, file]).map(|_| ())
+    }
+
+    /// Reads a key map from `file` for the app it names, and gives the maps then.
+    pub fn key_map_import(&self, file: &str) -> Result<Vec<KeyMapEntry>, Failure> {
+        Ok(KeyMapEntry::read_list(
+            &self.json(&["keymap", "import", file])?,
         ))
     }
 }

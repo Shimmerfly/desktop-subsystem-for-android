@@ -1949,3 +1949,81 @@ msgstr "Ditambahkan · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Pengaturan game tidak dapat dibaca atau diubah"
+
+msgid "Game controllers"
+msgstr "Pengontrol game"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Pengontrol yang dikenali Linux. Yang terhubung ke Android masuk ke aplikasi di jendela yang sedang Anda gunakan."
+
+msgid "No game controller is connected."
+msgstr "Tidak ada pengontrol game yang terhubung."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Pengontrol dibaca setelah Anda masuk ke desktop."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Baterai sekitar {0}%"
+
+msgid "Wired"
+msgstr "Kabel"
+
+msgid "Wireless"
+msgstr "Nirkabel"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Koneksi tidak diketahui"
+
+msgid "Connect to Android"
+msgstr "Hubungkan ke Android"
+
+msgid "Input test"
+msgstr "Uji input"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Tombol: {0}\nStik kiri {1}, {2} · Stik kanan {3}, {4}\nPemicu {5}, {6}"
+
+msgid "none"
+msgstr "tidak ada"
+
+msgid "Vibrate"
+msgstr "Getar"
+
+msgid "Keyboard to touch mapping"
+msgstr "Pemetaan keyboard ke sentuhan"
+
+msgid "Key maps"
+msgstr "Pemetaan tombol"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol."
+
+msgid "Import"
+msgstr "Impor"
+
+msgid "Export"
+msgstr "Ekspor"
+
+msgid "Delete"
+msgstr "Hapus"
+
+msgid "No game has a key map yet."
+msgstr "Belum ada game yang memiliki pemetaan tombol."
+
+msgid "{0} controls: {1}"
+msgstr "{0} kontrol: {1}"
+
+msgid "Export the key map"
+msgstr "Ekspor pemetaan tombol"
+
+msgid "Import a key map"
+msgstr "Impor pemetaan tombol"
+
+msgid "DSA key maps (*.json)"
+msgstr "Pemetaan tombol DSA (*.json)"

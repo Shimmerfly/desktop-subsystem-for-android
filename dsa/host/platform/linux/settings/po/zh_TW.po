@@ -1949,3 +1949,81 @@ msgstr "已新增 · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "無法讀取或變更遊戲設定"
+
+msgid "Game controllers"
+msgstr "遊戲控制器"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Linux 偵測到的控制器。連線到 Android 的控制器會輸入到您正在使用的視窗的應用程式。"
+
+msgid "No game controller is connected."
+msgstr "未連線遊戲控制器。"
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "登入桌面後即可讀取控制器。"
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "電量約 {0}%"
+
+msgid "Wired"
+msgstr "有線"
+
+msgid "Wireless"
+msgstr "無線"
+
+msgid "Bluetooth"
+msgstr "藍牙"
+
+msgid "Connection unknown"
+msgstr "連線方式不明"
+
+msgid "Connect to Android"
+msgstr "連線到 Android"
+
+msgid "Input test"
+msgstr "輸入測試"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "按鈕: {0}\n左搖桿 {1}, {2} · 右搖桿 {3}, {4}\n扳機 {5}, {6}"
+
+msgid "none"
+msgstr "無"
+
+msgid "Vibrate"
+msgstr "震動"
+
+msgid "Keyboard to touch mapping"
+msgstr "鍵盤觸控對應"
+
+msgid "Key maps"
+msgstr "按鍵對應"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。"
+
+msgid "Import"
+msgstr "匯入"
+
+msgid "Export"
+msgstr "匯出"
+
+msgid "Delete"
+msgstr "刪除"
+
+msgid "No game has a key map yet."
+msgstr "還沒有遊戲設定按鍵對應。"
+
+msgid "{0} controls: {1}"
+msgstr "{0} 個控制項: {1}"
+
+msgid "Export the key map"
+msgstr "匯出按鍵對應"
+
+msgid "Import a key map"
+msgstr "匯入按鍵對應"
+
+msgid "DSA key maps (*.json)"
+msgstr "DSA 按鍵對應 (*.json)"

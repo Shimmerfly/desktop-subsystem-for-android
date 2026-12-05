@@ -1949,3 +1949,81 @@ msgstr "Đã thêm · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Không thể đọc hoặc thay đổi cài đặt trò chơi"
+
+msgid "Game controllers"
+msgstr "Tay cầm chơi game"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Các tay cầm Linux nhận ra. Tay cầm đã kết nối với Android sẽ gửi tới ứng dụng của cửa sổ bạn đang dùng."
+
+msgid "No game controller is connected."
+msgstr "Chưa có tay cầm nào được kết nối."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Tay cầm được đọc khi bạn đăng nhập vào màn hình nền."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Pin khoảng {0}%"
+
+msgid "Wired"
+msgstr "Có dây"
+
+msgid "Wireless"
+msgstr "Không dây"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Không rõ kiểu kết nối"
+
+msgid "Connect to Android"
+msgstr "Kết nối với Android"
+
+msgid "Input test"
+msgstr "Kiểm tra đầu vào"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Nút: {0}\nCần trái {1}, {2} · Cần phải {3}, {4}\nCò {5}, {6}"
+
+msgid "none"
+msgstr "không có"
+
+msgid "Vibrate"
+msgstr "Rung"
+
+msgid "Keyboard to touch mapping"
+msgstr "Gán phím bàn phím thành chạm"
+
+msgid "Key maps"
+msgstr "Gán phím"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím."
+
+msgid "Import"
+msgstr "Nhập"
+
+msgid "Export"
+msgstr "Xuất"
+
+msgid "Delete"
+msgstr "Xóa"
+
+msgid "No game has a key map yet."
+msgstr "Chưa có game nào được gán phím."
+
+msgid "{0} controls: {1}"
+msgstr "{0} điều khiển: {1}"
+
+msgid "Export the key map"
+msgstr "Xuất gán phím"
+
+msgid "Import a key map"
+msgstr "Nhập gán phím"
+
+msgid "DSA key maps (*.json)"
+msgstr "Gán phím DSA (*.json)"

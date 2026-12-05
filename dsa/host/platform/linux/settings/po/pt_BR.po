@@ -1949,3 +1949,81 @@ msgstr "Adicionado · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Não foi possível ler ou alterar as configurações de jogos"
+
+msgid "Game controllers"
+msgstr "Controles de jogo"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Controles que o Linux reconhece. Os conectados ao Android vão para o app da janela que você está usando."
+
+msgid "No game controller is connected."
+msgstr "Nenhum controle de jogo está conectado."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Os controles são lidos quando você entra na área de trabalho."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Bateria cerca de {0}%"
+
+msgid "Wired"
+msgstr "Com fio"
+
+msgid "Wireless"
+msgstr "Sem fio"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Conexão desconhecida"
+
+msgid "Connect to Android"
+msgstr "Conectar ao Android"
+
+msgid "Input test"
+msgstr "Teste de entrada"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Botões: {0}\nAnalógico esquerdo {1}, {2} · Analógico direito {3}, {4}\nGatilhos {5}, {6}"
+
+msgid "none"
+msgstr "nenhum"
+
+msgid "Vibrate"
+msgstr "Vibrar"
+
+msgid "Keyboard to touch mapping"
+msgstr "Mapeamento do teclado para toque"
+
+msgid "Key maps"
+msgstr "Mapeamentos de teclas"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Ctrl+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas."
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Export"
+msgstr "Exportar"
+
+msgid "Delete"
+msgstr "Excluir"
+
+msgid "No game has a key map yet."
+msgstr "Nenhum jogo tem mapeamento de teclas ainda."
+
+msgid "{0} controls: {1}"
+msgstr "{0} controles: {1}"
+
+msgid "Export the key map"
+msgstr "Exportar o mapeamento de teclas"
+
+msgid "Import a key map"
+msgstr "Importar um mapeamento de teclas"
+
+msgid "DSA key maps (*.json)"
+msgstr "Mapeamentos de teclas do DSA (*.json)"

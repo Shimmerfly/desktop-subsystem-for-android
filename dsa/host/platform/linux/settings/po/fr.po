@@ -1949,3 +1949,81 @@ msgstr "Ajoutée · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Impossible de lire ou de modifier les réglages des jeux"
+
+msgid "Game controllers"
+msgstr "Manettes de jeu"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Manettes reconnues par Linux. Celles connectées à Android vont à l'app de la fenêtre que vous utilisez."
+
+msgid "No game controller is connected."
+msgstr "Aucune manette n'est connectée."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Les manettes sont lues une fois connecté à votre bureau."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Batterie : env. {0} %"
+
+msgid "Wired"
+msgstr "Filaire"
+
+msgid "Wireless"
+msgstr "Sans fil"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Connexion inconnue"
+
+msgid "Connect to Android"
+msgstr "Connecter à Android"
+
+msgid "Input test"
+msgstr "Test des entrées"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Boutons : {0}\nStick gauche {1}, {2} · Stick droit {3}, {4}\nGâchettes {5}, {6}"
+
+msgid "none"
+msgstr "aucun"
+
+msgid "Vibrate"
+msgstr "Vibrer"
+
+msgid "Keyboard to touch mapping"
+msgstr "Mappage du clavier vers le tactile"
+
+msgid "Key maps"
+msgstr "Mappages des touches"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches."
+
+msgid "Import"
+msgstr "Importer"
+
+msgid "Export"
+msgstr "Exporter"
+
+msgid "Delete"
+msgstr "Supprimer"
+
+msgid "No game has a key map yet."
+msgstr "Aucun jeu n'a encore de mappage des touches."
+
+msgid "{0} controls: {1}"
+msgstr "{0} commandes : {1}"
+
+msgid "Export the key map"
+msgstr "Exporter le mappage des touches"
+
+msgid "Import a key map"
+msgstr "Importer un mappage des touches"
+
+msgid "DSA key maps (*.json)"
+msgstr "Mappages des touches DSA (*.json)"

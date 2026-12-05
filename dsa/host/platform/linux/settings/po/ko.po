@@ -1953,3 +1953,81 @@ msgstr "추가함 · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "게임 설정을 읽거나 바꾸지 못했습니다"
+
+msgid "Game controllers"
+msgstr "게임 컨트롤러"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Linux가 아는 컨트롤러입니다. Android에 연결한 컨트롤러는 지금 쓰는 창의 앱으로 갑니다."
+
+msgid "No game controller is connected."
+msgstr "연결된 게임 컨트롤러가 없습니다."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "데스크톱에 로그인하면 컨트롤러를 읽습니다."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "배터리 약 {0}%"
+
+msgid "Wired"
+msgstr "유선"
+
+msgid "Wireless"
+msgstr "무선"
+
+msgid "Bluetooth"
+msgstr "블루투스"
+
+msgid "Connection unknown"
+msgstr "연결 방식 모름"
+
+msgid "Connect to Android"
+msgstr "Android에 연결"
+
+msgid "Input test"
+msgstr "입력 시험"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "단추: {0}\n왼쪽 스틱 {1}, {2} · 오른쪽 스틱 {3}, {4}\n트리거 {5}, {6}"
+
+msgid "none"
+msgstr "없음"
+
+msgid "Vibrate"
+msgstr "진동"
+
+msgid "Keyboard to touch mapping"
+msgstr "키보드 키 터치 매핑"
+
+msgid "Key maps"
+msgstr "키 매핑"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다."
+
+msgid "Import"
+msgstr "가져오기"
+
+msgid "Export"
+msgstr "내보내기"
+
+msgid "Delete"
+msgstr "삭제"
+
+msgid "No game has a key map yet."
+msgstr "아직 키 매핑이 있는 게임이 없습니다."
+
+msgid "{0} controls: {1}"
+msgstr "컨트롤 {0}개: {1}"
+
+msgid "Export the key map"
+msgstr "키 매핑 내보내기"
+
+msgid "Import a key map"
+msgstr "키 매핑 가져오기"
+
+msgid "DSA key maps (*.json)"
+msgstr "DSA 키 매핑 (*.json)"

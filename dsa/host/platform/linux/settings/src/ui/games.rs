@@ -1,10 +1,13 @@
-//! The Games page: game convenience, with "Keep game focus" for the installed games and the
-//! apps the user added. An app with it on keeps running while another Android window has the
-//! focus, so a game that pauses when it loses the focus plays on. "Add app" opens a picker of
-//! the other installed apps; an added app has a Remove button and a game has none. "Select all"
-//! turns every app of the list on, and pressed again every one off. What the list holds is the
-//! service's (`dsa games`); the page only shows it, and follows it while it is shown as apps are
-//! installed and uninstalled.
+//! The Games page, top to bottom: the game controllers, each given to Android or kept away,
+//! with its battery and a live input test; the apps' keyboard to touch maps, which are made
+//! on the game's window, with an import, and an export, a delete and a switch for each; and
+//! last game convenience, with "Keep game focus" for the installed games and the apps the user
+//! added. An app with it on keeps running while another Android window has the focus, so a
+//! game that pauses when it loses the focus plays on. "Add app" opens a picker of the other
+//! installed apps; an added app has a Remove button and a game has none. "Select all" turns
+//! every app of the list on, and pressed again every one off. What the page holds is the
+//! service's (`dsa gamepads`, `dsa keymap` and `dsa games`); the page only shows it, and
+//! follows the controllers and the list of apps while it is shown.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -19,18 +22,64 @@ use gtk::{gio, glib};
 use super::common::*;
 use crate::api::Failure;
 use crate::i18n::tr;
-use crate::model::GameApp;
+use crate::model::{GameApp, Gamepad, GamepadList, KeyMapEntry};
 use crate::view;
 
-/// How long the watch of the list waits before it starts again after it ended, as it does when
-/// the service restarts.
+/// How long a watch waits before it starts again after it ended, as it does when the service
+/// restarts.
 const WATCH_RETRY: Duration = Duration::from_secs(5);
 
-/// What the page keeps between its parts: its banner, the rows of the list, and whether a
-/// request is under way.
+/// One controller's row. It stays while the controller stays connected, so its values change
+/// in place and the row the user is looking at, opened or not, is not built again.
+struct PadRow {
+    key: String,
+    expander: adw::ExpanderRow,
+    android: gtk::Switch,
+    /// Set while the page moves the switch, so the move sends no request.
+    quiet: Rc<Cell<bool>>,
+    test: adw::ActionRow,
+    rumble: gtk::Button,
+    /// What the rows say now, so a line that changes nothing changes no label.
+    subtitle: RefCell<String>,
+    values: RefCell<String>,
+}
+
+impl PadRow {
+    fn update(&self, pad: &Gamepad) {
+        let subtitle = view::gamepad_subtitle(pad);
+        if *self.subtitle.borrow() != subtitle {
+            self.expander.set_subtitle(&subtitle);
+            *self.subtitle.borrow_mut() = subtitle;
+        }
+        let values = view::gamepad_values(pad);
+        if *self.values.borrow() != values {
+            self.test.set_subtitle(&values);
+            *self.values.borrow_mut() = values;
+        }
+        if self.android.is_active() != pad.android {
+            self.quiet.set(true);
+            self.android.set_active(pad.android);
+            self.quiet.set(false);
+        }
+        self.rumble.set_visible(pad.rumble);
+    }
+}
+
+/// The game controllers' group: its note and a row for each controller.
+struct Pads {
+    group: adw::PreferencesGroup,
+    /// Says that no controller is connected, or that they are read once the user signs in.
+    note: adw::ActionRow,
+    rows: RefCell<Vec<PadRow>>,
+}
+
+/// What the page keeps between its parts: its banner, the controllers, the key maps, the rows
+/// of the list, and whether a request of the list is under way.
 struct GamesPage {
     ctx: Shared,
     page: Page,
+    pads: Pads,
+    maps: Rc<Rows>,
     rows: Rc<Rows>,
     busy: Cell<bool>,
 }
@@ -39,9 +88,30 @@ type Shown = Rc<GamesPage>;
 
 pub fn games(ctx: &Shared) -> gtk::Widget {
     let page = Page::new();
-    let list = group(&tr("Game convenience"), None);
+
+    let intro = tr("Controllers Linux sees. Each one connected to Android reaches the app of the window you are using.");
+    let pads_group = group(&tr("Game controllers"), Some(intro.as_str()));
     let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
-    list.set_header_suffix(Some(&refresh));
+    pads_group.set_header_suffix(Some(&refresh));
+    let note = action_row("", "");
+    note.add_css_class("dim-label");
+    // Nothing is said before the controllers were read.
+    note.set_visible(false);
+    pads_group.add(&note);
+    page.add(&pads_group);
+
+    let maps_group = group(&tr("Keyboard to touch mapping"), None);
+    let maps_card = action_row(
+        &tr("Key maps"),
+        &tr("Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."),
+    );
+    maps_card.add_prefix(&gtk::Image::from_icon_name("input-keyboard-symbolic"));
+    let import = button(&tr("Import"));
+    maps_card.add_suffix(&import);
+    maps_group.add(&maps_card);
+    page.add(&maps_group);
+
+    let list = group(&tr("Game convenience"), None);
     let keep_focus = action_row(
         &tr("Keep game focus"),
         &tr("The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."),
@@ -55,13 +125,27 @@ pub fn games(ctx: &Shared) -> gtk::Widget {
 
     let shown: Shown = Rc::new(GamesPage {
         ctx: ctx.clone(),
+        pads: Pads {
+            group: pads_group,
+            note,
+            rows: RefCell::new(Vec::new()),
+        },
+        maps: Rows::new(maps_group),
         rows: Rows::new(list),
         page,
         busy: Cell::new(false),
     });
     {
         let shown = shown.clone();
-        refresh.connect_clicked(move |_| run(&shown, |c| c.games()));
+        refresh.connect_clicked(move |_| {
+            read_pads(&shown);
+            run_maps(&shown, |c| c.key_maps());
+            run(&shown, |c| c.games());
+        });
+    }
+    {
+        let shown = shown.clone();
+        import.connect_clicked(move |_| import_map(&shown));
     }
     {
         let shown = shown.clone();
@@ -71,9 +155,274 @@ pub fn games(ctx: &Shared) -> gtk::Widget {
         let shown = shown.clone();
         add.connect_clicked(move |_| open_picker(&shown));
     }
+    read_pads(&shown);
+    run_maps(&shown, |c| c.key_maps());
     run(&shown, |c| c.games());
-    watch(&shown);
-    shown.page.root.clone().upcast()
+    let root = shown.page.root.clone();
+    {
+        // The controllers' rows take each list the watch prints as it comes: a controller
+        // that comes or goes, a button pressed, a stick moved.
+        let shown = shown.clone();
+        watch(&root, &crate::model::GAMEPADS_WATCH, move |line| {
+            if let Some(list) = GamepadList::read_watch_line(line) {
+                show_pads(&shown, &list);
+            }
+        });
+    }
+    {
+        let shown = shown.clone();
+        watch(&root, &crate::model::GAMES_WATCH, move |line| {
+            if let Some(apps) = GameApp::read_watch_line(line) {
+                if !shown.busy.get() {
+                    show(&shown, Ok(apps));
+                }
+            }
+        });
+    }
+    root.upcast()
+}
+
+/// The words of the page's banner when a request fails.
+fn failed_title() -> String {
+    tr("The game settings could not be read or changed")
+}
+
+/// Reads the controllers and shows them.
+fn read_pads(shown: &Shown) {
+    let shown2 = shown.clone();
+    request(
+        &shown.ctx,
+        |c| c.gamepads(),
+        move |r| {
+            shown2.page.show_failure(&failed_title(), r.as_ref().err());
+            if let Ok(list) = r {
+                show_pads(&shown2, &list);
+            }
+        },
+    );
+}
+
+/// Shows the controllers of `list`. A controller already shown keeps its row; rows are only
+/// added and taken away when a controller comes or goes.
+fn show_pads(shown: &Shown, list: &GamepadList) {
+    let pads = &shown.pads;
+    match view::gamepads_note(list) {
+        Some(text) => {
+            pads.note.set_title(&text);
+            pads.note.set_visible(true);
+        }
+        None => pads.note.set_visible(false),
+    }
+    let mut rows = pads.rows.borrow_mut();
+    let same = rows.len() == list.controllers.len()
+        && rows
+            .iter()
+            .zip(&list.controllers)
+            .all(|(row, pad)| row.key == pad.key);
+    if !same {
+        let mut kept: Vec<PadRow> = rows.drain(..).collect();
+        for row in &kept {
+            pads.group.remove(&row.expander);
+        }
+        for pad in &list.controllers {
+            let row = match kept.iter().position(|row| row.key == pad.key) {
+                Some(at) => kept.swap_remove(at),
+                None => pad_row(shown, pad),
+            };
+            pads.group.add(&row.expander);
+            rows.push(row);
+        }
+    }
+    for (row, pad) in rows.iter().zip(&list.controllers) {
+        row.update(pad);
+    }
+}
+
+/// A controller's row: its name, how it is connected and its battery, a switch that gives it
+/// to Android, and when opened the input test with a Vibrate button.
+fn pad_row(shown: &Shown, pad: &Gamepad) -> PadRow {
+    let label = view::gamepad_label(pad);
+    let expander = expander_row(&label, "");
+    expander.add_prefix(&gtk::Image::from_icon_name("input-gaming-symbolic"));
+    let connect = tr("Connect to Android");
+    let says = gtk::Label::new(Some(connect.as_str()));
+    says.add_css_class("dim-label");
+    let android = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    accessible_name(&android, &view::item_name(&connect, &label));
+    expander.add_suffix(&says);
+    expander.add_suffix(&android);
+    let quiet = Rc::new(Cell::new(false));
+    {
+        let (shown, key, quiet) = (shown.clone(), pad.key.clone(), quiet.clone());
+        android.connect_active_notify(move |switch| {
+            if quiet.get() {
+                return;
+            }
+            let on = switch.is_active();
+            let key = key.clone();
+            switch.set_sensitive(false);
+            let (shown2, switch, quiet) = (shown.clone(), switch.clone(), quiet.clone());
+            request(
+                &shown.ctx,
+                move |c| c.gamepads_android(&key, on),
+                move |r| {
+                    switch.set_sensitive(true);
+                    shown2.page.show_failure(&failed_title(), r.as_ref().err());
+                    match r {
+                        Ok(list) => show_pads(&shown2, &list),
+                        Err(_) => {
+                            // The controller stays as it was, and so does the switch.
+                            quiet.set(true);
+                            switch.set_active(!on);
+                            quiet.set(false);
+                        }
+                    }
+                },
+            );
+        });
+    }
+
+    let test = action_row(&tr("Input test"), "");
+    // The values keep their width as they change.
+    test.add_css_class("numeric");
+    let rumble = item_button(&tr("Vibrate"), &label);
+    {
+        let (shown, key) = (shown.clone(), pad.key.clone());
+        rumble.connect_clicked(move |_| {
+            let key = key.clone();
+            let shown2 = shown.clone();
+            request(
+                &shown.ctx,
+                move |c| c.gamepads_rumble(&key),
+                move |r| shown2.page.show_failure(&failed_title(), r.as_ref().err()),
+            );
+        });
+    }
+    test.add_suffix(&rumble);
+    expander.add_row(&test);
+
+    PadRow {
+        key: pad.key.clone(),
+        expander,
+        android,
+        quiet,
+        test,
+        rumble,
+        subtitle: RefCell::default(),
+        values: RefCell::default(),
+    }
+}
+
+/// Runs one request that gives the key maps, then shows the maps it gave.
+fn run_maps(
+    shown: &Shown,
+    work: impl FnOnce(crate::model::Client) -> Result<Vec<KeyMapEntry>, Failure> + Send + 'static,
+) {
+    // The maps take no other change until this one is answered.
+    shown.maps.group.set_sensitive(false);
+    let shown2 = shown.clone();
+    request(&shown.ctx, work, move |r| {
+        shown2.maps.group.set_sensitive(true);
+        show_maps(&shown2, r);
+    });
+}
+
+/// Shows `result`: the key maps, or what went wrong.
+fn show_maps(shown: &Shown, result: Result<Vec<KeyMapEntry>, Failure>) {
+    shown
+        .page
+        .show_failure(&failed_title(), result.as_ref().err());
+    let Ok(maps) = result else { return };
+    shown.maps.clear();
+    if maps.is_empty() {
+        shown.maps.note(&tr("No game has a key map yet."));
+    }
+    for map in &maps {
+        let label = view::key_map_label(map);
+        let switch = {
+            let (shown, package) = (shown.clone(), map.package.clone());
+            Switch::new(&label, &view::key_map_detail(map), move |on| {
+                let package = package.clone();
+                run_maps(&shown, move |c| c.key_map_on(&package, on));
+            })
+        };
+        switch.set(map.on);
+        // A map of many controls names them on one line.
+        switch.row.set_subtitle_lines(1);
+        switch
+            .row
+            .add_prefix(&png_image(&map.icon_png, "application-x-executable", 32));
+        let export = item_button(&tr("Export"), &label);
+        {
+            let (shown, package) = (shown.clone(), map.package.clone());
+            export.connect_clicked(move |_| export_map(&shown, &package));
+        }
+        let delete = item_button(&tr("Delete"), &label);
+        {
+            let (shown, package) = (shown.clone(), map.package.clone());
+            delete.connect_clicked(move |_| {
+                let package = package.clone();
+                run_maps(&shown, move |c| c.key_map_delete(&package));
+            });
+        }
+        switch.row.add_suffix(&export);
+        switch.row.add_suffix(&delete);
+        shown.maps.add(&switch.row);
+    }
+}
+
+/// What the file dialogs of key maps show: JSON files.
+fn key_map_files() -> gtk::FileFilter {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(tr("DSA key maps (*.json)").as_str()));
+    filter.add_pattern("*.json");
+    filter
+}
+
+/// Export: asks where to save `package`'s key map, then has the service write it there.
+fn export_map(shown: &Shown, package: &str) {
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Export the key map"))
+        .initial_name(view::key_map_file_name(package))
+        .build();
+    dialog.set_default_filter(Some(&key_map_files()));
+    let (shown, package) = (shown.clone(), package.to_string());
+    dialog.save(
+        Some(&shown.ctx.window.clone()),
+        gio::Cancellable::NONE,
+        move |file| {
+            let Some(path) = file.ok().and_then(|f| f.path()) else {
+                return;
+            };
+            let path = path.to_string_lossy().into_owned();
+            let shown2 = shown.clone();
+            request(
+                &shown.ctx,
+                move |c| c.key_map_export(&package, &path),
+                move |r| shown2.page.show_failure(&failed_title(), r.as_ref().err()),
+            );
+        },
+    );
+}
+
+/// Import: asks for a key map file, then has the service read it for the app it names.
+fn import_map(shown: &Shown) {
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Import a key map"))
+        .build();
+    dialog.set_default_filter(Some(&key_map_files()));
+    let shown = shown.clone();
+    dialog.open(
+        Some(&shown.ctx.window.clone()),
+        gio::Cancellable::NONE,
+        move |file| {
+            let Some(path) = file.ok().and_then(|f| f.path()) else {
+                return;
+            };
+            let path = path.to_string_lossy().into_owned();
+            run_maps(&shown, move |c| c.key_map_import(&path));
+        },
+    );
 }
 
 /// Runs one request that gives the list, then shows the list it gave.
@@ -97,10 +446,9 @@ fn run(
 
 /// Shows `result`: the list, or what went wrong.
 fn show(shown: &Shown, result: Result<Vec<GameApp>, Failure>) {
-    shown.page.show_failure(
-        &tr("The game settings could not be read or changed"),
-        result.as_ref().err(),
-    );
+    shown
+        .page
+        .show_failure(&failed_title(), result.as_ref().err());
     let Ok(apps) = result else { return };
     shown.rows.clear();
     if apps.is_empty() {
@@ -169,11 +517,7 @@ fn picker(shown: &Shown, offered: Vec<GameApp>) {
     header.pack_end(&add);
     view_box.add_top_bar(&header);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(12);
-    content.set_margin_bottom(12);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
+    let content = dialog_content();
     let heading = gtk::Label::builder()
         .label(tr("Choose the apps to add"))
         .xalign(0.0)
@@ -275,28 +619,32 @@ fn picker(shown: &Shown, offered: Vec<GameApp>) {
     window.present();
 }
 
-/// Follows the list while the page is shown: `dsa games watch` prints it again each time an
-/// app installed or uninstalled changes it, and each line it prints is shown as it comes. The
-/// line is waited for on a worker, so nothing is checked while nothing changes. A watch that
-/// ends, as when the service restarts, starts again after [`WATCH_RETRY`].
-fn watch(shown: &Shown) {
+/// Follows what `dsa <args>` prints while the page is shown: the watch prints one line each
+/// time what it watches changes, and `on_line` takes each line as it comes. The line is waited
+/// for on a worker, so nothing is checked while nothing changes. A watch that ends, as when
+/// the service restarts, starts again after [`WATCH_RETRY`], and leaving the page ends it.
+fn watch(root: &gtk::Box, args: &'static [&'static str], on_line: impl Fn(&str) + 'static) {
+    let on_line: Rc<dyn Fn(&str)> = Rc::new(on_line);
     let child: Rc<RefCell<Option<std::process::Child>>> = Rc::default();
     // Each start of the watch has its own number; a loop whose number is not the current one
     // stops, so a page shown again does not watch twice.
     let current = Rc::new(Cell::new(0u64));
-    let root = shown.page.root.clone();
     let start = {
-        let (shown, child, current) = (shown.clone(), child.clone(), current.clone());
+        let (child, current) = (child.clone(), current.clone());
         let root = root.downgrade();
         move || {
             let number = current.get().wrapping_add(1);
             current.set(number);
-            let (shown, child, current, root) =
-                (shown.clone(), child.clone(), current.clone(), root.clone());
+            let (on_line, child, current, root) = (
+                on_line.clone(),
+                child.clone(),
+                current.clone(),
+                root.clone(),
+            );
             glib::spawn_future_local(async move {
                 while current.get() == number && root.upgrade().is_some_and(|r| r.is_mapped()) {
                     let spawned = Command::new(crate::api::dsa_program())
-                        .args(crate::model::GAMES_WATCH)
+                        .args(args)
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::null())
@@ -320,11 +668,7 @@ fn watch(shown: &Shown) {
                                         if current.get() != number {
                                             break;
                                         }
-                                        if let Some(apps) = GameApp::read_watch_line(line.trim()) {
-                                            if !shown.busy.get() {
-                                                show(&shown, Ok(apps));
-                                            }
-                                        }
+                                        on_line(line.trim());
                                     }
                                 }
                             }

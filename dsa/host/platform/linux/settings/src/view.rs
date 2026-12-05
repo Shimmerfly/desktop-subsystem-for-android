@@ -7,9 +7,10 @@ use crate::api::{Failure, Problem};
 use crate::i18n::{tr, trf};
 use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
-    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gapps, GappsState, GuestMemory,
-    HostRole, ImportedCertificate, KeyProtection, KeyProtectionShown, Memory, MemoryShare, Network,
-    NetworkMode, Outcome, ProgramUpdateAnswer, ProgramUpdatePhase, State, Status, ALL_FOLDERS,
+    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps,
+    GappsState, GuestMemory, HostRole, ImportedCertificate, KeyMapEntry, KeyProtection,
+    KeyProtectionShown, Memory, MemoryShare, Network, NetworkMode, Outcome, ProgramUpdateAnswer,
+    ProgramUpdatePhase, State, Status, ALL_FOLDERS,
 };
 
 /// The dsa commands the Advanced page's command line group shows, each on its own row with a
@@ -556,6 +557,120 @@ pub fn game_detail(app: &GameApp) -> String {
     } else {
         trf("Added · {0}", &[&app.package])
     }
+}
+
+/// The note over the Games page's controllers: that they are read only once the user is
+/// signed in to the desktop, or that none is connected; `None` when there are controllers
+/// to list.
+pub fn gamepads_note(list: &GamepadList) -> Option<String> {
+    if !list.watched {
+        Some(tr(
+            "Controllers are read once you are signed in to your desktop.",
+        ))
+    } else if list.controllers.is_empty() {
+        Some(tr("No game controller is connected."))
+    } else {
+        None
+    }
+}
+
+/// What the Games page calls a controller: its name, or its key when it has none.
+pub fn gamepad_label(pad: &Gamepad) -> String {
+    if pad.name.is_empty() {
+        pad.key.clone()
+    } else {
+        pad.name.clone()
+    }
+}
+
+/// How a controller is connected, in words.
+pub fn gamepad_link(pad: &Gamepad) -> String {
+    match pad.link.as_str() {
+        "wired" => tr("Wired"),
+        "wireless" => tr("Wireless"),
+        "bluetooth" => tr("Bluetooth"),
+        _ => tr("Connection unknown"),
+    }
+}
+
+/// The line under a controller's name: how the host reads it, then how it is connected.
+pub fn gamepad_detail(pad: &Gamepad) -> String {
+    let link = gamepad_link(pad);
+    if pad.interface.is_empty() {
+        link
+    } else {
+        trf("{0} · {1}", &[&pad.interface, &link])
+    }
+}
+
+/// A controller's battery, or `None` when it does not say.
+pub fn gamepad_battery(pad: &Gamepad) -> Option<String> {
+    pad.battery_percent
+        .map(|percent| trf("Battery about {0}%", &[&percent.to_string()]))
+}
+
+/// What a controller's row says under its name: its detail, and its battery on a line of its
+/// own when it says.
+pub fn gamepad_subtitle(pad: &Gamepad) -> String {
+    match gamepad_battery(pad) {
+        Some(battery) => format!("{}\n{battery}", gamepad_detail(pad)),
+        None => gamepad_detail(pad),
+    }
+}
+
+/// The input test's values: the buttons held, the sticks and the triggers now.
+pub fn gamepad_values(pad: &Gamepad) -> String {
+    let input = &pad.input;
+    let held = if input.held.is_empty() {
+        tr("none")
+    } else {
+        input.held.join(" ")
+    };
+    let numbers = [
+        input.left_x,
+        input.left_y,
+        input.right_x,
+        input.right_y,
+        input.left_trigger,
+        input.right_trigger,
+    ]
+    .map(|n| n.to_string());
+    trf(
+        "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}",
+        &[
+            &held,
+            &numbers[0],
+            &numbers[1],
+            &numbers[2],
+            &numbers[3],
+            &numbers[4],
+            &numbers[5],
+        ],
+    )
+}
+
+/// What the Games page calls an app's key map: the app's name, or its package when it has
+/// none.
+pub fn key_map_label(map: &KeyMapEntry) -> String {
+    if map.label.is_empty() {
+        map.package.clone()
+    } else {
+        map.label.clone()
+    }
+}
+
+/// The line under a key map: how many controls it has and the keys of each.
+pub fn key_map_detail(map: &KeyMapEntry) -> String {
+    let labels: Vec<&str> = map.controls.iter().map(|c| c.label.as_str()).collect();
+    trf(
+        "{0} controls: {1}",
+        &[&map.controls.len().to_string(), &labels.join(", ")],
+    )
+}
+
+/// The name a key map file gets when it is exported: the app's package.
+pub fn key_map_file_name(package: &str) -> String {
+    format!("{package}.keymap.json")
 }
 
 /// The apps of the Games page's Add app picker that match `query` by name or package, in the
