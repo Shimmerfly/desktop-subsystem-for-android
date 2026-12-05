@@ -13,16 +13,11 @@ public partial class MemoryPage : Page
         InitializeComponent();
         DataContext = ViewModel;
         LimitSection.DataContext = App.Settings;
-        // The report is read again when Android's state changes, which is what moves it most
-        // (a start, a stop, Doze), and when the user asks with Refresh. No process reports how
-        // much memory a VM uses as it changes, so nothing is read on a timer in between.
-        StatusFollow.Attach(this, StatusFollow.Once(news =>
-            news.Kind == StatusNewsKind.Status ? ViewModel.RefreshAsync() : Task.CompletedTask));
-        Loaded += async (_, _) =>
-        {
-            await ViewModel.RefreshAsync();
-            await App.Settings.LoadAsync();
-        };
+        // The numbers are live: the report is read at once when the page is seen and then once
+        // a second while it stays seen, and not at all while the page is left or the window is
+        // hidden or minimised. No process reports how much memory a VM uses as it changes.
+        LivePage.Attach(this, ViewModel.RefreshAsync);
+        Loaded += async (_, _) => await App.Settings.LoadAsync();
         // The report and its rows go when the page is left; a new one is asked for when shown.
         Unloaded += (_, _) => ViewModel.Release();
     }
