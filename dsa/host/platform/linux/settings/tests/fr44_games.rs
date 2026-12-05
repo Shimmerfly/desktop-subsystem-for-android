@@ -391,3 +391,25 @@ fn fr44_key_maps_are_listed_turned_on_and_off_exported_imported_and_deleted() {
     assert_eq!(view::item_name("Export", "Chess"), "Export, Chess");
     assert_eq!(view::item_name("Delete", "Chess"), "Delete, Chess");
 }
+
+#[test]
+fn fr44_nfr3_the_controllers_watch_starts_again_on_a_status_and_never_on_a_timer() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/games.rs"),
+    )
+    .unwrap();
+    // The controllers and the list share the page's one watch, which starts a watch that
+    // ended again when the status watch says a status.
+    assert!(text.contains("watch(&root, &crate::model::GAMEPADS_WATCH"));
+    assert!(text.contains("watch(&root, &crate::model::GAMES_WATCH"));
+    let body = &text[text.find("\nfn watch(").expect("the page's watch")..];
+    assert!(body.contains("follow_status(") && body.contains("News::Status(_)"));
+    for timer in [
+        "timeout_add_local(",
+        "timeout_future(",
+        "thread::sleep(",
+        "WATCH_RETRY",
+    ] {
+        assert!(!text.contains(timer), "the Games page uses {timer}");
+    }
+}

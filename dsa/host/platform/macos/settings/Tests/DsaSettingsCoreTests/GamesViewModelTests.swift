@@ -246,6 +246,24 @@ final class GamesViewModelTests: XCTestCase {
         XCTAssertTrue(vm.controllers[0] === row)
     }
 
+    func test_fr44_nfr3_a_controllers_watch_that_ended_starts_again_only_on_a_status() async {
+        let cli = FakeCli()
+        cli.streams["gamepads watch --json"] = [pads(watched: true, pad("usb:1", "Pad"))]
+        let vm = model(cli)
+        let (news, said) = AsyncStream<StatusNews>.makeStream()
+        let status = DsaService.parseStatusLine(#"{"event":"status","state":"Active","start_button":"restart"}"#)!
+        said.yield(.settings)
+        said.yield(.unreachable("away"))
+        said.yield(status)
+        said.yield(.androidVersions)
+        said.finish()
+        await vm.watchControllers(news: news)
+        // Once at once, once after the one status; nothing else, and no timer, starts it.
+        let watches = cli.calls.filter { $0.joined(separator: " ") == "gamepads watch --json" }
+        XCTAssertEqual(watches.count, 2)
+        XCTAssertEqual(vm.controllers.map(\.key), ["usb:1"])
+    }
+
     func test_fr44_the_android_switch_and_rumble_go_through_dsa_gamepads() async {
         let cli = FakeCli()
         cli.answer("gamepads list --json", pads(watched: true, pad("usb:1", "Pad")))
