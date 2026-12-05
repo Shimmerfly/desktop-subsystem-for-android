@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use dsa_host_core::compositor::GraphicsStreamKind;
 
@@ -22,7 +21,9 @@ use crate::compositor::renderer::Renderer;
 
 /// Listens on `socket` for the guest's streams of `kind`, and serves each through
 /// `renderer`, until `stop` is set. Without a renderer the streams are refused, and the
-/// windows open without frames.
+/// windows open without frames. The accept waits as long as it takes for the guest to connect,
+/// so nothing wakes between streams; `stop` is seen when the next stream comes, and the
+/// renderer process that serves them ends with its window manager.
 pub fn serve(
     socket: PathBuf,
     kind: GraphicsStreamKind,
@@ -30,9 +31,6 @@ pub fn serve(
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let listener = bind(&socket)?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("listening on {}: {e}", socket.display()))?;
     thread::Builder::new()
         .name(format!("dsa-wm-graphics-{}", kind.port()))
         .spawn(move || {
@@ -40,14 +38,24 @@ pub fn serve(
             while !stop.load(Ordering::Relaxed) {
                 let stream = match listener.accept() {
                     Ok((stream, _)) => stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(100));
+                    // A guest that gave up before it was taken: the next one is waited for.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
                         continue;
                     }
                     Err(error) => {
-                        log(&format!("a graphics stream could not be taken: {error}"));
-                        thread::sleep(Duration::from_millis(200));
-                        continue;
+                        // The socket itself failed (no descriptors left, for one): trying it
+                        // again at once would spin and later would only be a timer, so the
+                        // streams are left unserved and the windows open without frames.
+                        log(&format!(
+                            "graphics streams are no longer taken on {}: {error}",
+                            socket.display()
+                        ));
+                        break;
                     }
                 };
                 let Some(renderer) = renderer.clone() else {

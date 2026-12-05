@@ -23,7 +23,7 @@ use dsa_protocol::window_host::types::envelope::Body;
 use dsa_protocol::window_host::HandshakeError;
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, FrameSender, Stop, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, Stop, TransportError};
 
 use super::log;
 use super::manager::ManagerEvent;
@@ -53,6 +53,8 @@ pub struct HostLink {
     process_id: u32,
     sender: Mutex<Option<Box<dyn FrameSender>>>,
     closed: AtomicBool,
+    /// Ends the read of the window host's connection, so closing the link wakes it at once.
+    closer: Option<Closer>,
 }
 
 impl HostLink {
@@ -78,6 +80,7 @@ impl HostLink {
             process_id,
             sender: Mutex::new(Some(Box::new(Silent))),
             closed: AtomicBool::new(false),
+            closer: None,
         }
     }
 
@@ -95,6 +98,9 @@ impl HostLink {
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(closer) = &self.closer {
+            closer.close();
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -159,7 +165,7 @@ pub fn listen(
                     Arc::clone(&links),
                     events.clone(),
                     Arc::clone(&presenter),
-                    stop.shared_flag(),
+                    stop.clone(),
                 );
                 let _ = thread::Builder::new()
                     .name("dsa-wm-host".into())
@@ -184,7 +190,7 @@ fn serve(
     links: Links,
     events: Sender<ManagerEvent>,
     presenter: Arc<Presenter>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
 ) {
     let attach = match accept_window_host(&mut *connection, BUILD, HANDSHAKE) {
         Ok(attach) => attach,
@@ -204,11 +210,24 @@ fn serve(
         log("an app window's connection cannot be shared");
         return;
     };
+    // The read below waits as long as it takes: closing the link or the window manager's stop
+    // ends it at once, so nothing wakes while the window host says nothing.
+    let closer = match connection.closer() {
+        Ok(closer) => closer,
+        Err(error) => {
+            log(&format!(
+                "an app window's connection cannot be ended: {error}"
+            ));
+            return;
+        }
+    };
+    let _closing = stop.close_on_stop(closer.clone());
     let link = Arc::new(HostLink {
         id,
         process_id: attach.process_id,
         sender: Mutex::new(Some(sender)),
         closed: AtomicBool::new(false),
+        closer: Some(closer),
     });
     links
         .lock()
@@ -221,7 +240,7 @@ fn serve(
         shortcut: attach.shortcut_id,
     };
     if events.send(attached).is_ok() {
-        read(&mut *connection, &link, &events, &presenter, &stop);
+        read(&mut *connection, &link, &events, &presenter, stop.flag());
     }
     link.close();
     connection.close();
@@ -241,9 +260,8 @@ fn read(
     let id = link.id();
     let mut malformed_logged = false;
     while !stop.load(Ordering::Relaxed) && !link.is_closed() {
-        let frame = match connection.recv(Some(Duration::from_millis(200))) {
+        let frame = match connection.recv(None) {
             Ok(frame) => frame,
-            Err(TransportError::Timeout) => continue,
             Err(_) => return,
         };
         let Ok(envelope) = decode(&frame) else {
