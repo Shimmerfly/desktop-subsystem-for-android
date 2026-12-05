@@ -83,7 +83,7 @@ fn fr45_policy_template_strings_exist_in_every_language() {
             );
         }
         assert!(
-            !adml.contains('\u{2014}'),
+            !adml.contains(char::from_u32(0x2014).unwrap()),
             "{} has an em dash",
             path.display()
         );

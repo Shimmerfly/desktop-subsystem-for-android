@@ -405,7 +405,7 @@ fn fr45_management_strings_exist_in_every_language() {
                 .unwrap_or_else(|| panic!("po/{language}.po has no translation of {text:?}"));
             assert!(!translated.is_empty(), "{language}: {text:?}");
             assert!(
-                !translated.contains('\u{2014}'),
+                !translated.contains(char::from_u32(0x2014).unwrap()),
                 "{language}: {translated:?} has an em dash"
             );
             assert_eq!(

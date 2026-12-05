@@ -123,7 +123,10 @@ mod tests {
             let words = words(language);
             for text in [words.blocked, words.loosen, words.loosen_command] {
                 assert!(!text.trim().is_empty(), "{language:?}");
-                assert!(!text.contains('\u{2014}'), "{language:?} has an em dash");
+                assert!(
+                    !text.contains(char::from_u32(0x2014).unwrap()),
+                    "{language:?} has an em dash"
+                );
             }
             assert!(words.loosen.contains("{what}"), "{language:?}");
             if language != UiLanguage::English {
