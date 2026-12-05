@@ -29,6 +29,7 @@
 use dsa_host_core::compositor::caption::scaled;
 use dsa_host_core::compositor::window_hosts::{MenuAction, MenuWork};
 use dsa_host_core::compositor::window_menu::{android_items, AndroidItem};
+use dsa_host_core::key_map_windows::EditorCommand;
 use dsa_host_core::tasks::{AppSettingsPage, TaskRequest};
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::ui_text::window_menu::{dsa_menu_text, DsaMenuText};
@@ -55,10 +56,14 @@ pub enum MenuItem {
     AppInfo,
     /// The desktop's own window menu.
     MoreOptions,
+    /// Opens the key map's editor over the game, or closes it.
+    KeyMapping,
+    /// A command of the key map editor's menu, which opens over the game.
+    Editor(EditorCommand),
 }
 
 /// The menu's entries in order: the window's own items as Windows orders them in the system
-/// menu, a separator, Android's, a separator and More window options. Restore takes
+/// menu, a separator, Android's and Key mapping, a separator and More window options. Restore takes
 /// Maximize's place while the window is maximized, and Size is left out then and for a window
 /// the user may not resize, where Windows greys them out. New window is left out for an app
 /// that does not support several windows, since its second task would only bring the first to
@@ -82,6 +87,7 @@ pub fn items(maximized: bool, resizable: bool, new_window: bool) -> Vec<MenuItem
             .into_iter()
             .map(MenuItem::from),
     );
+    items.push(MenuItem::KeyMapping);
     items.extend([MenuItem::Separator, MenuItem::MoreOptions]);
     items
 }
@@ -454,6 +460,8 @@ pub fn label(text: &MenuText, item: MenuItem) -> Option<&'static str> {
         MenuItem::Size => text.size,
         MenuItem::Close => text.close,
         MenuItem::MoreOptions => text.dsa.more_options,
+        // Their words come from the key map's own.
+        MenuItem::KeyMapping | MenuItem::Editor(_) => return None,
         MenuItem::FullScreen
         | MenuItem::NewWindow
         | MenuItem::Screenshot
@@ -673,6 +681,7 @@ mod tests {
                 AspectRatio,
                 OpenByDefault,
                 AppInfo,
+                KeyMapping,
                 Separator,
                 MoreOptions
             ]
@@ -692,6 +701,7 @@ mod tests {
                 AspectRatio,
                 OpenByDefault,
                 AppInfo,
+                KeyMapping,
                 Separator,
                 MoreOptions
             ]

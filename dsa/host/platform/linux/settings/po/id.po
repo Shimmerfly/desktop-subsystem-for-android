@@ -1263,8 +1263,8 @@ msgstr "Dihapus. Aplikasi Google tetap ada di Android sampai Android dimulai ula
 msgid "Installed: {0}."
 msgstr "Terinstal: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "Image {0} perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google. DSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti. Instal ulang Google Play untuk melakukannya sekarang."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "Image {0} perlu dibuat ulang, jadi Android dimulai tanpa aplikasi Google.\nDSA tidak dapat mengunduh ulang paket untuk membuatnya dan akan mencoba lagi nanti.\nInstal ulang Google Play untuk melakukannya sekarang."
 
 msgid "Not installed."
 msgstr "Tidak terinstal."
@@ -1275,8 +1275,8 @@ msgstr "Diunduh dari proyek LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Layanan Google Play {0} dari paket LiteGapps untuk Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya, DSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua. Instal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Layanan Google Play dalam paket ini tidak berfungsi di Android ini, sehingga masuk ke Google gagal.\nSaat Android dimulai berikutnya,\nDSA mengunduh ulang paket untuk Android ini dan versi Android berikutnya, lalu mengambil layanan dari yang kedua.\nInstal ulang Google Play untuk melakukannya sekarang.\nSampai saat itu image tetap digunakan, dan jika DSA tidak dapat mengunduh, DSA mencoba lagi nanti.\nDSA tidak menyimpan paket yang diunduh: paket dihapus begitu image dibuat."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Mengunduh dan menginstal Google Play. Ini dapat memakan waktu beberapa menit."
@@ -1878,8 +1878,8 @@ msgstr "Android berhenti lalu dimulai lagi.\n\nJendela aplikasinya ditutup. Buka
 msgid "Alternative stores"
 msgstr "Toko alternatif"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain. DSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya. Toko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.\nDSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.\nToko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
 
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
@@ -1890,8 +1890,8 @@ msgstr "Mengunduh dan memasang…"
 msgid "Not installed: {0}"
 msgstr "Tidak terpasang: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis.\nDilepas saat aplikasi yang memakainya ditutup."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Memori yang saat ini tidak dipakai apa pun. Android mengembalikannya ke PC, jadi tidak memakan RAM PC."
@@ -1949,3 +1949,81 @@ msgstr "Ditambahkan · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Pengaturan game tidak dapat dibaca atau diubah"
+
+msgid "Game controllers"
+msgstr "Pengontrol game"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Pengontrol yang dikenali Linux. Yang terhubung ke Android masuk ke aplikasi di jendela yang sedang Anda gunakan."
+
+msgid "No game controller is connected."
+msgstr "Tidak ada pengontrol game yang terhubung."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Pengontrol dibaca setelah Anda masuk ke desktop."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Baterai sekitar {0}%"
+
+msgid "Wired"
+msgstr "Kabel"
+
+msgid "Wireless"
+msgstr "Nirkabel"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Koneksi tidak diketahui"
+
+msgid "Connect to Android"
+msgstr "Hubungkan ke Android"
+
+msgid "Input test"
+msgstr "Uji input"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Tombol: {0}\nStik kiri {1}, {2} · Stik kanan {3}, {4}\nPemicu {5}, {6}"
+
+msgid "none"
+msgstr "tidak ada"
+
+msgid "Vibrate"
+msgstr "Getar"
+
+msgid "Keyboard to touch mapping"
+msgstr "Pemetaan keyboard ke sentuhan"
+
+msgid "Key maps"
+msgstr "Pemetaan tombol"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol."
+
+msgid "Import"
+msgstr "Impor"
+
+msgid "Export"
+msgstr "Ekspor"
+
+msgid "Delete"
+msgstr "Hapus"
+
+msgid "No game has a key map yet."
+msgstr "Belum ada game yang memiliki pemetaan tombol."
+
+msgid "{0} controls: {1}"
+msgstr "{0} kontrol: {1}"
+
+msgid "Export the key map"
+msgstr "Ekspor pemetaan tombol"
+
+msgid "Import a key map"
+msgstr "Impor pemetaan tombol"
+
+msgid "DSA key maps (*.json)"
+msgstr "Pemetaan tombol DSA (*.json)"

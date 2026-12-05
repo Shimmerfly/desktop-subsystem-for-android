@@ -183,7 +183,7 @@ public class GamesViewModelTests
         await vm.RefreshAsync();
         await vm.OpenPickerAsync();
         using var stop = new CancellationTokenSource();
-        var watch = vm.WatchAppsAsync(TimeSpan.FromHours(1), stop.Token);
+        var watch = vm.WatchAppsAsync(new StatusTurns(), stop.Token);
         // The stream ends after its lines and the watch waits to watch again.
         for (var i = 0; i < 100 && vm.Apps.Count != 1; i++)
         {

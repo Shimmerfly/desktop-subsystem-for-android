@@ -95,6 +95,21 @@ final class AccessibilityTests: XCTestCase {
         ] {
             XCTAssertTrue(pages.contains(wanted), "AndroidPages.swift has no \(wanted)")
         }
+        // The Games page's controllers, key maps and apps: every switch and button of a row says
+        // whose it is.
+        let games = try view("GamesPage.swift")
+        for wanted in [
+            #"AccessibleText.itemName(appText, "GamesControllerAndroid.Text", row.name)"#,
+            #"AccessibleText.itemName(appText, "GamesControllerTestHeader.Text", row.name)"#,
+            #"AccessibleText.itemName(appText, "GamesControllerRumbleButton.Content", row.name)"#,
+            #"AccessibleText.itemName(appText, "GamesKeyMapExportButton.Content", map.label)"#,
+            #"AccessibleText.itemName(appText, "GamesKeyMapDeleteButton.Content", map.label)"#,
+            #"AccessibleText.itemName(appText, "GamesKeyMapCard.Header", map.label)"#,
+            #"AccessibleText.itemName(appText, "GamesKeepFocusCard.Header", app.label)"#,
+            #"AccessibleText.itemName(appText, "GamesRemoveButton.Content", app.label)"#,
+        ] {
+            XCTAssertTrue(games.contains(wanted), "GamesPage.swift has no \(wanted)")
+        }
         // A button in a row of its own says the row's title, and each copy button what it copies.
         let components = try view("Components.swift")
         XCTAssertTrue(components.contains("AccessibleText.itemName(appText, label: action, item: title)"))

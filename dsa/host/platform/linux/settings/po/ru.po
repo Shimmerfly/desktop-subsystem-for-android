@@ -1263,8 +1263,8 @@ msgstr "Удалено. Приложения Google остаются в Android 
 msgid "Installed: {0}."
 msgstr "Установлено: {0}."
 
-msgid "{0} needs its image made again, so Android starts without Google's apps. DSA could not download the packages again to make it, and tries again later. Install Google Play again to do it now."
-msgstr "Образ {0} нужно создать заново, поэтому Android запускается без приложений Google. DSA не удалось заново скачать пакеты для него; он попробует ещё раз позже. Чтобы сделать это сейчас, установите Google Play заново."
+msgid "{0} needs its image made again, so Android starts without Google's apps.\nDSA could not download the packages again to make it, and tries again later.\nInstall Google Play again to do it now."
+msgstr "Образ {0} нужно создать заново, поэтому Android запускается без приложений Google.\nDSA не удалось заново скачать пакеты для него; он попробует ещё раз позже.\nЧтобы сделать это сейчас, установите Google Play заново."
 
 msgid "Not installed."
 msgstr "Не установлено."
@@ -1275,8 +1275,8 @@ msgstr "Загружено из проекта LiteGapps: {0}"
 msgid "Google Play services {0} from the LiteGapps package for Android {1}: {2}"
 msgstr "Сервисы Google Play {0} из пакета LiteGapps для Android {1}: {2}"
 
-msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts, DSA downloads the packages for this Android and the next Android version again and takes the services from the latter. Install Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
-msgstr "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nПри следующем запуске Android DSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго. Чтобы сделать это сейчас, установите Google Play заново.\nДо тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.\nDSA не хранит скачанные пакеты: он удаляет их, как только образ создан."
+msgid "The Google Play services in this package do not work on this Android, so Google sign-in fails.\nThe next time Android starts,\nDSA downloads the packages for this Android and the next Android version again and takes the services from the latter.\nInstall Google Play again to do it now.\nUntil then the image stays in use, and if DSA cannot download, it tries again later.\nDSA keeps no downloaded package: it deletes them once the image is made."
+msgstr "Сервисы Google Play из этого пакета не работают на этом Android, поэтому вход в Google не удаётся.\nПри следующем запуске Android\nDSA заново скачает пакеты для этого Android и для следующей версии Android и возьмёт сервисы из второго.\nЧтобы сделать это сейчас, установите Google Play заново.\nДо тех пор образ продолжает использоваться, а если DSA не сможет скачать пакеты, он попробует ещё раз позже.\nDSA не хранит скачанные пакеты: он удаляет их, как только образ создан."
 
 msgid "Downloading and installing Google Play. This can take several minutes."
 msgstr "Загрузка и установка Google Play. Это может занять несколько минут."
@@ -1878,8 +1878,8 @@ msgstr "Android остановится и запустится снова.\n\nО
 msgid "Alternative stores"
 msgstr "Альтернативные магазины"
 
-msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
-msgstr "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение. DSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца. Установленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
+msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
+msgstr "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение.\nDSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца.\nУстановленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
 
 msgid "Installed, version {0}"
 msgstr "Установлен, версия {0}"
@@ -1890,8 +1890,8 @@ msgstr "Загрузка и установка…"
 msgid "Not installed: {0}"
 msgstr "Не установлен: {0}"
 
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Память, которую используют сразу несколько процессов, например изображения окон и графические буферы. Освобождается, когда использующие её приложения закрываются."
+msgid "Memory that several processes use together, such as window images and graphics buffers.\nIt is freed when the apps using it close."
+msgstr "Память, которую используют сразу несколько процессов, например изображения окон и графические буферы.\nОсвобождается, когда использующие её приложения закрываются."
 
 msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
 msgstr "Память, которую сейчас ничто не использует. Android возвращает её компьютеру, поэтому она не занимает его оперативную память."
@@ -1949,3 +1949,81 @@ msgstr "Добавлено · {0}"
 
 msgid "The game settings could not be read or changed"
 msgstr "Не удалось прочитать или изменить настройки игр"
+
+msgid "Game controllers"
+msgstr "Игровые контроллеры"
+
+msgid "Controllers Linux sees. Each one connected to Android reaches the app of the window you are using."
+msgstr "Контроллеры, которые видит Linux. Подключенные к Android передают ввод приложению окна, с которым вы работаете."
+
+msgid "No game controller is connected."
+msgstr "Игровые контроллеры не подключены."
+
+msgid "Controllers are read once you are signed in to your desktop."
+msgstr "Контроллеры читаются после входа на рабочий стол."
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Battery about {0}%"
+msgstr "Заряд около {0}%"
+
+msgid "Wired"
+msgstr "Проводной"
+
+msgid "Wireless"
+msgstr "Беспроводной"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Connection unknown"
+msgstr "Тип подключения неизвестен"
+
+msgid "Connect to Android"
+msgstr "Подключить к Android"
+
+msgid "Input test"
+msgstr "Проверка ввода"
+
+msgid "Buttons: {0}\nLeft stick {1}, {2} · Right stick {3}, {4}\nTriggers {5}, {6}"
+msgstr "Кнопки: {0}\nЛевый стик {1}, {2} · Правый стик {3}, {4}\nКурки {5}, {6}"
+
+msgid "none"
+msgstr "нет"
+
+msgid "Vibrate"
+msgstr "Вибрация"
+
+msgid "Keyboard to touch mapping"
+msgstr "Назначение клавиш на касания"
+
+msgid "Key maps"
+msgstr "Назначения клавиш"
+
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
+msgstr "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Ctrl+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки."
+
+msgid "Import"
+msgstr "Импорт"
+
+msgid "Export"
+msgstr "Экспорт"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "No game has a key map yet."
+msgstr "Пока ни у одной игры нет назначения клавиш."
+
+msgid "{0} controls: {1}"
+msgstr "Элементов: {0}: {1}"
+
+msgid "Export the key map"
+msgstr "Экспорт назначения клавиш"
+
+msgid "Import a key map"
+msgstr "Импорт назначения клавиш"
+
+msgid "DSA key maps (*.json)"
+msgstr "Назначения клавиш DSA (*.json)"

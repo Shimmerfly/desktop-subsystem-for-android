@@ -260,6 +260,11 @@ impl Keyboard {
         self.active(c"Shift")
     }
 
+    /// Whether the Super (logo) key is held.
+    pub fn logo(&self) -> bool {
+        self.active(c"Mod4")
+    }
+
     /// What pressing the key with evdev code `code` types.
     pub fn press(&mut self, code: u32) -> Typed {
         if self.state.is_null() {
