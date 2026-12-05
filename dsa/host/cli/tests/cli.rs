@@ -2139,6 +2139,39 @@ fn fr17_dsa_settings_reports_why_a_value_was_refused() {
 }
 
 #[test]
+fn nfr3_dsa_memory_watch_is_one_process_that_the_memory_page_follows() {
+    let invocation = parse(&args("memory --watch")).unwrap();
+    assert_eq!(invocation.command, Cmd::Memory);
+    assert!(invocation.watch);
+    assert!(!parse(&args("memory")).unwrap().watch);
+    assert_eq!(dsa_cli::MEMORY_WATCH_EVERY, Duration::from_secs(1));
+}
+
+#[test]
+fn nfr3_dsa_memory_watch_reads_over_one_connection_and_says_only_what_changed() {
+    let ((listener, mut connector, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    let stop = dsa_transport::Stop::new();
+    let stopper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            // Long enough for three reads at the watch's rate.
+            std::thread::sleep(dsa_cli::MEMORY_WATCH_EVERY * 5 / 2);
+            stop.stop();
+        })
+    };
+    let mut lines = Vec::new();
+    dsa_cli::follow_memory_json(Some(&endpoint), &mut *connector, &stop, |line| {
+        lines.push(line)
+    });
+    stopper.join().unwrap();
+    // The fake service's report stays the same, so it is said once however often it is read.
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "memory");
+    assert!(lines[0]["guest"].is_null(), "{}", lines[0]);
+}
+
+#[test]
 fn fr17_dsa_memory_json_says_what_it_knows_of_the_host_and_android() {
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);

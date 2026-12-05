@@ -16,7 +16,7 @@
 //! dsa tasks
 //! dsa settings [set <name> <value>]
 //! dsa settings device | set device.<field> <value> | reset device[.<field>]
-//! dsa memory [snapshot -o <file.zip>]
+//! dsa memory [--watch | snapshot -o <file.zip>]
 //! dsa gpus
 //! dsa widgets [list [--by-app] | previews <provider>... | add <provider> | remove <id> | watch]
 //! dsa apps [list | info <package> | uninstall <package> | settings [<package>] |
@@ -556,7 +556,7 @@ pub const USAGE: &str =
      launch <package> [--wait-first-frame] | tap <package> <x> <y> | stop-app <package> | \
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
-     memory [snapshot -o <file.zip>] | \
+     memory [--watch | snapshot -o <file.zip>] | \
      network | gpus | \
      widgets [list [--by-app] | previews <provider>... | add <provider> | settings <id> | \
      remove <id> | watch] | \
@@ -1854,7 +1854,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 erase_data = true
             }
             "--no-start" if command == Some(Command::Status) => no_start = true,
-            "--watch" if command == Some(Command::Status) => watch = true,
+            "--watch" if matches!(command, Some(Command::Status | Command::Memory)) => watch = true,
             "--delete-backups" if command == Some(Command::BackupOff) => delete_backups = true,
             "reset-data" if command.is_none() => command = Some(Command::ResetData),
             "--progress"
@@ -6507,6 +6507,9 @@ pub fn run_with_starter(
     if invocation.command == Command::Status && invocation.watch {
         watch_status(invocation, connector);
     }
+    if invocation.command == Command::Memory && invocation.watch {
+        watch_memory(invocation, connector);
+    }
     // Stopping or freezing needs an Android that runs, so neither starts the service.
     let can_start =
         !invocation.no_start && !matches!(invocation.command, Command::Stop | Command::Freeze);
@@ -6773,6 +6776,86 @@ pub fn follow_status_json(
         },
         |why| (*said.borrow_mut())(json!({ "event": "unreachable", "reason": why })),
     );
+}
+
+/// How often `dsa memory --watch` reads the memory report: Task Manager's normal update speed.
+/// Nothing tells a client when a VM's memory changes, so a page that shows it live reads it at
+/// this rate, through the one process.
+pub const MEMORY_WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// `dsa memory --watch`: prints each line [`follow_memory_json`] gives, and ends the process
+/// once its output is closed.
+fn watch_memory(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
+    use std::io::Write;
+    let forever = dsa_transport::Stop::new();
+    follow_memory_json(
+        invocation.endpoint.as_deref(),
+        connector,
+        &forever,
+        |line| {
+            let mut out = std::io::stdout().lock();
+            if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                // Whoever read the lines has gone.
+                std::process::exit(0);
+            }
+        },
+    );
+    std::process::exit(0)
+}
+
+/// Follows the memory of the caller's Android over one connection to the service at the
+/// platform's usual place, or at `endpoint`, until `stop`: it reads the report every
+/// [`MEMORY_WATCH_EVERY`] and hands `said` the report (what `dsa memory --json` prints, with
+/// `"event": "memory"`) each time it differs from the last one said, an answer the service
+/// refused (`"event": "error"`, with `reason`), and that the service cannot be reached
+/// (`"event": "unreachable"`, with `reason`). Between connections it waits for the service to
+/// start listening, as every follower does, and it never starts the service. A settings app
+/// runs `dsa memory --watch` while its memory page is seen, and ends it when the page is not.
+pub fn follow_memory_json(
+    endpoint: Option<&str>,
+    connector: &mut dyn Connector,
+    stop: &dsa_transport::Stop,
+    mut said: impl FnMut(Value),
+) {
+    let mut starts = service_starts(endpoint);
+    let mut reach = dsa_host_core::follower::Reconnect::new(&mut *starts);
+    while reach.next(stop) {
+        let mut client = match HostApiClient::connect(connector, &build(), Duration::from_secs(10))
+        {
+            Ok(client) => client,
+            Err(why) => {
+                said(json!({ "event": "unreachable", "reason": why.to_string() }));
+                continue;
+            }
+        };
+        let mut told: Option<MemorySnapshot> = None;
+        loop {
+            match client.memory() {
+                Ok(now) => {
+                    if told.as_ref() != Some(&now) {
+                        let mut line = memory_json(&now);
+                        line["event"] = "memory".into();
+                        said(line);
+                        told = Some(now);
+                    }
+                }
+                Err(why @ ClientError::Service { .. }) => {
+                    said(json!({ "event": "error", "reason": why.to_string() }));
+                    told = None;
+                }
+                Err(why) => {
+                    if !stop.is_stopped() {
+                        said(json!({ "event": "unreachable", "reason": why.to_string() }));
+                    }
+                    break;
+                }
+            }
+            if stop.wait_timeout(MEMORY_WATCH_EVERY) {
+                return;
+            }
+        }
+        reach.ended();
+    }
 }
 
 /// What tells `dsa status --watch` that the service at the platform's usual place, or at
