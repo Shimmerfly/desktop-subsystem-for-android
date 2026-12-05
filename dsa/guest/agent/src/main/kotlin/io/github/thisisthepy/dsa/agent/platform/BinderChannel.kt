@@ -38,6 +38,10 @@ private class BinderChannel(
         channel.send(frame)
     }
 
+    override fun touch(pointerId: Int, action: Int, x: Float, y: Float) {
+        channel.touch(pointerId, action, x, y)
+    }
+
     override fun subscribe(onFrame: (ByteArray) -> Unit) {
         val stub = object : IChannelListener.Stub() {
             override fun onFrame(frame: ByteArray?) {
