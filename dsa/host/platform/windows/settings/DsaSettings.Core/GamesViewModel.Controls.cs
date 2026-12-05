@@ -185,9 +185,10 @@ public sealed partial class GamesViewModel
     }
 
     /// <summary>Follows the controllers through <c>dsa gamepads watch</c> until
-    /// <paramref name="cancel"/> stops it, watching again after <paramref name="retry"/> when the
-    /// watch ends. Does nothing without a stream.</summary>
-    public async Task WatchControllersAsync(TimeSpan retry, CancellationToken cancel)
+    /// <paramref name="cancel"/> stops it. When the watch ends, as it does when the service
+    /// restarts, it watches again once <paramref name="turns"/> says a status, not on a timer.
+    /// Does nothing without a stream.</summary>
+    public async Task WatchControllersAsync(StatusTurns turns, CancellationToken cancel)
     {
         if (_stream is null)
         {
@@ -195,6 +196,7 @@ public sealed partial class GamesViewModel
         }
         while (!cancel.IsCancellationRequested)
         {
+            var seen = turns.Count;
             try
             {
                 await foreach (var line in _stream.LinesAsync(DsaService.GamepadsWatchArgs, cancel).ConfigureAwait(true))
@@ -215,7 +217,7 @@ public sealed partial class GamesViewModel
             }
             try
             {
-                await Task.Delay(retry, cancel).ConfigureAwait(true);
+                await turns.AfterAsync(seen, cancel).ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {
