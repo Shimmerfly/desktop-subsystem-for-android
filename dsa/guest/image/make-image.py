@@ -5542,6 +5542,14 @@ VIDEO_PICTURES_PROPERTY_CONTEXT = f"{VIDEO_PICTURES_PROPERTY} u:object_r:dsa_vid
 # The driver's device, which only the codec HAL may open (codec2.cil): it holds the pictures of
 # every app's video. Its type is in memory.cil, which every image carries, so the label is too.
 VIDEO_PICTURES_DEVICE_CONTEXT = "/dev/dsa_video_pictures u:object_r:dsa_video_pictures_device:s0"
+# dsa-channeld sets this to where the memory the host shares for the PDFs apps print is in the VM
+# ("<address>,<length>"), and dsa-memory.rc hands it to the kernel's driver (memory.cil).
+PRINT_DOCUMENTS_PROPERTY = "vendor.dsa.print_documents"
+PRINT_DOCUMENTS_PROPERTY_CONTEXT = (f"{PRINT_DOCUMENTS_PROPERTY} u:object_r:dsa_print_documents_prop:s0 "
+                                    "exact string")
+# The driver's device, which only the agent's domain may open (memory.cil): it holds every app's
+# printed documents. Its type is in memory.cil, which every image carries, so the label is too.
+PRINT_DOCUMENTS_DEVICE_CONTEXT = "/dev/dsa_print_documents u:object_r:dsa_print_documents_device:s0"
 # dsa-channeld sets this to where the two regions of the graphics memory the host shares are in
 # the VM, and dsa-memory.rc hands it to the kernel's driver (memory.cil).
 GRAPHICS_MEMORY_PROPERTY = "vendor.dsa.graphics_memory"
@@ -6986,6 +6994,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     entries.append((r"/dev/dsa_video_pictures", VIDEO_PICTURES_DEVICE_CONTEXT))
     # The kernel's shared graphics memory: every GPU user may open it.
     entries.append((r"/dev/dsa_graphics_memory", GRAPHICS_MEMORY_DEVICE_CONTEXT))
+    # The kernel's shared print documents: the agent alone may open it.
+    entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
     if dxg:
         entries += dxg_vendor_file_contexts(dxg)
     # Usually there already, as /(vendor|system/vendor)/overlay(/.*)?.
@@ -7049,6 +7059,8 @@ def update_vendor_property_contexts(text):
         lines.append(VIDEO_PICTURES_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GRAPHICS_MEMORY_PROPERTY] for line in lines):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
+        lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
