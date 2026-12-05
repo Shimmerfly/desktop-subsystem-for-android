@@ -74,7 +74,9 @@ public sealed partial class DsaService
         _ => SessionState.Unknown,
     };
 
-    private static StatusInfo ReadStatus(JsonElement json) => new(
+    /// <summary>The status in <c>dsa status --json</c>'s shape, which each line of
+    /// <c>dsa status --watch</c> has too.</summary>
+    public static StatusInfo ReadStatus(JsonElement json) => new(
         ParseState(OptionalString(json, "state")),
         OptionalString(json, "last_reason"),
         OptionalString(json, "update_notice"),

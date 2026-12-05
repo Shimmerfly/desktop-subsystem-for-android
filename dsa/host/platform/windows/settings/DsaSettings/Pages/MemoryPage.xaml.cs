@@ -1,14 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
 
 public partial class MemoryPage : Page
 {
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
-
     private static MemoryViewModel ViewModel => App.Memory;
 
     public MemoryPage()
@@ -16,8 +13,11 @@ public partial class MemoryPage : Page
         InitializeComponent();
         DataContext = ViewModel;
         LimitSection.DataContext = App.Settings;
-        _timer.Tick += PollingTimers.Once(ViewModel.RefreshAsync);
-        PollingTimers.Attach(this, _timer);
+        // The report is read again when Android's state changes, which is what moves it most
+        // (a start, a stop, Doze), and when the user asks with Refresh. No process reports how
+        // much memory a VM uses as it changes, so nothing is read on a timer in between.
+        StatusFollow.Attach(this, StatusFollow.Once(news =>
+            news.Kind == StatusNewsKind.Status ? ViewModel.RefreshAsync() : Task.CompletedTask));
         Loaded += async (_, _) =>
         {
             await ViewModel.RefreshAsync();

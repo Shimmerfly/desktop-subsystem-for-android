@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
@@ -10,17 +9,15 @@ namespace Dsa.Settings.Pages;
 /// address.</summary>
 public partial class NetworkPage : Page
 {
-    /// <summary>Reads where adb auto-connect stands while the page is shown.</summary>
-    private readonly DispatcherTimer _adbTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-
     private static SettingsViewModel ViewModel => App.Settings;
 
     public NetworkPage()
     {
         InitializeComponent();
         DataContext = ViewModel;
-        _adbTimer.Tick += PollingTimers.Once(ViewModel.PollAdbAutoConnectAsync);
-        PollingTimers.Attach(this, _adbTimer);
+        // Where adb auto-connect stands is read again when the watch says it moved.
+        StatusFollow.Attach(this, StatusFollow.Once(news =>
+            news.Kind == StatusNewsKind.Settings ? ViewModel.PollAdbAutoConnectAsync() : Task.CompletedTask));
         Loaded += async (_, _) =>
         {
             await ViewModel.LoadAsync();
