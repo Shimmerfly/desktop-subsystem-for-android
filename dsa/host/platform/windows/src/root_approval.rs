@@ -645,7 +645,7 @@ mod os {
         CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
     };
     use dsa_host_core::root_approval::{
-        Account, ApprovalPrompt, ApprovalRequest, PromptAnswer, Purpose,
+        Account, ApprovalPrompt, ApprovalRequest, PromptAnswer,
     };
     use dsa_transport::{Closer, Connector};
     use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
@@ -760,8 +760,9 @@ mod os {
         /// still brings up the prompt, under DSA's own name and icon.
         fn program(&self, request: &ApprovalRequest) -> Result<PathBuf, String> {
             let template = window_host()?;
-            // Switching to owner-only approval is DSA's own request, under its own name.
-            if request.purpose == Purpose::OwnerMode {
+            // Switching to owner-only approval and loosening the install policy are DSA's own
+            // requests, under its own name.
+            if request.asked_by_dsa() {
                 return Ok(template);
             }
             let (package, app) = prompt_program(request);

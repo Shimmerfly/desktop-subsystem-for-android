@@ -119,6 +119,10 @@ pub enum Purpose {
     /// an administrator (owner-only approval). Asked of an administrator once, by DSA itself
     /// rather than an app.
     OwnerMode,
+    /// Loosening the computer's app install policy: a freer install mode, or a certificate
+    /// added to the allowlist. Asked of an administrator once, by DSA itself; `command` holds
+    /// what changes, in words.
+    InstallPolicy,
 }
 
 /// What the administrator prompt is asked about, with what the prompt shows.
@@ -252,6 +256,26 @@ impl ApprovalRequest {
             ..Default::default()
         }
         .with_language(language)
+    }
+
+    /// The request to loosen the computer's app install policy, `what` saying what changes, in
+    /// `language` (a BCP 47 tag). DSA asks it in its own name, with its own icon.
+    pub fn install_policy(what: &str, language: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            app: AppInfo {
+                label: "Desktop Subsystem for Android".to_string(),
+                ..Default::default()
+            },
+            purpose: Purpose::InstallPolicy,
+            command: vec![what.to_string()],
+            ..Default::default()
+        }
+        .with_language(language)
+    }
+
+    /// Whether DSA asks this itself, under its own name and icon, rather than an app.
+    pub fn asked_by_dsa(&self) -> bool {
+        matches!(self.purpose, Purpose::OwnerMode | Purpose::InstallPolicy)
     }
 
     /// The sentence of the owner check in `language`: the account's owner confirms it is them
@@ -402,6 +426,9 @@ impl ApprovalRequest {
             Purpose::OwnerMode => crate::ui_text::root_approval::owner_words(language)
                 .mode_command
                 .to_string(),
+            Purpose::InstallPolicy => crate::ui_text::install_policy::words(language)
+                .loosen_command
+                .to_string(),
         }
     }
 
@@ -420,6 +447,10 @@ impl ApprovalRequest {
         match self.purpose {
             Purpose::KeepRoot => "root without asking each time".to_string(),
             Purpose::OwnerMode => "owner-only approval of its root requests".to_string(),
+            Purpose::InstallPolicy => format!(
+                "loosening the app install policy ({})",
+                self.command.join(", ")
+            ),
             Purpose::Run if self.command.is_empty() => command_text(&[], self.interactive),
             Purpose::Run => format!("`{}`", self.command_line()),
         }
@@ -438,6 +469,12 @@ impl ApprovalRequest {
             return crate::ui_text::root_approval::owner_words(language)
                 .mode
                 .to_string();
+        }
+        if self.purpose == Purpose::InstallPolicy {
+            return fill(
+                crate::ui_text::install_policy::words(language).loosen,
+                &[("what", &self.command.join(", "))],
+            );
         }
         let words = prompt_words(language);
         // Only a command is named in the sentence; a shell and keeping root have sentences of
@@ -463,7 +500,9 @@ impl ApprovalRequest {
                 .collect::<Vec<_>>()
                 .join(", ");
             let sentence = match self.purpose {
-                Purpose::KeepRoot | Purpose::OwnerMode => words.shared_keep_root,
+                Purpose::KeepRoot | Purpose::OwnerMode | Purpose::InstallPolicy => {
+                    words.shared_keep_root
+                }
                 Purpose::Run if self.command.is_empty() => words.shared_shell,
                 Purpose::Run => words.shared_run,
             };
@@ -481,7 +520,7 @@ impl ApprovalRequest {
             _ => fill(words.android_app, &[("app", &named(&self.app))]),
         };
         let sentence = match self.purpose {
-            Purpose::KeepRoot | Purpose::OwnerMode => words.keep_root,
+            Purpose::KeepRoot | Purpose::OwnerMode | Purpose::InstallPolicy => words.keep_root,
             Purpose::Run if self.command.is_empty() => words.open_shell,
             Purpose::Run => words.run,
         };
@@ -2010,6 +2049,15 @@ impl RootApproval {
                 "root: {} {}: switching to owner-only approval of root requests: {how}",
                 utc_stamp(since_epoch),
                 self.user,
+            ));
+            return;
+        }
+        if request.purpose == Purpose::InstallPolicy {
+            (self.log)(&format!(
+                "install policy: {} {}: {}: {how}",
+                utc_stamp(since_epoch),
+                self.user,
+                request.what(),
             ));
             return;
         }

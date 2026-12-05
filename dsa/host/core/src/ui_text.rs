@@ -7,6 +7,7 @@
 
 pub mod bluetooth_pairing;
 pub mod caption;
+pub mod install_policy;
 pub mod key_map;
 pub mod pin_shortcut;
 pub mod root_approval;

@@ -1279,6 +1279,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
     use dsa_host_core::graphics_state::GraphicsState;
     use dsa_host_core::host_api::SettingsReport;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             vulkan_driver: "dozen".into(),
             ..Default::default()
@@ -1473,6 +1474,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::host_certificates::ImportedCertificate;
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -1513,6 +1515,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::touch_gestures::TouchGesturesState;
     let report = |state: TouchGesturesState| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -4601,6 +4604,7 @@ fn fr29_android_files_open_as_a_dav_location_on_linux() {
 fn fr15_settings_say_where_program_updates_come_from() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: ServiceFacts {
             version: "0.0.9".into(),
@@ -5233,6 +5237,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = |prereleases: bool, available: bool| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             prerelease_updates: prereleases,
             ..Default::default()
@@ -5274,6 +5279,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
     use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
     let report = SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings {
             root_elevation: true,
             ..Default::default()
@@ -5318,6 +5324,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
     use dsa_host_core::host_api::SettingsReport;
     use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
     let report = |unrecorded: bool| SettingsReport {
+        install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
         facts: Default::default(),
         network: None,
@@ -5357,6 +5364,7 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
     use dsa_host_core::host_api::SettingsReport;
     for mode in ["admin", "owner"] {
         let report = SettingsReport {
+            install: Default::default(),
             settings: dsa_host_core::settings::Settings::default(),
             facts: Default::default(),
             network: None,

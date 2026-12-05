@@ -1236,6 +1236,19 @@ impl UserAndroid for UpdatingAndroid {
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         UserAndroid::approve_keep_root(&*self.session, package)
     }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        UserAndroid::approve_owner_mode(&*self.session)
+    }
+    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
+        UserAndroid::approve_install_policy(&*self.session, what)
+    }
+    fn set_install_policy(
+        &self,
+        policy: crate::install_policy::InstallPolicy,
+        locks: crate::install_policy::Locks,
+    ) {
+        UserAndroid::set_install_policy(&*self.session, policy, locks)
+    }
     fn android_files(&self) -> Result<String, String> {
         UserAndroid::android_files(&*self.session)
     }
