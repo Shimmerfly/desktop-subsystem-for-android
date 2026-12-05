@@ -2027,3 +2027,17 @@ msgstr "Tastenbelegung importieren"
 
 msgid "DSA key maps (*.json)"
 msgstr "DSA-Tastenbelegungen (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Wer Root-Anfragen genehmigt"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Eine Einstellung Ihres Kontos. Ein Administrator genehmigt jede Anfrage, und hat ein anderes Konto genehmigt, folgt Ihr eigenes Passwort. Mit Nur Sie prüft nur Ihr eigenes Passwort, dass Sie es sind.
+Der Wechsel zu Nur Sie braucht einmal die Genehmigung eines Administrators; der Wechsel zurück braucht keine."
+
+msgid "An administrator (default)"
+msgstr "Ein Administrator (Standard)"
+
+msgid "Only you"
+msgstr "Nur Sie"

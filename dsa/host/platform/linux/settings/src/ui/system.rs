@@ -480,6 +480,7 @@ struct Switches {
     input_trace: Switch,
     resize_trace: Switch,
     root_elevation: Switch,
+    root_approval: Combo,
     root_restart: adw::ActionRow,
     root_log: adw::ActionRow,
     /// Root elevation as the page first read it, to tell when a change waits for the next
@@ -716,6 +717,26 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         tr("Off by default. An app you allow under Apps can run commands as root once an administrator approves, as with sudo.\nThe Android image, its build properties and SELinux stay as they are."),
     );
     root_group.add(&root_elevation.row);
+    // Who approves this account's root requests: the account's own choice. Switching to only
+    // you asks the service, which asks an administrator once through polkit.
+    let root_approval = {
+        let (ctx, show) = (ctx.clone(), show.clone());
+        Combo::new(
+            &tr("Who approves root requests"),
+            &tr("Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."),
+            move |index| {
+                let Some(mode) = view::ROOT_APPROVALS.get(index as usize).copied() else {
+                    return;
+                };
+                let show = show.clone();
+                request(&ctx, move |c| c.set("root-approval", mode), move |r| show(r));
+            },
+        )
+    };
+    root_approval.set(&view::root_approval_choices(), 0);
+    root_approval.row.set_sensitive(false);
+    root_group.add(&root_approval.row);
     let root_restart = action_row(
         &tr("Restart Android to apply"),
         &tr("Root access changes from the next start of Android. Stop Android on the General page, then open an app."),
@@ -845,6 +866,7 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         input_trace,
         resize_trace,
         root_elevation,
+        root_approval,
         root_restart,
         root_log,
         root_at_start: Cell::new(None),
@@ -1471,6 +1493,12 @@ fn apply(s: &Switches, now: &Settings) {
     s.input_trace.set(now.input_trace);
     s.resize_trace.set(now.resize_trace);
     s.root_elevation.set(now.root_elevation);
+    s.root_approval.set(
+        &view::root_approval_choices(),
+        view::root_approval_index(&now.root_approval),
+    );
+    // The mode does nothing while root elevation is off for the computer.
+    s.root_approval.row.set_sensitive(now.root_elevation);
     if s.root_at_start.get().is_none() {
         s.root_at_start.set(Some(now.root_elevation));
     }

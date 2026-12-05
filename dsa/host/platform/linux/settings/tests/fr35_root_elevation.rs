@@ -204,3 +204,42 @@ fn fr35_remember_without_an_administrators_approval_is_refused_with_the_services
     let failure = c.set_app_root("com.example.backup", "ask").unwrap_err();
     assert_eq!(failure.problem, Problem::ServiceUnreachable);
 }
+
+#[test]
+fn fr35_owner_mode_needs_one_admin_approval_and_is_the_accounts_own_choice() {
+    // A service from before the mode, or an account that never chose: admin, first.
+    assert_eq!(
+        Settings::read(&json!({ "version": "1.0.0" })).root_approval,
+        "admin"
+    );
+    assert_eq!(
+        Settings::read(&json!({ "root_approval": "owner" })).root_approval,
+        "owner"
+    );
+    assert_eq!(view::ROOT_APPROVALS, ["admin", "owner"]);
+    assert_eq!(
+        view::root_approval_choices().len(),
+        view::ROOT_APPROVALS.len()
+    );
+    assert_eq!(view::root_approval_index("admin"), 0);
+    assert_eq!(view::root_approval_index("owner"), 1);
+    assert_eq!(view::root_approval_index("something else"), 0);
+
+    // The account's own choice goes to the user's own dsa; the service asks an administrator
+    // for the switch through polkit, so no pkexec is needed for it.
+    let user = Fake::new(&[(
+        "settings set root-approval owner --json",
+        Ok(json!({ "root_elevation": true, "root_approval": "owner" })),
+    )]);
+    let elevated = Fake::new(&[]);
+    let c = Client::new(user.clone(), elevated.clone(), true);
+    assert_eq!(
+        c.set("root-approval", "owner").unwrap().root_approval,
+        "owner"
+    );
+    assert_eq!(
+        user.calls(),
+        vec!["settings set root-approval owner --json"]
+    );
+    assert!(elevated.calls().is_empty());
+}

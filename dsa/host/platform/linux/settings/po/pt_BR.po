@@ -2027,3 +2027,17 @@ msgstr "Importar um mapeamento de teclas"
 
 msgid "DSA key maps (*.json)"
 msgstr "Mapeamentos de teclas do DSA (*.json)"
+
+msgid "Who approves root requests"
+msgstr "Quem aprova as solicitações de root"
+
+msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
+Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr "Uma configuração da sua conta. Um administrador aprova cada solicitação e, se outra conta aprovar, depois a sua própria senha. Com Só você, só a sua própria senha confirma que é você.
+Mudar para Só você precisa da aprovação de um administrador uma vez; voltar não precisa."
+
+msgid "An administrator (default)"
+msgstr "Um administrador (padrão)"
+
+msgid "Only you"
+msgstr "Só você"
