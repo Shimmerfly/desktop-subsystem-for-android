@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer, Purpose};
+use dsa_host_core::root_approval::{Account, ApprovalRequest, Approver, PromptAnswer, Purpose};
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::ui_text::root_approval::AskedWords;
 use dsa_host_windows::root_approval::{
-    answer_of_exit, approval_arguments, exit, helper_mode, is_pipe_name, pipe_name, prompt_program,
-    screen_reader_of_exit, wait_for_answer, HelperMode, PromptProcess, APPROVAL_ARGUMENT,
-    APPROVED_ARGUMENT, RECEIVED, SCREEN_READER_ARGUMENT, SHARED_PROGRAM_KEY, SHELL_PROGRAM_KEY,
-    SYSTEM_PROGRAM_KEY,
+    admin_approval, answer_of_exit, approval_arguments, exit, helper_mode, is_pipe_name,
+    owner_arguments, owner_pipe_sddl, pipe_name, prompt_program, screen_reader_of_exit, uac_on,
+    wait_for_answer, wait_for_delivery, Delivered, HelperMode, PromptProcess, APPROVAL_ARGUMENT,
+    APPROVED_ARGUMENT, NO_DIALOG, RECEIVED, SCREEN_READER_ARGUMENT, SHARED_PROGRAM_KEY,
+    SHELL_PROGRAM_KEY, SYSTEM_PROGRAM_KEY,
 };
 use dsa_host_windows::ui_language::UiLanguage;
 use dsa_transport::local::{self, Peer};
@@ -386,4 +387,151 @@ fn fr18_the_time_the_prompt_has_reaches_the_window_program() {
         panic!("the program was not asked to approve");
     };
     assert_eq!(read.seconds, 300);
+}
+
+/// The account Android belongs to, in the tests below.
+const SESSION_USER: &str = "S-1-5-21-1-2-3-1001";
+
+fn named(sid: &str) -> String {
+    match sid {
+        SESSION_USER => "PC\\ann".into(),
+        _ => "PC\\admin".into(),
+    }
+}
+
+/// Delivers `said` on the pipe as `peer`, and returns what the service read.
+fn delivered_as(peer: Peer, said: Vec<u8>) -> Result<Delivered, PromptAnswer> {
+    let (mut listener, connector) = local::pair();
+    let pipe = secret();
+    let sender = {
+        let mut connector = connector.clone();
+        thread::spawn(move || {
+            let mut client = connector.connect_as(peer).unwrap();
+            client.send(&said).unwrap();
+            let _ = client.recv(Some(Duration::from_secs(5)));
+        })
+    };
+    let mut program = FakeProgram::running();
+    let got = wait_for_delivery(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_secs(5),
+        &|peer| peer.administrator,
+    );
+    sender.join().unwrap();
+    drop(connector);
+    got
+}
+
+#[test]
+fn fr35_the_elevated_tokens_account_decides_whether_the_owner_is_checked() {
+    let pipe = secret();
+    // The session user elevated their own token (a consent click): one dialog.
+    let own = delivered_as(
+        Peer {
+            user: SESSION_USER.into(),
+            administrator: true,
+        },
+        pipe.as_bytes().to_vec(),
+    )
+    .unwrap();
+    assert_eq!(own.sid, SESSION_USER);
+    let approval = admin_approval(&own, SESSION_USER, &named);
+    assert!(!approval.needs_owner_check());
+    assert_eq!(
+        approval.approver,
+        Approver::Account(Account::new(SESSION_USER, "PC\\ann"))
+    );
+
+    // Another administrator's credentials: the elevated token is theirs, so the owner check
+    // follows, and both accounts are named.
+    let other = delivered_as(administrator(), pipe.as_bytes().to_vec()).unwrap();
+    let approval = admin_approval(&other, SESSION_USER, &named);
+    assert!(approval.needs_owner_check());
+    assert_eq!(approval.approver_shown(), "PC\\admin (S-1-5-21-1-2-3-500)");
+    assert_eq!(approval.owner, Account::new(SESSION_USER, "PC\\ann"));
+}
+
+#[test]
+fn fr35_with_uac_off_the_approval_says_no_dialog_was_shown() {
+    let pipe = secret();
+    let said: Vec<u8> = [pipe.as_bytes(), NO_DIALOG].concat();
+    let delivered = delivered_as(
+        Peer {
+            user: SESSION_USER.into(),
+            administrator: true,
+        },
+        said,
+    )
+    .unwrap();
+    assert!(delivered.no_dialog);
+    let approval = admin_approval(&delivered, SESSION_USER, &named);
+    assert_eq!(approval.approver, Approver::NoDialog);
+    // No dialog means the owner check is the one check.
+    assert!(approval.needs_owner_check());
+    // Without administrator rights, saying it approves nothing.
+    let refused = delivered_as(
+        Peer {
+            user: SESSION_USER.into(),
+            administrator: false,
+        },
+        [pipe.as_bytes(), NO_DIALOG].concat(),
+    );
+    assert!(refused.is_err());
+}
+
+#[test]
+fn fr35_the_uac_policy_is_read_from_its_value() {
+    assert!(!uac_on(Some(0)));
+    assert!(uac_on(Some(1)));
+    // Unreadable: on, as Windows has it by default.
+    assert!(uac_on(None));
+}
+
+#[test]
+fn fr35_the_owner_check_answers_only_as_the_session_user() {
+    assert_eq!(
+        owner_pipe_sddl(SESSION_USER),
+        format!("D:P(A;;GA;;;SY)(A;;GA;;;{SESSION_USER})")
+    );
+    let pipe = secret();
+    let words = AskedWords {
+        label: "Backup".into(),
+        detail: "com.example.backup".into(),
+        command: "id".into(),
+        language: UiLanguage::Korean,
+        seconds: 55,
+    };
+    let args: Vec<String> = owner_arguments(&pipe, &words)
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        helper_mode(&args),
+        Some(HelperMode::Owner {
+            pipe: pipe.clone(),
+            words,
+        })
+    );
+    // An administrator, or another account, cannot pass the owner's check for them.
+    let (mut listener, mut connector) = local::pair();
+    let mut stranger = connector.connect_as(administrator()).unwrap();
+    stranger.send(pipe.as_bytes()).unwrap();
+    let mut program = FakeProgram::running();
+    let got = wait_for_delivery(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_millis(400),
+        &|peer| peer.user == SESSION_USER,
+    );
+    assert_eq!(got, Err(PromptAnswer::TimedOut));
+    // Neither Hello nor the credential prompt could be shown: the check fails, it does not
+    // pass.
+    assert!(matches!(
+        answer_of_exit(exit::OWNER_CHECK_UNAVAILABLE),
+        PromptAnswer::Unavailable(_)
+    ));
+    assert_eq!(answer_of_exit(exit::REFUSED), PromptAnswer::Denied);
 }
