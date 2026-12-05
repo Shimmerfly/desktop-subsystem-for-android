@@ -41,7 +41,7 @@ diff --git a/ta/src/device.rs b/ta/src/device.rs
 diff --git a/ta/src/lib.rs b/ta/src/lib.rs
 --- a/ta/src/lib.rs
 +++ b/ta/src/lib.rs
-@@ -443,18 +443,59 @@ impl KeyMintTa {
+@@ -443,18 +443,56 @@ impl KeyMintTa {
          let hidden = tag::hidden(params, self.root_of_trust()?)?;
          let slot = encrypted_keyblob.secure_deletion_slot();
          let root_kek = self.root_kek(encrypted_keyblob.kek_context())?;
@@ -57,10 +57,7 @@ diff --git a/ta/src/lib.rs b/ta/src/lib.rs
 -            hidden,
 -        )?;
 -        Ok(KeyBlobDecryptionResult { keyblob, slot, kek_context_is_outdated })
-+        let sdd_mgr = match &self.dev.sdd_mgr {
-+            None => None,
-+            Some(mr) => Some(&**mr),
-+        };
++        let sdd_mgr = self.dev.sdd_mgr.as_deref();
 +        let error = match keyblob::decrypt(
 +            sdd_mgr,
 +            &*self.imp.aes,
