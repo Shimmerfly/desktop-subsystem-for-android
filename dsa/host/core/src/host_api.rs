@@ -8479,6 +8479,17 @@ pub fn ensure_android_for_app(
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
+/// Tells the service that the caller has just started listening on its Android's device port
+/// `port` (sound, video decoding, sensors, cameras), so a guest HAL that found no host there
+/// connects now. Every host's window manager or device lender calls this right after it binds
+/// a device port, for each VM it binds one for. `api` reaches the service and `build` names
+/// the caller. An error says why the service could not be told; the port serves all the same.
+pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
+    HostApiClient::connect(api, build, Duration::from_secs(5))
+        .and_then(|mut client| client.report_device_port(port))
+        .map_err(|e| format!("the service was not told of device port {port}: {e}"))
+}
+
 /// The client end of the local API.
 pub struct HostApiClient {
     connection: Box<dyn Connection>,

@@ -128,3 +128,75 @@ fn fr26_a_device_port_the_host_listens_on_while_the_guest_boots_is_told_at_once(
     assert!(ports_heard(&mut guest, Duration::from_millis(300)).is_empty());
     session.stop();
 }
+
+/// An Android that records the device ports the host says it listens on.
+#[derive(Default)]
+struct Listening {
+    ports: Mutex<Vec<u32>>,
+}
+
+impl dsa_host_core::host_api::UserAndroid for Listening {
+    fn state(&self) -> dsa_host_core::session::SessionState {
+        dsa_host_core::session::SessionState::Starting
+    }
+    fn last_reason(&self) -> Option<String> {
+        None
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn pointer(
+        &self,
+        _: &dsa_host_core::input::PointerEvent,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn key(
+        &self,
+        _: &dsa_host_core::keys::KeyEvent,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn ime(
+        &self,
+        _: &dsa_host_core::ime::ImeEvent,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn share_clipboard(&self, _: bool) {}
+    fn host_clipboard(&self, _: String) {}
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
+    }
+    fn device_port_listening(&self, port: u32) {
+        self.ports.lock().unwrap().push(port);
+    }
+}
+
+#[test]
+fn fr26_the_window_manager_or_device_lender_tells_the_users_android_of_each_port_it_binds() {
+    use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
+    use dsa_host_core::host_api_conformance::RunningService;
+    use dsa_transport::local;
+
+    let android = Arc::new(Listening::default());
+    let (listener, mut connector) = local::pair();
+    let shared = Arc::clone(&android);
+    let androids = Arc::new(PerUser::new(move |_: &str| {
+        Ok(Arc::clone(&shared) as Arc<dyn UserAndroid>)
+    }));
+    let service = HostApiService::new(androids, "test service").with_settings(
+        Arc::new(dsa_host_core::settings::MemorySettings::default()),
+        ServiceFacts::default(),
+    );
+    let _service = RunningService::start_service(Box::new(listener), service);
+
+    // Answered while Android still boots: its HALs are the ones waiting for the word.
+    dsa_host_core::host_api::report_device_port(&mut connector, "test", CAMERA_PORT)
+        .expect("the service is told");
+    dsa_host_core::host_api::report_device_port(&mut connector, "test", AUDIO_PORT)
+        .expect("the service is told");
+    assert_eq!(
+        *android.ports.lock().unwrap(),
+        vec![CAMERA_PORT, AUDIO_PORT]
+    );
+}
