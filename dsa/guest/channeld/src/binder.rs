@@ -100,6 +100,8 @@ struct Ndk {
     AParcel_readStrongBinder:
         unsafe extern "C" fn(*const AParcel, *mut *mut AIBinder) -> binder_status_t,
     AParcel_writeInt32: unsafe extern "C" fn(*mut AParcel, i32) -> binder_status_t,
+    AParcel_readInt32: unsafe extern "C" fn(*const AParcel, *mut i32) -> binder_status_t,
+    AParcel_readFloat: unsafe extern "C" fn(*const AParcel, *mut f32) -> binder_status_t,
     AParcel_writeString: unsafe extern "C" fn(*mut AParcel, *const c_char, i32) -> binder_status_t,
     AParcel_writeStatusHeader:
         unsafe extern "C" fn(*mut AParcel, *const AStatus) -> binder_status_t,
@@ -174,6 +176,8 @@ impl Ndk {
             AParcel_writeByteArray,
             AParcel_readStrongBinder,
             AParcel_writeInt32,
+            AParcel_readInt32,
+            AParcel_readFloat,
             AParcel_writeString,
             AParcel_writeStatusHeader,
             AStatus_newOk,
@@ -477,6 +481,26 @@ unsafe fn transact(
                 service.router.remove(id);
             }
             write_status(ndk, output, None)
+        }
+        aidl::TOUCH => {
+            let (mut pointer_id, mut action, mut x, mut y) = (0i32, 0i32, 0f32, 0f32);
+            for read in [
+                (ndk.AParcel_readInt32)(input, &mut pointer_id),
+                (ndk.AParcel_readInt32)(input, &mut action),
+                (ndk.AParcel_readFloat)(input, &mut x),
+                (ndk.AParcel_readFloat)(input, &mut y),
+            ] {
+                if read != STATUS_OK {
+                    return read;
+                }
+            }
+            let peer = Peer((ndk.AIBinder_getCallingPid)());
+            match service.router.key_map_touch(peer, pointer_id, action, x, y) {
+                Ok(()) => write_status(ndk, output, None),
+                Err(error) => {
+                    write_status(ndk, output, Some((EX_ILLEGAL_ARGUMENT, &error.to_string())))
+                }
+            }
         }
         aidl::GET_INTERFACE_VERSION => {
             let written = write_status(ndk, output, None);
