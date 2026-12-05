@@ -7661,7 +7661,6 @@ fn geocode_until_answered(
 fn fr36_network_location_and_geocoder_come_from_the_host() {
     use dsa_host_core::geocode;
     use dsa_protocol::control::{GeocodeRequest, GeocodeStatus, LocationRequest};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7691,9 +7690,9 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     // session, from the boundary data the host keeps.
     let (_service, connector) = service_over(&session);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        let (seen, stop) = (Arc::clone(&seen), stop.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut geocoder = RecordingGeocoder {
@@ -7801,7 +7800,7 @@ fn fr36_network_location_and_geocoder_come_from_the_host() {
     assert_eq!(invalid.request_id, 9);
     assert_eq!(invalid.status, GeocodeStatus::Invalid as i32);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
 }
 
@@ -7873,7 +7872,6 @@ fn shared_text(text: &str) -> dsa_protocol::control::DragItem {
 #[test]
 fn fr36_sharing_hands_content_to_the_host_share_ui() {
     use dsa_protocol::control::{DragData, DragEnd, ShareOutcome, ShareToHost};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let session = Arc::new(session);
@@ -7881,9 +7879,9 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     let spool = std::env::temp_dir().join(format!("dsa-share-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spool);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let watcher = {
-        let (seen, stop, spool) = (Arc::clone(&seen), Arc::clone(&stop), spool.clone());
+        let (seen, stop, spool) = (Arc::clone(&seen), stop.clone(), spool.clone());
         thread::spawn(move || {
             let mut connector = connector;
             let mut ui = FakeShareUi { seen };
@@ -7976,7 +7974,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     assert_eq!(content.links, vec!["https://example.com/trip".to_string()]);
     assert_eq!(files, &vec![("photo.jpg".to_string(), photo)]);
 
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     watcher.join().unwrap();
     let _ = std::fs::remove_dir_all(&spool);
 }

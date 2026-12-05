@@ -18,15 +18,16 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::time::{Duration, SystemTime};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::drag::{self, DragChunk, DragItem, DragRead};
-use crate::host_api::HostApiClient;
+use crate::follower::wait;
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The most items one share carries.
 pub const MAX_SHARE_ITEMS: usize = 100;
@@ -404,8 +405,6 @@ pub fn share_one(
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the watch waits for a share before it looks at `stop` again.
-const POLL: Duration = Duration::from_millis(200);
 /// How long the watcher waits before it connects again.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -416,14 +415,15 @@ pub fn serve(
     build: &str,
     ui: &mut dyn ShareUi,
     spool: &Path,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, ANSWER)
-            .and_then(|client| client.watch_shares());
-        let mut stream = match stream {
+            .and_then(|client| client.watch_shares())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
@@ -435,12 +435,16 @@ pub fn serve(
             }
         };
         warned = false;
-        while !stop.load(Ordering::Relaxed) {
-            let request = match stream.next(POLL) {
+        // The watch waits for the next share with no time limit; the stop ends it at once.
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            let request = match stream.next(UNTIL_CLOSED) {
                 Ok(None) => continue,
                 Ok(Some(request)) => request,
                 Err(why) => {
-                    log(&format!("share: the service connection ended: {why}"));
+                    if !stop.is_stopped() {
+                        log(&format!("share: the service connection ended: {why}"));
+                    }
                     break;
                 }
             };
@@ -485,15 +489,5 @@ pub fn serve(
             }
         }
         wait(stop, RETRY);
-    }
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(step);
-        waited += step;
     }
 }

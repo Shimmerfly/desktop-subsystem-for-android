@@ -124,3 +124,42 @@ fn pr5_a_stopped_service_ends_its_streams_at_once() {
         stopped.elapsed()
     );
 }
+
+/// Opens nothing: the follower below only waits.
+struct NoBrowser;
+
+impl dsa_host_core::links::LinkOpener for NoBrowser {
+    fn open(&mut self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn nfr3_a_follower_waiting_on_its_stream_ends_at_once_on_stop() {
+    let (_service, _androids, connector) = service();
+    let stop = dsa_transport::Stop::new();
+    let following = stop.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let follower = thread::spawn(move || {
+        let mut connector = As(connector, "dave");
+        dsa_host_core::links::follow(&mut connector, "test", &mut NoBrowser, &following, &|_| {});
+        let _ = done.send(());
+    });
+    // The watch is up and waits for a link with no time limit.
+    thread::sleep(QUIET);
+    assert!(
+        finished.try_recv().is_err(),
+        "the follower ended before the stop"
+    );
+    let stopped = Instant::now();
+    stop.stop();
+    finished
+        .recv_timeout(WAIT)
+        .expect("the stop did not end the follower's wait");
+    assert!(
+        stopped.elapsed() < Duration::from_secs(1),
+        "the follower took {:?} to end after the stop",
+        stopped.elapsed()
+    );
+    follower.join().unwrap();
+}

@@ -46,13 +46,13 @@ pub fn print_one(job: PrintJob, print: &Print, withdrawn: &AtomicBool) -> PrintO
 
 /// Prints the documents of the user's Android until `stop`, reconnecting to the service
 /// whenever the connection ends. Each job prints on a thread of its own.
-pub fn serve(mut connector: Box<dyn Connector>, print: Print, stop: Arc<AtomicBool>, log: Log) {
+pub fn serve(mut connector: Box<dyn Connector>, print: Print, stop: dsa_transport::Stop, log: Log) {
     let run: PrintRun = Arc::new(move |job, withdrawn| print_one(job, &print, withdrawn));
     follow_print_jobs(
         &mut *connector,
         &FOLLOWING,
         &run,
-        &stop,
+        stop.flag(),
         &|time| super::wait(&stop, time),
         &log,
     );

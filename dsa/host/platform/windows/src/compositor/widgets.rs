@@ -51,7 +51,7 @@
 //! every host shares (`dsa_host_core::widget_windows`); what is here is Windows' own: the
 //! layered windows, their place in the z-order and their Fluent drawing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -278,11 +278,11 @@ pub fn menu_anchor(at: MenuAt, shown: ScreenRect) -> (super::fluent_menu::Anchor
 pub fn sync(
     connector: Box<dyn Connector>,
     windows: &mut dyn WidgetWindows,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log: widget_windows::Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
-    widget_windows::sync(connector, windows, stop, BUILD, log);
+    widget_windows::sync(connector, windows, &stop, BUILD, log);
 }
 
 /// The widget windows: Win32 layered windows on a thread of their own, which the watch
@@ -290,7 +290,7 @@ pub fn sync(
 #[cfg(windows)]
 pub struct WindowsWidgetWindows {
     commands: std::sync::mpsc::Sender<WindowCommand>,
-    reports: std::sync::mpsc::Receiver<WindowReport>,
+    reports: dsa_host_core::queue::Receiver<WindowReport>,
     controller: Arc<std::sync::atomic::AtomicIsize>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -304,7 +304,7 @@ impl WindowsWidgetWindows {
         trees: Option<super::widget_automation::TreeConnect>,
     ) -> Result<WindowsWidgetWindows, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
-        let (report_tx, reports) = std::sync::mpsc::channel();
+        let (report_tx, reports) = dsa_host_core::queue::channel();
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let controller = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let slot = Arc::clone(&controller);
@@ -333,6 +333,10 @@ impl WindowsWidgetWindows {
 
 #[cfg(windows)]
 impl WidgetWindows for WindowsWidgetWindows {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         if self.commands.send(command).is_ok() {
             win::wake(self.controller.load(Ordering::SeqCst));
@@ -540,7 +544,7 @@ mod win {
 
     struct State {
         commands: Receiver<WindowCommand>,
-        reports: Sender<WindowReport>,
+        reports: dsa_host_core::queue::Sender<WindowReport>,
         windows: HashMap<isize, Window>,
         by_id: HashMap<i32, isize>,
         class: Vec<u16>,
@@ -936,7 +940,7 @@ mod win {
     pub(super) fn run(
         slot: Arc<AtomicIsize>,
         commands: Receiver<WindowCommand>,
-        reports: Sender<WindowReport>,
+        reports: dsa_host_core::queue::Sender<WindowReport>,
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
         trees: Option<TreeConnect>,
@@ -3506,10 +3510,10 @@ mod tests {
             .push(WindowReport::Reconfigure {
                 widget_id: weather.widget_id,
             });
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = dsa_transport::Stop::new();
         let syncing = {
             let mut windows = windows.clone();
-            let stop = Arc::clone(&stop);
+            let stop = stop.clone();
             thread::spawn(move || sync(Box::new(connector), &mut windows, stop, None))
         };
         let deadline = Instant::now() + wait;
@@ -3520,7 +3524,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
         syncing.join().unwrap();
         assert_eq!(
             *android.widget_reconfigures.lock().unwrap(),
@@ -3543,9 +3547,17 @@ mod tests {
     struct Scripted {
         commands: Arc<std::sync::Mutex<Vec<WindowCommand>>>,
         pending: Arc<std::sync::Mutex<Vec<WindowReport>>>,
+        bell: Arc<std::sync::Mutex<Option<dsa_host_core::queue::Bell>>>,
     }
 
     impl WidgetWindows for Scripted {
+        fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+            *self.bell.lock().unwrap() = Some(bell.clone());
+            if !self.pending.lock().unwrap().is_empty() {
+                bell.ring();
+            }
+        }
+
         fn command(&mut self, command: WindowCommand) {
             self.commands.lock().unwrap().push(command);
         }
@@ -4319,10 +4331,13 @@ mod tests {
         let report = placed_report(placed.widget_id, resized, dpi);
         let windows = Scripted::default();
         windows.pending.lock().unwrap().push(report);
-        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(bell) = windows.bell.lock().unwrap().as_ref() {
+            bell.ring();
+        }
+        let stop = dsa_transport::Stop::new();
         let syncing = {
             let mut windows = windows.clone();
-            let stop = Arc::clone(&stop);
+            let stop = stop.clone();
             thread::spawn(move || sync(Box::new(connector), &mut windows, stop, None))
         };
         let expected = WidgetSize::of_pixels(new_width, height as u32, android_density(dpi));
@@ -4338,7 +4353,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
         syncing.join().unwrap();
         assert_eq!(expected.width_dp, dp_of_px(new_width as i32, dpi));
         assert_eq!(expected.height_dp, 170);

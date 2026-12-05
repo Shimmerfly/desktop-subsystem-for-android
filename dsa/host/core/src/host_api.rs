@@ -61,7 +61,7 @@ use dsa_protocol::host_api::{
     client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
 };
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Connection, Connector, FrameSender, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
 /// How setting an app's root level went, as [`HostApiClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -2106,6 +2106,97 @@ pub(crate) fn pass_on<T>(queue: &Receiver<T>, mut send: impl FnMut(T) -> bool) -
         }
     }
 }
+
+/// The time a stream's `next` waits that has no limit: it returns only with what comes, when
+/// the stream ends, or when its closer is used.
+pub const UNTIL_CLOSED: Duration = Duration::MAX;
+
+/// The time limit a client's read passes to the transport: none for [`UNTIL_CLOSED`].
+pub(crate) fn wait_limit(timeout: Duration) -> Option<Duration> {
+    (timeout != UNTIL_CLOSED).then_some(timeout)
+}
+
+/// The sending half of a stream from the service, from its `sender`: one thread sends on it
+/// while another waits in the stream's `next`.
+pub struct StreamSender(Box<dyn FrameSender>);
+
+impl StreamSender {
+    /// Sends `body` on the stream.
+    pub fn send(&mut self, body: Body) -> Result<(), ClientError> {
+        self.0
+            .send(&encode(&Envelope { body: Some(body) }))
+            .map_err(ClientError::Transport)
+    }
+
+    /// Says that the host's clipboard got `clip`, as [`ClipboardStream::send`] and
+    /// [`ClipboardStream::send_image`] do.
+    pub fn send_clip(&mut self, clip: &Clip) -> Result<(), ClientError> {
+        match clip {
+            Clip::Text(text) => self.send(Body::ClipboardText(types::ClipboardText {
+                text: text.clone(),
+            })),
+            Clip::Image(png) => {
+                crate::clipboard::check_image(png).map_err(ClientError::Malformed)?;
+                self.send(Body::ClipboardImage(types::ClipboardImage {
+                    png: png.to_vec(),
+                }))
+            }
+        }
+    }
+
+    /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.
+    pub fn send_language(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
+            control: dsa_protocol::encode(answer),
+        }))
+    }
+
+    /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
+    pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+            control: dsa_protocol::encode(message),
+        }))
+    }
+}
+
+/// Gives the client streams the two handles a follower needs to wait in `next` with no time
+/// limit: one that ends the wait from another thread, and one that sends meanwhile.
+macro_rules! stream_handles {
+    ($($stream:ty),*) => {
+        $(impl $stream {
+            /// Ends this stream from another thread: a `next` waiting now returns an error at
+            /// once, and so does every later one.
+            pub fn closer(&self) -> Result<Closer, ClientError> {
+                self.connection.closer().map_err(ClientError::Transport)
+            }
+
+            /// A handle that sends on this stream from another thread while this one waits in
+            /// `next`. An error for a transport that cannot share a connection.
+            pub fn sender(&self) -> Result<StreamSender, ClientError> {
+                self.connection
+                    .try_clone_sender()
+                    .map(StreamSender)
+                    .ok_or_else(|| {
+                        ClientError::Transport(TransportError::Unsupported(
+                            "this connection cannot send while another thread receives".into(),
+                        ))
+                    })
+            }
+        })*
+    };
+}
+
+stream_handles!(
+    ClipboardStream,
+    LanguageServiceStream,
+    BluetoothServiceStream,
+    LocationStream,
+    GeocodeStream,
+    ShareStream,
+    LinkStream,
+    WidgetStream,
+    crate::app_audio::AppAudioStream
+);
 
 /// What `inbound` of a stream the client sends nothing on does with a frame: one that cannot
 /// be read is dropped, anything else closes the connection.
@@ -10335,7 +10426,7 @@ impl ClipboardStream {
     /// The next text or image the caller's Android copied, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next_clip(&mut self, timeout: Duration) -> Result<Option<Clip>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10410,7 +10501,7 @@ impl LanguageServiceStream {
     /// The Android's next request, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10448,7 +10539,7 @@ impl BluetoothServiceStream {
     /// The Android's next Bluetooth message, waiting at most `timeout`. `Ok(None)` means none
     /// came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10486,7 +10577,7 @@ impl LocationStream {
     /// The Android's next word on whether it wants the location, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Wanted>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10518,7 +10609,7 @@ impl GeocodeStream {
     /// The next lookup, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GeocodeQuery>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10544,7 +10635,7 @@ impl ShareStream {
     /// The next share, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<ShareRequest>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10571,7 +10662,7 @@ impl AccessibilityStream {
     /// nothing came in time; an error means the connection has ended. A tree that breaks the
     /// rules (too many nodes, say) is an error too, and the stream should be dropped.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GuestAccessibility>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10629,7 +10720,7 @@ impl LinkStream {
     /// means the connection has ended, and a new one is needed. The link is as the service
     /// sent it: the caller checks it again before opening it.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10658,7 +10749,7 @@ impl BackgroundStream {
     /// error means the connection has ended, and a new watch is needed.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<BackgroundEvent>, ClientError> {
         use types::background_app_event::Body as Event;
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10701,7 +10792,7 @@ impl NotificationStream {
     /// The next change to the notifications, waiting at most `timeout`. `Ok(None)` means none
     /// came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<NotificationEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10764,7 +10855,7 @@ impl WidgetStream {
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<WidgetEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10975,7 +11066,7 @@ impl PrintStream {
     /// or the service sent something that is not a print job.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
         loop {
-            let frame = match self.connection.recv(Some(timeout)) {
+            let frame = match self.connection.recv(wait_limit(timeout)) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),

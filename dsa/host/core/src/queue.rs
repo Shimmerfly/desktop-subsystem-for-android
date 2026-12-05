@@ -45,6 +45,7 @@ impl<T> SyncSender<T> {
             return Err(TrySendError::Full(item));
         }
         state.items.push_back(item);
+        state.bells.retain(|bell| !bell.is_closed());
         let bells = state.bells.clone();
         drop(state);
         shared.changed.notify_all();
@@ -128,6 +129,7 @@ impl<T> Sender<T> {
             return Err(SendError(item));
         }
         state.items.push_back(item);
+        state.bells.retain(|bell| !bell.is_closed());
         let bells = state.bells.clone();
         drop(state);
         self.shared.changed.notify_all();
@@ -360,6 +362,37 @@ impl Bell {
                 .wait(state)
                 .unwrap_or_else(|e| e.into_inner());
             if !state.1 && state.0 == *seen {
+                self.inner.wakeups.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// As [`Bell::wait`], but returns true also once `deadline` passes, for a thread that has a
+    /// deadline of its own besides what rings it. `None` waits as [`Bell::wait`] does.
+    pub fn wait_until(&self, seen: &mut u64, deadline: Option<Instant>) -> bool {
+        let Some(deadline) = deadline else {
+            return self.wait(seen);
+        };
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if state.1 {
+                return false;
+            }
+            if state.0 != *seen {
+                *seen = state.0;
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            let (next, result) = self
+                .inner
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            if !result.timed_out() && !state.1 && state.0 == *seen {
                 self.inner.wakeups.fetch_add(1, Ordering::SeqCst);
             }
         }

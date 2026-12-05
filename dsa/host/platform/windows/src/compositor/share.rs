@@ -10,7 +10,6 @@
 //! never seen. Whether the user shared or closed the window goes back to Android.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -30,7 +29,7 @@ const SHARE_WINDOW_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Shows what the user's Android shares until `stop`.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let Some(spool) = crate::paths::UserRoot::current().map(|root| root.share_spool()) else {

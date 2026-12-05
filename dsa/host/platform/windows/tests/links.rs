@@ -2,7 +2,6 @@
 //! service sends. The service runs over the in-memory local transport, with a fake Android.
 #![cfg(windows)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,10 +52,10 @@ fn fr9_links_from_the_service_open_and_others_are_dropped() {
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(Box::new(listener), androids.clone());
     let opened = Recorded::default();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let following = {
         let mut opener = opened.clone();
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || follow(Box::new(connector), &mut opener, stop, None))
     };
     // The watch is up once the service has made the caller's Android for it.
@@ -76,7 +75,7 @@ fn fr9_links_from_the_service_open_and_others_are_dropped() {
         thread::sleep(Duration::from_millis(10));
     }
     thread::sleep(Duration::from_millis(100));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     following.join().unwrap();
     assert_eq!(
         *opened.0.lock().unwrap(),

@@ -8,8 +8,8 @@
 //! the user's clipboard setting.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::atomic::Ordering;
+
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -29,7 +29,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// Carries the clipboard between the user's pasteboard and their Android until `stop`, from
 /// threads of its own. A pasteboard that cannot be reached is logged; the rest of the window
 /// manager goes on.
-pub fn share(host_api: PathBuf, stop: Arc<AtomicBool>) {
+pub fn share(host_api: PathBuf, stop_signal: dsa_transport::Stop) {
+    let stop = stop_signal.shared_flag();
     let (mut watched, mut board) = match (Pasteboard::general(), Pasteboard::general()) {
         (Ok(watched), Ok(board)) => (watched, board),
         (Err(why), _) | (_, Err(why)) => {
@@ -37,7 +38,7 @@ pub fn share(host_api: PathBuf, stop: Arc<AtomicBool>) {
             return;
         }
     };
-    let (changes, receiver) = channel();
+    let (changes, receiver) = dsa_host_core::queue::channel();
     {
         let stop = Arc::clone(&stop);
         let started = thread::Builder::new()
@@ -65,7 +66,7 @@ pub fn share(host_api: PathBuf, stop: Arc<AtomicBool>) {
                 BUILD,
                 &mut board,
                 receiver,
-                stop,
+                &stop_signal,
                 &|line| log(line),
             );
         });
