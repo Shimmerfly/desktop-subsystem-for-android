@@ -76,7 +76,7 @@ import io.github.thisisthepy.dsa.agent.background.MediaSource
 import io.github.thisisthepy.dsa.agent.notifications.NotificationForwarder
 import io.github.thisisthepy.dsa.agent.notifications.NotificationSource
 import io.github.thisisthepy.dsa.agent.print.HostPrinter
-import io.github.thisisthepy.dsa.agent.print.QueuedPrintJob
+import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.requests.HostRequests
 import io.github.thisisthepy.dsa.agent.requests.RequestResult
 import io.github.thisisthepy.dsa.agent.requests.TaskActions
@@ -157,8 +157,9 @@ import io.github.thisisthepy.dsa.control.v1.PointerAction
  * ([AccessibilityExport]); otherwise the service is off. The widgets the user placed on the
  * host's desktop are hosted and drawn here, and their images go to the host ([WidgetManager]).
  * When the host gathers diagnostics, the agent sends its part: the system services' state and
- * the dropbox ([DiagnosticsCollector]). Documents apps print to the agent's print service go
- * to the host, which prints them on its printers ([HostPrinter]). Android's app data backups go
+ * the dropbox ([DiagnosticsCollector]). When an app prints, the host's print dialog opens in
+ * place of Android's, and the app lays its document out for the choices made there
+ * ([HostPrinter]). Android's app data backups go
  * to the host's backup folder through the agent's backup transport, and come back from it
  * ([HostBackup], [BackupRuns]), and passkeys are made and used by the host's authenticator
  * ([HostPasskeys]). The host's time zone, display
@@ -257,7 +258,7 @@ class Agent(
     /** The default display's windows, among them the apps' overlay windows the host shows. */
     private val overlayWindows: io.github.thisisthepy.dsa.agent.overlays.OverlaySource =
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
-    /** Android's Bluetooth adapter, which is on only while an app that uses it is open. */
+    /** Android's Bluetooth adapter, which is on only while an app uses it. */
     bluetooth: BluetoothPort = BluetoothPort.NONE,
     /**
      * Runs a slow read off the scheduler's thread: the guest's memory and the launcher's apps
@@ -1295,11 +1296,11 @@ class Agent(
     }
 
     /**
-     * The print service was given [job]: it goes to the host, which prints it. Called from any
-     * thread.
+     * An app started printing [document]: the host opens its print dialog for it. Called from
+     * any thread.
      */
-    fun print(job: QueuedPrintJob) {
-        scheduler.post { printer.queued(job) }
+    fun startPrint(document: AppPrintDocument) {
+        scheduler.post { printer.started(document) }
     }
 
     /**
@@ -1333,11 +1334,6 @@ class Agent(
      */
     fun share(drag: GuestDrag, title: String, packageName: String, appLabel: String) {
         dragOut.share(drag, title, packageName, appLabel) { channel.connected }
-    }
-
-    /** Android canceled a job the print service was given. Called from any thread. */
-    fun cancelPrint(job: QueuedPrintJob) {
-        scheduler.post { printer.cancelRequested(job) }
     }
 
     /**
@@ -1453,7 +1449,8 @@ class Agent(
         // A task whose app left freeform goes back to its window when the host says so, and is
         // reported at its window's bounds from the start.
         val (running, windowing) = fullScreenHolds.apply(stacked)
-        // Bluetooth is on while an app that uses it has a window, connected or not.
+        // Bluetooth is on while an app that uses it has a window (or works without one, which
+        // BluetoothUse follows itself), connected or not.
         try {
             bluetoothUse.tasks(running.mapNotNull { it.packageName }.toSet())
         } catch (e: Exception) {

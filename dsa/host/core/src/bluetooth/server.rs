@@ -13,11 +13,18 @@
 //!   for one connection run one after another on that connection's thread, so the device sees
 //!   the guest's GATT writes in the order the guest made them.
 //! - Whatever the host reports after the guest stopped using what it reports on is dropped.
+//! - The peripheral role: the database the stack serves is published, and each of its
+//!   advertising sets advertised, by calls made one after another on a thread of their own, so
+//!   the database is up before an advertisement that offers it. A remote central's request
+//!   waits for the stack's answer; when the stack stops, every request still waiting is
+//!   answered with an error, so no central waits on a stack that is gone.
+//! - A connection the stack waits for waits on the host's reconnection event until the stack
+//!   cancels it; a connection the stack cancelled that the host made anyway is let go.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -25,11 +32,13 @@ use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::{Connector, Stop};
 
 use super::{
-    address_text, assign_channels, cut, gatt_table, AdapterState, Address, AddressType, EventSink,
-    Failure, GattLink, GattTable, GattTarget, HandleTarget, HostBluetooth, HostEvent, LinkEvent,
-    LinkSink, Outcome, Radio, RfcommService, RfcommStream, StreamEvent, StreamSink, Subscription,
-    Transport, MAX_ADVERTISING_DATA, MAX_DETAIL, MAX_LINKS, MAX_NAME, MAX_RFCOMM_PIECE,
-    MAX_STREAMS, MAX_VALUE,
+    address_text, assign_channels, cut, gatt_table, served_database, AdapterState, Address,
+    AddressType, Advertisement, Advertiser, CentralAsk, CentralRequest, EventSink, Failure,
+    GattLink, GattServer, GattTable, GattTarget, HandleTarget, HostBluetooth, HostEvent, LinkEvent,
+    LinkPreference, LinkSink, Outcome, Radio, Respond, RfcommService, RfcommStream, ServerEvent,
+    ServerSink, StreamEvent, StreamSink, Subscription, Transport, Wait, ATT_INSUFFICIENT_RESOURCES,
+    ATT_UNLIKELY_ERROR, MAX_ADVERTISING_DATA, MAX_ADVERTISING_SETS, MAX_CENTRAL_REQUESTS,
+    MAX_DETAIL, MAX_LINKS, MAX_NAME, MAX_RFCOMM_PIECE, MAX_STREAMS, MAX_VALUE, MAX_WAITS,
 };
 use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
@@ -71,12 +80,25 @@ enum Inner {
     Link(u64, u32, LinkEvent),
     Stream(u64, u32, StreamEvent),
     Opened(u64, u32, u32, u32, Result<Box<dyn RfcommStream>, Failure>),
+    /// The database was published (or taken down, for `None`): its number and the result.
+    Served(u64, u64, Option<Result<Box<dyn GattServer>, String>>),
+    /// An advertising set started: the set, its number and the result.
+    Advertising(u64, u32, u64, Result<Box<dyn Advertiser>, String>),
+    Server(u64, ServerEvent),
 }
 
 /// What a connect asked for, until it is answered.
 struct PendingLink {
     request_id: u32,
     address: Address,
+    /// It waited for the device to come in reach.
+    waited: bool,
+}
+
+/// One of the guest's advertising sets as it wants it, with the number of its last start.
+struct WantedSet {
+    number: u64,
+    advertisement: Advertisement,
 }
 
 /// What a connection is on the host.
@@ -139,12 +161,41 @@ pub struct BluetoothBridge {
     scan_classic: bool,
     calls: Arc<AtomicUsize>,
     log: Log,
+    /// The connects the host is making now, by the guest's request number; those the guest
+    /// cancelled meanwhile; and the waits of those that wait for their device.
+    connects: HashSet<u32>,
+    cancelled: HashSet<u32>,
+    waits: HashMap<u32, Wait>,
+    /// The thread that publishes the database and starts and stops advertising sets, in order.
+    peripheral: Option<Sender<Job>>,
+    /// The published database and the thread that notifies its centrals, in order.
+    server: Option<Arc<dyn GattServer>>,
+    notifier: Option<Sender<Job>>,
+    /// Goes up with each database the guest serves; an older one that comes back is dropped.
+    serve_number: u64,
+    /// The guest's advertising sets as it wants them, and those the host advertises.
+    wanted_sets: BTreeMap<u32, WantedSet>,
+    advertisers: BTreeMap<u32, Box<dyn Advertiser>>,
+    next_number: u64,
+    /// Remote centrals' requests waiting for the guest's answer.
+    central_requests: HashMap<u32, Respond>,
 }
 
 impl BluetoothBridge {
     pub fn new(make: Make, log: Log) -> BluetoothBridge {
         let (tx, rx) = crate::queue::channel();
         BluetoothBridge {
+            connects: HashSet::new(),
+            cancelled: HashSet::new(),
+            waits: HashMap::new(),
+            peripheral: None,
+            server: None,
+            notifier: None,
+            serve_number: 0,
+            wanted_sets: BTreeMap::new(),
+            advertisers: BTreeMap::new(),
+            next_number: 0,
+            central_requests: HashMap::new(),
             make,
             host: None,
             generation: 0,
@@ -172,6 +223,23 @@ impl BluetoothBridge {
     /// How many connections and RFCOMM connections are open.
     pub fn open(&self) -> (usize, usize) {
         (self.links.len(), self.streams.len())
+    }
+
+    /// Whether the guest's database is published, and how many advertising sets run.
+    pub fn peripheral_state(&self) -> (bool, usize) {
+        (self.server.is_some(), self.advertisers.len())
+    }
+
+    /// Runs `job` on the peripheral thread, which starts with the first.
+    fn on_peripheral_thread(&mut self, job: Job) {
+        let jobs = self
+            .peripheral
+            .get_or_insert_with(|| worker("dsa-bluetooth-peripheral".into()));
+        if let Err(mpsc::SendError(job)) = jobs.send(job) {
+            // The thread could not start: the work is done here instead.
+            self.peripheral = None;
+            job();
+        }
     }
 
     fn id(&mut self) -> u32 {
@@ -259,8 +327,35 @@ impl BluetoothBridge {
         }
         self.connecting = 0;
         self.opening = 0;
+        for wait in std::mem::take(&mut self.waits).into_values() {
+            wait.cancel();
+        }
+        self.connects.clear();
+        self.cancelled.clear();
+        self.let_go_of_peripheral();
         self.generation += 1;
         told
+    }
+
+    /// Takes down the published database and every advertising set, and answers every
+    /// central's request still waiting with an error.
+    fn let_go_of_peripheral(&mut self) {
+        for (_, respond) in std::mem::take(&mut self.central_requests) {
+            respond(Err(ATT_UNLIKELY_ERROR));
+        }
+        self.wanted_sets.clear();
+        self.serve_number += 1;
+        let advertisers = std::mem::take(&mut self.advertisers);
+        let server = self.server.take();
+        self.notifier = None;
+        if !advertisers.is_empty() || server.is_some() {
+            self.on_peripheral_thread(Box::new(move || {
+                drop(advertisers);
+                drop(server);
+            }));
+        }
+        // The thread ends once what it was given is done.
+        self.peripheral = None;
     }
 
     /// Takes one of the guest's Bluetooth messages. Returns what the guest is told at once.
@@ -291,8 +386,268 @@ impl BluetoothBridge {
             }
             Body::BluetoothPair(pair) => self.pair(pair),
             Body::BluetoothNameRequest(request) => self.name(request),
+            Body::BluetoothConnectCancel(cancel) => {
+                if let Some(wait) = self.waits.get(&cancel.request_id) {
+                    wait.cancel();
+                } else if self.connects.contains(&cancel.request_id) {
+                    self.cancelled.insert(cancel.request_id);
+                }
+                Vec::new()
+            }
+            Body::BluetoothServe(serve) => self.serve_database(serve),
+            Body::BluetoothAdvertise(advertise) => self.advertise(advertise),
+            Body::BluetoothCentralAnswer(answer) => {
+                if let Some(respond) = self.central_requests.remove(&answer.request_id) {
+                    let mut value = answer.value;
+                    value.truncate(MAX_VALUE);
+                    respond(if answer.att_error == 0 {
+                        Ok(value)
+                    } else {
+                        Err((answer.att_error & 0xff) as u8)
+                    });
+                }
+                Vec::new()
+            }
+            Body::BluetoothServerNotify(notify) => self.notify(notify),
+            Body::BluetoothLinkParameters(parameters) => {
+                // In order with the connection's GATT requests, on its thread.
+                if let Some(found) = self.links.get(&parameters.link) {
+                    if let LinkKind::Le { gatt, .. } = &found.kind {
+                        let gatt = Arc::clone(gatt);
+                        let preference = LinkPreference::of_interval(parameters.interval_max);
+                        let log = Arc::clone(&self.log);
+                        let _ = found.jobs.send(Box::new(move || {
+                            if let Err(failure) = gatt.prefer(preference) {
+                                log(&format!(
+                                    "bluetooth: the connection's parameters stay: {}",
+                                    failure.detail
+                                ));
+                            }
+                        }));
+                    }
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Publishes the database the stack serves, in place of the one before, and starts again
+    /// the advertising sets that run, which offer it. An empty one takes it down.
+    fn serve_database(&mut self, serve: control::BluetoothServe) -> Vec<Body> {
+        if self.refused().is_some() {
+            return Vec::new();
+        }
+        let services = match served_database(&serve.attributes) {
+            Ok(services) => services,
+            Err(why) => {
+                (self.log)(&format!(
+                    "bluetooth: the database Android serves is not one ({why}); it is not published"
+                ));
+                return Vec::new();
+            }
+        };
+        let Some(host) = self.host.clone() else {
+            return Vec::new();
+        };
+        self.serve_number += 1;
+        let number = self.serve_number;
+        let old = self.server.take();
+        self.notifier = None;
+        // The centrals' requests of the database that goes are answered: it is gone.
+        for (_, respond) in std::mem::take(&mut self.central_requests) {
+            respond(Err(ATT_UNLIKELY_ERROR));
+        }
+        let (tx, generation) = (self.tx.clone(), self.generation);
+        let sink: ServerSink = {
+            let tx = Mutex::new(tx.clone());
+            Arc::new(move |event| {
+                let tx = tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let _ = tx.send(Inner::Server(generation, event));
+            })
+        };
+        self.on_peripheral_thread(Box::new(move || {
+            drop(old);
+            let result = (!services.is_empty()).then(|| host.serve(&services, sink));
+            let _ = tx.send(Inner::Served(generation, number, result));
+        }));
+        // The sets that run offer the database: they start again once it is up.
+        let sets: Vec<u32> = self.wanted_sets.keys().copied().collect();
+        for set in sets {
+            self.start_set(set);
+        }
+        Vec::new()
+    }
+
+    /// Starts or stops one of the stack's advertising sets.
+    fn advertise(&mut self, advertise: control::BluetoothAdvertise) -> Vec<Body> {
+        let set = advertise.set;
+        if set >= MAX_ADVERTISING_SETS {
+            return Vec::new();
+        }
+        let valid = advertise.data.len() <= MAX_ADVERTISING_DATA
+            && advertise.scan_response.len() <= MAX_ADVERTISING_DATA;
+        if !advertise.on || self.refused().is_some() || !valid {
+            self.wanted_sets.remove(&set);
+            if let Some(old) = self.advertisers.remove(&set) {
+                self.on_peripheral_thread(Box::new(move || drop(old)));
+            }
+            return Vec::new();
+        }
+        self.next_number += 1;
+        self.wanted_sets.insert(
+            set,
+            WantedSet {
+                number: self.next_number,
+                advertisement: Advertisement {
+                    connectable: advertise.connectable,
+                    scannable: advertise.scannable,
+                    data: advertise.data,
+                    scan_response: advertise.scan_response,
+                },
+            },
+        );
+        self.start_set(set);
+        Vec::new()
+    }
+
+    /// (Re)starts set `set` as the guest last asked for it.
+    fn start_set(&mut self, set: u32) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        self.next_number += 1;
+        let number = self.next_number;
+        let Some(wanted) = self.wanted_sets.get_mut(&set) else {
+            return;
+        };
+        wanted.number = number;
+        let advertisement = wanted.advertisement.clone();
+        let old = self.advertisers.remove(&set);
+        let (tx, generation) = (self.tx.clone(), self.generation);
+        self.on_peripheral_thread(Box::new(move || {
+            drop(old);
+            let result = host.advertise(set, &advertisement);
+            let _ = tx.send(Inner::Advertising(generation, set, number, result));
+        }));
+    }
+
+    /// Notifies or indicates a value to a central, in order with the others, and tells the
+    /// guest once the host sent it.
+    fn notify(&mut self, notify: control::BluetoothServerNotify) -> Vec<Body> {
+        let request_id = notify.request_id;
+        let answer = move |outcome: Outcome| {
+            Body::BluetoothServerNotified(control::BluetoothServerNotified {
+                request_id,
+                outcome: outcome.to_control() as i32,
+            })
+        };
+        if let Some((outcome, _)) = self.refused() {
+            return vec![answer(outcome)];
+        }
+        let Some(server) = self.server.clone() else {
+            return vec![answer(Outcome::NotFound)];
+        };
+        if notify.value.len() > MAX_VALUE || notify.handle == 0 || notify.handle > 0xffff {
+            return vec![answer(Outcome::Failed)];
+        }
+        let notifier = self
+            .notifier
+            .get_or_insert_with(|| worker("dsa-bluetooth-notify".into()))
+            .clone();
+        let (tx, generation, log) = (self.tx.clone(), self.generation, Arc::clone(&self.log));
+        let job: Job = Box::new(move || {
+            let central = notify.central & 0xffff_ffff_ffff;
+            let result = server.notify(
+                central,
+                notify.handle as u16,
+                &notify.value,
+                notify.indication,
+            );
+            let outcome = match result {
+                Ok(()) => Outcome::Ok,
+                Err(failure) => {
+                    log(&format!(
+                        "bluetooth: {} was not notified: {}",
+                        address_text(central),
+                        failure.detail
+                    ));
+                    failure.outcome
+                }
+            };
+            let _ = tx.send(Inner::Out(generation, Box::new(answer(outcome))));
+        });
+        if notifier.send(job).is_err() {
+            self.notifier = None;
+            return vec![answer(Outcome::Failed)];
+        }
+        Vec::new()
+    }
+
+    /// A remote central's request: the guest is asked, and answers it later.
+    fn central_request(&mut self, request: CentralRequest) -> Option<Body> {
+        if self.server.is_none() || self.refused().is_some() {
+            (request.respond)(Err(ATT_UNLIKELY_ERROR));
+            return None;
+        }
+        let CentralRequest {
+            central,
+            central_type,
+            handle,
+            ask,
+            mtu,
+            security,
+            respond,
+        } = request;
+        let mut message = control::BluetoothCentralRequest {
+            central: central & 0xffff_ffff_ffff,
+            central_type: central_type.to_control() as i32,
+            handle: u32::from(handle),
+            mtu: u32::from(mtu.max(23)),
+            security: security.to_control() as i32,
+            ..Default::default()
+        };
+        let mut answered_now = false;
+        match ask {
+            CentralAsk::Read { offset } => {
+                message.kind = control::BluetoothCentralRequestKind::Read as i32;
+                message.offset = u32::from(offset);
+            }
+            CentralAsk::Write {
+                mut value,
+                offset,
+                with_response,
+            } => {
+                value.truncate(MAX_VALUE);
+                message.value = value;
+                message.offset = u32::from(offset);
+                message.kind = if with_response {
+                    control::BluetoothCentralRequestKind::Write as i32
+                } else {
+                    answered_now = true;
+                    control::BluetoothCentralRequestKind::WriteWithoutResponse as i32
+                };
+            }
+            CentralAsk::Subscribe(subscription) => {
+                message.kind = control::BluetoothCentralRequestKind::Subscribe as i32;
+                message.subscription = match subscription {
+                    Subscription::Off => 0,
+                    Subscription::Notify => 1,
+                    Subscription::Indicate => 2,
+                };
+            }
+        }
+        if answered_now {
+            // Nobody waits for the answer to a write without response.
+            respond(Ok(Vec::new()));
+        } else if self.central_requests.len() >= MAX_CENTRAL_REQUESTS {
+            respond(Err(ATT_INSUFFICIENT_RESOURCES));
+            return None;
+        } else {
+            message.request_id = self.id();
+            self.central_requests.insert(message.request_id, respond);
+        }
+        Some(Body::BluetoothCentralRequest(message))
     }
 
     fn set_use(&mut self, using: control::BluetoothUse) -> Vec<Body> {
@@ -413,9 +768,14 @@ impl BluetoothBridge {
         let Some(transport) = Transport::from_control(connect.transport) else {
             return fail(Outcome::Failed, "the connection names no transport");
         };
-        if self.links.len() + self.connecting >= MAX_LINKS {
+        let waits = connect.wait && transport == Transport::Le;
+        if waits && self.waits.len() >= MAX_WAITS {
+            return fail(Outcome::Failed, "too many connections are waited for");
+        }
+        if !waits && self.links.len() + self.connecting >= MAX_LINKS {
             return fail(Outcome::Failed, "too many Bluetooth connections are open");
         }
+        let wait = waits.then(Wait::new);
         let Some(host) = self.host.clone() else {
             return fail(Outcome::Failed, "Android's Bluetooth stack is not running");
         };
@@ -433,18 +793,23 @@ impl BluetoothBridge {
         let pending = PendingLink {
             request_id,
             address,
+            waited: waits,
         };
+        let waiting = wait.clone();
         let call = move || {
             let result = match transport {
-                Transport::Le => host.connect_le(address, address_type, sink).map(|gatt| {
-                    let gatt: Arc<dyn GattLink> = Arc::from(gatt);
-                    let table = gatt_table(&gatt.services());
-                    LinkKind::Le {
-                        gatt,
-                        table,
-                        name: String::new(),
-                    }
-                }),
+                Transport::Le => {
+                    host.connect_le(address, address_type, waiting, sink)
+                        .map(|gatt| {
+                            let gatt: Arc<dyn GattLink> = Arc::from(gatt);
+                            let table = gatt_table(&gatt.services());
+                            LinkKind::Le {
+                                gatt,
+                                table,
+                                name: String::new(),
+                            }
+                        })
+                }
                 Transport::Classic => {
                     host.classic_device(address)
                         .map(|device| LinkKind::Classic {
@@ -463,7 +828,13 @@ impl BluetoothBridge {
         if !self.call("dsa-bluetooth-connect", call) {
             return fail(Outcome::Failed, "too many Bluetooth calls are running");
         }
-        self.connecting += 1;
+        self.connects.insert(request_id);
+        match wait {
+            Some(wait) => {
+                self.waits.insert(request_id, wait);
+            }
+            None => self.connecting += 1,
+        }
         Vec::new()
     }
 
@@ -887,7 +1258,12 @@ impl BluetoothBridge {
                 }
                 let off = state.radio != Radio::On;
                 self.radio = state.radio;
-                if off && !self.links.is_empty() {
+                if off
+                    && (!self.links.is_empty()
+                        || !self.waits.is_empty()
+                        || self.server.is_some()
+                        || !self.wanted_sets.is_empty())
+                {
                     out.extend(self.let_go_of_stack(true));
                 }
                 out.push(Body::HostBluetoothAdapter(state.to_control()));
@@ -897,7 +1273,23 @@ impl BluetoothBridge {
                 if generation != current {
                     return;
                 }
-                self.connecting = self.connecting.saturating_sub(1);
+                if !pending.waited {
+                    self.connecting = self.connecting.saturating_sub(1);
+                }
+                self.connects.remove(&pending.request_id);
+                let wait = self.waits.remove(&pending.request_id);
+                let cancelled = self.cancelled.remove(&pending.request_id)
+                    || wait.is_some_and(|w| w.cancelled());
+                if cancelled {
+                    // The stack no longer waits: a connection made anyway is let go.
+                    out.push(Body::BluetoothConnected(control::BluetoothConnected {
+                        request_id: pending.request_id,
+                        outcome: control::BluetoothOutcome::Failed as i32,
+                        detail: "Android no longer waited for the connection".into(),
+                        ..Default::default()
+                    }));
+                    return;
+                }
                 match *result {
                     Ok(kind) => {
                         let (services, attributes, name) = match &kind {
@@ -1089,6 +1481,63 @@ impl BluetoothBridge {
                     )),
                 }
             }
+            Inner::Served(generation, number, result) => {
+                let current_one = generation == current && number == self.serve_number;
+                match result {
+                    Some(Ok(server)) if current_one => {
+                        self.server = Some(Arc::from(server));
+                        (self.log)("bluetooth: the database Android serves is published");
+                    }
+                    Some(Ok(server)) => {
+                        // A database the guest replaced meanwhile.
+                        self.on_peripheral_thread(Box::new(move || drop(server)));
+                    }
+                    Some(Err(why)) if current_one => {
+                        (self.log)(&format!(
+                            "bluetooth: the database Android serves could not be published: {why}"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Inner::Advertising(generation, set, number, result) => {
+                let wanted = generation == current
+                    && self
+                        .wanted_sets
+                        .get(&set)
+                        .is_some_and(|w| w.number == number);
+                match result {
+                    Ok(advertiser) if wanted => {
+                        self.advertisers.insert(set, advertiser);
+                    }
+                    Ok(advertiser) => {
+                        self.on_peripheral_thread(Box::new(move || drop(advertiser)));
+                    }
+                    Err(why) => {
+                        if wanted {
+                            (self.log)(&format!(
+                                "bluetooth: advertising set {set} did not start: {why}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Inner::Server(generation, event) => match event {
+                ServerEvent::Request(request) => {
+                    if generation != current {
+                        (request.respond)(Err(ATT_UNLIKELY_ERROR));
+                        return;
+                    }
+                    out.extend(self.central_request(request));
+                }
+                ServerEvent::Gone(central) => {
+                    if generation == current && self.server.is_some() {
+                        out.push(Body::BluetoothCentralGone(control::BluetoothCentralGone {
+                            central: central & 0xffff_ffff_ffff,
+                        }));
+                    }
+                }
+            },
         }
     }
 }
@@ -1100,17 +1549,20 @@ impl Drop for BluetoothBridge {
     }
 }
 
+/// A thread that runs the jobs it is given, in order, until the sender is dropped.
+fn worker(name: String) -> Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let _ = thread::Builder::new().name(name).spawn(move || {
+        while let Ok(job) = rx.recv() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        }
+    });
+    tx
+}
+
 /// A connection's thread: it runs the jobs it is given, in order, until the sender is dropped.
 fn link_worker(link: u32) -> Sender<Job> {
-    let (tx, rx) = mpsc::channel::<Job>();
-    let _ = thread::Builder::new()
-        .name(format!("dsa-bluetooth-link-{link}"))
-        .spawn(move || {
-            while let Ok(job) = rx.recv() {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-            }
-        });
-    tx
+    worker(format!("dsa-bluetooth-link-{link}"))
 }
 
 /// An RFCOMM connection's writer: it writes what it is given, in order, and closes the

@@ -44,16 +44,21 @@ interface BluetoothPort {
     /**
      * Whether [packageName] uses Bluetooth: it holds Bluetooth's runtime permissions
      * (BLUETOOTH_CONNECT or BLUETOOTH_SCAN), or targets an Android before them and asks for
-     * BLUETOOTH. Android's own Settings and the agent do not count.
+     * BLUETOOTH. Android's own Settings, its Bluetooth app and the agent do not count.
      */
     fun usesBluetooth(packageName: String): Boolean
 
     /**
      * Calls [confirm] for each pairing Android asks the user to confirm; when it returns true
      * the pairing is confirmed and no dialog shows. Calls [permissionsChanged] when an app is
-     * granted or loses a permission.
+     * granted or loses a permission, and [bondsChanged] when a device's bond with Android
+     * changes (bonding starts, ends, or fails).
      */
-    fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit)
+    fun listen(
+        confirm: (address: String) -> Boolean,
+        permissionsChanged: () -> Unit,
+        bondsChanged: () -> Unit,
+    )
 
     /**
      * Calls [changed] whenever the adapter's state changes (on, turning on, turning off, off),
@@ -61,6 +66,28 @@ interface BluetoothPort {
      * reports the low energy states it passes through first as off.
      */
     fun followState(changed: () -> Unit)
+
+    /**
+     * Calls [changed] whenever the types of the foreground services a process runs change
+     * (`ServiceInfo.FOREGROUND_SERVICE_TYPE_*` bits, 0 for none), and with 0 when the process
+     * ends. Android says so itself as it happens (the activity manager's process observer).
+     */
+    fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit)
+
+    /**
+     * The processes that run foreground services now, by process ID: their user IDs and the
+     * services' types. Read once as the agent starts.
+     */
+    fun foregroundServicesNow(): Map<Int, Pair<Int, Int>>
+
+    /** The packages of a user ID. */
+    fun packagesOf(uid: Int): List<String>
+
+    /**
+     * Calls [changed] with the packages that have a companion device association with a
+     * Bluetooth device (`CompanionDeviceManager`), now and whenever the associations change.
+     */
+    fun followCompanions(changed: (packages: Set<String>) -> Unit)
 
     companion object {
         val NONE = object : BluetoothPort {
@@ -74,8 +101,16 @@ interface BluetoothPort {
             override fun bonding() = false
             override fun bond(device: HostPaired) = false
             override fun usesBluetooth(packageName: String) = false
-            override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) = Unit
+            override fun listen(
+                confirm: (address: String) -> Boolean,
+                permissionsChanged: () -> Unit,
+                bondsChanged: () -> Unit,
+            ) = Unit
             override fun followState(changed: () -> Unit) = Unit
+            override fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit) = Unit
+            override fun foregroundServicesNow() = emptyMap<Int, Pair<Int, Int>>()
+            override fun packagesOf(uid: Int) = emptyList<String>()
+            override fun followCompanions(changed: (packages: Set<String>) -> Unit) = Unit
         }
     }
 }
@@ -83,18 +118,29 @@ interface BluetoothPort {
 /**
  * Android's Bluetooth while apps use it, and only then.
  *
- * Android's adapter is the host's Bluetooth, lent through the guest's Bluetooth HAL. The agent
- * keeps it off while no open app uses Bluetooth, so neither the Bluetooth app nor the HAL runs:
- * an app that uses Bluetooth opening says so to the host (`BluetoothUse`, which dsa-channeld
- * joins with what the HAL says), the host answers with its adapter (`HostBluetoothAdapter`),
- * and the agent turns Android's adapter on when the host's radio is on. When the last such app
- * closes, the adapter goes off after [GRACE_MS], so an app reopened at once finds it on. A radio
- * the host turned off, lacks or denies DSA turns Android's adapter off too, so apps see it off.
+ * Android's adapter is the host's Bluetooth, lent through the guest's Bluetooth HAL. An app
+ * uses Bluetooth as Android itself counts it: with a window open; from a foreground service of
+ * the connected device type, the type Android asks of a service that keeps a Bluetooth device
+ * connected; through a companion device association; or through something Android's stack
+ * holds for it, which is how a JobScheduler job or any background work holds Bluetooth (a
+ * background scan with a `PendingIntent`, a connection it keeps or waits for, an
+ * advertisement, a GATT server's centrals), as the Bluetooth HAL says through dsa-channeld
+ * (`BluetoothUse.busy`). Any other foreground service, a music player's or Google Play
+ * services', does not keep Bluetooth on, whatever permissions its app holds. Each of these is
+ * learned from Android's own events, never by looking again on a timer.
+ *
+ * While any app uses Bluetooth the agent says so to the host (`BluetoothUse`), the host
+ * answers with its adapter (`HostBluetoothAdapter`), and the agent turns Android's adapter on
+ * when the host's radio is on. When none does, the adapter goes off after [GRACE_MS], so an
+ * app reopened at once finds it on; the Bluetooth app and the HAL then stop and give their
+ * memory back. A radio the host turned off, lacks or denies DSA turns Android's adapter off
+ * too, so apps see it off.
  *
  * The devices the host has paired become Android's bonded devices: the agent bonds with each,
- * one at a time, and confirms Android's side of that pairing, which the host has already
- * agreed to. A pairing an app asks for goes the same way: the HAL has the host pair first, with
- * its own prompt, and tells the agent of the new pairing before Android asks for confirmation.
+ * one at a time, the next when Android says the last bond changed, and confirms Android's side
+ * of that pairing, which the host has already agreed to. A pairing an app asks for goes the
+ * same way: the HAL has the host pair first, with its own prompt, and tells the agent of the
+ * new pairing before Android asks for confirmation.
  *
  * Everything runs on the agent's thread except [confirm], which reads only what was last set.
  */
@@ -107,10 +153,28 @@ class BluetoothUse(
     private val clock: () -> Long,
 ) {
     /** The open apps that use Bluetooth. */
-    private var users: Set<String> = emptySet()
+    private var windows: Set<String> = emptySet()
+
+    /** The apps that use Bluetooth and run a foreground service of the connected device type now. */
+    private var serving: Set<String> = emptySet()
+
+    /** The processes that run such a service now, with their user IDs, as Android last said. */
+    private val deviceServices = mutableMapOf<Int, Int>()
 
     /**
-     * Whether each open app uses Bluetooth, as Android last answered. The tasks are followed on
+     * The same processes, as the threads Android calls with their changes see them, ahead of
+     * the agent's thread: a change of any other process's services wakes nothing.
+     */
+    private val deviceServicePids = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+    /** The apps with a companion device association with a Bluetooth device. */
+    private var companions: Set<String> = emptySet()
+
+    /** Whether Android's stack holds something an app asked for, as the HAL last said. */
+    private var busy = false
+
+    /**
+     * Whether each app uses Bluetooth, as Android last answered. The tasks are followed on
      * every change, a window's new size among them, and each answer was two or three calls
      * into the package manager on the agent's thread, which the next size waited behind. An
      * app is asked again when Android says permissions changed, and when it opens anew.
@@ -120,7 +184,7 @@ class BluetoothUse(
     /** Whether the host has been told an app uses Bluetooth. */
     private var told = false
 
-    /** When the last app that used Bluetooth closed, while the adapter waits to go off. */
+    /** When the last use ended, while the adapter waits to go off. */
     private var lastUserGone: Long? = null
 
     /** The host's radio as it last said, or null before it says. */
@@ -133,41 +197,66 @@ class BluetoothUse(
     /** The devices the agent tried to bond with since the host's radio came on. */
     private val tried = mutableSetOf<String>()
 
+    /** The devices Android refused to start bonding with, logged once each. */
+    private val refused = mutableSetOf<String>()
+
     private var started = false
 
     /** Whether Android has a Bluetooth adapter, which does not change while it runs. */
     private val present: Boolean by lazy { port.present() }
 
-    /** Whether an app that uses Bluetooth is open now. */
-    val wanted: Boolean get() = users.isNotEmpty()
+    /** Whether an app uses Bluetooth now, in any of the ways above. */
+    val wanted: Boolean
+        get() = windows.isNotEmpty() || serving.isNotEmpty() || companions.isNotEmpty() || busy
 
-    /** Starts following the apps' permissions and Android's pairings. */
+    /** Starts following the apps' permissions, their device services, their companions and Android's pairings. */
     fun start() {
         if (started || !present) return
         started = true
         port.keepScanningOff()
         // Followed before the first look below, so a boot-time enable that is still in its
         // low energy states now (which read as off) is caught when it reaches on. Called on
-        // another thread: looked at on the agent's.
+        // other threads: looked at on the agent's.
         port.followState { schedule(0) { adapterChanged() } }
-        // Called on another thread: looked at again on the agent's.
-        port.listen(::confirm) { schedule(0) { recheck() } }
+        port.listen(::confirm, { schedule(0) { recheck() } }, { schedule(0) { bondNext() } })
+        port.followForegroundServices { pid, uid, types ->
+            // Only a change that can matter wakes the agent's thread: a process starting a
+            // device service, or one that ran one stopping it or ending. Which processes run
+            // one is kept here, on the thread Android calls, so an end that comes before the
+            // agent's thread took the start is not lost.
+            if (uid < FIRST_APPLICATION_UID) return@followForegroundServices
+            val running = types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0
+            val changes = if (running) deviceServicePids.put(pid, uid) != uid else deviceServicePids.remove(pid) != null
+            if (changes) schedule(0) { deviceServiceChanged(pid, uid, running) }
+        }
+        for ((pid, running) in port.foregroundServicesNow()) {
+            val (uid, types) = running
+            if (types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0) deviceServices[pid] = uid
+        }
+        deviceServicePids.putAll(deviceServices)
+        serving = servingApps()
+        port.followCompanions { packages -> schedule(0) { companionsChanged(packages) } }
         // Android may have kept the adapter on from before: off until an app uses it.
-        if (port.enabled()) {
+        if (port.enabled() && !wanted) {
             log.info("bluetooth: no app uses Bluetooth yet; turning the adapter off")
             port.disable()
         }
+        changed()
     }
 
     /**
-     * The adapter's state changed. On while no open app uses Bluetooth, and not in the grace
-     * after the last one closed, it goes off: the system turns it on by itself at boot when it
-     * was left on. On while an app uses it, it follows the host's radio as before.
+     * The adapter's state changed. On while no app uses Bluetooth, and not in the grace after
+     * the last use ended, it goes off: the system turns it on by itself at boot when it was
+     * left on. On while an app uses it, it follows the host's radio as before, and bonding
+     * goes on.
      */
     private fun adapterChanged() {
         if (!started || !port.enabled()) return
         when {
-            wanted -> follow()
+            wanted -> {
+                follow()
+                bondNext()
+            }
             lastUserGone != null -> Unit
             else -> {
                 log.info("bluetooth: Android turned the adapter on while no app uses Bluetooth; turning it off")
@@ -179,29 +268,13 @@ class BluetoothUse(
     /** The packages whose windows are open now. */
     fun openApps(packages: Set<String>) {
         if (!present) return
-        usesBluetooth.keys.retainAll(packages)
-        val now = packages.filterTo(mutableSetOf()) { packageName ->
-            usesBluetooth.getOrPut(packageName) { port.usesBluetooth(packageName) }
-        }
-        if (now == users) return
-        val before = users
-        users = now
-        if (before.isEmpty() && now.isNotEmpty()) {
-            lastUserGone = null
-            log.info("bluetooth: ${now.sorted().joinToString()} uses Bluetooth; asking the host for its adapter")
-            tell(true)
-            follow()
-        } else if (before.isNotEmpty() && now.isEmpty()) {
-            val gone = clock()
-            lastUserGone = gone
-            schedule(GRACE_MS) { if (lastUserGone == gone) stop() }
-        }
-    }
-
-    /** The open apps' permissions may have changed: the same apps are asked about again. */
-    private fun recheck() {
-        usesBluetooth.clear()
-        openApps(pendingOpen)
+        usesBluetooth.keys.retainAll(packages + serving)
+        val now = packages.filterTo(mutableSetOf()) { packageName -> uses(packageName) }
+        if (now == windows) return
+        val opened = now - windows
+        windows = now
+        if (opened.isNotEmpty()) log.info("bluetooth: ${opened.sorted().joinToString()} uses Bluetooth with a window open")
+        changed()
     }
 
     /** The packages last given, for a permission change to look at again. */
@@ -213,10 +286,70 @@ class BluetoothUse(
         openApps(packages)
     }
 
+    /** The apps' permissions may have changed: the same apps are asked about again. */
+    private fun recheck() {
+        usesBluetooth.clear()
+        serving = servingApps()
+        windows = emptySet()
+        openApps(pendingOpen)
+        changed()
+    }
+
+    private fun uses(packageName: String): Boolean =
+        usesBluetooth.getOrPut(packageName) { port.usesBluetooth(packageName) }
+
+    /** The apps that use Bluetooth among those that run a foreground service of the connected device type now. */
+    private fun servingApps(): Set<String> =
+        deviceServices.values
+            .toSet()
+            .filter { it >= FIRST_APPLICATION_UID }
+            .flatMap { port.packagesOf(it) }
+            .filterTo(mutableSetOf()) { uses(it) }
+
+    private fun deviceServiceChanged(pid: Int, uid: Int, running: Boolean) {
+        if (uid < FIRST_APPLICATION_UID) return
+        val changedNow = if (running) deviceServices.put(pid, uid) != uid else deviceServices.remove(pid) != null
+        if (!changedNow) return
+        val now = servingApps()
+        if (now == serving) return
+        val began = now - serving
+        serving = now
+        if (began.isNotEmpty()) {
+            log.info("bluetooth: ${began.sorted().joinToString()} keeps a device connected from a foreground service")
+        }
+        changed()
+    }
+
+    private fun companionsChanged(packages: Set<String>) {
+        if (packages == companions) return
+        companions = packages
+        if (packages.isNotEmpty()) {
+            log.info("bluetooth: ${packages.sorted().joinToString()} keeps a companion device")
+        }
+        changed()
+    }
+
+    /** What some use of Bluetooth changed: Bluetooth starts, stays, or goes off after the grace. */
+    private fun changed() {
+        if (!started) return
+        if (wanted) {
+            lastUserGone = null
+            if (!told) {
+                log.info("bluetooth: an app uses Bluetooth; asking the host for its adapter")
+                tell(true)
+            }
+            follow()
+        } else if (told && lastUserGone == null) {
+            val gone = clock()
+            lastUserGone = gone
+            schedule(GRACE_MS) { if (lastUserGone == gone) stop() }
+        }
+    }
+
     private fun stop() {
         lastUserGone = null
         if (wanted) return
-        log.info("bluetooth: no open app uses Bluetooth; the adapter goes off")
+        log.info("bluetooth: no app uses Bluetooth; the adapter goes off")
         tell(false)
         if (port.enabled()) port.disable()
         tried.clear()
@@ -237,11 +370,28 @@ class BluetoothUse(
         if (told) tell(true)
     }
 
-    /** Takes the host's adapter; false for a message that is not one. */
+    /**
+     * Takes the host's adapter, and what the guest's processes use of Bluetooth together (from
+     * dsa-channeld, which carries the HAL's word on what the stack holds); false for a message
+     * that is neither.
+     */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.HOST_BLUETOOTH_ADAPTER) return false
-        adapter(envelope.hostBluetoothAdapter)
+        when (envelope.bodyCase) {
+            Envelope.BodyCase.HOST_BLUETOOTH_ADAPTER -> adapter(envelope.hostBluetoothAdapter)
+            Envelope.BodyCase.BLUETOOTH_USE -> stackHolds(envelope.bluetoothUse.busy)
+            else -> return false
+        }
         return true
+    }
+
+    private fun stackHolds(now: Boolean) {
+        if (now == busy) return
+        busy = now
+        log.info(
+            if (now) "bluetooth: Android's stack holds a scan, a connection or an advertisement for an app"
+            else "bluetooth: Android's stack holds nothing for an app any more",
+        )
+        changed()
     }
 
     private fun adapter(state: HostBluetoothAdapter) {
@@ -255,6 +405,7 @@ class BluetoothUse(
                 if (state.detail.isNotEmpty()) " (${state.detail})" else "")
         }
         follow()
+        bondNext()
     }
 
     /** Makes Android's adapter follow the host's radio while an app uses Bluetooth. */
@@ -266,7 +417,6 @@ class BluetoothUse(
                 log.info("bluetooth: turning the adapter on")
                 if (!port.enable()) log.warn("bluetooth: Android did not turn the adapter on")
             }
-            bondNext()
         } else if (radio != null && !on && port.enabled()) {
             log.info("bluetooth: the host's radio is not on; turning the adapter off")
             port.disable()
@@ -276,34 +426,21 @@ class BluetoothUse(
 
     /**
      * Bonds with the next device the host has paired and Android has not, one at a time, once
-     * the adapter is on; tries again a little later while one is under way or Android refused.
+     * the adapter is ready. It goes on when Android says a bond changed or the adapter came on,
+     * never on a timer; a device Android refused to start bonding with is tried again then.
      */
     private fun bondNext() {
         if (!wanted || radio != BluetoothRadio.BLUETOOTH_RADIO_ON) return
+        if (!port.ready() || port.bonding()) return
         val bonded = port.bonded()
         val next = hostPaired.values.firstOrNull { it.address !in bonded && it.address !in tried } ?: return
-        if (port.ready() && !port.bonding()) {
-            if (port.bond(next)) {
-                tried += next.address
-                log.info("bluetooth: bonding with ${next.address}, which the host has paired")
-            } else if (refused.add(next.address)) {
-                log.warn("bluetooth: Android did not start bonding with ${next.address}; trying again")
-            }
-        }
-        if (!retrying) {
-            retrying = true
-            schedule(BOND_RETRY_MS) {
-                retrying = false
-                bondNext()
-            }
+        if (port.bond(next)) {
+            tried += next.address
+            log.info("bluetooth: bonding with ${next.address}, which the host has paired")
+        } else if (refused.add(next.address)) {
+            log.warn("bluetooth: Android did not start bonding with ${next.address}; trying again when a bond changes")
         }
     }
-
-    /** The devices Android refused to start bonding with, logged once each. */
-    private val refused = mutableSetOf<String>()
-
-    /** Whether a later look at the bonds is scheduled. */
-    private var retrying = false
 
     /**
      * Whether Android's pairing with [address] is to be confirmed for the user: the host has
@@ -312,11 +449,17 @@ class BluetoothUse(
     fun confirm(address: String): Boolean = address.uppercase() in hostPaired
 
     companion object {
-        /** How long the adapter stays on after the last app that used Bluetooth closed. */
+        /** How long the adapter stays on after the last use of Bluetooth ended. */
         const val GRACE_MS = 30_000L
 
-        /** How often bonding with the host's paired devices goes on while one is under way. */
-        const val BOND_RETRY_MS = 3_000L
+        /** Android's first user ID of an app; those below are the system's own. */
+        const val FIRST_APPLICATION_UID = 10_000
+
+        /**
+         * `ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE`: the type Android asks of a
+         * foreground service that keeps a Bluetooth device connected or reaches it.
+         */
+        const val FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE = 0x10
 
         /** A 48-bit address, the first octet most significant, as Android prints it. */
         fun addressText(address: Long): String =

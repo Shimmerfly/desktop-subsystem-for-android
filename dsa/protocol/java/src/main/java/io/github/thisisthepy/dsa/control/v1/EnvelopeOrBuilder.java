@@ -1449,6 +1449,39 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.PrintJobResult getPrintJobResult();
 
   /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   * @return Whether the printLayout field is set.
+   */
+  boolean hasPrintLayout();
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   * @return The printLayout.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout();
+
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   * @return Whether the printDocument field is set.
+   */
+  boolean hasPrintDocument();
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   * @return The printDocument.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument();
+
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   * @return Whether the printLayoutFailed field is set.
+   */
+  boolean hasPrintLayoutFailed();
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   * @return The printLayoutFailed.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed();
+
+  /**
    * <code>.dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;</code>
    * @return Whether the guestMemoryPressure field is set.
    */
@@ -2547,6 +2580,105 @@ public interface EnvelopeOrBuilder extends
    * @return The bluetoothName.
    */
   io.github.thisisthepy.dsa.control.v1.BluetoothName getBluetoothName();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   * @return Whether the bluetoothConnectCancel field is set.
+   */
+  boolean hasBluetoothConnectCancel();
+  /**
+   * <code>.dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;</code>
+   * @return The bluetoothConnectCancel.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothConnectCancel getBluetoothConnectCancel();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   * @return Whether the bluetoothAdvertise field is set.
+   */
+  boolean hasBluetoothAdvertise();
+  /**
+   * <code>.dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;</code>
+   * @return The bluetoothAdvertise.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothAdvertise getBluetoothAdvertise();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   * @return Whether the bluetoothServe field is set.
+   */
+  boolean hasBluetoothServe();
+  /**
+   * <code>.dsa.control.v1.BluetoothServe bluetooth_serve = 823;</code>
+   * @return The bluetoothServe.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothServe getBluetoothServe();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   * @return Whether the bluetoothCentralRequest field is set.
+   */
+  boolean hasBluetoothCentralRequest();
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;</code>
+   * @return The bluetoothCentralRequest.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothCentralRequest getBluetoothCentralRequest();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   * @return Whether the bluetoothCentralAnswer field is set.
+   */
+  boolean hasBluetoothCentralAnswer();
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;</code>
+   * @return The bluetoothCentralAnswer.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothCentralAnswer getBluetoothCentralAnswer();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   * @return Whether the bluetoothCentralGone field is set.
+   */
+  boolean hasBluetoothCentralGone();
+  /**
+   * <code>.dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;</code>
+   * @return The bluetoothCentralGone.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothCentralGone getBluetoothCentralGone();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   * @return Whether the bluetoothServerNotify field is set.
+   */
+  boolean hasBluetoothServerNotify();
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;</code>
+   * @return The bluetoothServerNotify.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothServerNotify getBluetoothServerNotify();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   * @return Whether the bluetoothServerNotified field is set.
+   */
+  boolean hasBluetoothServerNotified();
+  /**
+   * <code>.dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;</code>
+   * @return The bluetoothServerNotified.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothServerNotified getBluetoothServerNotified();
+
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   * @return Whether the bluetoothLinkParameters field is set.
+   */
+  boolean hasBluetoothLinkParameters();
+  /**
+   * <code>.dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;</code>
+   * @return The bluetoothLinkParameters.
+   */
+  io.github.thisisthepy.dsa.control.v1.BluetoothLinkParameters getBluetoothLinkParameters();
 
   /**
    * <code>.dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;</code>

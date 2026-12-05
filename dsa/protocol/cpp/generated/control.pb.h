@@ -183,12 +183,27 @@ extern BackupSettingDefaultTypeInternal _BackupSetting_default_instance_;
 class BackupUpload;
 struct BackupUploadDefaultTypeInternal;
 extern BackupUploadDefaultTypeInternal _BackupUpload_default_instance_;
+class BluetoothAdvertise;
+struct BluetoothAdvertiseDefaultTypeInternal;
+extern BluetoothAdvertiseDefaultTypeInternal _BluetoothAdvertise_default_instance_;
 class BluetoothAdvertisement;
 struct BluetoothAdvertisementDefaultTypeInternal;
 extern BluetoothAdvertisementDefaultTypeInternal _BluetoothAdvertisement_default_instance_;
+class BluetoothCentralAnswer;
+struct BluetoothCentralAnswerDefaultTypeInternal;
+extern BluetoothCentralAnswerDefaultTypeInternal _BluetoothCentralAnswer_default_instance_;
+class BluetoothCentralGone;
+struct BluetoothCentralGoneDefaultTypeInternal;
+extern BluetoothCentralGoneDefaultTypeInternal _BluetoothCentralGone_default_instance_;
+class BluetoothCentralRequest;
+struct BluetoothCentralRequestDefaultTypeInternal;
+extern BluetoothCentralRequestDefaultTypeInternal _BluetoothCentralRequest_default_instance_;
 class BluetoothConnect;
 struct BluetoothConnectDefaultTypeInternal;
 extern BluetoothConnectDefaultTypeInternal _BluetoothConnect_default_instance_;
+class BluetoothConnectCancel;
+struct BluetoothConnectCancelDefaultTypeInternal;
+extern BluetoothConnectCancelDefaultTypeInternal _BluetoothConnectCancel_default_instance_;
 class BluetoothConnected;
 struct BluetoothConnectedDefaultTypeInternal;
 extern BluetoothConnectedDefaultTypeInternal _BluetoothConnected_default_instance_;
@@ -216,6 +231,9 @@ extern BluetoothGattWriteDefaultTypeInternal _BluetoothGattWrite_default_instanc
 class BluetoothLinkLost;
 struct BluetoothLinkLostDefaultTypeInternal;
 extern BluetoothLinkLostDefaultTypeInternal _BluetoothLinkLost_default_instance_;
+class BluetoothLinkParameters;
+struct BluetoothLinkParametersDefaultTypeInternal;
+extern BluetoothLinkParametersDefaultTypeInternal _BluetoothLinkParameters_default_instance_;
 class BluetoothName;
 struct BluetoothNameDefaultTypeInternal;
 extern BluetoothNameDefaultTypeInternal _BluetoothName_default_instance_;
@@ -246,6 +264,15 @@ extern BluetoothRfcommServiceDefaultTypeInternal _BluetoothRfcommService_default
 class BluetoothScan;
 struct BluetoothScanDefaultTypeInternal;
 extern BluetoothScanDefaultTypeInternal _BluetoothScan_default_instance_;
+class BluetoothServe;
+struct BluetoothServeDefaultTypeInternal;
+extern BluetoothServeDefaultTypeInternal _BluetoothServe_default_instance_;
+class BluetoothServerNotified;
+struct BluetoothServerNotifiedDefaultTypeInternal;
+extern BluetoothServerNotifiedDefaultTypeInternal _BluetoothServerNotified_default_instance_;
+class BluetoothServerNotify;
+struct BluetoothServerNotifyDefaultTypeInternal;
+extern BluetoothServerNotifyDefaultTypeInternal _BluetoothServerNotify_default_instance_;
 class BluetoothUse;
 struct BluetoothUseDefaultTypeInternal;
 extern BluetoothUseDefaultTypeInternal _BluetoothUse_default_instance_;
@@ -624,6 +651,9 @@ extern PowerHintDefaultTypeInternal _PowerHint_default_instance_;
 class PowerState;
 struct PowerStateDefaultTypeInternal;
 extern PowerStateDefaultTypeInternal _PowerState_default_instance_;
+class PrintDocument;
+struct PrintDocumentDefaultTypeInternal;
+extern PrintDocumentDefaultTypeInternal _PrintDocument_default_instance_;
 class PrintJob;
 struct PrintJobDefaultTypeInternal;
 extern PrintJobDefaultTypeInternal _PrintJob_default_instance_;
@@ -636,6 +666,15 @@ extern PrintJobChunkDefaultTypeInternal _PrintJobChunk_default_instance_;
 class PrintJobResult;
 struct PrintJobResultDefaultTypeInternal;
 extern PrintJobResultDefaultTypeInternal _PrintJobResult_default_instance_;
+class PrintLayout;
+struct PrintLayoutDefaultTypeInternal;
+extern PrintLayoutDefaultTypeInternal _PrintLayout_default_instance_;
+class PrintLayoutFailed;
+struct PrintLayoutFailedDefaultTypeInternal;
+extern PrintLayoutFailedDefaultTypeInternal _PrintLayoutFailed_default_instance_;
+class PrintPageRange;
+struct PrintPageRangeDefaultTypeInternal;
+extern PrintPageRangeDefaultTypeInternal _PrintPageRange_default_instance_;
 class ProcessMemory;
 struct ProcessMemoryDefaultTypeInternal;
 extern ProcessMemoryDefaultTypeInternal _ProcessMemory_default_instance_;
@@ -896,8 +935,13 @@ template<> ::dsa::control::v1::BackupRun* Arena::CreateMaybeMessage<::dsa::contr
 template<> ::dsa::control::v1::BackupRunResult* Arena::CreateMaybeMessage<::dsa::control::v1::BackupRunResult>(Arena*);
 template<> ::dsa::control::v1::BackupSetting* Arena::CreateMaybeMessage<::dsa::control::v1::BackupSetting>(Arena*);
 template<> ::dsa::control::v1::BackupUpload* Arena::CreateMaybeMessage<::dsa::control::v1::BackupUpload>(Arena*);
+template<> ::dsa::control::v1::BluetoothAdvertise* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothAdvertise>(Arena*);
 template<> ::dsa::control::v1::BluetoothAdvertisement* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothAdvertisement>(Arena*);
+template<> ::dsa::control::v1::BluetoothCentralAnswer* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothCentralAnswer>(Arena*);
+template<> ::dsa::control::v1::BluetoothCentralGone* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothCentralGone>(Arena*);
+template<> ::dsa::control::v1::BluetoothCentralRequest* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothCentralRequest>(Arena*);
 template<> ::dsa::control::v1::BluetoothConnect* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothConnect>(Arena*);
+template<> ::dsa::control::v1::BluetoothConnectCancel* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothConnectCancel>(Arena*);
 template<> ::dsa::control::v1::BluetoothConnected* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothConnected>(Arena*);
 template<> ::dsa::control::v1::BluetoothDisconnect* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothDisconnect>(Arena*);
 template<> ::dsa::control::v1::BluetoothFound* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothFound>(Arena*);
@@ -907,6 +951,7 @@ template<> ::dsa::control::v1::BluetoothGattResult* Arena::CreateMaybeMessage<::
 template<> ::dsa::control::v1::BluetoothGattValue* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothGattValue>(Arena*);
 template<> ::dsa::control::v1::BluetoothGattWrite* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothGattWrite>(Arena*);
 template<> ::dsa::control::v1::BluetoothLinkLost* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothLinkLost>(Arena*);
+template<> ::dsa::control::v1::BluetoothLinkParameters* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothLinkParameters>(Arena*);
 template<> ::dsa::control::v1::BluetoothName* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothName>(Arena*);
 template<> ::dsa::control::v1::BluetoothNameRequest* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothNameRequest>(Arena*);
 template<> ::dsa::control::v1::BluetoothPair* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothPair>(Arena*);
@@ -917,6 +962,9 @@ template<> ::dsa::control::v1::BluetoothRfcommOpen* Arena::CreateMaybeMessage<::
 template<> ::dsa::control::v1::BluetoothRfcommOpened* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothRfcommOpened>(Arena*);
 template<> ::dsa::control::v1::BluetoothRfcommService* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothRfcommService>(Arena*);
 template<> ::dsa::control::v1::BluetoothScan* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothScan>(Arena*);
+template<> ::dsa::control::v1::BluetoothServe* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothServe>(Arena*);
+template<> ::dsa::control::v1::BluetoothServerNotified* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothServerNotified>(Arena*);
+template<> ::dsa::control::v1::BluetoothServerNotify* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothServerNotify>(Arena*);
 template<> ::dsa::control::v1::BluetoothUse* Arena::CreateMaybeMessage<::dsa::control::v1::BluetoothUse>(Arena*);
 template<> ::dsa::control::v1::CameraDevice* Arena::CreateMaybeMessage<::dsa::control::v1::CameraDevice>(Arena*);
 template<> ::dsa::control::v1::CameraError* Arena::CreateMaybeMessage<::dsa::control::v1::CameraError>(Arena*);
@@ -1043,10 +1091,14 @@ template<> ::dsa::control::v1::PinShortcutRequest* Arena::CreateMaybeMessage<::d
 template<> ::dsa::control::v1::PointerEvent* Arena::CreateMaybeMessage<::dsa::control::v1::PointerEvent>(Arena*);
 template<> ::dsa::control::v1::PowerHint* Arena::CreateMaybeMessage<::dsa::control::v1::PowerHint>(Arena*);
 template<> ::dsa::control::v1::PowerState* Arena::CreateMaybeMessage<::dsa::control::v1::PowerState>(Arena*);
+template<> ::dsa::control::v1::PrintDocument* Arena::CreateMaybeMessage<::dsa::control::v1::PrintDocument>(Arena*);
 template<> ::dsa::control::v1::PrintJob* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJob>(Arena*);
 template<> ::dsa::control::v1::PrintJobCancel* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobCancel>(Arena*);
 template<> ::dsa::control::v1::PrintJobChunk* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobChunk>(Arena*);
 template<> ::dsa::control::v1::PrintJobResult* Arena::CreateMaybeMessage<::dsa::control::v1::PrintJobResult>(Arena*);
+template<> ::dsa::control::v1::PrintLayout* Arena::CreateMaybeMessage<::dsa::control::v1::PrintLayout>(Arena*);
+template<> ::dsa::control::v1::PrintLayoutFailed* Arena::CreateMaybeMessage<::dsa::control::v1::PrintLayoutFailed>(Arena*);
+template<> ::dsa::control::v1::PrintPageRange* Arena::CreateMaybeMessage<::dsa::control::v1::PrintPageRange>(Arena*);
 template<> ::dsa::control::v1::ProcessMemory* Arena::CreateMaybeMessage<::dsa::control::v1::ProcessMemory>(Arena*);
 template<> ::dsa::control::v1::QueryPackage* Arena::CreateMaybeMessage<::dsa::control::v1::QueryPackage>(Arena*);
 template<> ::dsa::control::v1::RecognitionEvent* Arena::CreateMaybeMessage<::dsa::control::v1::RecognitionEvent>(Arena*);
@@ -1726,12 +1778,16 @@ enum SensorKind : int {
   SENSOR_KIND_GYROSCOPE = 2,
   SENSOR_KIND_ROTATION_VECTOR = 3,
   SENSOR_KIND_LIGHT = 4,
+  SENSOR_KIND_MAGNETIC_FIELD = 5,
+  SENSOR_KIND_PRESSURE = 6,
+  SENSOR_KIND_PROXIMITY = 7,
+  SENSOR_KIND_HINGE_ANGLE = 8,
   SensorKind_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
   SensorKind_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
 };
 bool SensorKind_IsValid(int value);
 constexpr SensorKind SensorKind_MIN = SENSOR_KIND_UNSPECIFIED;
-constexpr SensorKind SensorKind_MAX = SENSOR_KIND_LIGHT;
+constexpr SensorKind SensorKind_MAX = SENSOR_KIND_HINGE_ANGLE;
 constexpr int SensorKind_ARRAYSIZE = SensorKind_MAX + 1;
 
 const std::string& SensorKind_Name(SensorKind value);
@@ -1862,6 +1918,52 @@ inline const std::string& BluetoothGattKind_Name(T enum_t_value) {
 }
 bool BluetoothGattKind_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, BluetoothGattKind* value);
+enum BluetoothCentralRequestKind : int {
+  BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED = 0,
+  BLUETOOTH_CENTRAL_REQUEST_KIND_READ = 1,
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE = 2,
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE = 3,
+  BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE = 4,
+  BluetoothCentralRequestKind_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  BluetoothCentralRequestKind_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool BluetoothCentralRequestKind_IsValid(int value);
+constexpr BluetoothCentralRequestKind BluetoothCentralRequestKind_MIN = BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED;
+constexpr BluetoothCentralRequestKind BluetoothCentralRequestKind_MAX = BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE;
+constexpr int BluetoothCentralRequestKind_ARRAYSIZE = BluetoothCentralRequestKind_MAX + 1;
+
+const std::string& BluetoothCentralRequestKind_Name(BluetoothCentralRequestKind value);
+template<typename T>
+inline const std::string& BluetoothCentralRequestKind_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, BluetoothCentralRequestKind>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function BluetoothCentralRequestKind_Name.");
+  return BluetoothCentralRequestKind_Name(static_cast<BluetoothCentralRequestKind>(enum_t_value));
+}
+bool BluetoothCentralRequestKind_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, BluetoothCentralRequestKind* value);
+enum BluetoothLinkSecurity : int {
+  BLUETOOTH_LINK_SECURITY_NONE = 0,
+  BLUETOOTH_LINK_SECURITY_ENCRYPTED = 1,
+  BLUETOOTH_LINK_SECURITY_AUTHENTICATED = 2,
+  BluetoothLinkSecurity_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  BluetoothLinkSecurity_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool BluetoothLinkSecurity_IsValid(int value);
+constexpr BluetoothLinkSecurity BluetoothLinkSecurity_MIN = BLUETOOTH_LINK_SECURITY_NONE;
+constexpr BluetoothLinkSecurity BluetoothLinkSecurity_MAX = BLUETOOTH_LINK_SECURITY_AUTHENTICATED;
+constexpr int BluetoothLinkSecurity_ARRAYSIZE = BluetoothLinkSecurity_MAX + 1;
+
+const std::string& BluetoothLinkSecurity_Name(BluetoothLinkSecurity value);
+template<typename T>
+inline const std::string& BluetoothLinkSecurity_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, BluetoothLinkSecurity>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function BluetoothLinkSecurity_Name.");
+  return BluetoothLinkSecurity_Name(static_cast<BluetoothLinkSecurity>(enum_t_value));
+}
+bool BluetoothLinkSecurity_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, BluetoothLinkSecurity* value);
 enum WidgetPreviewSource : int {
   WIDGET_PREVIEW_SOURCE_UNSPECIFIED = 0,
   WIDGET_PREVIEW_SOURCE_LAYOUT = 1,
@@ -2015,6 +2117,28 @@ inline const std::string& PrintOutcome_Name(T enum_t_value) {
 }
 bool PrintOutcome_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PrintOutcome* value);
+enum PrintDuplex : int {
+  PRINT_DUPLEX_NONE = 0,
+  PRINT_DUPLEX_LONG_EDGE = 1,
+  PRINT_DUPLEX_SHORT_EDGE = 2,
+  PrintDuplex_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  PrintDuplex_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool PrintDuplex_IsValid(int value);
+constexpr PrintDuplex PrintDuplex_MIN = PRINT_DUPLEX_NONE;
+constexpr PrintDuplex PrintDuplex_MAX = PRINT_DUPLEX_SHORT_EDGE;
+constexpr int PrintDuplex_ARRAYSIZE = PrintDuplex_MAX + 1;
+
+const std::string& PrintDuplex_Name(PrintDuplex value);
+template<typename T>
+inline const std::string& PrintDuplex_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, PrintDuplex>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function PrintDuplex_Name.");
+  return PrintDuplex_Name(static_cast<PrintDuplex>(enum_t_value));
+}
+bool PrintDuplex_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PrintDuplex* value);
 enum CameraFacing : int {
   CAMERA_FACING_UNSPECIFIED = 0,
   CAMERA_FACING_FRONT = 1,
@@ -25873,6 +25997,7 @@ class BluetoothUse final :
   enum : int {
     kRadioFieldNumber = 1,
     kHalFieldNumber = 2,
+    kBusyFieldNumber = 3,
   };
   // bool radio = 1;
   void clear_radio();
@@ -25892,6 +26017,15 @@ class BluetoothUse final :
   void _internal_set_hal(bool value);
   public:
 
+  // bool busy = 3;
+  void clear_busy();
+  bool busy() const;
+  void set_busy(bool value);
+  private:
+  bool _internal_busy() const;
+  void _internal_set_busy(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothUse)
  private:
   class _Internal;
@@ -25902,6 +26036,7 @@ class BluetoothUse final :
   struct Impl_ {
     bool radio_;
     bool hal_;
+    bool busy_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -26017,6 +26152,7 @@ class HostBluetoothAdapter final :
     kDetailFieldNumber = 5,
     kAddressFieldNumber = 2,
     kRadioFieldNumber = 1,
+    kPeripheralFieldNumber = 6,
   };
   // repeated .dsa.control.v1.HostBluetoothDevice paired = 4;
   int paired_size() const;
@@ -26082,6 +26218,15 @@ class HostBluetoothAdapter final :
   void _internal_set_radio(::dsa::control::v1::BluetoothRadio value);
   public:
 
+  // bool peripheral = 6;
+  void clear_peripheral();
+  bool peripheral() const;
+  void set_peripheral(bool value);
+  private:
+  bool _internal_peripheral() const;
+  void _internal_set_peripheral(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.HostBluetoothAdapter)
  private:
   class _Internal;
@@ -26095,6 +26240,7 @@ class HostBluetoothAdapter final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr detail_;
     uint64_t address_;
     int radio_;
+    bool peripheral_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -26690,6 +26836,7 @@ class BluetoothConnect final :
     kRequestIdFieldNumber = 1,
     kAddressTypeFieldNumber = 3,
     kTransportFieldNumber = 4,
+    kWaitFieldNumber = 5,
   };
   // uint64 address = 2;
   void clear_address();
@@ -26727,6 +26874,15 @@ class BluetoothConnect final :
   void _internal_set_transport(::dsa::control::v1::BluetoothTransport value);
   public:
 
+  // bool wait = 5;
+  void clear_wait();
+  bool wait() const;
+  void set_wait(bool value);
+  private:
+  bool _internal_wait() const;
+  void _internal_set_wait(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothConnect)
  private:
   class _Internal;
@@ -26739,6 +26895,137 @@ class BluetoothConnect final :
     uint32_t request_id_;
     int address_type_;
     int transport_;
+    bool wait_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothConnectCancel final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothConnectCancel) */ {
+ public:
+  inline BluetoothConnectCancel() : BluetoothConnectCancel(nullptr) {}
+  ~BluetoothConnectCancel() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothConnectCancel(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothConnectCancel(const BluetoothConnectCancel& from);
+  BluetoothConnectCancel(BluetoothConnectCancel&& from) noexcept
+    : BluetoothConnectCancel() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothConnectCancel& operator=(const BluetoothConnectCancel& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothConnectCancel& operator=(BluetoothConnectCancel&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothConnectCancel& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothConnectCancel* internal_default_instance() {
+    return reinterpret_cast<const BluetoothConnectCancel*>(
+               &_BluetoothConnectCancel_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    148;
+
+  friend void swap(BluetoothConnectCancel& a, BluetoothConnectCancel& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothConnectCancel* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothConnectCancel* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothConnectCancel* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothConnectCancel>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothConnectCancel& from);
+  void MergeFrom(const BluetoothConnectCancel& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothConnectCancel* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothConnectCancel";
+  }
+  protected:
+  explicit BluetoothConnectCancel(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kRequestIdFieldNumber = 1,
+  };
+  // uint32 request_id = 1;
+  void clear_request_id();
+  uint32_t request_id() const;
+  void set_request_id(uint32_t value);
+  private:
+  uint32_t _internal_request_id() const;
+  void _internal_set_request_id(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothConnectCancel)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t request_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -26785,7 +27072,7 @@ class BluetoothRfcommService final :
                &_BluetoothRfcommService_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    148;
+    149;
 
   friend void swap(BluetoothRfcommService& a, BluetoothRfcommService& b) {
     a.Swap(&b);
@@ -26947,7 +27234,7 @@ class BluetoothGattAttribute final :
                &_BluetoothGattAttribute_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    149;
+    150;
 
   friend void swap(BluetoothGattAttribute& a, BluetoothGattAttribute& b) {
     a.Swap(&b);
@@ -27017,6 +27304,7 @@ class BluetoothGattAttribute final :
     kPropertiesFieldNumber = 4,
     kEndHandleFieldNumber = 5,
     kValueHandleFieldNumber = 6,
+    kPermissionsFieldNumber = 7,
   };
   // bytes uuid = 3;
   void clear_uuid();
@@ -27077,6 +27365,15 @@ class BluetoothGattAttribute final :
   void _internal_set_value_handle(uint32_t value);
   public:
 
+  // uint32 permissions = 7;
+  void clear_permissions();
+  uint32_t permissions() const;
+  void set_permissions(uint32_t value);
+  private:
+  uint32_t _internal_permissions() const;
+  void _internal_set_permissions(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothGattAttribute)
  private:
   class _Internal;
@@ -27091,6 +27388,7 @@ class BluetoothGattAttribute final :
     uint32_t properties_;
     uint32_t end_handle_;
     uint32_t value_handle_;
+    uint32_t permissions_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -27137,7 +27435,7 @@ class BluetoothConnected final :
                &_BluetoothConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    150;
+    151;
 
   friend void swap(BluetoothConnected& a, BluetoothConnected& b) {
     a.Swap(&b);
@@ -27361,7 +27659,7 @@ class BluetoothDisconnect final :
                &_BluetoothDisconnect_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    151;
+    152;
 
   friend void swap(BluetoothDisconnect& a, BluetoothDisconnect& b) {
     a.Swap(&b);
@@ -27491,7 +27789,7 @@ class BluetoothLinkLost final :
                &_BluetoothLinkLost_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    152;
+    153;
 
   friend void swap(BluetoothLinkLost& a, BluetoothLinkLost& b) {
     a.Swap(&b);
@@ -27637,7 +27935,7 @@ class BluetoothGattRead final :
                &_BluetoothGattRead_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    153;
+    154;
 
   friend void swap(BluetoothGattRead& a, BluetoothGattRead& b) {
     a.Swap(&b);
@@ -27789,7 +28087,7 @@ class BluetoothGattWrite final :
                &_BluetoothGattWrite_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    154;
+    155;
 
   friend void swap(BluetoothGattWrite& a, BluetoothGattWrite& b) {
     a.Swap(&b);
@@ -27968,7 +28266,7 @@ class BluetoothGattResult final :
                &_BluetoothGattResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    155;
+    156;
 
   friend void swap(BluetoothGattResult& a, BluetoothGattResult& b) {
     a.Swap(&b);
@@ -28136,7 +28434,7 @@ class BluetoothGattValue final :
                &_BluetoothGattValue_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    156;
+    157;
 
   friend void swap(BluetoothGattValue& a, BluetoothGattValue& b) {
     a.Swap(&b);
@@ -28304,7 +28602,7 @@ class BluetoothRfcommOpen final :
                &_BluetoothRfcommOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    157;
+    158;
 
   friend void swap(BluetoothRfcommOpen& a, BluetoothRfcommOpen& b) {
     a.Swap(&b);
@@ -28456,7 +28754,7 @@ class BluetoothRfcommOpened final :
                &_BluetoothRfcommOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    158;
+    159;
 
   friend void swap(BluetoothRfcommOpened& a, BluetoothRfcommOpened& b) {
     a.Swap(&b);
@@ -28624,7 +28922,7 @@ class BluetoothRfcommData final :
                &_BluetoothRfcommData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    159;
+    160;
 
   friend void swap(BluetoothRfcommData& a, BluetoothRfcommData& b) {
     a.Swap(&b);
@@ -28770,7 +29068,7 @@ class BluetoothRfcommClose final :
                &_BluetoothRfcommClose_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    160;
+    161;
 
   friend void swap(BluetoothRfcommClose& a, BluetoothRfcommClose& b) {
     a.Swap(&b);
@@ -28900,7 +29198,7 @@ class BluetoothPair final :
                &_BluetoothPair_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    161;
+    162;
 
   friend void swap(BluetoothPair& a, BluetoothPair& b) {
     a.Swap(&b);
@@ -29063,7 +29361,7 @@ class BluetoothPaired final :
                &_BluetoothPaired_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    162;
+    163;
 
   friend void swap(BluetoothPaired& a, BluetoothPaired& b) {
     a.Swap(&b);
@@ -29220,7 +29518,7 @@ class BluetoothNameRequest final :
                &_BluetoothNameRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    163;
+    164;
 
   friend void swap(BluetoothNameRequest& a, BluetoothNameRequest& b) {
     a.Swap(&b);
@@ -29361,7 +29659,7 @@ class BluetoothName final :
                &_BluetoothName_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    164;
+    165;
 
   friend void swap(BluetoothName& a, BluetoothName& b) {
     a.Swap(&b);
@@ -29479,6 +29777,1344 @@ class BluetoothName final :
 };
 // -------------------------------------------------------------------
 
+class BluetoothAdvertise final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothAdvertise) */ {
+ public:
+  inline BluetoothAdvertise() : BluetoothAdvertise(nullptr) {}
+  ~BluetoothAdvertise() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothAdvertise(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothAdvertise(const BluetoothAdvertise& from);
+  BluetoothAdvertise(BluetoothAdvertise&& from) noexcept
+    : BluetoothAdvertise() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothAdvertise& operator=(const BluetoothAdvertise& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothAdvertise& operator=(BluetoothAdvertise&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothAdvertise& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothAdvertise* internal_default_instance() {
+    return reinterpret_cast<const BluetoothAdvertise*>(
+               &_BluetoothAdvertise_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    166;
+
+  friend void swap(BluetoothAdvertise& a, BluetoothAdvertise& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothAdvertise* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothAdvertise* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothAdvertise* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothAdvertise>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothAdvertise& from);
+  void MergeFrom(const BluetoothAdvertise& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothAdvertise* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothAdvertise";
+  }
+  protected:
+  explicit BluetoothAdvertise(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kDataFieldNumber = 4,
+    kScanResponseFieldNumber = 5,
+    kOnFieldNumber = 1,
+    kConnectableFieldNumber = 2,
+    kScannableFieldNumber = 3,
+    kSetFieldNumber = 6,
+  };
+  // bytes data = 4;
+  void clear_data();
+  const std::string& data() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_data(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_data();
+  PROTOBUF_NODISCARD std::string* release_data();
+  void set_allocated_data(std::string* data);
+  private:
+  const std::string& _internal_data() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_data(const std::string& value);
+  std::string* _internal_mutable_data();
+  public:
+
+  // bytes scan_response = 5;
+  void clear_scan_response();
+  const std::string& scan_response() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_scan_response(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_scan_response();
+  PROTOBUF_NODISCARD std::string* release_scan_response();
+  void set_allocated_scan_response(std::string* scan_response);
+  private:
+  const std::string& _internal_scan_response() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_scan_response(const std::string& value);
+  std::string* _internal_mutable_scan_response();
+  public:
+
+  // bool on = 1;
+  void clear_on();
+  bool on() const;
+  void set_on(bool value);
+  private:
+  bool _internal_on() const;
+  void _internal_set_on(bool value);
+  public:
+
+  // bool connectable = 2;
+  void clear_connectable();
+  bool connectable() const;
+  void set_connectable(bool value);
+  private:
+  bool _internal_connectable() const;
+  void _internal_set_connectable(bool value);
+  public:
+
+  // bool scannable = 3;
+  void clear_scannable();
+  bool scannable() const;
+  void set_scannable(bool value);
+  private:
+  bool _internal_scannable() const;
+  void _internal_set_scannable(bool value);
+  public:
+
+  // uint32 set = 6;
+  void clear_set();
+  uint32_t set() const;
+  void set_set(uint32_t value);
+  private:
+  uint32_t _internal_set() const;
+  void _internal_set_set(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothAdvertise)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr data_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr scan_response_;
+    bool on_;
+    bool connectable_;
+    bool scannable_;
+    uint32_t set_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothServe final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothServe) */ {
+ public:
+  inline BluetoothServe() : BluetoothServe(nullptr) {}
+  ~BluetoothServe() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothServe(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothServe(const BluetoothServe& from);
+  BluetoothServe(BluetoothServe&& from) noexcept
+    : BluetoothServe() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothServe& operator=(const BluetoothServe& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothServe& operator=(BluetoothServe&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothServe& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothServe* internal_default_instance() {
+    return reinterpret_cast<const BluetoothServe*>(
+               &_BluetoothServe_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    167;
+
+  friend void swap(BluetoothServe& a, BluetoothServe& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothServe* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothServe* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothServe* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothServe>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothServe& from);
+  void MergeFrom(const BluetoothServe& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothServe* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothServe";
+  }
+  protected:
+  explicit BluetoothServe(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kAttributesFieldNumber = 1,
+  };
+  // repeated .dsa.control.v1.BluetoothGattAttribute attributes = 1;
+  int attributes_size() const;
+  private:
+  int _internal_attributes_size() const;
+  public:
+  void clear_attributes();
+  ::dsa::control::v1::BluetoothGattAttribute* mutable_attributes(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::BluetoothGattAttribute >*
+      mutable_attributes();
+  private:
+  const ::dsa::control::v1::BluetoothGattAttribute& _internal_attributes(int index) const;
+  ::dsa::control::v1::BluetoothGattAttribute* _internal_add_attributes();
+  public:
+  const ::dsa::control::v1::BluetoothGattAttribute& attributes(int index) const;
+  ::dsa::control::v1::BluetoothGattAttribute* add_attributes();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::BluetoothGattAttribute >&
+      attributes() const;
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothServe)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::BluetoothGattAttribute > attributes_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothCentralRequest final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothCentralRequest) */ {
+ public:
+  inline BluetoothCentralRequest() : BluetoothCentralRequest(nullptr) {}
+  ~BluetoothCentralRequest() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothCentralRequest(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothCentralRequest(const BluetoothCentralRequest& from);
+  BluetoothCentralRequest(BluetoothCentralRequest&& from) noexcept
+    : BluetoothCentralRequest() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothCentralRequest& operator=(const BluetoothCentralRequest& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothCentralRequest& operator=(BluetoothCentralRequest&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothCentralRequest& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothCentralRequest* internal_default_instance() {
+    return reinterpret_cast<const BluetoothCentralRequest*>(
+               &_BluetoothCentralRequest_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    168;
+
+  friend void swap(BluetoothCentralRequest& a, BluetoothCentralRequest& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothCentralRequest* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothCentralRequest* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothCentralRequest* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothCentralRequest>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothCentralRequest& from);
+  void MergeFrom(const BluetoothCentralRequest& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothCentralRequest* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothCentralRequest";
+  }
+  protected:
+  explicit BluetoothCentralRequest(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kValueFieldNumber = 7,
+    kCentralFieldNumber = 2,
+    kRequestIdFieldNumber = 1,
+    kCentralTypeFieldNumber = 3,
+    kKindFieldNumber = 4,
+    kHandleFieldNumber = 5,
+    kOffsetFieldNumber = 6,
+    kSubscriptionFieldNumber = 8,
+    kMtuFieldNumber = 9,
+    kSecurityFieldNumber = 10,
+  };
+  // bytes value = 7;
+  void clear_value();
+  const std::string& value() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_value(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_value();
+  PROTOBUF_NODISCARD std::string* release_value();
+  void set_allocated_value(std::string* value);
+  private:
+  const std::string& _internal_value() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_value(const std::string& value);
+  std::string* _internal_mutable_value();
+  public:
+
+  // uint64 central = 2;
+  void clear_central();
+  uint64_t central() const;
+  void set_central(uint64_t value);
+  private:
+  uint64_t _internal_central() const;
+  void _internal_set_central(uint64_t value);
+  public:
+
+  // uint32 request_id = 1;
+  void clear_request_id();
+  uint32_t request_id() const;
+  void set_request_id(uint32_t value);
+  private:
+  uint32_t _internal_request_id() const;
+  void _internal_set_request_id(uint32_t value);
+  public:
+
+  // .dsa.control.v1.BluetoothAddressType central_type = 3;
+  void clear_central_type();
+  ::dsa::control::v1::BluetoothAddressType central_type() const;
+  void set_central_type(::dsa::control::v1::BluetoothAddressType value);
+  private:
+  ::dsa::control::v1::BluetoothAddressType _internal_central_type() const;
+  void _internal_set_central_type(::dsa::control::v1::BluetoothAddressType value);
+  public:
+
+  // .dsa.control.v1.BluetoothCentralRequestKind kind = 4;
+  void clear_kind();
+  ::dsa::control::v1::BluetoothCentralRequestKind kind() const;
+  void set_kind(::dsa::control::v1::BluetoothCentralRequestKind value);
+  private:
+  ::dsa::control::v1::BluetoothCentralRequestKind _internal_kind() const;
+  void _internal_set_kind(::dsa::control::v1::BluetoothCentralRequestKind value);
+  public:
+
+  // uint32 handle = 5;
+  void clear_handle();
+  uint32_t handle() const;
+  void set_handle(uint32_t value);
+  private:
+  uint32_t _internal_handle() const;
+  void _internal_set_handle(uint32_t value);
+  public:
+
+  // uint32 offset = 6;
+  void clear_offset();
+  uint32_t offset() const;
+  void set_offset(uint32_t value);
+  private:
+  uint32_t _internal_offset() const;
+  void _internal_set_offset(uint32_t value);
+  public:
+
+  // uint32 subscription = 8;
+  void clear_subscription();
+  uint32_t subscription() const;
+  void set_subscription(uint32_t value);
+  private:
+  uint32_t _internal_subscription() const;
+  void _internal_set_subscription(uint32_t value);
+  public:
+
+  // uint32 mtu = 9;
+  void clear_mtu();
+  uint32_t mtu() const;
+  void set_mtu(uint32_t value);
+  private:
+  uint32_t _internal_mtu() const;
+  void _internal_set_mtu(uint32_t value);
+  public:
+
+  // .dsa.control.v1.BluetoothLinkSecurity security = 10;
+  void clear_security();
+  ::dsa::control::v1::BluetoothLinkSecurity security() const;
+  void set_security(::dsa::control::v1::BluetoothLinkSecurity value);
+  private:
+  ::dsa::control::v1::BluetoothLinkSecurity _internal_security() const;
+  void _internal_set_security(::dsa::control::v1::BluetoothLinkSecurity value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothCentralRequest)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr value_;
+    uint64_t central_;
+    uint32_t request_id_;
+    int central_type_;
+    int kind_;
+    uint32_t handle_;
+    uint32_t offset_;
+    uint32_t subscription_;
+    uint32_t mtu_;
+    int security_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothCentralAnswer final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothCentralAnswer) */ {
+ public:
+  inline BluetoothCentralAnswer() : BluetoothCentralAnswer(nullptr) {}
+  ~BluetoothCentralAnswer() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothCentralAnswer(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothCentralAnswer(const BluetoothCentralAnswer& from);
+  BluetoothCentralAnswer(BluetoothCentralAnswer&& from) noexcept
+    : BluetoothCentralAnswer() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothCentralAnswer& operator=(const BluetoothCentralAnswer& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothCentralAnswer& operator=(BluetoothCentralAnswer&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothCentralAnswer& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothCentralAnswer* internal_default_instance() {
+    return reinterpret_cast<const BluetoothCentralAnswer*>(
+               &_BluetoothCentralAnswer_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    169;
+
+  friend void swap(BluetoothCentralAnswer& a, BluetoothCentralAnswer& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothCentralAnswer* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothCentralAnswer* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothCentralAnswer* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothCentralAnswer>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothCentralAnswer& from);
+  void MergeFrom(const BluetoothCentralAnswer& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothCentralAnswer* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothCentralAnswer";
+  }
+  protected:
+  explicit BluetoothCentralAnswer(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kValueFieldNumber = 3,
+    kRequestIdFieldNumber = 1,
+    kAttErrorFieldNumber = 2,
+  };
+  // bytes value = 3;
+  void clear_value();
+  const std::string& value() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_value(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_value();
+  PROTOBUF_NODISCARD std::string* release_value();
+  void set_allocated_value(std::string* value);
+  private:
+  const std::string& _internal_value() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_value(const std::string& value);
+  std::string* _internal_mutable_value();
+  public:
+
+  // uint32 request_id = 1;
+  void clear_request_id();
+  uint32_t request_id() const;
+  void set_request_id(uint32_t value);
+  private:
+  uint32_t _internal_request_id() const;
+  void _internal_set_request_id(uint32_t value);
+  public:
+
+  // uint32 att_error = 2;
+  void clear_att_error();
+  uint32_t att_error() const;
+  void set_att_error(uint32_t value);
+  private:
+  uint32_t _internal_att_error() const;
+  void _internal_set_att_error(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothCentralAnswer)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr value_;
+    uint32_t request_id_;
+    uint32_t att_error_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothCentralGone final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothCentralGone) */ {
+ public:
+  inline BluetoothCentralGone() : BluetoothCentralGone(nullptr) {}
+  ~BluetoothCentralGone() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothCentralGone(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothCentralGone(const BluetoothCentralGone& from);
+  BluetoothCentralGone(BluetoothCentralGone&& from) noexcept
+    : BluetoothCentralGone() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothCentralGone& operator=(const BluetoothCentralGone& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothCentralGone& operator=(BluetoothCentralGone&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothCentralGone& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothCentralGone* internal_default_instance() {
+    return reinterpret_cast<const BluetoothCentralGone*>(
+               &_BluetoothCentralGone_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    170;
+
+  friend void swap(BluetoothCentralGone& a, BluetoothCentralGone& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothCentralGone* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothCentralGone* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothCentralGone* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothCentralGone>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothCentralGone& from);
+  void MergeFrom(const BluetoothCentralGone& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothCentralGone* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothCentralGone";
+  }
+  protected:
+  explicit BluetoothCentralGone(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kCentralFieldNumber = 1,
+  };
+  // uint64 central = 1;
+  void clear_central();
+  uint64_t central() const;
+  void set_central(uint64_t value);
+  private:
+  uint64_t _internal_central() const;
+  void _internal_set_central(uint64_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothCentralGone)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint64_t central_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothServerNotify final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothServerNotify) */ {
+ public:
+  inline BluetoothServerNotify() : BluetoothServerNotify(nullptr) {}
+  ~BluetoothServerNotify() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothServerNotify(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothServerNotify(const BluetoothServerNotify& from);
+  BluetoothServerNotify(BluetoothServerNotify&& from) noexcept
+    : BluetoothServerNotify() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothServerNotify& operator=(const BluetoothServerNotify& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothServerNotify& operator=(BluetoothServerNotify&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothServerNotify& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothServerNotify* internal_default_instance() {
+    return reinterpret_cast<const BluetoothServerNotify*>(
+               &_BluetoothServerNotify_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    171;
+
+  friend void swap(BluetoothServerNotify& a, BluetoothServerNotify& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothServerNotify* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothServerNotify* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothServerNotify* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothServerNotify>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothServerNotify& from);
+  void MergeFrom(const BluetoothServerNotify& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothServerNotify* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothServerNotify";
+  }
+  protected:
+  explicit BluetoothServerNotify(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kValueFieldNumber = 4,
+    kCentralFieldNumber = 2,
+    kRequestIdFieldNumber = 1,
+    kHandleFieldNumber = 3,
+    kIndicationFieldNumber = 5,
+  };
+  // bytes value = 4;
+  void clear_value();
+  const std::string& value() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_value(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_value();
+  PROTOBUF_NODISCARD std::string* release_value();
+  void set_allocated_value(std::string* value);
+  private:
+  const std::string& _internal_value() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_value(const std::string& value);
+  std::string* _internal_mutable_value();
+  public:
+
+  // uint64 central = 2;
+  void clear_central();
+  uint64_t central() const;
+  void set_central(uint64_t value);
+  private:
+  uint64_t _internal_central() const;
+  void _internal_set_central(uint64_t value);
+  public:
+
+  // uint32 request_id = 1;
+  void clear_request_id();
+  uint32_t request_id() const;
+  void set_request_id(uint32_t value);
+  private:
+  uint32_t _internal_request_id() const;
+  void _internal_set_request_id(uint32_t value);
+  public:
+
+  // uint32 handle = 3;
+  void clear_handle();
+  uint32_t handle() const;
+  void set_handle(uint32_t value);
+  private:
+  uint32_t _internal_handle() const;
+  void _internal_set_handle(uint32_t value);
+  public:
+
+  // bool indication = 5;
+  void clear_indication();
+  bool indication() const;
+  void set_indication(bool value);
+  private:
+  bool _internal_indication() const;
+  void _internal_set_indication(bool value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothServerNotify)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr value_;
+    uint64_t central_;
+    uint32_t request_id_;
+    uint32_t handle_;
+    bool indication_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothServerNotified final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothServerNotified) */ {
+ public:
+  inline BluetoothServerNotified() : BluetoothServerNotified(nullptr) {}
+  ~BluetoothServerNotified() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothServerNotified(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothServerNotified(const BluetoothServerNotified& from);
+  BluetoothServerNotified(BluetoothServerNotified&& from) noexcept
+    : BluetoothServerNotified() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothServerNotified& operator=(const BluetoothServerNotified& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothServerNotified& operator=(BluetoothServerNotified&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothServerNotified& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothServerNotified* internal_default_instance() {
+    return reinterpret_cast<const BluetoothServerNotified*>(
+               &_BluetoothServerNotified_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    172;
+
+  friend void swap(BluetoothServerNotified& a, BluetoothServerNotified& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothServerNotified* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothServerNotified* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothServerNotified* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothServerNotified>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothServerNotified& from);
+  void MergeFrom(const BluetoothServerNotified& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothServerNotified* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothServerNotified";
+  }
+  protected:
+  explicit BluetoothServerNotified(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kRequestIdFieldNumber = 1,
+    kOutcomeFieldNumber = 2,
+  };
+  // uint32 request_id = 1;
+  void clear_request_id();
+  uint32_t request_id() const;
+  void set_request_id(uint32_t value);
+  private:
+  uint32_t _internal_request_id() const;
+  void _internal_set_request_id(uint32_t value);
+  public:
+
+  // .dsa.control.v1.BluetoothOutcome outcome = 2;
+  void clear_outcome();
+  ::dsa::control::v1::BluetoothOutcome outcome() const;
+  void set_outcome(::dsa::control::v1::BluetoothOutcome value);
+  private:
+  ::dsa::control::v1::BluetoothOutcome _internal_outcome() const;
+  void _internal_set_outcome(::dsa::control::v1::BluetoothOutcome value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothServerNotified)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t request_id_;
+    int outcome_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class BluetoothLinkParameters final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.BluetoothLinkParameters) */ {
+ public:
+  inline BluetoothLinkParameters() : BluetoothLinkParameters(nullptr) {}
+  ~BluetoothLinkParameters() override;
+  explicit PROTOBUF_CONSTEXPR BluetoothLinkParameters(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  BluetoothLinkParameters(const BluetoothLinkParameters& from);
+  BluetoothLinkParameters(BluetoothLinkParameters&& from) noexcept
+    : BluetoothLinkParameters() {
+    *this = ::std::move(from);
+  }
+
+  inline BluetoothLinkParameters& operator=(const BluetoothLinkParameters& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline BluetoothLinkParameters& operator=(BluetoothLinkParameters&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const BluetoothLinkParameters& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const BluetoothLinkParameters* internal_default_instance() {
+    return reinterpret_cast<const BluetoothLinkParameters*>(
+               &_BluetoothLinkParameters_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    173;
+
+  friend void swap(BluetoothLinkParameters& a, BluetoothLinkParameters& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(BluetoothLinkParameters* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(BluetoothLinkParameters* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  BluetoothLinkParameters* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<BluetoothLinkParameters>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const BluetoothLinkParameters& from);
+  void MergeFrom(const BluetoothLinkParameters& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(BluetoothLinkParameters* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.BluetoothLinkParameters";
+  }
+  protected:
+  explicit BluetoothLinkParameters(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kLinkFieldNumber = 1,
+    kIntervalMaxFieldNumber = 2,
+    kLatencyFieldNumber = 3,
+    kTimeoutFieldNumber = 4,
+  };
+  // uint32 link = 1;
+  void clear_link();
+  uint32_t link() const;
+  void set_link(uint32_t value);
+  private:
+  uint32_t _internal_link() const;
+  void _internal_set_link(uint32_t value);
+  public:
+
+  // uint32 interval_max = 2;
+  void clear_interval_max();
+  uint32_t interval_max() const;
+  void set_interval_max(uint32_t value);
+  private:
+  uint32_t _internal_interval_max() const;
+  void _internal_set_interval_max(uint32_t value);
+  public:
+
+  // uint32 latency = 3;
+  void clear_latency();
+  uint32_t latency() const;
+  void set_latency(uint32_t value);
+  private:
+  uint32_t _internal_latency() const;
+  void _internal_set_latency(uint32_t value);
+  public:
+
+  // uint32 timeout = 4;
+  void clear_timeout();
+  uint32_t timeout() const;
+  void set_timeout(uint32_t value);
+  private:
+  uint32_t _internal_timeout() const;
+  void _internal_set_timeout(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.BluetoothLinkParameters)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t link_;
+    uint32_t interval_max_;
+    uint32_t latency_;
+    uint32_t timeout_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
 class ClockAnswer final :
     public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.ClockAnswer) */ {
  public:
@@ -29518,7 +31154,7 @@ class ClockAnswer final :
                &_ClockAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    165;
+    174;
 
   friend void swap(ClockAnswer& a, ClockAnswer& b) {
     a.Swap(&b);
@@ -29659,7 +31295,7 @@ class ListWidgetProviders final :
                &_ListWidgetProviders_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    166;
+    175;
 
   friend void swap(ListWidgetProviders& a, ListWidgetProviders& b) {
     a.Swap(&b);
@@ -29800,7 +31436,7 @@ class WidgetAppIcon final :
                &_WidgetAppIcon_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    167;
+    176;
 
   friend void swap(WidgetAppIcon& a, WidgetAppIcon& b) {
     a.Swap(&b);
@@ -29951,7 +31587,7 @@ class GetWidgetPreviews final :
                &_GetWidgetPreviews_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    168;
+    177;
 
   friend void swap(GetWidgetPreviews& a, GetWidgetPreviews& b) {
     a.Swap(&b);
@@ -30107,7 +31743,7 @@ class WidgetPreview final :
                &_WidgetPreview_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    169;
+    178;
 
   friend void swap(WidgetPreview& a, WidgetPreview& b) {
     a.Swap(&b);
@@ -30269,7 +31905,7 @@ class WidgetPreviews final :
                &_WidgetPreviews_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    170;
+    179;
 
   friend void swap(WidgetPreviews& a, WidgetPreviews& b) {
     a.Swap(&b);
@@ -30430,7 +32066,7 @@ class WidgetProvider final :
                &_WidgetProvider_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    171;
+    180;
 
   friend void swap(WidgetProvider& a, WidgetProvider& b) {
     a.Swap(&b);
@@ -30728,7 +32364,7 @@ class WidgetProviders final :
                &_WidgetProviders_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    172;
+    181;
 
   friend void swap(WidgetProviders& a, WidgetProviders& b) {
     a.Swap(&b);
@@ -30909,7 +32545,7 @@ class AddWidget final :
                &_AddWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    173;
+    182;
 
   friend void swap(AddWidget& a, AddWidget& b) {
     a.Swap(&b);
@@ -31055,7 +32691,7 @@ class WidgetAdded final :
                &_WidgetAdded_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    174;
+    183;
 
   friend void swap(WidgetAdded& a, WidgetAdded& b) {
     a.Swap(&b);
@@ -31212,7 +32848,7 @@ class WidgetUpdated final :
                &_WidgetUpdated_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    175;
+    184;
 
   friend void swap(WidgetUpdated& a, WidgetUpdated& b) {
     a.Swap(&b);
@@ -31362,7 +32998,7 @@ class WidgetList final :
                &_WidgetList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    176;
+    185;
 
   friend void swap(WidgetList& a, WidgetList& b) {
     a.Swap(&b);
@@ -31506,7 +33142,7 @@ class RemoveWidget final :
                &_RemoveWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    177;
+    186;
 
   friend void swap(RemoveWidget& a, RemoveWidget& b) {
     a.Swap(&b);
@@ -31636,7 +33272,7 @@ class ReconfigureWidget final :
                &_ReconfigureWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    178;
+    187;
 
   friend void swap(ReconfigureWidget& a, ReconfigureWidget& b) {
     a.Swap(&b);
@@ -31777,7 +33413,7 @@ class WidgetReconfigured final :
                &_WidgetReconfigured_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    179;
+    188;
 
   friend void swap(WidgetReconfigured& a, WidgetReconfigured& b) {
     a.Swap(&b);
@@ -31945,7 +33581,7 @@ class ResizeWidget final :
                &_ResizeWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    180;
+    189;
 
   friend void swap(ResizeWidget& a, ResizeWidget& b) {
     a.Swap(&b);
@@ -32130,7 +33766,7 @@ class WidgetFrame final :
                &_WidgetFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    181;
+    190;
 
   friend void swap(WidgetFrame& a, WidgetFrame& b) {
     a.Swap(&b);
@@ -32298,7 +33934,7 @@ class WidgetPointer final :
                &_WidgetPointer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    182;
+    191;
 
   friend void swap(WidgetPointer& a, WidgetPointer& b) {
     a.Swap(&b);
@@ -32472,7 +34108,7 @@ class AccessibilityWatch final :
                &_AccessibilityWatch_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    183;
+    192;
 
   friend void swap(AccessibilityWatch& a, AccessibilityWatch& b) {
     a.Swap(&b);
@@ -32624,7 +34260,7 @@ class AccessibilityListening final :
                &_AccessibilityListening_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    184;
+    193;
 
   friend void swap(AccessibilityListening& a, AccessibilityListening& b) {
     a.Swap(&b);
@@ -32765,7 +34401,7 @@ class NodeCollection final :
                &_NodeCollection_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    185;
+    194;
 
   friend void swap(NodeCollection& a, NodeCollection& b) {
     a.Swap(&b);
@@ -32917,7 +34553,7 @@ class NodeCollectionItem final :
                &_NodeCollectionItem_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    186;
+    195;
 
   friend void swap(NodeCollectionItem& a, NodeCollectionItem& b) {
     a.Swap(&b);
@@ -33091,7 +34727,7 @@ class NodeWindow final :
                &_NodeWindow_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    187;
+    196;
 
   friend void swap(NodeWindow& a, NodeWindow& b) {
     a.Swap(&b);
@@ -33248,7 +34884,7 @@ class NodeRange final :
                &_NodeRange_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    188;
+    197;
 
   friend void swap(NodeRange& a, NodeRange& b) {
     a.Swap(&b);
@@ -33400,7 +35036,7 @@ class AccessibilityNode final :
                &_AccessibilityNode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    189;
+    198;
 
   friend void swap(AccessibilityNode& a, AccessibilityNode& b) {
     a.Swap(&b);
@@ -34012,7 +35648,7 @@ class AccessibilityAnnouncement final :
                &_AccessibilityAnnouncement_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    190;
+    199;
 
   friend void swap(AccessibilityAnnouncement& a, AccessibilityAnnouncement& b) {
     a.Swap(&b);
@@ -34180,7 +35816,7 @@ class AccessibilityTree final :
                &_AccessibilityTree_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    191;
+    200;
 
   friend void swap(AccessibilityTree& a, AccessibilityTree& b) {
     a.Swap(&b);
@@ -34435,7 +36071,7 @@ class AccessibilityAction final :
                &_AccessibilityAction_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    192;
+    201;
 
   friend void swap(AccessibilityAction& a, AccessibilityAction& b) {
     a.Swap(&b);
@@ -34691,7 +36327,7 @@ class AccessibilityActionResult final :
                &_AccessibilityActionResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    193;
+    202;
 
   friend void swap(AccessibilityActionResult& a, AccessibilityActionResult& b) {
     a.Swap(&b);
@@ -34870,7 +36506,7 @@ class AudioOutputOpen final :
                &_AudioOutputOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    194;
+    203;
 
   friend void swap(AudioOutputOpen& a, AudioOutputOpen& b) {
     a.Swap(&b);
@@ -35049,7 +36685,7 @@ class AudioOutputReady final :
                &_AudioOutputReady_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    195;
+    204;
 
   friend void swap(AudioOutputReady& a, AudioOutputReady& b) {
     a.Swap(&b);
@@ -35190,7 +36826,7 @@ class AudioPcm final :
                &_AudioPcm_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    196;
+    205;
 
   friend void swap(AudioPcm& a, AudioPcm& b) {
     a.Swap(&b);
@@ -35336,7 +36972,7 @@ class AudioInputOpen final :
                &_AudioInputOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    197;
+    206;
 
   friend void swap(AudioInputOpen& a, AudioInputOpen& b) {
     a.Swap(&b);
@@ -35515,7 +37151,7 @@ class AudioInputOpened final :
                &_AudioInputOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    198;
+    207;
 
   friend void swap(AudioInputOpened& a, AudioInputOpened& b) {
     a.Swap(&b);
@@ -35661,7 +37297,7 @@ class AudioOutputControl final :
                &_AudioOutputControl_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    199;
+    208;
 
   friend void swap(AudioOutputControl& a, AudioOutputControl& b) {
     a.Swap(&b);
@@ -35791,7 +37427,7 @@ class AppAudioStream final :
                &_AppAudioStream_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    200;
+    209;
 
   friend void swap(AppAudioStream& a, AppAudioStream& b) {
     a.Swap(&b);
@@ -35980,7 +37616,7 @@ class AppAudio final :
                &_AppAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    201;
+    210;
 
   friend void swap(AppAudio& a, AppAudio& b) {
     a.Swap(&b);
@@ -36119,7 +37755,7 @@ class SetAppVolume final :
                &_SetAppVolume_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    202;
+    211;
 
   friend void swap(SetAppVolume& a, SetAppVolume& b) {
     a.Swap(&b);
@@ -36276,7 +37912,7 @@ class LogStream final :
                &_LogStream_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    203;
+    212;
 
   friend void swap(LogStream& a, LogStream& b) {
     a.Swap(&b);
@@ -36439,7 +38075,7 @@ class LogDump final :
                &_LogDump_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    204;
+    213;
 
   friend void swap(LogDump& a, LogDump& b) {
     a.Swap(&b);
@@ -36591,7 +38227,7 @@ class LogRecord final :
                &_LogRecord_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    205;
+    214;
 
   friend void swap(LogRecord& a, LogRecord& b) {
     a.Swap(&b);
@@ -36819,7 +38455,7 @@ class LogRecords final :
                &_LogRecords_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    206;
+    215;
 
   friend void swap(LogRecords& a, LogRecords& b) {
     a.Swap(&b);
@@ -36996,7 +38632,7 @@ class CollectDiagnostics final :
                &_CollectDiagnostics_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    207;
+    216;
 
   friend void swap(CollectDiagnostics& a, CollectDiagnostics& b) {
     a.Swap(&b);
@@ -37126,7 +38762,7 @@ class DiagnosticsFile final :
                &_DiagnosticsFile_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    208;
+    217;
 
   friend void swap(DiagnosticsFile& a, DiagnosticsFile& b) {
     a.Swap(&b);
@@ -37299,7 +38935,7 @@ class DiagnosticsDone final :
                &_DiagnosticsDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    209;
+    218;
 
   friend void swap(DiagnosticsDone& a, DiagnosticsDone& b) {
     a.Swap(&b);
@@ -37406,6 +39042,147 @@ class DiagnosticsDone final :
 };
 // -------------------------------------------------------------------
 
+class PrintPageRange final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintPageRange) */ {
+ public:
+  inline PrintPageRange() : PrintPageRange(nullptr) {}
+  ~PrintPageRange() override;
+  explicit PROTOBUF_CONSTEXPR PrintPageRange(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintPageRange(const PrintPageRange& from);
+  PrintPageRange(PrintPageRange&& from) noexcept
+    : PrintPageRange() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintPageRange& operator=(const PrintPageRange& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintPageRange& operator=(PrintPageRange&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintPageRange& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintPageRange* internal_default_instance() {
+    return reinterpret_cast<const PrintPageRange*>(
+               &_PrintPageRange_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    219;
+
+  friend void swap(PrintPageRange& a, PrintPageRange& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintPageRange* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintPageRange* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintPageRange* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintPageRange>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintPageRange& from);
+  void MergeFrom(const PrintPageRange& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintPageRange* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintPageRange";
+  }
+  protected:
+  explicit PrintPageRange(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kFirstFieldNumber = 1,
+    kLastFieldNumber = 2,
+  };
+  // uint32 first = 1;
+  void clear_first();
+  uint32_t first() const;
+  void set_first(uint32_t value);
+  private:
+  uint32_t _internal_first() const;
+  void _internal_set_first(uint32_t value);
+  public:
+
+  // uint32 last = 2;
+  void clear_last();
+  uint32_t last() const;
+  void set_last(uint32_t value);
+  private:
+  uint32_t _internal_last() const;
+  void _internal_set_last(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintPageRange)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t first_;
+    uint32_t last_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
 class PrintJob final :
     public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintJob) */ {
  public:
@@ -37445,7 +39222,7 @@ class PrintJob final :
                &_PrintJob_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    210;
+    220;
 
   friend void swap(PrintJob& a, PrintJob& b) {
     a.Swap(&b);
@@ -37513,14 +39290,6 @@ class PrintJob final :
     kAppLabelFieldNumber = 3,
     kDocumentNameFieldNumber = 4,
     kJobIdFieldNumber = 1,
-    kPageCountFieldNumber = 6,
-    kSizeFieldNumber = 5,
-    kCopiesFieldNumber = 7,
-    kColorFieldNumber = 8,
-    kDuplexFieldNumber = 9,
-    kLandscapeFieldNumber = 10,
-    kMediaWidthMilsFieldNumber = 11,
-    kMediaHeightMilsFieldNumber = 12,
   };
   // string package_name = 2;
   void clear_package_name();
@@ -37573,78 +39342,6 @@ class PrintJob final :
   void _internal_set_job_id(uint32_t value);
   public:
 
-  // uint32 page_count = 6;
-  void clear_page_count();
-  uint32_t page_count() const;
-  void set_page_count(uint32_t value);
-  private:
-  uint32_t _internal_page_count() const;
-  void _internal_set_page_count(uint32_t value);
-  public:
-
-  // uint64 size = 5;
-  void clear_size();
-  uint64_t size() const;
-  void set_size(uint64_t value);
-  private:
-  uint64_t _internal_size() const;
-  void _internal_set_size(uint64_t value);
-  public:
-
-  // uint32 copies = 7;
-  void clear_copies();
-  uint32_t copies() const;
-  void set_copies(uint32_t value);
-  private:
-  uint32_t _internal_copies() const;
-  void _internal_set_copies(uint32_t value);
-  public:
-
-  // bool color = 8;
-  void clear_color();
-  bool color() const;
-  void set_color(bool value);
-  private:
-  bool _internal_color() const;
-  void _internal_set_color(bool value);
-  public:
-
-  // bool duplex = 9;
-  void clear_duplex();
-  bool duplex() const;
-  void set_duplex(bool value);
-  private:
-  bool _internal_duplex() const;
-  void _internal_set_duplex(bool value);
-  public:
-
-  // bool landscape = 10;
-  void clear_landscape();
-  bool landscape() const;
-  void set_landscape(bool value);
-  private:
-  bool _internal_landscape() const;
-  void _internal_set_landscape(bool value);
-  public:
-
-  // uint32 media_width_mils = 11;
-  void clear_media_width_mils();
-  uint32_t media_width_mils() const;
-  void set_media_width_mils(uint32_t value);
-  private:
-  uint32_t _internal_media_width_mils() const;
-  void _internal_set_media_width_mils(uint32_t value);
-  public:
-
-  // uint32 media_height_mils = 12;
-  void clear_media_height_mils();
-  uint32_t media_height_mils() const;
-  void set_media_height_mils(uint32_t value);
-  private:
-  uint32_t _internal_media_height_mils() const;
-  void _internal_set_media_height_mils(uint32_t value);
-  public:
-
   // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintJob)
  private:
   class _Internal;
@@ -37657,14 +39354,471 @@ class PrintJob final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_label_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr document_name_;
     uint32_t job_id_;
-    uint32_t page_count_;
-    uint64_t size_;
-    uint32_t copies_;
-    bool color_;
-    bool duplex_;
-    bool landscape_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintLayout final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintLayout) */ {
+ public:
+  inline PrintLayout() : PrintLayout(nullptr) {}
+  ~PrintLayout() override;
+  explicit PROTOBUF_CONSTEXPR PrintLayout(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintLayout(const PrintLayout& from);
+  PrintLayout(PrintLayout&& from) noexcept
+    : PrintLayout() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintLayout& operator=(const PrintLayout& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintLayout& operator=(PrintLayout&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintLayout& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintLayout* internal_default_instance() {
+    return reinterpret_cast<const PrintLayout*>(
+               &_PrintLayout_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    221;
+
+  friend void swap(PrintLayout& a, PrintLayout& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintLayout* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintLayout* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintLayout* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintLayout>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintLayout& from);
+  void MergeFrom(const PrintLayout& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintLayout* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintLayout";
+  }
+  protected:
+  explicit PrintLayout(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kPagesFieldNumber = 10,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+    kMediaWidthMilsFieldNumber = 3,
+    kMediaHeightMilsFieldNumber = 4,
+    kLandscapeFieldNumber = 5,
+    kColorFieldNumber = 6,
+    kPreviewFieldNumber = 9,
+    kDuplexFieldNumber = 7,
+    kRegionIdFieldNumber = 11,
+    kSlotOffsetFieldNumber = 12,
+    kSlotLengthFieldNumber = 13,
+    kDpiFieldNumber = 8,
+  };
+  // repeated .dsa.control.v1.PrintPageRange pages = 10;
+  int pages_size() const;
+  private:
+  int _internal_pages_size() const;
+  public:
+  void clear_pages();
+  ::dsa::control::v1::PrintPageRange* mutable_pages(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+      mutable_pages();
+  private:
+  const ::dsa::control::v1::PrintPageRange& _internal_pages(int index) const;
+  ::dsa::control::v1::PrintPageRange* _internal_add_pages();
+  public:
+  const ::dsa::control::v1::PrintPageRange& pages(int index) const;
+  ::dsa::control::v1::PrintPageRange* add_pages();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+      pages() const;
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // uint32 media_width_mils = 3;
+  void clear_media_width_mils();
+  uint32_t media_width_mils() const;
+  void set_media_width_mils(uint32_t value);
+  private:
+  uint32_t _internal_media_width_mils() const;
+  void _internal_set_media_width_mils(uint32_t value);
+  public:
+
+  // uint32 media_height_mils = 4;
+  void clear_media_height_mils();
+  uint32_t media_height_mils() const;
+  void set_media_height_mils(uint32_t value);
+  private:
+  uint32_t _internal_media_height_mils() const;
+  void _internal_set_media_height_mils(uint32_t value);
+  public:
+
+  // bool landscape = 5;
+  void clear_landscape();
+  bool landscape() const;
+  void set_landscape(bool value);
+  private:
+  bool _internal_landscape() const;
+  void _internal_set_landscape(bool value);
+  public:
+
+  // bool color = 6;
+  void clear_color();
+  bool color() const;
+  void set_color(bool value);
+  private:
+  bool _internal_color() const;
+  void _internal_set_color(bool value);
+  public:
+
+  // bool preview = 9;
+  void clear_preview();
+  bool preview() const;
+  void set_preview(bool value);
+  private:
+  bool _internal_preview() const;
+  void _internal_set_preview(bool value);
+  public:
+
+  // .dsa.control.v1.PrintDuplex duplex = 7;
+  void clear_duplex();
+  ::dsa::control::v1::PrintDuplex duplex() const;
+  void set_duplex(::dsa::control::v1::PrintDuplex value);
+  private:
+  ::dsa::control::v1::PrintDuplex _internal_duplex() const;
+  void _internal_set_duplex(::dsa::control::v1::PrintDuplex value);
+  public:
+
+  // uint64 region_id = 11;
+  void clear_region_id();
+  uint64_t region_id() const;
+  void set_region_id(uint64_t value);
+  private:
+  uint64_t _internal_region_id() const;
+  void _internal_set_region_id(uint64_t value);
+  public:
+
+  // uint64 slot_offset = 12;
+  void clear_slot_offset();
+  uint64_t slot_offset() const;
+  void set_slot_offset(uint64_t value);
+  private:
+  uint64_t _internal_slot_offset() const;
+  void _internal_set_slot_offset(uint64_t value);
+  public:
+
+  // uint64 slot_length = 13;
+  void clear_slot_length();
+  uint64_t slot_length() const;
+  void set_slot_length(uint64_t value);
+  private:
+  uint64_t _internal_slot_length() const;
+  void _internal_set_slot_length(uint64_t value);
+  public:
+
+  // uint32 dpi = 8;
+  void clear_dpi();
+  uint32_t dpi() const;
+  void set_dpi(uint32_t value);
+  private:
+  uint32_t _internal_dpi() const;
+  void _internal_set_dpi(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintLayout)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange > pages_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
     uint32_t media_width_mils_;
     uint32_t media_height_mils_;
+    bool landscape_;
+    bool color_;
+    bool preview_;
+    int duplex_;
+    uint64_t region_id_;
+    uint64_t slot_offset_;
+    uint64_t slot_length_;
+    uint32_t dpi_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintDocument final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintDocument) */ {
+ public:
+  inline PrintDocument() : PrintDocument(nullptr) {}
+  ~PrintDocument() override;
+  explicit PROTOBUF_CONSTEXPR PrintDocument(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintDocument(const PrintDocument& from);
+  PrintDocument(PrintDocument&& from) noexcept
+    : PrintDocument() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintDocument& operator=(const PrintDocument& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintDocument& operator=(PrintDocument&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintDocument& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintDocument* internal_default_instance() {
+    return reinterpret_cast<const PrintDocument*>(
+               &_PrintDocument_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    222;
+
+  friend void swap(PrintDocument& a, PrintDocument& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintDocument* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintDocument* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintDocument* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintDocument>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintDocument& from);
+  void MergeFrom(const PrintDocument& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintDocument* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintDocument";
+  }
+  protected:
+  explicit PrintDocument(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kWrittenFieldNumber = 5,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+    kSizeFieldNumber = 3,
+    kPageCountFieldNumber = 4,
+    kInSlotFieldNumber = 6,
+  };
+  // repeated .dsa.control.v1.PrintPageRange written = 5;
+  int written_size() const;
+  private:
+  int _internal_written_size() const;
+  public:
+  void clear_written();
+  ::dsa::control::v1::PrintPageRange* mutable_written(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+      mutable_written();
+  private:
+  const ::dsa::control::v1::PrintPageRange& _internal_written(int index) const;
+  ::dsa::control::v1::PrintPageRange* _internal_add_written();
+  public:
+  const ::dsa::control::v1::PrintPageRange& written(int index) const;
+  ::dsa::control::v1::PrintPageRange* add_written();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+      written() const;
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // uint64 size = 3;
+  void clear_size();
+  uint64_t size() const;
+  void set_size(uint64_t value);
+  private:
+  uint64_t _internal_size() const;
+  void _internal_set_size(uint64_t value);
+  public:
+
+  // uint32 page_count = 4;
+  void clear_page_count();
+  uint32_t page_count() const;
+  void set_page_count(uint32_t value);
+  private:
+  uint32_t _internal_page_count() const;
+  void _internal_set_page_count(uint32_t value);
+  public:
+
+  // bool in_slot = 6;
+  void clear_in_slot();
+  bool in_slot() const;
+  void set_in_slot(bool value);
+  private:
+  bool _internal_in_slot() const;
+  void _internal_set_in_slot(bool value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintDocument)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange > written_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
+    uint64_t size_;
+    uint32_t page_count_;
+    bool in_slot_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -37711,7 +39865,7 @@ class PrintJobChunk final :
                &_PrintJobChunk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    211;
+    223;
 
   friend void swap(PrintJobChunk& a, PrintJobChunk& b) {
     a.Swap(&b);
@@ -37778,6 +39932,7 @@ class PrintJobChunk final :
     kDataFieldNumber = 3,
     kOffsetFieldNumber = 2,
     kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 4,
   };
   // bytes data = 3;
   void clear_data();
@@ -37811,6 +39966,15 @@ class PrintJobChunk final :
   void _internal_set_job_id(uint32_t value);
   public:
 
+  // uint32 layout_id = 4;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintJobChunk)
  private:
   class _Internal;
@@ -37822,6 +39986,164 @@ class PrintJobChunk final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr data_;
     uint64_t offset_;
     uint32_t job_id_;
+    uint32_t layout_id_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class PrintLayoutFailed final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.PrintLayoutFailed) */ {
+ public:
+  inline PrintLayoutFailed() : PrintLayoutFailed(nullptr) {}
+  ~PrintLayoutFailed() override;
+  explicit PROTOBUF_CONSTEXPR PrintLayoutFailed(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  PrintLayoutFailed(const PrintLayoutFailed& from);
+  PrintLayoutFailed(PrintLayoutFailed&& from) noexcept
+    : PrintLayoutFailed() {
+    *this = ::std::move(from);
+  }
+
+  inline PrintLayoutFailed& operator=(const PrintLayoutFailed& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline PrintLayoutFailed& operator=(PrintLayoutFailed&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const PrintLayoutFailed& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const PrintLayoutFailed* internal_default_instance() {
+    return reinterpret_cast<const PrintLayoutFailed*>(
+               &_PrintLayoutFailed_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    224;
+
+  friend void swap(PrintLayoutFailed& a, PrintLayoutFailed& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(PrintLayoutFailed* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(PrintLayoutFailed* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  PrintLayoutFailed* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<PrintLayoutFailed>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const PrintLayoutFailed& from);
+  void MergeFrom(const PrintLayoutFailed& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(PrintLayoutFailed* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.PrintLayoutFailed";
+  }
+  protected:
+  explicit PrintLayoutFailed(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kMessageFieldNumber = 3,
+    kJobIdFieldNumber = 1,
+    kLayoutIdFieldNumber = 2,
+  };
+  // string message = 3;
+  void clear_message();
+  const std::string& message() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_message(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_message();
+  PROTOBUF_NODISCARD std::string* release_message();
+  void set_allocated_message(std::string* message);
+  private:
+  const std::string& _internal_message() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_message(const std::string& value);
+  std::string* _internal_mutable_message();
+  public:
+
+  // uint32 job_id = 1;
+  void clear_job_id();
+  uint32_t job_id() const;
+  void set_job_id(uint32_t value);
+  private:
+  uint32_t _internal_job_id() const;
+  void _internal_set_job_id(uint32_t value);
+  public:
+
+  // uint32 layout_id = 2;
+  void clear_layout_id();
+  uint32_t layout_id() const;
+  void set_layout_id(uint32_t value);
+  private:
+  uint32_t _internal_layout_id() const;
+  void _internal_set_layout_id(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.PrintLayoutFailed)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr message_;
+    uint32_t job_id_;
+    uint32_t layout_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -37868,7 +40190,7 @@ class PrintJobCancel final :
                &_PrintJobCancel_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    212;
+    225;
 
   friend void swap(PrintJobCancel& a, PrintJobCancel& b) {
     a.Swap(&b);
@@ -37998,7 +40320,7 @@ class PrintJobResult final :
                &_PrintJobResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    213;
+    226;
 
   friend void swap(PrintJobResult& a, PrintJobResult& b) {
     a.Swap(&b);
@@ -38155,7 +40477,7 @@ class CameraMode final :
                &_CameraMode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    214;
+    227;
 
   friend void swap(CameraMode& a, CameraMode& b) {
     a.Swap(&b);
@@ -38318,7 +40640,7 @@ class CameraDevice final :
                &_CameraDevice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    215;
+    228;
 
   friend void swap(CameraDevice& a, CameraDevice& b) {
     a.Swap(&b);
@@ -38511,7 +40833,7 @@ class CameraList final :
                &_CameraList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    216;
+    229;
 
   friend void swap(CameraList& a, CameraList& b) {
     a.Swap(&b);
@@ -38650,7 +40972,7 @@ class CameraOpen final :
                &_CameraOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    217;
+    230;
 
   friend void swap(CameraOpen& a, CameraOpen& b) {
     a.Swap(&b);
@@ -38818,7 +41140,7 @@ class CameraOpened final :
                &_CameraOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    218;
+    231;
 
   friend void swap(CameraOpened& a, CameraOpened& b) {
     a.Swap(&b);
@@ -38997,7 +41319,7 @@ class CameraFrame final :
                &_CameraFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    219;
+    232;
 
   friend void swap(CameraFrame& a, CameraFrame& b) {
     a.Swap(&b);
@@ -39187,7 +41509,7 @@ class CameraStop final :
                &_CameraStop_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    220;
+    233;
 
   friend void swap(CameraStop& a, CameraStop& b) {
     a.Swap(&b);
@@ -39304,7 +41626,7 @@ class CameraStill final :
                &_CameraStill_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    221;
+    234;
 
   friend void swap(CameraStill& a, CameraStill& b) {
     a.Swap(&b);
@@ -39467,7 +41789,7 @@ class CameraStillTaken final :
                &_CameraStillTaken_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    222;
+    235;
 
   friend void swap(CameraStillTaken& a, CameraStillTaken& b) {
     a.Swap(&b);
@@ -39629,7 +41951,7 @@ class CameraError final :
                &_CameraError_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    223;
+    236;
 
   friend void swap(CameraError& a, CameraError& b) {
     a.Swap(&b);
@@ -39764,7 +42086,7 @@ class SystemSettings final :
                &_SystemSettings_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    224;
+    237;
 
   friend void swap(SystemSettings& a, SystemSettings& b) {
     a.Swap(&b);
@@ -39996,7 +42318,7 @@ class DeviceName final :
                &_DeviceName_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    225;
+    238;
 
   friend void swap(DeviceName& a, DeviceName& b) {
     a.Swap(&b);
@@ -40131,7 +42453,7 @@ class GamepadConnected final :
                &_GamepadConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    226;
+    239;
 
   friend void swap(GamepadConnected& a, GamepadConnected& b) {
     a.Swap(&b);
@@ -40310,7 +42632,7 @@ class GamepadDisconnected final :
                &_GamepadDisconnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    227;
+    240;
 
   friend void swap(GamepadDisconnected& a, GamepadDisconnected& b) {
     a.Swap(&b);
@@ -40440,7 +42762,7 @@ class GamepadState final :
                &_GamepadState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    228;
+    241;
 
   friend void swap(GamepadState& a, GamepadState& b) {
     a.Swap(&b);
@@ -40647,7 +42969,7 @@ class GamepadRumble final :
                &_GamepadRumble_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    229;
+    242;
 
   friend void swap(GamepadRumble& a, GamepadRumble& b) {
     a.Swap(&b);
@@ -40810,7 +43132,7 @@ class BackupUpload final :
                &_BackupUpload_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    230;
+    243;
 
   friend void swap(BackupUpload& a, BackupUpload& b) {
     a.Swap(&b);
@@ -40967,7 +43289,7 @@ class BackupCommit final :
                &_BackupCommit_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    231;
+    244;
 
   friend void swap(BackupCommit& a, BackupCommit& b) {
     a.Swap(&b);
@@ -41199,7 +43521,7 @@ class BackupDiscard final :
                &_BackupDiscard_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    232;
+    245;
 
   friend void swap(BackupDiscard& a, BackupDiscard& b) {
     a.Swap(&b);
@@ -41329,7 +43651,7 @@ class BackupClear final :
                &_BackupClear_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    233;
+    246;
 
   friend void swap(BackupClear& a, BackupClear& b) {
     a.Swap(&b);
@@ -41475,7 +43797,7 @@ class BackupAnswer final :
                &_BackupAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    234;
+    247;
 
   friend void swap(BackupAnswer& a, BackupAnswer& b) {
     a.Swap(&b);
@@ -41643,7 +43965,7 @@ class BackupQuery final :
                &_BackupQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    235;
+    248;
 
   friend void swap(BackupQuery& a, BackupQuery& b) {
     a.Swap(&b);
@@ -41773,7 +44095,7 @@ class BackupPackage final :
                &_BackupPackage_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    236;
+    249;
 
   friend void swap(BackupPackage& a, BackupPackage& b) {
     a.Swap(&b);
@@ -41989,7 +44311,7 @@ class BackupContents final :
                &_BackupContents_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    237;
+    250;
 
   friend void swap(BackupContents& a, BackupContents& b) {
     a.Swap(&b);
@@ -42193,7 +44515,7 @@ class BackupFetch final :
                &_BackupFetch_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    238;
+    251;
 
   friend void swap(BackupFetch& a, BackupFetch& b) {
     a.Swap(&b);
@@ -42388,7 +44710,7 @@ class BackupFetchData final :
                &_BackupFetchData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    239;
+    252;
 
   friend void swap(BackupFetchData& a, BackupFetchData& b) {
     a.Swap(&b);
@@ -42594,7 +44916,7 @@ class BackupRun final :
                &_BackupRun_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    240;
+    253;
 
   friend void swap(BackupRun& a, BackupRun& b) {
     a.Swap(&b);
@@ -42724,7 +45046,7 @@ class BackupRestore final :
                &_BackupRestore_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    241;
+    254;
 
   friend void swap(BackupRestore& a, BackupRestore& b) {
     a.Swap(&b);
@@ -42891,7 +45213,7 @@ class BackupRunResult final :
                &_BackupRunResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    242;
+    255;
 
   friend void swap(BackupRunResult& a, BackupRunResult& b) {
     a.Swap(&b);
@@ -43070,7 +45392,7 @@ class BackupSetting final :
                &_BackupSetting_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    243;
+    256;
 
   friend void swap(BackupSetting& a, BackupSetting& b) {
     a.Swap(&b);
@@ -43200,7 +45522,7 @@ class HostCertificates final :
                &_HostCertificates_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    244;
+    257;
 
   friend void swap(HostCertificates& a, HostCertificates& b) {
     a.Swap(&b);
@@ -43356,7 +45678,7 @@ class PasskeyRequest final :
                &_PasskeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    245;
+    258;
 
   friend void swap(PasskeyRequest& a, PasskeyRequest& b) {
     a.Swap(&b);
@@ -43603,7 +45925,7 @@ class PasskeyResponse final :
                &_PasskeyResponse_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    246;
+    259;
 
   friend void swap(PasskeyResponse& a, PasskeyResponse& b) {
     a.Swap(&b);
@@ -43776,7 +46098,7 @@ class KeyMintRootKeyRequest final :
                &_KeyMintRootKeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    247;
+    260;
 
   friend void swap(KeyMintRootKeyRequest& a, KeyMintRootKeyRequest& b) {
     a.Swap(&b);
@@ -43893,7 +46215,7 @@ class KeyMintRootKey final :
                &_KeyMintRootKey_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    248;
+    261;
 
   friend void swap(KeyMintRootKey& a, KeyMintRootKey& b) {
     a.Swap(&b);
@@ -44044,7 +46366,7 @@ class DnsQuery final :
                &_DnsQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    249;
+    262;
 
   friend void swap(DnsQuery& a, DnsQuery& b) {
     a.Swap(&b);
@@ -44201,7 +46523,7 @@ class DnsAnswer final :
                &_DnsAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    250;
+    263;
 
   friend void swap(DnsAnswer& a, DnsAnswer& b) {
     a.Swap(&b);
@@ -44347,7 +46669,7 @@ class ListSpeechVoices final :
                &_ListSpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    251;
+    264;
 
   friend void swap(ListSpeechVoices& a, ListSpeechVoices& b) {
     a.Swap(&b);
@@ -44464,7 +46786,7 @@ class SpeechVoice final :
                &_SpeechVoice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    252;
+    265;
 
   friend void swap(SpeechVoice& a, SpeechVoice& b) {
     a.Swap(&b);
@@ -44653,7 +46975,7 @@ class SpeechVoices final :
                &_SpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    253;
+    266;
 
   friend void swap(SpeechVoices& a, SpeechVoices& b) {
     a.Swap(&b);
@@ -44819,7 +47141,7 @@ class SpeakText final :
                &_SpeakText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    254;
+    267;
 
   friend void swap(SpeakText& a, SpeakText& b) {
     a.Swap(&b);
@@ -45019,7 +47341,7 @@ class SpeechAudio final :
                &_SpeechAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    255;
+    268;
 
   friend void swap(SpeechAudio& a, SpeechAudio& b) {
     a.Swap(&b);
@@ -45187,7 +47509,7 @@ class SpeechDone final :
                &_SpeechDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    256;
+    269;
 
   friend void swap(SpeechDone& a, SpeechDone& b) {
     a.Swap(&b);
@@ -45344,7 +47666,7 @@ class StopSpeaking final :
                &_StopSpeaking_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    257;
+    270;
 
   friend void swap(StopSpeaking& a, StopSpeaking& b) {
     a.Swap(&b);
@@ -45474,7 +47796,7 @@ class StartRecognition final :
                &_StartRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    258;
+    271;
 
   friend void swap(StartRecognition& a, StartRecognition& b) {
     a.Swap(&b);
@@ -45653,7 +47975,7 @@ class StopRecognition final :
                &_StopRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    259;
+    272;
 
   friend void swap(StopRecognition& a, StopRecognition& b) {
     a.Swap(&b);
@@ -45783,7 +48105,7 @@ class CancelRecognition final :
                &_CancelRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    260;
+    273;
 
   friend void swap(CancelRecognition& a, CancelRecognition& b) {
     a.Swap(&b);
@@ -45913,7 +48235,7 @@ class RecognitionEvent final :
                &_RecognitionEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    261;
+    274;
 
   friend void swap(RecognitionEvent& a, RecognitionEvent& b) {
     a.Swap(&b);
@@ -46131,7 +48453,7 @@ class CheckSpelling final :
                &_CheckSpelling_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    262;
+    275;
 
   friend void swap(CheckSpelling& a, CheckSpelling& b) {
     a.Swap(&b);
@@ -46314,7 +48636,7 @@ class SpellingMistake final :
                &_SpellingMistake_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    263;
+    276;
 
   friend void swap(SpellingMistake& a, SpellingMistake& b) {
     a.Swap(&b);
@@ -46492,7 +48814,7 @@ class SpellingText final :
                &_SpellingText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    264;
+    277;
 
   friend void swap(SpellingText& a, SpellingText& b) {
     a.Swap(&b);
@@ -46631,7 +48953,7 @@ class SpellingResult final :
                &_SpellingResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    265;
+    278;
 
   friend void swap(SpellingResult& a, SpellingResult& b) {
     a.Swap(&b);
@@ -46919,6 +49241,9 @@ class Envelope final :
     kPrintJobChunk = 221,
     kPrintJobCancel = 222,
     kPrintJobResult = 223,
+    kPrintLayout = 224,
+    kPrintDocument = 225,
+    kPrintLayoutFailed = 226,
     kGuestMemoryPressure = 141,
     kLocationRequest = 200,
     kLocationStatus = 201,
@@ -47019,6 +49344,15 @@ class Envelope final :
     kBluetoothPaired = 818,
     kBluetoothNameRequest = 819,
     kBluetoothName = 820,
+    kBluetoothConnectCancel = 821,
+    kBluetoothAdvertise = 822,
+    kBluetoothServe = 823,
+    kBluetoothCentralRequest = 824,
+    kBluetoothCentralAnswer = 825,
+    kBluetoothCentralGone = 826,
+    kBluetoothServerNotify = 827,
+    kBluetoothServerNotified = 828,
+    kBluetoothLinkParameters = 829,
     kGuestDiskSpaceQuery = 830,
     kGuestDiskSpace = 831,
     kGuestDiskReserve = 832,
@@ -47030,7 +49364,7 @@ class Envelope final :
                &_Envelope_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    266;
+    279;
 
   friend void swap(Envelope& a, Envelope& b) {
     a.Swap(&b);
@@ -47225,6 +49559,9 @@ class Envelope final :
     kPrintJobChunkFieldNumber = 221,
     kPrintJobCancelFieldNumber = 222,
     kPrintJobResultFieldNumber = 223,
+    kPrintLayoutFieldNumber = 224,
+    kPrintDocumentFieldNumber = 225,
+    kPrintLayoutFailedFieldNumber = 226,
     kGuestMemoryPressureFieldNumber = 141,
     kLocationRequestFieldNumber = 200,
     kLocationStatusFieldNumber = 201,
@@ -47325,6 +49662,15 @@ class Envelope final :
     kBluetoothPairedFieldNumber = 818,
     kBluetoothNameRequestFieldNumber = 819,
     kBluetoothNameFieldNumber = 820,
+    kBluetoothConnectCancelFieldNumber = 821,
+    kBluetoothAdvertiseFieldNumber = 822,
+    kBluetoothServeFieldNumber = 823,
+    kBluetoothCentralRequestFieldNumber = 824,
+    kBluetoothCentralAnswerFieldNumber = 825,
+    kBluetoothCentralGoneFieldNumber = 826,
+    kBluetoothServerNotifyFieldNumber = 827,
+    kBluetoothServerNotifiedFieldNumber = 828,
+    kBluetoothLinkParametersFieldNumber = 829,
     kGuestDiskSpaceQueryFieldNumber = 830,
     kGuestDiskSpaceFieldNumber = 831,
     kGuestDiskReserveFieldNumber = 832,
@@ -49687,6 +52033,60 @@ class Envelope final :
       ::dsa::control::v1::PrintJobResult* print_job_result);
   ::dsa::control::v1::PrintJobResult* unsafe_arena_release_print_job_result();
 
+  // .dsa.control.v1.PrintLayout print_layout = 224;
+  bool has_print_layout() const;
+  private:
+  bool _internal_has_print_layout() const;
+  public:
+  void clear_print_layout();
+  const ::dsa::control::v1::PrintLayout& print_layout() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintLayout* release_print_layout();
+  ::dsa::control::v1::PrintLayout* mutable_print_layout();
+  void set_allocated_print_layout(::dsa::control::v1::PrintLayout* print_layout);
+  private:
+  const ::dsa::control::v1::PrintLayout& _internal_print_layout() const;
+  ::dsa::control::v1::PrintLayout* _internal_mutable_print_layout();
+  public:
+  void unsafe_arena_set_allocated_print_layout(
+      ::dsa::control::v1::PrintLayout* print_layout);
+  ::dsa::control::v1::PrintLayout* unsafe_arena_release_print_layout();
+
+  // .dsa.control.v1.PrintDocument print_document = 225;
+  bool has_print_document() const;
+  private:
+  bool _internal_has_print_document() const;
+  public:
+  void clear_print_document();
+  const ::dsa::control::v1::PrintDocument& print_document() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintDocument* release_print_document();
+  ::dsa::control::v1::PrintDocument* mutable_print_document();
+  void set_allocated_print_document(::dsa::control::v1::PrintDocument* print_document);
+  private:
+  const ::dsa::control::v1::PrintDocument& _internal_print_document() const;
+  ::dsa::control::v1::PrintDocument* _internal_mutable_print_document();
+  public:
+  void unsafe_arena_set_allocated_print_document(
+      ::dsa::control::v1::PrintDocument* print_document);
+  ::dsa::control::v1::PrintDocument* unsafe_arena_release_print_document();
+
+  // .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+  bool has_print_layout_failed() const;
+  private:
+  bool _internal_has_print_layout_failed() const;
+  public:
+  void clear_print_layout_failed();
+  const ::dsa::control::v1::PrintLayoutFailed& print_layout_failed() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::PrintLayoutFailed* release_print_layout_failed();
+  ::dsa::control::v1::PrintLayoutFailed* mutable_print_layout_failed();
+  void set_allocated_print_layout_failed(::dsa::control::v1::PrintLayoutFailed* print_layout_failed);
+  private:
+  const ::dsa::control::v1::PrintLayoutFailed& _internal_print_layout_failed() const;
+  ::dsa::control::v1::PrintLayoutFailed* _internal_mutable_print_layout_failed();
+  public:
+  void unsafe_arena_set_allocated_print_layout_failed(
+      ::dsa::control::v1::PrintLayoutFailed* print_layout_failed);
+  ::dsa::control::v1::PrintLayoutFailed* unsafe_arena_release_print_layout_failed();
+
   // .dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;
   bool has_guest_memory_pressure() const;
   private:
@@ -51487,6 +53887,168 @@ class Envelope final :
       ::dsa::control::v1::BluetoothName* bluetooth_name);
   ::dsa::control::v1::BluetoothName* unsafe_arena_release_bluetooth_name();
 
+  // .dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;
+  bool has_bluetooth_connect_cancel() const;
+  private:
+  bool _internal_has_bluetooth_connect_cancel() const;
+  public:
+  void clear_bluetooth_connect_cancel();
+  const ::dsa::control::v1::BluetoothConnectCancel& bluetooth_connect_cancel() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothConnectCancel* release_bluetooth_connect_cancel();
+  ::dsa::control::v1::BluetoothConnectCancel* mutable_bluetooth_connect_cancel();
+  void set_allocated_bluetooth_connect_cancel(::dsa::control::v1::BluetoothConnectCancel* bluetooth_connect_cancel);
+  private:
+  const ::dsa::control::v1::BluetoothConnectCancel& _internal_bluetooth_connect_cancel() const;
+  ::dsa::control::v1::BluetoothConnectCancel* _internal_mutable_bluetooth_connect_cancel();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_connect_cancel(
+      ::dsa::control::v1::BluetoothConnectCancel* bluetooth_connect_cancel);
+  ::dsa::control::v1::BluetoothConnectCancel* unsafe_arena_release_bluetooth_connect_cancel();
+
+  // .dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;
+  bool has_bluetooth_advertise() const;
+  private:
+  bool _internal_has_bluetooth_advertise() const;
+  public:
+  void clear_bluetooth_advertise();
+  const ::dsa::control::v1::BluetoothAdvertise& bluetooth_advertise() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothAdvertise* release_bluetooth_advertise();
+  ::dsa::control::v1::BluetoothAdvertise* mutable_bluetooth_advertise();
+  void set_allocated_bluetooth_advertise(::dsa::control::v1::BluetoothAdvertise* bluetooth_advertise);
+  private:
+  const ::dsa::control::v1::BluetoothAdvertise& _internal_bluetooth_advertise() const;
+  ::dsa::control::v1::BluetoothAdvertise* _internal_mutable_bluetooth_advertise();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_advertise(
+      ::dsa::control::v1::BluetoothAdvertise* bluetooth_advertise);
+  ::dsa::control::v1::BluetoothAdvertise* unsafe_arena_release_bluetooth_advertise();
+
+  // .dsa.control.v1.BluetoothServe bluetooth_serve = 823;
+  bool has_bluetooth_serve() const;
+  private:
+  bool _internal_has_bluetooth_serve() const;
+  public:
+  void clear_bluetooth_serve();
+  const ::dsa::control::v1::BluetoothServe& bluetooth_serve() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothServe* release_bluetooth_serve();
+  ::dsa::control::v1::BluetoothServe* mutable_bluetooth_serve();
+  void set_allocated_bluetooth_serve(::dsa::control::v1::BluetoothServe* bluetooth_serve);
+  private:
+  const ::dsa::control::v1::BluetoothServe& _internal_bluetooth_serve() const;
+  ::dsa::control::v1::BluetoothServe* _internal_mutable_bluetooth_serve();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_serve(
+      ::dsa::control::v1::BluetoothServe* bluetooth_serve);
+  ::dsa::control::v1::BluetoothServe* unsafe_arena_release_bluetooth_serve();
+
+  // .dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;
+  bool has_bluetooth_central_request() const;
+  private:
+  bool _internal_has_bluetooth_central_request() const;
+  public:
+  void clear_bluetooth_central_request();
+  const ::dsa::control::v1::BluetoothCentralRequest& bluetooth_central_request() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothCentralRequest* release_bluetooth_central_request();
+  ::dsa::control::v1::BluetoothCentralRequest* mutable_bluetooth_central_request();
+  void set_allocated_bluetooth_central_request(::dsa::control::v1::BluetoothCentralRequest* bluetooth_central_request);
+  private:
+  const ::dsa::control::v1::BluetoothCentralRequest& _internal_bluetooth_central_request() const;
+  ::dsa::control::v1::BluetoothCentralRequest* _internal_mutable_bluetooth_central_request();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_central_request(
+      ::dsa::control::v1::BluetoothCentralRequest* bluetooth_central_request);
+  ::dsa::control::v1::BluetoothCentralRequest* unsafe_arena_release_bluetooth_central_request();
+
+  // .dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;
+  bool has_bluetooth_central_answer() const;
+  private:
+  bool _internal_has_bluetooth_central_answer() const;
+  public:
+  void clear_bluetooth_central_answer();
+  const ::dsa::control::v1::BluetoothCentralAnswer& bluetooth_central_answer() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothCentralAnswer* release_bluetooth_central_answer();
+  ::dsa::control::v1::BluetoothCentralAnswer* mutable_bluetooth_central_answer();
+  void set_allocated_bluetooth_central_answer(::dsa::control::v1::BluetoothCentralAnswer* bluetooth_central_answer);
+  private:
+  const ::dsa::control::v1::BluetoothCentralAnswer& _internal_bluetooth_central_answer() const;
+  ::dsa::control::v1::BluetoothCentralAnswer* _internal_mutable_bluetooth_central_answer();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_central_answer(
+      ::dsa::control::v1::BluetoothCentralAnswer* bluetooth_central_answer);
+  ::dsa::control::v1::BluetoothCentralAnswer* unsafe_arena_release_bluetooth_central_answer();
+
+  // .dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;
+  bool has_bluetooth_central_gone() const;
+  private:
+  bool _internal_has_bluetooth_central_gone() const;
+  public:
+  void clear_bluetooth_central_gone();
+  const ::dsa::control::v1::BluetoothCentralGone& bluetooth_central_gone() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothCentralGone* release_bluetooth_central_gone();
+  ::dsa::control::v1::BluetoothCentralGone* mutable_bluetooth_central_gone();
+  void set_allocated_bluetooth_central_gone(::dsa::control::v1::BluetoothCentralGone* bluetooth_central_gone);
+  private:
+  const ::dsa::control::v1::BluetoothCentralGone& _internal_bluetooth_central_gone() const;
+  ::dsa::control::v1::BluetoothCentralGone* _internal_mutable_bluetooth_central_gone();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_central_gone(
+      ::dsa::control::v1::BluetoothCentralGone* bluetooth_central_gone);
+  ::dsa::control::v1::BluetoothCentralGone* unsafe_arena_release_bluetooth_central_gone();
+
+  // .dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;
+  bool has_bluetooth_server_notify() const;
+  private:
+  bool _internal_has_bluetooth_server_notify() const;
+  public:
+  void clear_bluetooth_server_notify();
+  const ::dsa::control::v1::BluetoothServerNotify& bluetooth_server_notify() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothServerNotify* release_bluetooth_server_notify();
+  ::dsa::control::v1::BluetoothServerNotify* mutable_bluetooth_server_notify();
+  void set_allocated_bluetooth_server_notify(::dsa::control::v1::BluetoothServerNotify* bluetooth_server_notify);
+  private:
+  const ::dsa::control::v1::BluetoothServerNotify& _internal_bluetooth_server_notify() const;
+  ::dsa::control::v1::BluetoothServerNotify* _internal_mutable_bluetooth_server_notify();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_server_notify(
+      ::dsa::control::v1::BluetoothServerNotify* bluetooth_server_notify);
+  ::dsa::control::v1::BluetoothServerNotify* unsafe_arena_release_bluetooth_server_notify();
+
+  // .dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;
+  bool has_bluetooth_server_notified() const;
+  private:
+  bool _internal_has_bluetooth_server_notified() const;
+  public:
+  void clear_bluetooth_server_notified();
+  const ::dsa::control::v1::BluetoothServerNotified& bluetooth_server_notified() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothServerNotified* release_bluetooth_server_notified();
+  ::dsa::control::v1::BluetoothServerNotified* mutable_bluetooth_server_notified();
+  void set_allocated_bluetooth_server_notified(::dsa::control::v1::BluetoothServerNotified* bluetooth_server_notified);
+  private:
+  const ::dsa::control::v1::BluetoothServerNotified& _internal_bluetooth_server_notified() const;
+  ::dsa::control::v1::BluetoothServerNotified* _internal_mutable_bluetooth_server_notified();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_server_notified(
+      ::dsa::control::v1::BluetoothServerNotified* bluetooth_server_notified);
+  ::dsa::control::v1::BluetoothServerNotified* unsafe_arena_release_bluetooth_server_notified();
+
+  // .dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;
+  bool has_bluetooth_link_parameters() const;
+  private:
+  bool _internal_has_bluetooth_link_parameters() const;
+  public:
+  void clear_bluetooth_link_parameters();
+  const ::dsa::control::v1::BluetoothLinkParameters& bluetooth_link_parameters() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::BluetoothLinkParameters* release_bluetooth_link_parameters();
+  ::dsa::control::v1::BluetoothLinkParameters* mutable_bluetooth_link_parameters();
+  void set_allocated_bluetooth_link_parameters(::dsa::control::v1::BluetoothLinkParameters* bluetooth_link_parameters);
+  private:
+  const ::dsa::control::v1::BluetoothLinkParameters& _internal_bluetooth_link_parameters() const;
+  ::dsa::control::v1::BluetoothLinkParameters* _internal_mutable_bluetooth_link_parameters();
+  public:
+  void unsafe_arena_set_allocated_bluetooth_link_parameters(
+      ::dsa::control::v1::BluetoothLinkParameters* bluetooth_link_parameters);
+  ::dsa::control::v1::BluetoothLinkParameters* unsafe_arena_release_bluetooth_link_parameters();
+
   // .dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;
   bool has_guest_disk_space_query() const;
   private:
@@ -51677,6 +54239,9 @@ class Envelope final :
   void set_has_print_job_chunk();
   void set_has_print_job_cancel();
   void set_has_print_job_result();
+  void set_has_print_layout();
+  void set_has_print_document();
+  void set_has_print_layout_failed();
   void set_has_guest_memory_pressure();
   void set_has_location_request();
   void set_has_location_status();
@@ -51777,6 +54342,15 @@ class Envelope final :
   void set_has_bluetooth_paired();
   void set_has_bluetooth_name_request();
   void set_has_bluetooth_name();
+  void set_has_bluetooth_connect_cancel();
+  void set_has_bluetooth_advertise();
+  void set_has_bluetooth_serve();
+  void set_has_bluetooth_central_request();
+  void set_has_bluetooth_central_answer();
+  void set_has_bluetooth_central_gone();
+  void set_has_bluetooth_server_notify();
+  void set_has_bluetooth_server_notified();
+  void set_has_bluetooth_link_parameters();
   void set_has_guest_disk_space_query();
   void set_has_guest_disk_space();
   void set_has_guest_disk_reserve();
@@ -51922,6 +54496,9 @@ class Envelope final :
       ::dsa::control::v1::PrintJobChunk* print_job_chunk_;
       ::dsa::control::v1::PrintJobCancel* print_job_cancel_;
       ::dsa::control::v1::PrintJobResult* print_job_result_;
+      ::dsa::control::v1::PrintLayout* print_layout_;
+      ::dsa::control::v1::PrintDocument* print_document_;
+      ::dsa::control::v1::PrintLayoutFailed* print_layout_failed_;
       ::dsa::control::v1::GuestMemoryPressure* guest_memory_pressure_;
       ::dsa::control::v1::LocationRequest* location_request_;
       ::dsa::control::v1::LocationStatus* location_status_;
@@ -52022,6 +54599,15 @@ class Envelope final :
       ::dsa::control::v1::BluetoothPaired* bluetooth_paired_;
       ::dsa::control::v1::BluetoothNameRequest* bluetooth_name_request_;
       ::dsa::control::v1::BluetoothName* bluetooth_name_;
+      ::dsa::control::v1::BluetoothConnectCancel* bluetooth_connect_cancel_;
+      ::dsa::control::v1::BluetoothAdvertise* bluetooth_advertise_;
+      ::dsa::control::v1::BluetoothServe* bluetooth_serve_;
+      ::dsa::control::v1::BluetoothCentralRequest* bluetooth_central_request_;
+      ::dsa::control::v1::BluetoothCentralAnswer* bluetooth_central_answer_;
+      ::dsa::control::v1::BluetoothCentralGone* bluetooth_central_gone_;
+      ::dsa::control::v1::BluetoothServerNotify* bluetooth_server_notify_;
+      ::dsa::control::v1::BluetoothServerNotified* bluetooth_server_notified_;
+      ::dsa::control::v1::BluetoothLinkParameters* bluetooth_link_parameters_;
       ::dsa::control::v1::GuestDiskSpaceQuery* guest_disk_space_query_;
       ::dsa::control::v1::GuestDiskSpace* guest_disk_space_;
       ::dsa::control::v1::GuestDiskReserve* guest_disk_reserve_;
@@ -68206,6 +70792,26 @@ inline void BluetoothUse::set_hal(bool value) {
   // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothUse.hal)
 }
 
+// bool busy = 3;
+inline void BluetoothUse::clear_busy() {
+  _impl_.busy_ = false;
+}
+inline bool BluetoothUse::_internal_busy() const {
+  return _impl_.busy_;
+}
+inline bool BluetoothUse::busy() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothUse.busy)
+  return _internal_busy();
+}
+inline void BluetoothUse::_internal_set_busy(bool value) {
+  
+  _impl_.busy_ = value;
+}
+inline void BluetoothUse::set_busy(bool value) {
+  _internal_set_busy(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothUse.busy)
+}
+
 // -------------------------------------------------------------------
 
 // HostBluetoothAdapter
@@ -68388,6 +70994,26 @@ inline void HostBluetoothAdapter::set_allocated_detail(std::string* detail) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.HostBluetoothAdapter.detail)
+}
+
+// bool peripheral = 6;
+inline void HostBluetoothAdapter::clear_peripheral() {
+  _impl_.peripheral_ = false;
+}
+inline bool HostBluetoothAdapter::_internal_peripheral() const {
+  return _impl_.peripheral_;
+}
+inline bool HostBluetoothAdapter::peripheral() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostBluetoothAdapter.peripheral)
+  return _internal_peripheral();
+}
+inline void HostBluetoothAdapter::_internal_set_peripheral(bool value) {
+  
+  _impl_.peripheral_ = value;
+}
+inline void HostBluetoothAdapter::set_peripheral(bool value) {
+  _internal_set_peripheral(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostBluetoothAdapter.peripheral)
 }
 
 // -------------------------------------------------------------------
@@ -68786,6 +71412,50 @@ inline void BluetoothConnect::set_transport(::dsa::control::v1::BluetoothTranspo
   // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothConnect.transport)
 }
 
+// bool wait = 5;
+inline void BluetoothConnect::clear_wait() {
+  _impl_.wait_ = false;
+}
+inline bool BluetoothConnect::_internal_wait() const {
+  return _impl_.wait_;
+}
+inline bool BluetoothConnect::wait() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothConnect.wait)
+  return _internal_wait();
+}
+inline void BluetoothConnect::_internal_set_wait(bool value) {
+  
+  _impl_.wait_ = value;
+}
+inline void BluetoothConnect::set_wait(bool value) {
+  _internal_set_wait(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothConnect.wait)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothConnectCancel
+
+// uint32 request_id = 1;
+inline void BluetoothConnectCancel::clear_request_id() {
+  _impl_.request_id_ = 0u;
+}
+inline uint32_t BluetoothConnectCancel::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint32_t BluetoothConnectCancel::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothConnectCancel.request_id)
+  return _internal_request_id();
+}
+inline void BluetoothConnectCancel::_internal_set_request_id(uint32_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void BluetoothConnectCancel::set_request_id(uint32_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothConnectCancel.request_id)
+}
+
 // -------------------------------------------------------------------
 
 // BluetoothRfcommService
@@ -69062,6 +71732,26 @@ inline void BluetoothGattAttribute::_internal_set_value_handle(uint32_t value) {
 inline void BluetoothGattAttribute::set_value_handle(uint32_t value) {
   _internal_set_value_handle(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothGattAttribute.value_handle)
+}
+
+// uint32 permissions = 7;
+inline void BluetoothGattAttribute::clear_permissions() {
+  _impl_.permissions_ = 0u;
+}
+inline uint32_t BluetoothGattAttribute::_internal_permissions() const {
+  return _impl_.permissions_;
+}
+inline uint32_t BluetoothGattAttribute::permissions() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothGattAttribute.permissions)
+  return _internal_permissions();
+}
+inline void BluetoothGattAttribute::_internal_set_permissions(uint32_t value) {
+  
+  _impl_.permissions_ = value;
+}
+inline void BluetoothGattAttribute::set_permissions(uint32_t value) {
+  _internal_set_permissions(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothGattAttribute.permissions)
 }
 
 // -------------------------------------------------------------------
@@ -70422,6 +73112,848 @@ inline void BluetoothName::set_allocated_name(std::string* name) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothName.name)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothAdvertise
+
+// bool on = 1;
+inline void BluetoothAdvertise::clear_on() {
+  _impl_.on_ = false;
+}
+inline bool BluetoothAdvertise::_internal_on() const {
+  return _impl_.on_;
+}
+inline bool BluetoothAdvertise::on() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.on)
+  return _internal_on();
+}
+inline void BluetoothAdvertise::_internal_set_on(bool value) {
+  
+  _impl_.on_ = value;
+}
+inline void BluetoothAdvertise::set_on(bool value) {
+  _internal_set_on(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.on)
+}
+
+// bool connectable = 2;
+inline void BluetoothAdvertise::clear_connectable() {
+  _impl_.connectable_ = false;
+}
+inline bool BluetoothAdvertise::_internal_connectable() const {
+  return _impl_.connectable_;
+}
+inline bool BluetoothAdvertise::connectable() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.connectable)
+  return _internal_connectable();
+}
+inline void BluetoothAdvertise::_internal_set_connectable(bool value) {
+  
+  _impl_.connectable_ = value;
+}
+inline void BluetoothAdvertise::set_connectable(bool value) {
+  _internal_set_connectable(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.connectable)
+}
+
+// bool scannable = 3;
+inline void BluetoothAdvertise::clear_scannable() {
+  _impl_.scannable_ = false;
+}
+inline bool BluetoothAdvertise::_internal_scannable() const {
+  return _impl_.scannable_;
+}
+inline bool BluetoothAdvertise::scannable() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.scannable)
+  return _internal_scannable();
+}
+inline void BluetoothAdvertise::_internal_set_scannable(bool value) {
+  
+  _impl_.scannable_ = value;
+}
+inline void BluetoothAdvertise::set_scannable(bool value) {
+  _internal_set_scannable(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.scannable)
+}
+
+// bytes data = 4;
+inline void BluetoothAdvertise::clear_data() {
+  _impl_.data_.ClearToEmpty();
+}
+inline const std::string& BluetoothAdvertise::data() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.data)
+  return _internal_data();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void BluetoothAdvertise::set_data(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.data_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.data)
+}
+inline std::string* BluetoothAdvertise::mutable_data() {
+  std::string* _s = _internal_mutable_data();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothAdvertise.data)
+  return _s;
+}
+inline const std::string& BluetoothAdvertise::_internal_data() const {
+  return _impl_.data_.Get();
+}
+inline void BluetoothAdvertise::_internal_set_data(const std::string& value) {
+  
+  _impl_.data_.Set(value, GetArenaForAllocation());
+}
+inline std::string* BluetoothAdvertise::_internal_mutable_data() {
+  
+  return _impl_.data_.Mutable(GetArenaForAllocation());
+}
+inline std::string* BluetoothAdvertise::release_data() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.BluetoothAdvertise.data)
+  return _impl_.data_.Release();
+}
+inline void BluetoothAdvertise::set_allocated_data(std::string* data) {
+  if (data != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.data_.SetAllocated(data, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.data_.IsDefault()) {
+    _impl_.data_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothAdvertise.data)
+}
+
+// bytes scan_response = 5;
+inline void BluetoothAdvertise::clear_scan_response() {
+  _impl_.scan_response_.ClearToEmpty();
+}
+inline const std::string& BluetoothAdvertise::scan_response() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.scan_response)
+  return _internal_scan_response();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void BluetoothAdvertise::set_scan_response(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.scan_response_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.scan_response)
+}
+inline std::string* BluetoothAdvertise::mutable_scan_response() {
+  std::string* _s = _internal_mutable_scan_response();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothAdvertise.scan_response)
+  return _s;
+}
+inline const std::string& BluetoothAdvertise::_internal_scan_response() const {
+  return _impl_.scan_response_.Get();
+}
+inline void BluetoothAdvertise::_internal_set_scan_response(const std::string& value) {
+  
+  _impl_.scan_response_.Set(value, GetArenaForAllocation());
+}
+inline std::string* BluetoothAdvertise::_internal_mutable_scan_response() {
+  
+  return _impl_.scan_response_.Mutable(GetArenaForAllocation());
+}
+inline std::string* BluetoothAdvertise::release_scan_response() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.BluetoothAdvertise.scan_response)
+  return _impl_.scan_response_.Release();
+}
+inline void BluetoothAdvertise::set_allocated_scan_response(std::string* scan_response) {
+  if (scan_response != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.scan_response_.SetAllocated(scan_response, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.scan_response_.IsDefault()) {
+    _impl_.scan_response_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothAdvertise.scan_response)
+}
+
+// uint32 set = 6;
+inline void BluetoothAdvertise::clear_set() {
+  _impl_.set_ = 0u;
+}
+inline uint32_t BluetoothAdvertise::_internal_set() const {
+  return _impl_.set_;
+}
+inline uint32_t BluetoothAdvertise::set() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothAdvertise.set)
+  return _internal_set();
+}
+inline void BluetoothAdvertise::_internal_set_set(uint32_t value) {
+  
+  _impl_.set_ = value;
+}
+inline void BluetoothAdvertise::set_set(uint32_t value) {
+  _internal_set_set(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothAdvertise.set)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothServe
+
+// repeated .dsa.control.v1.BluetoothGattAttribute attributes = 1;
+inline int BluetoothServe::_internal_attributes_size() const {
+  return _impl_.attributes_.size();
+}
+inline int BluetoothServe::attributes_size() const {
+  return _internal_attributes_size();
+}
+inline void BluetoothServe::clear_attributes() {
+  _impl_.attributes_.Clear();
+}
+inline ::dsa::control::v1::BluetoothGattAttribute* BluetoothServe::mutable_attributes(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothServe.attributes)
+  return _impl_.attributes_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::BluetoothGattAttribute >*
+BluetoothServe::mutable_attributes() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.BluetoothServe.attributes)
+  return &_impl_.attributes_;
+}
+inline const ::dsa::control::v1::BluetoothGattAttribute& BluetoothServe::_internal_attributes(int index) const {
+  return _impl_.attributes_.Get(index);
+}
+inline const ::dsa::control::v1::BluetoothGattAttribute& BluetoothServe::attributes(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServe.attributes)
+  return _internal_attributes(index);
+}
+inline ::dsa::control::v1::BluetoothGattAttribute* BluetoothServe::_internal_add_attributes() {
+  return _impl_.attributes_.Add();
+}
+inline ::dsa::control::v1::BluetoothGattAttribute* BluetoothServe::add_attributes() {
+  ::dsa::control::v1::BluetoothGattAttribute* _add = _internal_add_attributes();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.BluetoothServe.attributes)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::BluetoothGattAttribute >&
+BluetoothServe::attributes() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.BluetoothServe.attributes)
+  return _impl_.attributes_;
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothCentralRequest
+
+// uint32 request_id = 1;
+inline void BluetoothCentralRequest::clear_request_id() {
+  _impl_.request_id_ = 0u;
+}
+inline uint32_t BluetoothCentralRequest::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint32_t BluetoothCentralRequest::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.request_id)
+  return _internal_request_id();
+}
+inline void BluetoothCentralRequest::_internal_set_request_id(uint32_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void BluetoothCentralRequest::set_request_id(uint32_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.request_id)
+}
+
+// uint64 central = 2;
+inline void BluetoothCentralRequest::clear_central() {
+  _impl_.central_ = uint64_t{0u};
+}
+inline uint64_t BluetoothCentralRequest::_internal_central() const {
+  return _impl_.central_;
+}
+inline uint64_t BluetoothCentralRequest::central() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.central)
+  return _internal_central();
+}
+inline void BluetoothCentralRequest::_internal_set_central(uint64_t value) {
+  
+  _impl_.central_ = value;
+}
+inline void BluetoothCentralRequest::set_central(uint64_t value) {
+  _internal_set_central(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.central)
+}
+
+// .dsa.control.v1.BluetoothAddressType central_type = 3;
+inline void BluetoothCentralRequest::clear_central_type() {
+  _impl_.central_type_ = 0;
+}
+inline ::dsa::control::v1::BluetoothAddressType BluetoothCentralRequest::_internal_central_type() const {
+  return static_cast< ::dsa::control::v1::BluetoothAddressType >(_impl_.central_type_);
+}
+inline ::dsa::control::v1::BluetoothAddressType BluetoothCentralRequest::central_type() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.central_type)
+  return _internal_central_type();
+}
+inline void BluetoothCentralRequest::_internal_set_central_type(::dsa::control::v1::BluetoothAddressType value) {
+  
+  _impl_.central_type_ = value;
+}
+inline void BluetoothCentralRequest::set_central_type(::dsa::control::v1::BluetoothAddressType value) {
+  _internal_set_central_type(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.central_type)
+}
+
+// .dsa.control.v1.BluetoothCentralRequestKind kind = 4;
+inline void BluetoothCentralRequest::clear_kind() {
+  _impl_.kind_ = 0;
+}
+inline ::dsa::control::v1::BluetoothCentralRequestKind BluetoothCentralRequest::_internal_kind() const {
+  return static_cast< ::dsa::control::v1::BluetoothCentralRequestKind >(_impl_.kind_);
+}
+inline ::dsa::control::v1::BluetoothCentralRequestKind BluetoothCentralRequest::kind() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.kind)
+  return _internal_kind();
+}
+inline void BluetoothCentralRequest::_internal_set_kind(::dsa::control::v1::BluetoothCentralRequestKind value) {
+  
+  _impl_.kind_ = value;
+}
+inline void BluetoothCentralRequest::set_kind(::dsa::control::v1::BluetoothCentralRequestKind value) {
+  _internal_set_kind(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.kind)
+}
+
+// uint32 handle = 5;
+inline void BluetoothCentralRequest::clear_handle() {
+  _impl_.handle_ = 0u;
+}
+inline uint32_t BluetoothCentralRequest::_internal_handle() const {
+  return _impl_.handle_;
+}
+inline uint32_t BluetoothCentralRequest::handle() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.handle)
+  return _internal_handle();
+}
+inline void BluetoothCentralRequest::_internal_set_handle(uint32_t value) {
+  
+  _impl_.handle_ = value;
+}
+inline void BluetoothCentralRequest::set_handle(uint32_t value) {
+  _internal_set_handle(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.handle)
+}
+
+// uint32 offset = 6;
+inline void BluetoothCentralRequest::clear_offset() {
+  _impl_.offset_ = 0u;
+}
+inline uint32_t BluetoothCentralRequest::_internal_offset() const {
+  return _impl_.offset_;
+}
+inline uint32_t BluetoothCentralRequest::offset() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.offset)
+  return _internal_offset();
+}
+inline void BluetoothCentralRequest::_internal_set_offset(uint32_t value) {
+  
+  _impl_.offset_ = value;
+}
+inline void BluetoothCentralRequest::set_offset(uint32_t value) {
+  _internal_set_offset(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.offset)
+}
+
+// bytes value = 7;
+inline void BluetoothCentralRequest::clear_value() {
+  _impl_.value_.ClearToEmpty();
+}
+inline const std::string& BluetoothCentralRequest::value() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.value)
+  return _internal_value();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void BluetoothCentralRequest::set_value(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.value_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.value)
+}
+inline std::string* BluetoothCentralRequest::mutable_value() {
+  std::string* _s = _internal_mutable_value();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothCentralRequest.value)
+  return _s;
+}
+inline const std::string& BluetoothCentralRequest::_internal_value() const {
+  return _impl_.value_.Get();
+}
+inline void BluetoothCentralRequest::_internal_set_value(const std::string& value) {
+  
+  _impl_.value_.Set(value, GetArenaForAllocation());
+}
+inline std::string* BluetoothCentralRequest::_internal_mutable_value() {
+  
+  return _impl_.value_.Mutable(GetArenaForAllocation());
+}
+inline std::string* BluetoothCentralRequest::release_value() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.BluetoothCentralRequest.value)
+  return _impl_.value_.Release();
+}
+inline void BluetoothCentralRequest::set_allocated_value(std::string* value) {
+  if (value != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.value_.SetAllocated(value, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.value_.IsDefault()) {
+    _impl_.value_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothCentralRequest.value)
+}
+
+// uint32 subscription = 8;
+inline void BluetoothCentralRequest::clear_subscription() {
+  _impl_.subscription_ = 0u;
+}
+inline uint32_t BluetoothCentralRequest::_internal_subscription() const {
+  return _impl_.subscription_;
+}
+inline uint32_t BluetoothCentralRequest::subscription() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.subscription)
+  return _internal_subscription();
+}
+inline void BluetoothCentralRequest::_internal_set_subscription(uint32_t value) {
+  
+  _impl_.subscription_ = value;
+}
+inline void BluetoothCentralRequest::set_subscription(uint32_t value) {
+  _internal_set_subscription(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.subscription)
+}
+
+// uint32 mtu = 9;
+inline void BluetoothCentralRequest::clear_mtu() {
+  _impl_.mtu_ = 0u;
+}
+inline uint32_t BluetoothCentralRequest::_internal_mtu() const {
+  return _impl_.mtu_;
+}
+inline uint32_t BluetoothCentralRequest::mtu() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.mtu)
+  return _internal_mtu();
+}
+inline void BluetoothCentralRequest::_internal_set_mtu(uint32_t value) {
+  
+  _impl_.mtu_ = value;
+}
+inline void BluetoothCentralRequest::set_mtu(uint32_t value) {
+  _internal_set_mtu(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.mtu)
+}
+
+// .dsa.control.v1.BluetoothLinkSecurity security = 10;
+inline void BluetoothCentralRequest::clear_security() {
+  _impl_.security_ = 0;
+}
+inline ::dsa::control::v1::BluetoothLinkSecurity BluetoothCentralRequest::_internal_security() const {
+  return static_cast< ::dsa::control::v1::BluetoothLinkSecurity >(_impl_.security_);
+}
+inline ::dsa::control::v1::BluetoothLinkSecurity BluetoothCentralRequest::security() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralRequest.security)
+  return _internal_security();
+}
+inline void BluetoothCentralRequest::_internal_set_security(::dsa::control::v1::BluetoothLinkSecurity value) {
+  
+  _impl_.security_ = value;
+}
+inline void BluetoothCentralRequest::set_security(::dsa::control::v1::BluetoothLinkSecurity value) {
+  _internal_set_security(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralRequest.security)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothCentralAnswer
+
+// uint32 request_id = 1;
+inline void BluetoothCentralAnswer::clear_request_id() {
+  _impl_.request_id_ = 0u;
+}
+inline uint32_t BluetoothCentralAnswer::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint32_t BluetoothCentralAnswer::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralAnswer.request_id)
+  return _internal_request_id();
+}
+inline void BluetoothCentralAnswer::_internal_set_request_id(uint32_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void BluetoothCentralAnswer::set_request_id(uint32_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralAnswer.request_id)
+}
+
+// uint32 att_error = 2;
+inline void BluetoothCentralAnswer::clear_att_error() {
+  _impl_.att_error_ = 0u;
+}
+inline uint32_t BluetoothCentralAnswer::_internal_att_error() const {
+  return _impl_.att_error_;
+}
+inline uint32_t BluetoothCentralAnswer::att_error() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralAnswer.att_error)
+  return _internal_att_error();
+}
+inline void BluetoothCentralAnswer::_internal_set_att_error(uint32_t value) {
+  
+  _impl_.att_error_ = value;
+}
+inline void BluetoothCentralAnswer::set_att_error(uint32_t value) {
+  _internal_set_att_error(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralAnswer.att_error)
+}
+
+// bytes value = 3;
+inline void BluetoothCentralAnswer::clear_value() {
+  _impl_.value_.ClearToEmpty();
+}
+inline const std::string& BluetoothCentralAnswer::value() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralAnswer.value)
+  return _internal_value();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void BluetoothCentralAnswer::set_value(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.value_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralAnswer.value)
+}
+inline std::string* BluetoothCentralAnswer::mutable_value() {
+  std::string* _s = _internal_mutable_value();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothCentralAnswer.value)
+  return _s;
+}
+inline const std::string& BluetoothCentralAnswer::_internal_value() const {
+  return _impl_.value_.Get();
+}
+inline void BluetoothCentralAnswer::_internal_set_value(const std::string& value) {
+  
+  _impl_.value_.Set(value, GetArenaForAllocation());
+}
+inline std::string* BluetoothCentralAnswer::_internal_mutable_value() {
+  
+  return _impl_.value_.Mutable(GetArenaForAllocation());
+}
+inline std::string* BluetoothCentralAnswer::release_value() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.BluetoothCentralAnswer.value)
+  return _impl_.value_.Release();
+}
+inline void BluetoothCentralAnswer::set_allocated_value(std::string* value) {
+  if (value != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.value_.SetAllocated(value, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.value_.IsDefault()) {
+    _impl_.value_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothCentralAnswer.value)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothCentralGone
+
+// uint64 central = 1;
+inline void BluetoothCentralGone::clear_central() {
+  _impl_.central_ = uint64_t{0u};
+}
+inline uint64_t BluetoothCentralGone::_internal_central() const {
+  return _impl_.central_;
+}
+inline uint64_t BluetoothCentralGone::central() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothCentralGone.central)
+  return _internal_central();
+}
+inline void BluetoothCentralGone::_internal_set_central(uint64_t value) {
+  
+  _impl_.central_ = value;
+}
+inline void BluetoothCentralGone::set_central(uint64_t value) {
+  _internal_set_central(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothCentralGone.central)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothServerNotify
+
+// uint32 request_id = 1;
+inline void BluetoothServerNotify::clear_request_id() {
+  _impl_.request_id_ = 0u;
+}
+inline uint32_t BluetoothServerNotify::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint32_t BluetoothServerNotify::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotify.request_id)
+  return _internal_request_id();
+}
+inline void BluetoothServerNotify::_internal_set_request_id(uint32_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void BluetoothServerNotify::set_request_id(uint32_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotify.request_id)
+}
+
+// uint64 central = 2;
+inline void BluetoothServerNotify::clear_central() {
+  _impl_.central_ = uint64_t{0u};
+}
+inline uint64_t BluetoothServerNotify::_internal_central() const {
+  return _impl_.central_;
+}
+inline uint64_t BluetoothServerNotify::central() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotify.central)
+  return _internal_central();
+}
+inline void BluetoothServerNotify::_internal_set_central(uint64_t value) {
+  
+  _impl_.central_ = value;
+}
+inline void BluetoothServerNotify::set_central(uint64_t value) {
+  _internal_set_central(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotify.central)
+}
+
+// uint32 handle = 3;
+inline void BluetoothServerNotify::clear_handle() {
+  _impl_.handle_ = 0u;
+}
+inline uint32_t BluetoothServerNotify::_internal_handle() const {
+  return _impl_.handle_;
+}
+inline uint32_t BluetoothServerNotify::handle() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotify.handle)
+  return _internal_handle();
+}
+inline void BluetoothServerNotify::_internal_set_handle(uint32_t value) {
+  
+  _impl_.handle_ = value;
+}
+inline void BluetoothServerNotify::set_handle(uint32_t value) {
+  _internal_set_handle(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotify.handle)
+}
+
+// bytes value = 4;
+inline void BluetoothServerNotify::clear_value() {
+  _impl_.value_.ClearToEmpty();
+}
+inline const std::string& BluetoothServerNotify::value() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotify.value)
+  return _internal_value();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void BluetoothServerNotify::set_value(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.value_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotify.value)
+}
+inline std::string* BluetoothServerNotify::mutable_value() {
+  std::string* _s = _internal_mutable_value();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.BluetoothServerNotify.value)
+  return _s;
+}
+inline const std::string& BluetoothServerNotify::_internal_value() const {
+  return _impl_.value_.Get();
+}
+inline void BluetoothServerNotify::_internal_set_value(const std::string& value) {
+  
+  _impl_.value_.Set(value, GetArenaForAllocation());
+}
+inline std::string* BluetoothServerNotify::_internal_mutable_value() {
+  
+  return _impl_.value_.Mutable(GetArenaForAllocation());
+}
+inline std::string* BluetoothServerNotify::release_value() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.BluetoothServerNotify.value)
+  return _impl_.value_.Release();
+}
+inline void BluetoothServerNotify::set_allocated_value(std::string* value) {
+  if (value != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.value_.SetAllocated(value, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.value_.IsDefault()) {
+    _impl_.value_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.BluetoothServerNotify.value)
+}
+
+// bool indication = 5;
+inline void BluetoothServerNotify::clear_indication() {
+  _impl_.indication_ = false;
+}
+inline bool BluetoothServerNotify::_internal_indication() const {
+  return _impl_.indication_;
+}
+inline bool BluetoothServerNotify::indication() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotify.indication)
+  return _internal_indication();
+}
+inline void BluetoothServerNotify::_internal_set_indication(bool value) {
+  
+  _impl_.indication_ = value;
+}
+inline void BluetoothServerNotify::set_indication(bool value) {
+  _internal_set_indication(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotify.indication)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothServerNotified
+
+// uint32 request_id = 1;
+inline void BluetoothServerNotified::clear_request_id() {
+  _impl_.request_id_ = 0u;
+}
+inline uint32_t BluetoothServerNotified::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint32_t BluetoothServerNotified::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotified.request_id)
+  return _internal_request_id();
+}
+inline void BluetoothServerNotified::_internal_set_request_id(uint32_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void BluetoothServerNotified::set_request_id(uint32_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotified.request_id)
+}
+
+// .dsa.control.v1.BluetoothOutcome outcome = 2;
+inline void BluetoothServerNotified::clear_outcome() {
+  _impl_.outcome_ = 0;
+}
+inline ::dsa::control::v1::BluetoothOutcome BluetoothServerNotified::_internal_outcome() const {
+  return static_cast< ::dsa::control::v1::BluetoothOutcome >(_impl_.outcome_);
+}
+inline ::dsa::control::v1::BluetoothOutcome BluetoothServerNotified::outcome() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothServerNotified.outcome)
+  return _internal_outcome();
+}
+inline void BluetoothServerNotified::_internal_set_outcome(::dsa::control::v1::BluetoothOutcome value) {
+  
+  _impl_.outcome_ = value;
+}
+inline void BluetoothServerNotified::set_outcome(::dsa::control::v1::BluetoothOutcome value) {
+  _internal_set_outcome(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothServerNotified.outcome)
+}
+
+// -------------------------------------------------------------------
+
+// BluetoothLinkParameters
+
+// uint32 link = 1;
+inline void BluetoothLinkParameters::clear_link() {
+  _impl_.link_ = 0u;
+}
+inline uint32_t BluetoothLinkParameters::_internal_link() const {
+  return _impl_.link_;
+}
+inline uint32_t BluetoothLinkParameters::link() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothLinkParameters.link)
+  return _internal_link();
+}
+inline void BluetoothLinkParameters::_internal_set_link(uint32_t value) {
+  
+  _impl_.link_ = value;
+}
+inline void BluetoothLinkParameters::set_link(uint32_t value) {
+  _internal_set_link(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothLinkParameters.link)
+}
+
+// uint32 interval_max = 2;
+inline void BluetoothLinkParameters::clear_interval_max() {
+  _impl_.interval_max_ = 0u;
+}
+inline uint32_t BluetoothLinkParameters::_internal_interval_max() const {
+  return _impl_.interval_max_;
+}
+inline uint32_t BluetoothLinkParameters::interval_max() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothLinkParameters.interval_max)
+  return _internal_interval_max();
+}
+inline void BluetoothLinkParameters::_internal_set_interval_max(uint32_t value) {
+  
+  _impl_.interval_max_ = value;
+}
+inline void BluetoothLinkParameters::set_interval_max(uint32_t value) {
+  _internal_set_interval_max(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothLinkParameters.interval_max)
+}
+
+// uint32 latency = 3;
+inline void BluetoothLinkParameters::clear_latency() {
+  _impl_.latency_ = 0u;
+}
+inline uint32_t BluetoothLinkParameters::_internal_latency() const {
+  return _impl_.latency_;
+}
+inline uint32_t BluetoothLinkParameters::latency() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothLinkParameters.latency)
+  return _internal_latency();
+}
+inline void BluetoothLinkParameters::_internal_set_latency(uint32_t value) {
+  
+  _impl_.latency_ = value;
+}
+inline void BluetoothLinkParameters::set_latency(uint32_t value) {
+  _internal_set_latency(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothLinkParameters.latency)
+}
+
+// uint32 timeout = 4;
+inline void BluetoothLinkParameters::clear_timeout() {
+  _impl_.timeout_ = 0u;
+}
+inline uint32_t BluetoothLinkParameters::_internal_timeout() const {
+  return _impl_.timeout_;
+}
+inline uint32_t BluetoothLinkParameters::timeout() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.BluetoothLinkParameters.timeout)
+  return _internal_timeout();
+}
+inline void BluetoothLinkParameters::_internal_set_timeout(uint32_t value) {
+  
+  _impl_.timeout_ = value;
+}
+inline void BluetoothLinkParameters::set_timeout(uint32_t value) {
+  _internal_set_timeout(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.BluetoothLinkParameters.timeout)
 }
 
 // -------------------------------------------------------------------
@@ -76482,6 +80014,50 @@ inline void DiagnosticsDone::set_allocated_error(std::string* error) {
 
 // -------------------------------------------------------------------
 
+// PrintPageRange
+
+// uint32 first = 1;
+inline void PrintPageRange::clear_first() {
+  _impl_.first_ = 0u;
+}
+inline uint32_t PrintPageRange::_internal_first() const {
+  return _impl_.first_;
+}
+inline uint32_t PrintPageRange::first() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintPageRange.first)
+  return _internal_first();
+}
+inline void PrintPageRange::_internal_set_first(uint32_t value) {
+  
+  _impl_.first_ = value;
+}
+inline void PrintPageRange::set_first(uint32_t value) {
+  _internal_set_first(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintPageRange.first)
+}
+
+// uint32 last = 2;
+inline void PrintPageRange::clear_last() {
+  _impl_.last_ = 0u;
+}
+inline uint32_t PrintPageRange::_internal_last() const {
+  return _impl_.last_;
+}
+inline uint32_t PrintPageRange::last() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintPageRange.last)
+  return _internal_last();
+}
+inline void PrintPageRange::_internal_set_last(uint32_t value) {
+  
+  _impl_.last_ = value;
+}
+inline void PrintPageRange::set_last(uint32_t value) {
+  _internal_set_last(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintPageRange.last)
+}
+
+// -------------------------------------------------------------------
+
 // PrintJob
 
 // uint32 job_id = 1;
@@ -76654,164 +80230,432 @@ inline void PrintJob::set_allocated_document_name(std::string* document_name) {
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintJob.document_name)
 }
 
-// uint64 size = 5;
-inline void PrintJob::clear_size() {
-  _impl_.size_ = uint64_t{0u};
+// -------------------------------------------------------------------
+
+// PrintLayout
+
+// uint32 job_id = 1;
+inline void PrintLayout::clear_job_id() {
+  _impl_.job_id_ = 0u;
 }
-inline uint64_t PrintJob::_internal_size() const {
-  return _impl_.size_;
+inline uint32_t PrintLayout::_internal_job_id() const {
+  return _impl_.job_id_;
 }
-inline uint64_t PrintJob::size() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.size)
-  return _internal_size();
+inline uint32_t PrintLayout::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.job_id)
+  return _internal_job_id();
 }
-inline void PrintJob::_internal_set_size(uint64_t value) {
+inline void PrintLayout::_internal_set_job_id(uint32_t value) {
   
-  _impl_.size_ = value;
+  _impl_.job_id_ = value;
 }
-inline void PrintJob::set_size(uint64_t value) {
-  _internal_set_size(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.size)
+inline void PrintLayout::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.job_id)
 }
 
-// uint32 page_count = 6;
-inline void PrintJob::clear_page_count() {
-  _impl_.page_count_ = 0u;
+// uint32 layout_id = 2;
+inline void PrintLayout::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
 }
-inline uint32_t PrintJob::_internal_page_count() const {
-  return _impl_.page_count_;
+inline uint32_t PrintLayout::_internal_layout_id() const {
+  return _impl_.layout_id_;
 }
-inline uint32_t PrintJob::page_count() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.page_count)
-  return _internal_page_count();
+inline uint32_t PrintLayout::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.layout_id)
+  return _internal_layout_id();
 }
-inline void PrintJob::_internal_set_page_count(uint32_t value) {
+inline void PrintLayout::_internal_set_layout_id(uint32_t value) {
   
-  _impl_.page_count_ = value;
+  _impl_.layout_id_ = value;
 }
-inline void PrintJob::set_page_count(uint32_t value) {
-  _internal_set_page_count(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.page_count)
+inline void PrintLayout::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.layout_id)
 }
 
-// uint32 copies = 7;
-inline void PrintJob::clear_copies() {
-  _impl_.copies_ = 0u;
-}
-inline uint32_t PrintJob::_internal_copies() const {
-  return _impl_.copies_;
-}
-inline uint32_t PrintJob::copies() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.copies)
-  return _internal_copies();
-}
-inline void PrintJob::_internal_set_copies(uint32_t value) {
-  
-  _impl_.copies_ = value;
-}
-inline void PrintJob::set_copies(uint32_t value) {
-  _internal_set_copies(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.copies)
-}
-
-// bool color = 8;
-inline void PrintJob::clear_color() {
-  _impl_.color_ = false;
-}
-inline bool PrintJob::_internal_color() const {
-  return _impl_.color_;
-}
-inline bool PrintJob::color() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.color)
-  return _internal_color();
-}
-inline void PrintJob::_internal_set_color(bool value) {
-  
-  _impl_.color_ = value;
-}
-inline void PrintJob::set_color(bool value) {
-  _internal_set_color(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.color)
-}
-
-// bool duplex = 9;
-inline void PrintJob::clear_duplex() {
-  _impl_.duplex_ = false;
-}
-inline bool PrintJob::_internal_duplex() const {
-  return _impl_.duplex_;
-}
-inline bool PrintJob::duplex() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.duplex)
-  return _internal_duplex();
-}
-inline void PrintJob::_internal_set_duplex(bool value) {
-  
-  _impl_.duplex_ = value;
-}
-inline void PrintJob::set_duplex(bool value) {
-  _internal_set_duplex(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.duplex)
-}
-
-// bool landscape = 10;
-inline void PrintJob::clear_landscape() {
-  _impl_.landscape_ = false;
-}
-inline bool PrintJob::_internal_landscape() const {
-  return _impl_.landscape_;
-}
-inline bool PrintJob::landscape() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.landscape)
-  return _internal_landscape();
-}
-inline void PrintJob::_internal_set_landscape(bool value) {
-  
-  _impl_.landscape_ = value;
-}
-inline void PrintJob::set_landscape(bool value) {
-  _internal_set_landscape(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.landscape)
-}
-
-// uint32 media_width_mils = 11;
-inline void PrintJob::clear_media_width_mils() {
+// uint32 media_width_mils = 3;
+inline void PrintLayout::clear_media_width_mils() {
   _impl_.media_width_mils_ = 0u;
 }
-inline uint32_t PrintJob::_internal_media_width_mils() const {
+inline uint32_t PrintLayout::_internal_media_width_mils() const {
   return _impl_.media_width_mils_;
 }
-inline uint32_t PrintJob::media_width_mils() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.media_width_mils)
+inline uint32_t PrintLayout::media_width_mils() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.media_width_mils)
   return _internal_media_width_mils();
 }
-inline void PrintJob::_internal_set_media_width_mils(uint32_t value) {
+inline void PrintLayout::_internal_set_media_width_mils(uint32_t value) {
   
   _impl_.media_width_mils_ = value;
 }
-inline void PrintJob::set_media_width_mils(uint32_t value) {
+inline void PrintLayout::set_media_width_mils(uint32_t value) {
   _internal_set_media_width_mils(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.media_width_mils)
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.media_width_mils)
 }
 
-// uint32 media_height_mils = 12;
-inline void PrintJob::clear_media_height_mils() {
+// uint32 media_height_mils = 4;
+inline void PrintLayout::clear_media_height_mils() {
   _impl_.media_height_mils_ = 0u;
 }
-inline uint32_t PrintJob::_internal_media_height_mils() const {
+inline uint32_t PrintLayout::_internal_media_height_mils() const {
   return _impl_.media_height_mils_;
 }
-inline uint32_t PrintJob::media_height_mils() const {
-  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJob.media_height_mils)
+inline uint32_t PrintLayout::media_height_mils() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.media_height_mils)
   return _internal_media_height_mils();
 }
-inline void PrintJob::_internal_set_media_height_mils(uint32_t value) {
+inline void PrintLayout::_internal_set_media_height_mils(uint32_t value) {
   
   _impl_.media_height_mils_ = value;
 }
-inline void PrintJob::set_media_height_mils(uint32_t value) {
+inline void PrintLayout::set_media_height_mils(uint32_t value) {
   _internal_set_media_height_mils(value);
-  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJob.media_height_mils)
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.media_height_mils)
+}
+
+// bool landscape = 5;
+inline void PrintLayout::clear_landscape() {
+  _impl_.landscape_ = false;
+}
+inline bool PrintLayout::_internal_landscape() const {
+  return _impl_.landscape_;
+}
+inline bool PrintLayout::landscape() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.landscape)
+  return _internal_landscape();
+}
+inline void PrintLayout::_internal_set_landscape(bool value) {
+  
+  _impl_.landscape_ = value;
+}
+inline void PrintLayout::set_landscape(bool value) {
+  _internal_set_landscape(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.landscape)
+}
+
+// bool color = 6;
+inline void PrintLayout::clear_color() {
+  _impl_.color_ = false;
+}
+inline bool PrintLayout::_internal_color() const {
+  return _impl_.color_;
+}
+inline bool PrintLayout::color() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.color)
+  return _internal_color();
+}
+inline void PrintLayout::_internal_set_color(bool value) {
+  
+  _impl_.color_ = value;
+}
+inline void PrintLayout::set_color(bool value) {
+  _internal_set_color(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.color)
+}
+
+// .dsa.control.v1.PrintDuplex duplex = 7;
+inline void PrintLayout::clear_duplex() {
+  _impl_.duplex_ = 0;
+}
+inline ::dsa::control::v1::PrintDuplex PrintLayout::_internal_duplex() const {
+  return static_cast< ::dsa::control::v1::PrintDuplex >(_impl_.duplex_);
+}
+inline ::dsa::control::v1::PrintDuplex PrintLayout::duplex() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.duplex)
+  return _internal_duplex();
+}
+inline void PrintLayout::_internal_set_duplex(::dsa::control::v1::PrintDuplex value) {
+  
+  _impl_.duplex_ = value;
+}
+inline void PrintLayout::set_duplex(::dsa::control::v1::PrintDuplex value) {
+  _internal_set_duplex(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.duplex)
+}
+
+// uint32 dpi = 8;
+inline void PrintLayout::clear_dpi() {
+  _impl_.dpi_ = 0u;
+}
+inline uint32_t PrintLayout::_internal_dpi() const {
+  return _impl_.dpi_;
+}
+inline uint32_t PrintLayout::dpi() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.dpi)
+  return _internal_dpi();
+}
+inline void PrintLayout::_internal_set_dpi(uint32_t value) {
+  
+  _impl_.dpi_ = value;
+}
+inline void PrintLayout::set_dpi(uint32_t value) {
+  _internal_set_dpi(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.dpi)
+}
+
+// bool preview = 9;
+inline void PrintLayout::clear_preview() {
+  _impl_.preview_ = false;
+}
+inline bool PrintLayout::_internal_preview() const {
+  return _impl_.preview_;
+}
+inline bool PrintLayout::preview() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.preview)
+  return _internal_preview();
+}
+inline void PrintLayout::_internal_set_preview(bool value) {
+  
+  _impl_.preview_ = value;
+}
+inline void PrintLayout::set_preview(bool value) {
+  _internal_set_preview(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.preview)
+}
+
+// repeated .dsa.control.v1.PrintPageRange pages = 10;
+inline int PrintLayout::_internal_pages_size() const {
+  return _impl_.pages_.size();
+}
+inline int PrintLayout::pages_size() const {
+  return _internal_pages_size();
+}
+inline void PrintLayout::clear_pages() {
+  _impl_.pages_.Clear();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::mutable_pages(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintLayout.pages)
+  return _impl_.pages_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+PrintLayout::mutable_pages() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.PrintLayout.pages)
+  return &_impl_.pages_;
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintLayout::_internal_pages(int index) const {
+  return _impl_.pages_.Get(index);
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintLayout::pages(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.pages)
+  return _internal_pages(index);
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::_internal_add_pages() {
+  return _impl_.pages_.Add();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintLayout::add_pages() {
+  ::dsa::control::v1::PrintPageRange* _add = _internal_add_pages();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.PrintLayout.pages)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+PrintLayout::pages() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.PrintLayout.pages)
+  return _impl_.pages_;
+}
+
+// uint64 region_id = 11;
+inline void PrintLayout::clear_region_id() {
+  _impl_.region_id_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_region_id() const {
+  return _impl_.region_id_;
+}
+inline uint64_t PrintLayout::region_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.region_id)
+  return _internal_region_id();
+}
+inline void PrintLayout::_internal_set_region_id(uint64_t value) {
+  
+  _impl_.region_id_ = value;
+}
+inline void PrintLayout::set_region_id(uint64_t value) {
+  _internal_set_region_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.region_id)
+}
+
+// uint64 slot_offset = 12;
+inline void PrintLayout::clear_slot_offset() {
+  _impl_.slot_offset_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_slot_offset() const {
+  return _impl_.slot_offset_;
+}
+inline uint64_t PrintLayout::slot_offset() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.slot_offset)
+  return _internal_slot_offset();
+}
+inline void PrintLayout::_internal_set_slot_offset(uint64_t value) {
+  
+  _impl_.slot_offset_ = value;
+}
+inline void PrintLayout::set_slot_offset(uint64_t value) {
+  _internal_set_slot_offset(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.slot_offset)
+}
+
+// uint64 slot_length = 13;
+inline void PrintLayout::clear_slot_length() {
+  _impl_.slot_length_ = uint64_t{0u};
+}
+inline uint64_t PrintLayout::_internal_slot_length() const {
+  return _impl_.slot_length_;
+}
+inline uint64_t PrintLayout::slot_length() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayout.slot_length)
+  return _internal_slot_length();
+}
+inline void PrintLayout::_internal_set_slot_length(uint64_t value) {
+  
+  _impl_.slot_length_ = value;
+}
+inline void PrintLayout::set_slot_length(uint64_t value) {
+  _internal_set_slot_length(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayout.slot_length)
+}
+
+// -------------------------------------------------------------------
+
+// PrintDocument
+
+// uint32 job_id = 1;
+inline void PrintDocument::clear_job_id() {
+  _impl_.job_id_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_job_id() const {
+  return _impl_.job_id_;
+}
+inline uint32_t PrintDocument::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.job_id)
+  return _internal_job_id();
+}
+inline void PrintDocument::_internal_set_job_id(uint32_t value) {
+  
+  _impl_.job_id_ = value;
+}
+inline void PrintDocument::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.job_id)
+}
+
+// uint32 layout_id = 2;
+inline void PrintDocument::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintDocument::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintDocument::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintDocument::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.layout_id)
+}
+
+// uint64 size = 3;
+inline void PrintDocument::clear_size() {
+  _impl_.size_ = uint64_t{0u};
+}
+inline uint64_t PrintDocument::_internal_size() const {
+  return _impl_.size_;
+}
+inline uint64_t PrintDocument::size() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.size)
+  return _internal_size();
+}
+inline void PrintDocument::_internal_set_size(uint64_t value) {
+  
+  _impl_.size_ = value;
+}
+inline void PrintDocument::set_size(uint64_t value) {
+  _internal_set_size(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.size)
+}
+
+// uint32 page_count = 4;
+inline void PrintDocument::clear_page_count() {
+  _impl_.page_count_ = 0u;
+}
+inline uint32_t PrintDocument::_internal_page_count() const {
+  return _impl_.page_count_;
+}
+inline uint32_t PrintDocument::page_count() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.page_count)
+  return _internal_page_count();
+}
+inline void PrintDocument::_internal_set_page_count(uint32_t value) {
+  
+  _impl_.page_count_ = value;
+}
+inline void PrintDocument::set_page_count(uint32_t value) {
+  _internal_set_page_count(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.page_count)
+}
+
+// repeated .dsa.control.v1.PrintPageRange written = 5;
+inline int PrintDocument::_internal_written_size() const {
+  return _impl_.written_.size();
+}
+inline int PrintDocument::written_size() const {
+  return _internal_written_size();
+}
+inline void PrintDocument::clear_written() {
+  _impl_.written_.Clear();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::mutable_written(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintDocument.written)
+  return _impl_.written_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >*
+PrintDocument::mutable_written() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.PrintDocument.written)
+  return &_impl_.written_;
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintDocument::_internal_written(int index) const {
+  return _impl_.written_.Get(index);
+}
+inline const ::dsa::control::v1::PrintPageRange& PrintDocument::written(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.written)
+  return _internal_written(index);
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::_internal_add_written() {
+  return _impl_.written_.Add();
+}
+inline ::dsa::control::v1::PrintPageRange* PrintDocument::add_written() {
+  ::dsa::control::v1::PrintPageRange* _add = _internal_add_written();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.PrintDocument.written)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::PrintPageRange >&
+PrintDocument::written() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.PrintDocument.written)
+  return _impl_.written_;
+}
+
+// bool in_slot = 6;
+inline void PrintDocument::clear_in_slot() {
+  _impl_.in_slot_ = false;
+}
+inline bool PrintDocument::_internal_in_slot() const {
+  return _impl_.in_slot_;
+}
+inline bool PrintDocument::in_slot() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintDocument.in_slot)
+  return _internal_in_slot();
+}
+inline void PrintDocument::_internal_set_in_slot(bool value) {
+  
+  _impl_.in_slot_ = value;
+}
+inline void PrintDocument::set_in_slot(bool value) {
+  _internal_set_in_slot(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintDocument.in_slot)
 }
 
 // -------------------------------------------------------------------
@@ -76906,6 +80750,120 @@ inline void PrintJobChunk::set_allocated_data(std::string* data) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintJobChunk.data)
+}
+
+// uint32 layout_id = 4;
+inline void PrintJobChunk::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintJobChunk::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintJobChunk::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintJobChunk.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintJobChunk::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintJobChunk::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintJobChunk.layout_id)
+}
+
+// -------------------------------------------------------------------
+
+// PrintLayoutFailed
+
+// uint32 job_id = 1;
+inline void PrintLayoutFailed::clear_job_id() {
+  _impl_.job_id_ = 0u;
+}
+inline uint32_t PrintLayoutFailed::_internal_job_id() const {
+  return _impl_.job_id_;
+}
+inline uint32_t PrintLayoutFailed::job_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.job_id)
+  return _internal_job_id();
+}
+inline void PrintLayoutFailed::_internal_set_job_id(uint32_t value) {
+  
+  _impl_.job_id_ = value;
+}
+inline void PrintLayoutFailed::set_job_id(uint32_t value) {
+  _internal_set_job_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.job_id)
+}
+
+// uint32 layout_id = 2;
+inline void PrintLayoutFailed::clear_layout_id() {
+  _impl_.layout_id_ = 0u;
+}
+inline uint32_t PrintLayoutFailed::_internal_layout_id() const {
+  return _impl_.layout_id_;
+}
+inline uint32_t PrintLayoutFailed::layout_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.layout_id)
+  return _internal_layout_id();
+}
+inline void PrintLayoutFailed::_internal_set_layout_id(uint32_t value) {
+  
+  _impl_.layout_id_ = value;
+}
+inline void PrintLayoutFailed::set_layout_id(uint32_t value) {
+  _internal_set_layout_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.layout_id)
+}
+
+// string message = 3;
+inline void PrintLayoutFailed::clear_message() {
+  _impl_.message_.ClearToEmpty();
+}
+inline const std::string& PrintLayoutFailed::message() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.PrintLayoutFailed.message)
+  return _internal_message();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void PrintLayoutFailed::set_message(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.message_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.PrintLayoutFailed.message)
+}
+inline std::string* PrintLayoutFailed::mutable_message() {
+  std::string* _s = _internal_mutable_message();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.PrintLayoutFailed.message)
+  return _s;
+}
+inline const std::string& PrintLayoutFailed::_internal_message() const {
+  return _impl_.message_.Get();
+}
+inline void PrintLayoutFailed::_internal_set_message(const std::string& value) {
+  
+  _impl_.message_.Set(value, GetArenaForAllocation());
+}
+inline std::string* PrintLayoutFailed::_internal_mutable_message() {
+  
+  return _impl_.message_.Mutable(GetArenaForAllocation());
+}
+inline std::string* PrintLayoutFailed::release_message() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.PrintLayoutFailed.message)
+  return _impl_.message_.Release();
+}
+inline void PrintLayoutFailed::set_allocated_message(std::string* message) {
+  if (message != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.message_.SetAllocated(message, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.message_.IsDefault()) {
+    _impl_.message_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.PrintLayoutFailed.message)
 }
 
 // -------------------------------------------------------------------
@@ -92674,6 +96632,228 @@ inline ::dsa::control::v1::PrintJobResult* Envelope::mutable_print_job_result() 
   return _msg;
 }
 
+// .dsa.control.v1.PrintLayout print_layout = 224;
+inline bool Envelope::_internal_has_print_layout() const {
+  return body_case() == kPrintLayout;
+}
+inline bool Envelope::has_print_layout() const {
+  return _internal_has_print_layout();
+}
+inline void Envelope::set_has_print_layout() {
+  _impl_._oneof_case_[0] = kPrintLayout;
+}
+inline void Envelope::clear_print_layout() {
+  if (_internal_has_print_layout()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_layout_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::release_print_layout() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_layout)
+  if (_internal_has_print_layout()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayout* temp = _impl_.body_.print_layout_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_layout_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintLayout& Envelope::_internal_print_layout() const {
+  return _internal_has_print_layout()
+      ? *_impl_.body_.print_layout_
+      : reinterpret_cast< ::dsa::control::v1::PrintLayout&>(::dsa::control::v1::_PrintLayout_default_instance_);
+}
+inline const ::dsa::control::v1::PrintLayout& Envelope::print_layout() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_layout)
+  return _internal_print_layout();
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::unsafe_arena_release_print_layout() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_layout)
+  if (_internal_has_print_layout()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayout* temp = _impl_.body_.print_layout_;
+    _impl_.body_.print_layout_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_layout(::dsa::control::v1::PrintLayout* print_layout) {
+  clear_body();
+  if (print_layout) {
+    set_has_print_layout();
+    _impl_.body_.print_layout_ = print_layout;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_layout)
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::_internal_mutable_print_layout() {
+  if (!_internal_has_print_layout()) {
+    clear_body();
+    set_has_print_layout();
+    _impl_.body_.print_layout_ = CreateMaybeMessage< ::dsa::control::v1::PrintLayout >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_layout_;
+}
+inline ::dsa::control::v1::PrintLayout* Envelope::mutable_print_layout() {
+  ::dsa::control::v1::PrintLayout* _msg = _internal_mutable_print_layout();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_layout)
+  return _msg;
+}
+
+// .dsa.control.v1.PrintDocument print_document = 225;
+inline bool Envelope::_internal_has_print_document() const {
+  return body_case() == kPrintDocument;
+}
+inline bool Envelope::has_print_document() const {
+  return _internal_has_print_document();
+}
+inline void Envelope::set_has_print_document() {
+  _impl_._oneof_case_[0] = kPrintDocument;
+}
+inline void Envelope::clear_print_document() {
+  if (_internal_has_print_document()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_document_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::release_print_document() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_document)
+  if (_internal_has_print_document()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintDocument* temp = _impl_.body_.print_document_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_document_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintDocument& Envelope::_internal_print_document() const {
+  return _internal_has_print_document()
+      ? *_impl_.body_.print_document_
+      : reinterpret_cast< ::dsa::control::v1::PrintDocument&>(::dsa::control::v1::_PrintDocument_default_instance_);
+}
+inline const ::dsa::control::v1::PrintDocument& Envelope::print_document() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_document)
+  return _internal_print_document();
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::unsafe_arena_release_print_document() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_document)
+  if (_internal_has_print_document()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintDocument* temp = _impl_.body_.print_document_;
+    _impl_.body_.print_document_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_document(::dsa::control::v1::PrintDocument* print_document) {
+  clear_body();
+  if (print_document) {
+    set_has_print_document();
+    _impl_.body_.print_document_ = print_document;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_document)
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::_internal_mutable_print_document() {
+  if (!_internal_has_print_document()) {
+    clear_body();
+    set_has_print_document();
+    _impl_.body_.print_document_ = CreateMaybeMessage< ::dsa::control::v1::PrintDocument >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_document_;
+}
+inline ::dsa::control::v1::PrintDocument* Envelope::mutable_print_document() {
+  ::dsa::control::v1::PrintDocument* _msg = _internal_mutable_print_document();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_document)
+  return _msg;
+}
+
+// .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+inline bool Envelope::_internal_has_print_layout_failed() const {
+  return body_case() == kPrintLayoutFailed;
+}
+inline bool Envelope::has_print_layout_failed() const {
+  return _internal_has_print_layout_failed();
+}
+inline void Envelope::set_has_print_layout_failed() {
+  _impl_._oneof_case_[0] = kPrintLayoutFailed;
+}
+inline void Envelope::clear_print_layout_failed() {
+  if (_internal_has_print_layout_failed()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.print_layout_failed_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::release_print_layout_failed() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.print_layout_failed)
+  if (_internal_has_print_layout_failed()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayoutFailed* temp = _impl_.body_.print_layout_failed_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.print_layout_failed_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::PrintLayoutFailed& Envelope::_internal_print_layout_failed() const {
+  return _internal_has_print_layout_failed()
+      ? *_impl_.body_.print_layout_failed_
+      : reinterpret_cast< ::dsa::control::v1::PrintLayoutFailed&>(::dsa::control::v1::_PrintLayoutFailed_default_instance_);
+}
+inline const ::dsa::control::v1::PrintLayoutFailed& Envelope::print_layout_failed() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.print_layout_failed)
+  return _internal_print_layout_failed();
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::unsafe_arena_release_print_layout_failed() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.print_layout_failed)
+  if (_internal_has_print_layout_failed()) {
+    clear_has_body();
+    ::dsa::control::v1::PrintLayoutFailed* temp = _impl_.body_.print_layout_failed_;
+    _impl_.body_.print_layout_failed_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_print_layout_failed(::dsa::control::v1::PrintLayoutFailed* print_layout_failed) {
+  clear_body();
+  if (print_layout_failed) {
+    set_has_print_layout_failed();
+    _impl_.body_.print_layout_failed_ = print_layout_failed;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.print_layout_failed)
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::_internal_mutable_print_layout_failed() {
+  if (!_internal_has_print_layout_failed()) {
+    clear_body();
+    set_has_print_layout_failed();
+    _impl_.body_.print_layout_failed_ = CreateMaybeMessage< ::dsa::control::v1::PrintLayoutFailed >(GetArenaForAllocation());
+  }
+  return _impl_.body_.print_layout_failed_;
+}
+inline ::dsa::control::v1::PrintLayoutFailed* Envelope::mutable_print_layout_failed() {
+  ::dsa::control::v1::PrintLayoutFailed* _msg = _internal_mutable_print_layout_failed();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.print_layout_failed)
+  return _msg;
+}
+
 // .dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;
 inline bool Envelope::_internal_has_guest_memory_pressure() const {
   return body_case() == kGuestMemoryPressure;
@@ -100074,6 +104254,672 @@ inline ::dsa::control::v1::BluetoothName* Envelope::mutable_bluetooth_name() {
   return _msg;
 }
 
+// .dsa.control.v1.BluetoothConnectCancel bluetooth_connect_cancel = 821;
+inline bool Envelope::_internal_has_bluetooth_connect_cancel() const {
+  return body_case() == kBluetoothConnectCancel;
+}
+inline bool Envelope::has_bluetooth_connect_cancel() const {
+  return _internal_has_bluetooth_connect_cancel();
+}
+inline void Envelope::set_has_bluetooth_connect_cancel() {
+  _impl_._oneof_case_[0] = kBluetoothConnectCancel;
+}
+inline void Envelope::clear_bluetooth_connect_cancel() {
+  if (_internal_has_bluetooth_connect_cancel()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_connect_cancel_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothConnectCancel* Envelope::release_bluetooth_connect_cancel() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_connect_cancel)
+  if (_internal_has_bluetooth_connect_cancel()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothConnectCancel* temp = _impl_.body_.bluetooth_connect_cancel_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_connect_cancel_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothConnectCancel& Envelope::_internal_bluetooth_connect_cancel() const {
+  return _internal_has_bluetooth_connect_cancel()
+      ? *_impl_.body_.bluetooth_connect_cancel_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothConnectCancel&>(::dsa::control::v1::_BluetoothConnectCancel_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothConnectCancel& Envelope::bluetooth_connect_cancel() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_connect_cancel)
+  return _internal_bluetooth_connect_cancel();
+}
+inline ::dsa::control::v1::BluetoothConnectCancel* Envelope::unsafe_arena_release_bluetooth_connect_cancel() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_connect_cancel)
+  if (_internal_has_bluetooth_connect_cancel()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothConnectCancel* temp = _impl_.body_.bluetooth_connect_cancel_;
+    _impl_.body_.bluetooth_connect_cancel_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_connect_cancel(::dsa::control::v1::BluetoothConnectCancel* bluetooth_connect_cancel) {
+  clear_body();
+  if (bluetooth_connect_cancel) {
+    set_has_bluetooth_connect_cancel();
+    _impl_.body_.bluetooth_connect_cancel_ = bluetooth_connect_cancel;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_connect_cancel)
+}
+inline ::dsa::control::v1::BluetoothConnectCancel* Envelope::_internal_mutable_bluetooth_connect_cancel() {
+  if (!_internal_has_bluetooth_connect_cancel()) {
+    clear_body();
+    set_has_bluetooth_connect_cancel();
+    _impl_.body_.bluetooth_connect_cancel_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothConnectCancel >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_connect_cancel_;
+}
+inline ::dsa::control::v1::BluetoothConnectCancel* Envelope::mutable_bluetooth_connect_cancel() {
+  ::dsa::control::v1::BluetoothConnectCancel* _msg = _internal_mutable_bluetooth_connect_cancel();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_connect_cancel)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothAdvertise bluetooth_advertise = 822;
+inline bool Envelope::_internal_has_bluetooth_advertise() const {
+  return body_case() == kBluetoothAdvertise;
+}
+inline bool Envelope::has_bluetooth_advertise() const {
+  return _internal_has_bluetooth_advertise();
+}
+inline void Envelope::set_has_bluetooth_advertise() {
+  _impl_._oneof_case_[0] = kBluetoothAdvertise;
+}
+inline void Envelope::clear_bluetooth_advertise() {
+  if (_internal_has_bluetooth_advertise()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_advertise_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothAdvertise* Envelope::release_bluetooth_advertise() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_advertise)
+  if (_internal_has_bluetooth_advertise()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothAdvertise* temp = _impl_.body_.bluetooth_advertise_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_advertise_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothAdvertise& Envelope::_internal_bluetooth_advertise() const {
+  return _internal_has_bluetooth_advertise()
+      ? *_impl_.body_.bluetooth_advertise_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothAdvertise&>(::dsa::control::v1::_BluetoothAdvertise_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothAdvertise& Envelope::bluetooth_advertise() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_advertise)
+  return _internal_bluetooth_advertise();
+}
+inline ::dsa::control::v1::BluetoothAdvertise* Envelope::unsafe_arena_release_bluetooth_advertise() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_advertise)
+  if (_internal_has_bluetooth_advertise()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothAdvertise* temp = _impl_.body_.bluetooth_advertise_;
+    _impl_.body_.bluetooth_advertise_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_advertise(::dsa::control::v1::BluetoothAdvertise* bluetooth_advertise) {
+  clear_body();
+  if (bluetooth_advertise) {
+    set_has_bluetooth_advertise();
+    _impl_.body_.bluetooth_advertise_ = bluetooth_advertise;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_advertise)
+}
+inline ::dsa::control::v1::BluetoothAdvertise* Envelope::_internal_mutable_bluetooth_advertise() {
+  if (!_internal_has_bluetooth_advertise()) {
+    clear_body();
+    set_has_bluetooth_advertise();
+    _impl_.body_.bluetooth_advertise_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothAdvertise >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_advertise_;
+}
+inline ::dsa::control::v1::BluetoothAdvertise* Envelope::mutable_bluetooth_advertise() {
+  ::dsa::control::v1::BluetoothAdvertise* _msg = _internal_mutable_bluetooth_advertise();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_advertise)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothServe bluetooth_serve = 823;
+inline bool Envelope::_internal_has_bluetooth_serve() const {
+  return body_case() == kBluetoothServe;
+}
+inline bool Envelope::has_bluetooth_serve() const {
+  return _internal_has_bluetooth_serve();
+}
+inline void Envelope::set_has_bluetooth_serve() {
+  _impl_._oneof_case_[0] = kBluetoothServe;
+}
+inline void Envelope::clear_bluetooth_serve() {
+  if (_internal_has_bluetooth_serve()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_serve_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothServe* Envelope::release_bluetooth_serve() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_serve)
+  if (_internal_has_bluetooth_serve()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServe* temp = _impl_.body_.bluetooth_serve_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_serve_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothServe& Envelope::_internal_bluetooth_serve() const {
+  return _internal_has_bluetooth_serve()
+      ? *_impl_.body_.bluetooth_serve_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothServe&>(::dsa::control::v1::_BluetoothServe_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothServe& Envelope::bluetooth_serve() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_serve)
+  return _internal_bluetooth_serve();
+}
+inline ::dsa::control::v1::BluetoothServe* Envelope::unsafe_arena_release_bluetooth_serve() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_serve)
+  if (_internal_has_bluetooth_serve()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServe* temp = _impl_.body_.bluetooth_serve_;
+    _impl_.body_.bluetooth_serve_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_serve(::dsa::control::v1::BluetoothServe* bluetooth_serve) {
+  clear_body();
+  if (bluetooth_serve) {
+    set_has_bluetooth_serve();
+    _impl_.body_.bluetooth_serve_ = bluetooth_serve;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_serve)
+}
+inline ::dsa::control::v1::BluetoothServe* Envelope::_internal_mutable_bluetooth_serve() {
+  if (!_internal_has_bluetooth_serve()) {
+    clear_body();
+    set_has_bluetooth_serve();
+    _impl_.body_.bluetooth_serve_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothServe >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_serve_;
+}
+inline ::dsa::control::v1::BluetoothServe* Envelope::mutable_bluetooth_serve() {
+  ::dsa::control::v1::BluetoothServe* _msg = _internal_mutable_bluetooth_serve();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_serve)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothCentralRequest bluetooth_central_request = 824;
+inline bool Envelope::_internal_has_bluetooth_central_request() const {
+  return body_case() == kBluetoothCentralRequest;
+}
+inline bool Envelope::has_bluetooth_central_request() const {
+  return _internal_has_bluetooth_central_request();
+}
+inline void Envelope::set_has_bluetooth_central_request() {
+  _impl_._oneof_case_[0] = kBluetoothCentralRequest;
+}
+inline void Envelope::clear_bluetooth_central_request() {
+  if (_internal_has_bluetooth_central_request()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_central_request_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothCentralRequest* Envelope::release_bluetooth_central_request() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_central_request)
+  if (_internal_has_bluetooth_central_request()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralRequest* temp = _impl_.body_.bluetooth_central_request_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_central_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothCentralRequest& Envelope::_internal_bluetooth_central_request() const {
+  return _internal_has_bluetooth_central_request()
+      ? *_impl_.body_.bluetooth_central_request_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothCentralRequest&>(::dsa::control::v1::_BluetoothCentralRequest_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothCentralRequest& Envelope::bluetooth_central_request() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_central_request)
+  return _internal_bluetooth_central_request();
+}
+inline ::dsa::control::v1::BluetoothCentralRequest* Envelope::unsafe_arena_release_bluetooth_central_request() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_central_request)
+  if (_internal_has_bluetooth_central_request()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralRequest* temp = _impl_.body_.bluetooth_central_request_;
+    _impl_.body_.bluetooth_central_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_central_request(::dsa::control::v1::BluetoothCentralRequest* bluetooth_central_request) {
+  clear_body();
+  if (bluetooth_central_request) {
+    set_has_bluetooth_central_request();
+    _impl_.body_.bluetooth_central_request_ = bluetooth_central_request;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_central_request)
+}
+inline ::dsa::control::v1::BluetoothCentralRequest* Envelope::_internal_mutable_bluetooth_central_request() {
+  if (!_internal_has_bluetooth_central_request()) {
+    clear_body();
+    set_has_bluetooth_central_request();
+    _impl_.body_.bluetooth_central_request_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothCentralRequest >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_central_request_;
+}
+inline ::dsa::control::v1::BluetoothCentralRequest* Envelope::mutable_bluetooth_central_request() {
+  ::dsa::control::v1::BluetoothCentralRequest* _msg = _internal_mutable_bluetooth_central_request();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_central_request)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothCentralAnswer bluetooth_central_answer = 825;
+inline bool Envelope::_internal_has_bluetooth_central_answer() const {
+  return body_case() == kBluetoothCentralAnswer;
+}
+inline bool Envelope::has_bluetooth_central_answer() const {
+  return _internal_has_bluetooth_central_answer();
+}
+inline void Envelope::set_has_bluetooth_central_answer() {
+  _impl_._oneof_case_[0] = kBluetoothCentralAnswer;
+}
+inline void Envelope::clear_bluetooth_central_answer() {
+  if (_internal_has_bluetooth_central_answer()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_central_answer_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothCentralAnswer* Envelope::release_bluetooth_central_answer() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_central_answer)
+  if (_internal_has_bluetooth_central_answer()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralAnswer* temp = _impl_.body_.bluetooth_central_answer_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_central_answer_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothCentralAnswer& Envelope::_internal_bluetooth_central_answer() const {
+  return _internal_has_bluetooth_central_answer()
+      ? *_impl_.body_.bluetooth_central_answer_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothCentralAnswer&>(::dsa::control::v1::_BluetoothCentralAnswer_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothCentralAnswer& Envelope::bluetooth_central_answer() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_central_answer)
+  return _internal_bluetooth_central_answer();
+}
+inline ::dsa::control::v1::BluetoothCentralAnswer* Envelope::unsafe_arena_release_bluetooth_central_answer() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_central_answer)
+  if (_internal_has_bluetooth_central_answer()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralAnswer* temp = _impl_.body_.bluetooth_central_answer_;
+    _impl_.body_.bluetooth_central_answer_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_central_answer(::dsa::control::v1::BluetoothCentralAnswer* bluetooth_central_answer) {
+  clear_body();
+  if (bluetooth_central_answer) {
+    set_has_bluetooth_central_answer();
+    _impl_.body_.bluetooth_central_answer_ = bluetooth_central_answer;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_central_answer)
+}
+inline ::dsa::control::v1::BluetoothCentralAnswer* Envelope::_internal_mutable_bluetooth_central_answer() {
+  if (!_internal_has_bluetooth_central_answer()) {
+    clear_body();
+    set_has_bluetooth_central_answer();
+    _impl_.body_.bluetooth_central_answer_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothCentralAnswer >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_central_answer_;
+}
+inline ::dsa::control::v1::BluetoothCentralAnswer* Envelope::mutable_bluetooth_central_answer() {
+  ::dsa::control::v1::BluetoothCentralAnswer* _msg = _internal_mutable_bluetooth_central_answer();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_central_answer)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothCentralGone bluetooth_central_gone = 826;
+inline bool Envelope::_internal_has_bluetooth_central_gone() const {
+  return body_case() == kBluetoothCentralGone;
+}
+inline bool Envelope::has_bluetooth_central_gone() const {
+  return _internal_has_bluetooth_central_gone();
+}
+inline void Envelope::set_has_bluetooth_central_gone() {
+  _impl_._oneof_case_[0] = kBluetoothCentralGone;
+}
+inline void Envelope::clear_bluetooth_central_gone() {
+  if (_internal_has_bluetooth_central_gone()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_central_gone_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothCentralGone* Envelope::release_bluetooth_central_gone() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_central_gone)
+  if (_internal_has_bluetooth_central_gone()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralGone* temp = _impl_.body_.bluetooth_central_gone_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_central_gone_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothCentralGone& Envelope::_internal_bluetooth_central_gone() const {
+  return _internal_has_bluetooth_central_gone()
+      ? *_impl_.body_.bluetooth_central_gone_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothCentralGone&>(::dsa::control::v1::_BluetoothCentralGone_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothCentralGone& Envelope::bluetooth_central_gone() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_central_gone)
+  return _internal_bluetooth_central_gone();
+}
+inline ::dsa::control::v1::BluetoothCentralGone* Envelope::unsafe_arena_release_bluetooth_central_gone() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_central_gone)
+  if (_internal_has_bluetooth_central_gone()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothCentralGone* temp = _impl_.body_.bluetooth_central_gone_;
+    _impl_.body_.bluetooth_central_gone_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_central_gone(::dsa::control::v1::BluetoothCentralGone* bluetooth_central_gone) {
+  clear_body();
+  if (bluetooth_central_gone) {
+    set_has_bluetooth_central_gone();
+    _impl_.body_.bluetooth_central_gone_ = bluetooth_central_gone;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_central_gone)
+}
+inline ::dsa::control::v1::BluetoothCentralGone* Envelope::_internal_mutable_bluetooth_central_gone() {
+  if (!_internal_has_bluetooth_central_gone()) {
+    clear_body();
+    set_has_bluetooth_central_gone();
+    _impl_.body_.bluetooth_central_gone_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothCentralGone >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_central_gone_;
+}
+inline ::dsa::control::v1::BluetoothCentralGone* Envelope::mutable_bluetooth_central_gone() {
+  ::dsa::control::v1::BluetoothCentralGone* _msg = _internal_mutable_bluetooth_central_gone();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_central_gone)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothServerNotify bluetooth_server_notify = 827;
+inline bool Envelope::_internal_has_bluetooth_server_notify() const {
+  return body_case() == kBluetoothServerNotify;
+}
+inline bool Envelope::has_bluetooth_server_notify() const {
+  return _internal_has_bluetooth_server_notify();
+}
+inline void Envelope::set_has_bluetooth_server_notify() {
+  _impl_._oneof_case_[0] = kBluetoothServerNotify;
+}
+inline void Envelope::clear_bluetooth_server_notify() {
+  if (_internal_has_bluetooth_server_notify()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_server_notify_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothServerNotify* Envelope::release_bluetooth_server_notify() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_server_notify)
+  if (_internal_has_bluetooth_server_notify()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServerNotify* temp = _impl_.body_.bluetooth_server_notify_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_server_notify_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothServerNotify& Envelope::_internal_bluetooth_server_notify() const {
+  return _internal_has_bluetooth_server_notify()
+      ? *_impl_.body_.bluetooth_server_notify_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothServerNotify&>(::dsa::control::v1::_BluetoothServerNotify_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothServerNotify& Envelope::bluetooth_server_notify() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_server_notify)
+  return _internal_bluetooth_server_notify();
+}
+inline ::dsa::control::v1::BluetoothServerNotify* Envelope::unsafe_arena_release_bluetooth_server_notify() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_server_notify)
+  if (_internal_has_bluetooth_server_notify()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServerNotify* temp = _impl_.body_.bluetooth_server_notify_;
+    _impl_.body_.bluetooth_server_notify_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_server_notify(::dsa::control::v1::BluetoothServerNotify* bluetooth_server_notify) {
+  clear_body();
+  if (bluetooth_server_notify) {
+    set_has_bluetooth_server_notify();
+    _impl_.body_.bluetooth_server_notify_ = bluetooth_server_notify;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_server_notify)
+}
+inline ::dsa::control::v1::BluetoothServerNotify* Envelope::_internal_mutable_bluetooth_server_notify() {
+  if (!_internal_has_bluetooth_server_notify()) {
+    clear_body();
+    set_has_bluetooth_server_notify();
+    _impl_.body_.bluetooth_server_notify_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothServerNotify >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_server_notify_;
+}
+inline ::dsa::control::v1::BluetoothServerNotify* Envelope::mutable_bluetooth_server_notify() {
+  ::dsa::control::v1::BluetoothServerNotify* _msg = _internal_mutable_bluetooth_server_notify();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_server_notify)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothServerNotified bluetooth_server_notified = 828;
+inline bool Envelope::_internal_has_bluetooth_server_notified() const {
+  return body_case() == kBluetoothServerNotified;
+}
+inline bool Envelope::has_bluetooth_server_notified() const {
+  return _internal_has_bluetooth_server_notified();
+}
+inline void Envelope::set_has_bluetooth_server_notified() {
+  _impl_._oneof_case_[0] = kBluetoothServerNotified;
+}
+inline void Envelope::clear_bluetooth_server_notified() {
+  if (_internal_has_bluetooth_server_notified()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_server_notified_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothServerNotified* Envelope::release_bluetooth_server_notified() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_server_notified)
+  if (_internal_has_bluetooth_server_notified()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServerNotified* temp = _impl_.body_.bluetooth_server_notified_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_server_notified_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothServerNotified& Envelope::_internal_bluetooth_server_notified() const {
+  return _internal_has_bluetooth_server_notified()
+      ? *_impl_.body_.bluetooth_server_notified_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothServerNotified&>(::dsa::control::v1::_BluetoothServerNotified_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothServerNotified& Envelope::bluetooth_server_notified() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_server_notified)
+  return _internal_bluetooth_server_notified();
+}
+inline ::dsa::control::v1::BluetoothServerNotified* Envelope::unsafe_arena_release_bluetooth_server_notified() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_server_notified)
+  if (_internal_has_bluetooth_server_notified()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothServerNotified* temp = _impl_.body_.bluetooth_server_notified_;
+    _impl_.body_.bluetooth_server_notified_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_server_notified(::dsa::control::v1::BluetoothServerNotified* bluetooth_server_notified) {
+  clear_body();
+  if (bluetooth_server_notified) {
+    set_has_bluetooth_server_notified();
+    _impl_.body_.bluetooth_server_notified_ = bluetooth_server_notified;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_server_notified)
+}
+inline ::dsa::control::v1::BluetoothServerNotified* Envelope::_internal_mutable_bluetooth_server_notified() {
+  if (!_internal_has_bluetooth_server_notified()) {
+    clear_body();
+    set_has_bluetooth_server_notified();
+    _impl_.body_.bluetooth_server_notified_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothServerNotified >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_server_notified_;
+}
+inline ::dsa::control::v1::BluetoothServerNotified* Envelope::mutable_bluetooth_server_notified() {
+  ::dsa::control::v1::BluetoothServerNotified* _msg = _internal_mutable_bluetooth_server_notified();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_server_notified)
+  return _msg;
+}
+
+// .dsa.control.v1.BluetoothLinkParameters bluetooth_link_parameters = 829;
+inline bool Envelope::_internal_has_bluetooth_link_parameters() const {
+  return body_case() == kBluetoothLinkParameters;
+}
+inline bool Envelope::has_bluetooth_link_parameters() const {
+  return _internal_has_bluetooth_link_parameters();
+}
+inline void Envelope::set_has_bluetooth_link_parameters() {
+  _impl_._oneof_case_[0] = kBluetoothLinkParameters;
+}
+inline void Envelope::clear_bluetooth_link_parameters() {
+  if (_internal_has_bluetooth_link_parameters()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.bluetooth_link_parameters_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::BluetoothLinkParameters* Envelope::release_bluetooth_link_parameters() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.bluetooth_link_parameters)
+  if (_internal_has_bluetooth_link_parameters()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothLinkParameters* temp = _impl_.body_.bluetooth_link_parameters_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.bluetooth_link_parameters_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::BluetoothLinkParameters& Envelope::_internal_bluetooth_link_parameters() const {
+  return _internal_has_bluetooth_link_parameters()
+      ? *_impl_.body_.bluetooth_link_parameters_
+      : reinterpret_cast< ::dsa::control::v1::BluetoothLinkParameters&>(::dsa::control::v1::_BluetoothLinkParameters_default_instance_);
+}
+inline const ::dsa::control::v1::BluetoothLinkParameters& Envelope::bluetooth_link_parameters() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.bluetooth_link_parameters)
+  return _internal_bluetooth_link_parameters();
+}
+inline ::dsa::control::v1::BluetoothLinkParameters* Envelope::unsafe_arena_release_bluetooth_link_parameters() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.bluetooth_link_parameters)
+  if (_internal_has_bluetooth_link_parameters()) {
+    clear_has_body();
+    ::dsa::control::v1::BluetoothLinkParameters* temp = _impl_.body_.bluetooth_link_parameters_;
+    _impl_.body_.bluetooth_link_parameters_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_bluetooth_link_parameters(::dsa::control::v1::BluetoothLinkParameters* bluetooth_link_parameters) {
+  clear_body();
+  if (bluetooth_link_parameters) {
+    set_has_bluetooth_link_parameters();
+    _impl_.body_.bluetooth_link_parameters_ = bluetooth_link_parameters;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.bluetooth_link_parameters)
+}
+inline ::dsa::control::v1::BluetoothLinkParameters* Envelope::_internal_mutable_bluetooth_link_parameters() {
+  if (!_internal_has_bluetooth_link_parameters()) {
+    clear_body();
+    set_has_bluetooth_link_parameters();
+    _impl_.body_.bluetooth_link_parameters_ = CreateMaybeMessage< ::dsa::control::v1::BluetoothLinkParameters >(GetArenaForAllocation());
+  }
+  return _impl_.body_.bluetooth_link_parameters_;
+}
+inline ::dsa::control::v1::BluetoothLinkParameters* Envelope::mutable_bluetooth_link_parameters() {
+  ::dsa::control::v1::BluetoothLinkParameters* _msg = _internal_mutable_bluetooth_link_parameters();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.bluetooth_link_parameters)
+  return _msg;
+}
+
 // .dsa.control.v1.GuestDiskSpaceQuery guest_disk_space_query = 830;
 inline bool Envelope::_internal_has_guest_disk_space_query() const {
   return body_case() == kGuestDiskSpaceQuery;
@@ -100840,6 +105686,32 @@ inline Envelope::BodyCase Envelope::body_case() const {
 
 // -------------------------------------------------------------------
 
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
 
 // @@protoc_insertion_point(namespace_scope)
 
@@ -100880,12 +105752,15 @@ template <> struct is_proto_enum< ::dsa::control::v1::BluetoothAddressType> : ::
 template <> struct is_proto_enum< ::dsa::control::v1::BluetoothTransport> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::BluetoothOutcome> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::BluetoothGattKind> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::BluetoothCentralRequestKind> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::BluetoothLinkSecurity> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::WidgetPreviewSource> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::NodeAction> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::AudioSampleFormat> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::AudioOutputCommand> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::LogBuffer> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::PrintOutcome> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::PrintDuplex> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::CameraFacing> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::GamepadButton> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::BackupStatus> : ::std::true_type {};

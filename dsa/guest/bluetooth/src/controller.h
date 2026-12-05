@@ -30,6 +30,7 @@
 #include "aes.h"
 #include "bytes.h"
 #include "control.pb.h"
+#include "secure_connections.h"
 
 namespace dsa::bluetooth {
 
@@ -103,11 +104,119 @@ struct Smp {
     uint8_t responderKeys = 0;
 };
 
+// How a link where this side plays a remote central is protected, as the stack was told:
+// unencrypted, encrypted with a key from a pairing without protection from a man in the
+// middle, or with one from a pairing with it.
+constexpr uint8_t kSecurityNone = 0;
+constexpr uint8_t kSecurityEncrypted = 1;
+constexpr uint8_t kSecurityAuthenticated = 2;
+
+// The pairing this side starts with the stack while it plays a remote central, so the stack
+// holds a key as strong as the one that protects the central's own connection to the host.
+// LE Secure Connections with numeric comparison (which the agent confirms for a device the
+// host paired) gives an authenticated key, Just Works an unauthenticated one; a stack without
+// Secure Connections pairs with legacy Just Works.
+struct CentralPairing {
+    enum class State {
+        Idle,
+        WaitingForResponse,
+        WaitingForPublicKey,
+        WaitingForConfirm,
+        WaitingForRandom,
+        WaitingForCheck,
+        WaitingForEncryption,
+        WaitingForKeys,
+    };
+    State state = State::Idle;
+    uint8_t level = kSecurityNone;  // what the pairing gives once the link is encrypted
+    uint8_t wanted = kSecurityNone;
+    bool secure = false;     // LE Secure Connections
+    bool justWorks = false;  // asked again without protection from a man in the middle
+    std::array<uint8_t, 7> preq{};
+    std::array<uint8_t, 7> pres{};
+    Block nonce{};  // this side's Na (most significant first), or its Mrand (least first, as c1 takes it)
+    Block peerConfirm{};  // the stack's Cb (most significant first) or Sconfirm (least first)
+    Block peerNonce{};    // the stack's Nb
+    bool keyed = false;   // the stack keeps a key to encrypt with next time
+    Key256 privateKey{};
+    Key256 ownX{}, ownY{};
+    Key256 peerX{};
+    Key256 shared{};  // the Diffie-Hellman key
+    Block macKey{};
+    uint16_t ediv = 0;  // legacy: the key the stack handed over, to encrypt with next time
+    std::array<uint8_t, 8> rand{};
+};
+
+// A key the stack keeps for a remote central this side paired it with: what it gives, and what
+// names it in an LE Long Term Key Request (both 0 for Secure Connections).
+struct CentralBond {
+    uint8_t level = kSecurityNone;
+    uint16_t ediv = 0;
+    std::array<uint8_t, 8> rand{};
+};
+
+// Something this side asks of the stack's GATT server, over a link where it plays a remote
+// central that connected through the host: that central's request the host passed on.
+struct ClientOp {
+    enum class Kind {
+        Mtu,
+        Read,
+        Write,
+        Prepare,
+        Execute,
+        Command,
+    };
+    Kind kind = Kind::Read;
+    uint32_t requestId = 0;  // the host's request it answers, or 0
+    uint16_t handle = 0;     // the attribute
+    uint16_t offset = 0;
+    Bytes value;
+};
+
+// An element of a service of the stack's GATT server, as the stack's Bluetooth app hands it
+// over (DSA_GATT_SERVICE): its type (0 primary service, 1 secondary, 2 included, 3
+// characteristic, 4 descriptor), its handle (a characteristic's value handle), its properties,
+// its permissions and its UUID as the protocol carries one.
+struct ServedElement {
+    uint8_t type = 0;
+    uint16_t handle = 0;
+    uint8_t properties = 0;
+    uint16_t permissions = 0;
+    std::string uuid;
+};
+
+// One of the stack's advertising sets, as its commands set it.
+struct AdvertisingSet {
+    uint8_t type = 0;  // ADV_IND 0, ADV_DIRECT_IND 1 and 4, ADV_SCAN_IND 2, ADV_NONCONN_IND 3
+    Bytes data;
+    Bytes scanResponse;
+    bool enabled = false;
+    bool connectable() const { return type == 0 || type == 1 || type == 4; }
+    bool scannable() const { return type == 0 || type == 2; }
+};
+
 // A connection the stack has to a device.
 struct Link {
     uint16_t handle = 0;
     uint64_t address = 0;
     bool le = false;
+    // LE: the stack is the peripheral, and this side plays a remote central that connected
+    // to it through the host.
+    bool peripheral = false;
+    std::deque<ClientOp> clientOps;  // what this side asks of the stack, one at a time
+    bool clientBusy = false;
+    uint32_t indicationRequest = 0;  // the host's notify request an indication waits on
+    // The protection the stack was told the link has, the most the host said the central's
+    // own connection has, and whether the requests wait while this side pairs or encrypts.
+    uint8_t security = kSecurityNone;
+    uint8_t wantedSecurity = kSecurityNone;
+    bool securing = false;
+    uint8_t securingFor = kSecurityNone;  // the protection being given now
+    int64_t securingSinceMs = 0;
+    // An LE Long Term Key Request is out, and the protection the key gives once answered.
+    bool keyAsked = false;
+    uint8_t keyLevel = kSecurityNone;
+    CentralPairing central;
     uint8_t peerType = 0;    // LE: 0 public, 1 random
     uint8_t ownType = 0;     // LE: the stack's own address type for this connection
     uint64_t ownAddress = 0; // LE: the stack's own address for this connection
@@ -146,21 +255,35 @@ struct Pending {
     uint16_t attHandle = 0;
     uint16_t offset = 0;
     int64_t sentMs = 0;
+    // A connection the host waits for until the device comes in reach: it has no time limit,
+    // and ends when it connects or the stack cancels it.
+    bool wait = false;
 };
 
 class Controller {
    public:
     // How long the host has to answer before the request fails in Android.
     static constexpr int64_t kHostTimeoutMs = 30000;
+    // How long a pairing or an encryption with the stack may take before the requests that
+    // wait on it go on without it: SMP's own time limit, and a little more.
+    static constexpr int64_t kSecuringTimeoutMs = 35000;
     // How long the controller waits for the host's adapter before it starts without it.
     static constexpr int64_t kAdapterWaitMs = 3000;
-    // How often an LE connection with nothing to connect to is tried again.
-    static constexpr int64_t kInitiateRetryMs = 5000;
+    // The advertising sets the controller offers through Android's multi-advertising, as a
+    // phone's controller does; the stack keeps one for itself.
+    static constexpr uint8_t kAdvertisingSets = 16;
     static constexpr uint16_t kAclBufferLength = 1021;
     static constexpr uint16_t kLeBufferLength = 251;
     static constexpr uint8_t kBuffers = 16;
 
-    Controller();
+    // Where the HAL keeps what names the keys the stack holds for remote centrals this side
+    // paired it with, so they outlive the process: the HAL is a lazy service and exits whenever
+    // no app uses Bluetooth, while the stack keeps its bonds. init makes the folder
+    // (dsa-bluetooth.rc), owned by the bluetooth user and labelled for the Bluetooth HAL alone.
+    static constexpr const char* kCentralBondFile = "/data/vendor/dsa_bluetooth/central-bonds";
+
+    // `bondFile` is where the central bonds are kept; empty keeps them only in memory.
+    explicit Controller(std::string bondFile = {});
 
     // The stack opened the HAL: the host is told Android's stack runs.
     void open(int64_t nowMs);
@@ -176,6 +299,9 @@ class Controller {
     void hostMessage(const v1::Envelope& envelope, int64_t nowMs);
     // Time passes: discovery ends, requests the host never answered fail.
     void tick(int64_t nowMs);
+    // When `tick` has something to do next, or -1 for nothing: the service sleeps until then
+    // (or until a packet or a host message comes), never on a fixed period.
+    int64_t nextDeadline() const;
     // What is to be sent, in order.
     std::vector<Outgoing> take();
 
@@ -183,6 +309,10 @@ class Controller {
     size_t linkCount() const { return mLinks.size(); }
     uint64_t address() const { return mAddress; }
     bool leScanning() const { return mLeScan; }
+    // Whether the stack holds something an app asked for: a scan, a connection or one it
+    // waits for, an advertisement, or a database it serves.
+    bool busy() const;
+    size_t advertisingSets() const;
 
    private:
     // HCI out.
@@ -208,15 +338,17 @@ class Controller {
     Link& addLink(uint64_t address, bool le);
     void dropLink(uint16_t handle, uint8_t reason, bool tell);
     void connectionComplete(uint8_t status, uint64_t address, uint16_t handle);
-    void leConnectionComplete(uint8_t status, Link* link, uint64_t address, uint8_t type);
+    void leConnectionComplete(uint8_t status, Link* link, uint64_t address, uint8_t type,
+                              uint8_t role = 0);
     void initiate(int64_t nowMs);
+    void cancelWaits(std::optional<std::pair<uint8_t, uint64_t>> only = std::nullopt);
     void endInquiry(bool tell);
     void mirrorHostConnections();
     std::string nameOf(uint64_t address) const;
     uint32_t classOf(uint64_t address) const;
 
     // Host messages.
-    void adapter(const v1::HostBluetoothAdapter& adapter);
+    void adapter(const v1::HostBluetoothAdapter& adapter, int64_t nowMs);
     void connected(const v1::BluetoothConnected& connected);
     void advertisement(const v1::BluetoothAdvertisement& advertisement, int64_t nowMs);
     void found(const v1::BluetoothFound& found);
@@ -252,6 +384,42 @@ class Controller {
     void rfcommFlush(Link& link, Dlc& dlc);
     void closeDlc(Link& link, uint8_t dlci, bool tellHost);
 
+    // The peripheral role (peripheral.cpp): advertising sets, the stack's GATT server database
+    // as its Bluetooth app hands it over, and remote centrals' requests made of the stack.
+    void advertisingCommand(uint16_t opcode, Reader& in);
+    void multiAdvertising(Reader& in);
+    void setChanged(uint8_t set, bool was);
+    void tellAdvertise(uint8_t set);
+    void gattService(const Bytes& params);
+    void tellServe();
+    void clearServed();
+    // The audio devices the host has connected, for the stack's Bluetooth app; `always` sends
+    // the list even when it did not change (after the stack resets its controller).
+    void tellHostAudio(bool always);
+    void clientNext(Link& link);
+    void clientAsk(Link& link, ClientOp op);
+    void clientAnswer(Link& link, const Bytes& pdu);
+    void centralRequest(const v1::BluetoothCentralRequest& request, int64_t nowMs);
+    // A central's connection to the stack is given the protection the host said the
+    // central's own connection has (peripheral.cpp).
+    void raiseSecurity(Link& link, uint8_t wanted, int64_t nowMs);
+    void askKey(Link& link, uint16_t ediv, const std::array<uint8_t, 8>& rand, uint8_t level);
+    void startPairing(Link& link, bool justWorks);
+    void centralSmp(Link& link, const Bytes& pdu, int64_t nowMs);
+    void keyAnswered(Link& link, bool given, int64_t nowMs);
+    void pairingDone(Link& link, bool paired, int64_t nowMs);
+    // The central bonds from the bond file, and back to it after they change.
+    void loadCentralBonds();
+    void saveCentralBonds() const;
+    void failPairing(Link& link, uint8_t reason, int64_t nowMs);
+    void securityDone(Link& link, int64_t nowMs);
+    void centralGone(uint64_t central);
+    void serverNotified(const v1::BluetoothServerNotified& notified);
+    void serverValue(Link& link, const Bytes& pdu);
+    Link& peripheralLink(uint64_t address, uint8_t type);
+    void answerCentral(uint32_t requestId, uint8_t attError, const Bytes& value);
+    void tellBusy();
+
     std::deque<Outgoing> mOut;
 
     // The host's adapter.
@@ -279,7 +447,8 @@ class Controller {
     int64_t mInquiryEndMs = 0;
     std::set<uint64_t> mInquiryFound;
 
-    // LE connections being made.
+    // LE connections being made: each target the host waits for, by request number. A target
+    // the host could not wait for is asked for again when it is heard advertising.
     struct Initiating {
         bool active = false;
         bool acceptList = false;
@@ -289,12 +458,27 @@ class Controller {
         uint16_t interval = 0x18;
         uint16_t latency = 0;
         uint16_t timeout = 0x1F4;
-        uint64_t trying = 0;   // the address the host is connecting to now, or 0
-        uint8_t tryingType = 0;
-        std::set<uint64_t> tried;
-        int64_t lastRoundMs = 0;
+        std::map<uint32_t, std::pair<uint8_t, uint64_t>> waiting;
+        std::set<uint64_t> failed;
     } mInitiating;
     std::set<std::pair<uint8_t, uint64_t>> mAcceptList;
+
+    // The peripheral role. The host can advertise and serve GATT; the stack drives Android's
+    // multi-advertising; its sets; the services of its GATT server's database, by their first
+    // handle, as the protocol carries them, and the parts of the one being handed over; the
+    // host's notify requests an indication waits on.
+    bool mPeripheral = false;
+    bool mMultiAdvertising = false;
+    std::map<uint8_t, AdvertisingSet> mSets;
+    std::map<uint16_t, std::vector<v1::BluetoothGattAttribute>> mServed;
+    std::vector<ServedElement> mServing;
+    uint32_t mNextNotify = 1;
+    // The keys the stack keeps for remote centrals this side paired it with, by address.
+    std::map<uint64_t, CentralBond> mCentralBonds;
+    std::string mBondFile;
+    // The host's connected audio devices and their profiles, as the stack was last told.
+    std::vector<std::pair<uint64_t, uint8_t>> mHostAudio;
+    bool mBusyTold = false;
 
     // Connections, by handle; requests waiting for the host, by request number.
     std::map<uint16_t, Link> mLinks;

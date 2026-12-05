@@ -124,6 +124,11 @@ pub struct MacVmLauncher {
     console_follow: Option<ConsoleFollow>,
     /// The VM that reset in place has been stopped.
     restart_stopped: bool,
+    /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
+    /// none.
+    print_shared_memory_mb: Option<u64>,
+    /// This boot's memory for print documents, as the service maps it.
+    print_region: Option<Arc<dsa_host_unix::shared_region::SharedFileRegion>>,
 }
 
 /// This boot's console as far as it has been read.
@@ -324,6 +329,48 @@ impl MacVmLauncher {
             console: Arc::default(),
             console_follow: None,
             restart_stopped: false,
+            print_shared_memory_mb: None,
+            print_region: None,
+        }
+    }
+
+    /// The size in MiB of the memory the VM shares for print documents: `None` for the default,
+    /// 0 for none.
+    pub fn with_print_shared_memory(mut self, mb: Option<u64>) -> MacVmLauncher {
+        self.print_shared_memory_mb = mb;
+        self
+    }
+
+    /// Makes this boot's memory for print documents, when this macOS can share it with a VM, and
+    /// says where the service maps it. `None`, with the reason in the log, otherwise.
+    fn make_print_region(&mut self) -> Option<crate::print_region::PrintMemory> {
+        use dsa_host_unix::shared_region::{region_len, RegionPlace, SharedFileRegion};
+        self.print_region = None;
+        let length = region_len(self.print_shared_memory_mb)?;
+        if !crate::print_region::supported() {
+            return None;
+        }
+        // SAFETY: no arguments.
+        let uid = unsafe { libc::geteuid() };
+        match SharedFileRegion::create(
+            &RegionPlace::print_documents(uid),
+            uid,
+            length,
+            dsa_host_core::print_region::write_header,
+        ) {
+            Ok(region) => {
+                use dsa_host_core::video_slots::SharedRegion;
+                let memory = crate::print_region::PrintMemory {
+                    address: region.as_ptr() as usize,
+                    length,
+                };
+                self.print_region = Some(Arc::new(region));
+                Some(memory)
+            }
+            Err(why) => {
+                eprintln!("{}", dsa_host_unix::shared_region::not_made(&why));
+                None
+            }
         }
     }
 
@@ -479,6 +526,7 @@ impl GuestLauncher for MacVmLauncher {
             .find(|disk| !disk.read_only)
             .map(|disk| disk.path.clone());
         self.channels.drain();
+        plan.vm.print_memory = self.make_print_region();
         let before = vm_processes();
         let vm = Arc::new(VirtualMachine::create(&plan.vm, &self.channels)?);
         vm.start()?;
@@ -520,6 +568,9 @@ impl GuestLauncher for MacVmLauncher {
         self.process.set(None);
         self.memory = None;
         self.console_follow = None;
+        // The VM no longer maps it; it goes once the session and the device lender let their
+        // views go too.
+        self.print_region = None;
         Ok(())
     }
 
@@ -612,6 +663,18 @@ impl GuestLauncher for MacVmLauncher {
              checked before each start); the user is told every cause"
         );
         dsa_host_core::host_virtualization::HostVirtualization::unknown()
+    }
+
+    /// The service's view of the memory for print documents, once the framework has mapped it
+    /// into the VM. The guest finds the region on its own PCI bus, so the control channel names
+    /// none ([`GuestLauncher::shared_memory`] stays empty).
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let vm = self.slot.get()?;
+        if !vm.print_memory_mapped() {
+            return None;
+        }
+        let region = self.print_region.as_ref()?;
+        Some(Arc::clone(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
     }
 
     fn vm_id(&self) -> Option<String> {

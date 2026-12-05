@@ -533,6 +533,48 @@ pub struct LanguageServiceFrame {
 /// connection lasts across restarts of the Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ServeBluetooth {}
+/// The sensor buffer lender (Linux): a socket of its own beside the local API's
+/// (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
+/// IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
+/// and setting a buffer up (its scan elements, its trigger, its rate, turning it on) needs root,
+/// while the user's device lender runs as the user. So the service sets it up and hands the
+/// device node over, open for reading, and the user's lender waits on it.
+///
+/// After the handshake the client sends OpenSensorBuffer. The service answers
+/// SensorBufferOpened, with the device node's descriptor on that frame, or SensorBufferRefused,
+/// and then closes the connection. After SensorBufferOpened the client may send
+/// SetSensorBufferRate, which the service does not answer. When the connection ends the service
+/// turns the buffer off, so the sensor powers down.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenSensorBuffer {
+    /// The device's folder under /sys/bus/iio/devices: "iio:device" and its number.
+    #[prost(string, tag = "1")]
+    pub device: ::prost::alloc::string::String,
+    /// The scan elements to capture, by their names without "_en", such as "in_magn_x". Every
+    /// other scan element of the device is turned off.
+    #[prost(string, repeated, tag = "2")]
+    pub channels: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// About how often a sample is wanted, in microseconds, for a device with a sampling
+    /// frequency; 0 leaves the device's own.
+    #[prost(uint32, tag = "3")]
+    pub interval_us: u32,
+}
+/// The buffer is on; this frame carries the device node's descriptor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SensorBufferOpened {}
+/// Why the buffer was not lent: the device has no buffer, another program uses it, or it
+/// refused to start. A sentence a person can act on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SensorBufferRefused {
+    #[prost(string, tag = "1")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// A new rate for the lent buffer, as OpenSensorBuffer's interval_us.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetSensorBufferRate {
+    #[prost(uint32, tag = "1")]
+    pub interval_us: u32,
+}
 /// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
 /// serves Bluetooth. The service checks each one the client sends is a message the host sends
 /// and passes it on unchanged, so the messages are defined once, where the Android reads them.
@@ -623,16 +665,25 @@ pub struct ActOnNotification {
     pub reply_text: ::prost::alloc::string::String,
 }
 /// Turns the connection into a watch of the print jobs of the caller's Android: after the
-/// answer (Done), the service sends a PrintJobOffer for each document an app prints, followed
-/// by its PrintJobData pieces, and a PrintJobWithdrawn when a job is canceled in Android or
-/// Android stops before the job is answered. Each job goes to one watcher only. The client
-/// answers each job with ReportPrintJob, on another connection, and sends nothing on this
-/// one. The watch lasts across restarts of the Android.
+/// answer (Done), the service sends a PrintJobOffer each time an app starts printing, and the
+/// client opens its print dialog for it at once. The client asks for the job's document with
+/// LayOutPrintJob, on another connection, each time the user's choices change what the app
+/// lays out; each document comes here as PrintJobDocument followed by its PrintJobData pieces,
+/// or as PrintJobLayoutFailed. A PrintJobWithdrawn says the job was canceled in Android, or
+/// Android stopped, and the dialog closes. Each job goes to one watcher only. The client
+/// answers each job with ReportPrintJob, on another connection, and sends nothing on this one.
+/// The watch lasts across restarts of the Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchPrintJobs {}
-/// A print job of the caller's Android, on a connection that watches them. Its PDF document of
-/// `size` bytes follows in PrintJobData pieces, in order. The settings are what the user chose
-/// in Android's print dialog.
+/// A run of pages, numbered from 0, both ends included.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintPageRange {
+    #[prost(uint32, tag = "1")]
+    pub first: u32,
+    #[prost(uint32, tag = "2")]
+    pub last: u32,
+}
+/// An app of the caller's Android started printing, on a connection that watches print jobs.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobOffer {
     /// The service's number for the job, unique while the service runs.
@@ -644,27 +695,35 @@ pub struct PrintJobOffer {
     pub app_label: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
     pub document_name: ::prost::alloc::string::String,
-    #[prost(uint64, tag = "5")]
-    pub size: u64,
-    /// 0 when the app did not say.
-    #[prost(uint32, tag = "6")]
-    pub page_count: u32,
-    #[prost(uint32, tag = "7")]
-    pub copies: u32,
-    #[prost(bool, tag = "8")]
-    pub color: bool,
-    #[prost(bool, tag = "9")]
-    pub duplex: bool,
-    #[prost(bool, tag = "10")]
-    pub landscape: bool,
-    /// The paper's size, in thousandths of an inch; 0 when unknown.
-    #[prost(uint32, tag = "11")]
-    pub media_width_mils: u32,
-    #[prost(uint32, tag = "12")]
-    pub media_height_mils: u32,
 }
-/// One piece of a print job's document, at most 1 MiB. The piece that reaches the job's size
-/// ends it.
+/// A document the app wrote for one of the client's LayOutPrintJob requests: a PDF of `size`
+/// bytes. When `in_region` is true it lies in the memory the Android VM shares with the host for
+/// print documents, `size` bytes from `region_offset`, and no pieces follow: the client reads it
+/// there in its own view of that memory (the view's header carries `region_id`) and answers
+/// with ReleasePrintJobDocument once it reads it no more. Otherwise its PrintJobData pieces
+/// follow in order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrintJobDocument {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+    /// How many pages the whole document has; 0 when the app did not say.
+    #[prost(uint32, tag = "4")]
+    pub page_count: u32,
+    /// The pages of the whole document the PDF holds, in order; empty when it holds every page.
+    #[prost(message, repeated, tag = "5")]
+    pub written: ::prost::alloc::vec::Vec<PrintPageRange>,
+    #[prost(bool, tag = "6")]
+    pub in_region: bool,
+    #[prost(uint64, tag = "7")]
+    pub region_id: u64,
+    #[prost(uint64, tag = "8")]
+    pub region_offset: u64,
+}
+/// One piece of a document, at most 1 MiB. The piece that reaches the document's size ends it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobData {
     #[prost(uint32, tag = "1")]
@@ -673,6 +732,18 @@ pub struct PrintJobData {
     pub offset: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub layout_id: u32,
+}
+/// The app could not lay out or write the document for a LayOutPrintJob request.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintJobLayoutFailed {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(string, tag = "3")]
+    pub message: ::prost::alloc::string::String,
 }
 /// The job is gone from Android, canceled there or ended with it; it is not to be printed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -680,8 +751,41 @@ pub struct PrintJobWithdrawn {
     #[prost(uint32, tag = "1")]
     pub job_id: u32,
 }
+/// Asks the app that prints a job of the caller's Android to lay its document out for these
+/// settings and write these pages. Answered with Done once Android was asked; the document
+/// comes on the connection that watches print jobs. A newer request for the same job replaces
+/// one still under way.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LayOutPrintJob {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    /// The client's number for this layout, rising within the job; the document carries it.
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    /// The paper's size as it stands upright, in thousandths of an inch.
+    #[prost(uint32, tag = "3")]
+    pub media_width_mils: u32,
+    #[prost(uint32, tag = "4")]
+    pub media_height_mils: u32,
+    #[prost(bool, tag = "5")]
+    pub landscape: bool,
+    #[prost(bool, tag = "6")]
+    pub color: bool,
+    #[prost(enumeration = "PrintDuplex", tag = "7")]
+    pub duplex: i32,
+    /// The printer's resolution, in dots per inch; 0 when unknown.
+    #[prost(uint32, tag = "8")]
+    pub dpi: u32,
+    /// True while the user looks at the preview; false for the document that is printed.
+    #[prost(bool, tag = "9")]
+    pub preview: bool,
+    /// The pages to write; empty for every page.
+    #[prost(message, repeated, tag = "10")]
+    pub pages: ::prost::alloc::vec::Vec<PrintPageRange>,
+}
 /// Tells the caller's Android what became of one of its print jobs. Answered with Done, also
-/// for a job Android no longer has.
+/// for a job Android no longer has. Every document of the job the client was given in the shared
+/// memory is released with it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ReportPrintJob {
     #[prost(uint32, tag = "1")]
@@ -690,6 +794,16 @@ pub struct ReportPrintJob {
     pub outcome: i32,
     #[prost(string, tag = "3")]
     pub message: ::prost::alloc::string::String,
+}
+/// The client reads a document it was given in the shared memory (PrintJobDocument.in_region) no
+/// more: the service may hand that memory to the next document. Answered with Done, also for a
+/// document it no longer holds. A client whose watch ends releases every document it was given.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReleasePrintJobDocument {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
 }
 /// Turns the connection into the geocoding of the caller's Android: after the answer (Done),
 /// the service sends a GeocodeQuery each time an app in the Android looks up an address. Each
@@ -3690,7 +3804,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 800"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -3790,6 +3904,10 @@ pub mod request {
         WatchPrintJobs(super::WatchPrintJobs),
         #[prost(message, tag = "121")]
         ReportPrintJob(super::ReportPrintJob),
+        #[prost(message, tag = "122")]
+        LayOutPrintJob(super::LayOutPrintJob),
+        #[prost(message, tag = "123")]
+        ReleasePrintJobDocument(super::ReleasePrintJobDocument),
         #[prost(message, tag = "200")]
         WatchLocation(super::WatchLocation),
         #[prost(message, tag = "72")]
@@ -4005,7 +4123,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4075,6 +4193,10 @@ pub mod envelope {
         PrintJobData(super::PrintJobData),
         #[prost(message, tag = "122")]
         PrintJobWithdrawn(super::PrintJobWithdrawn),
+        #[prost(message, tag = "123")]
+        PrintJobDocument(super::PrintJobDocument),
+        #[prost(message, tag = "124")]
+        PrintJobLayoutFailed(super::PrintJobLayoutFailed),
         #[prost(message, tag = "200")]
         LocationWanted(super::LocationWanted),
         #[prost(message, tag = "201")]
@@ -4103,6 +4225,14 @@ pub mod envelope {
         AppAudio(super::AppAudio),
         #[prost(message, tag = "800")]
         BluetoothServiceFrame(super::BluetoothServiceFrame),
+        #[prost(message, tag = "820")]
+        OpenSensorBuffer(super::OpenSensorBuffer),
+        #[prost(message, tag = "821")]
+        SensorBufferOpened(super::SensorBufferOpened),
+        #[prost(message, tag = "822")]
+        SensorBufferRefused(super::SensorBufferRefused),
+        #[prost(message, tag = "823")]
+        SetSensorBufferRate(super::SetSensorBufferRate),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -4425,6 +4555,36 @@ impl NotificationAction {
             "NOTIFICATION_ACTION_OPEN" => Some(Self::Open),
             "NOTIFICATION_ACTION_DISMISS" => Some(Self::Dismiss),
             "NOTIFICATION_ACTION_BUTTON" => Some(Self::Button),
+            _ => None,
+        }
+    }
+}
+/// How the printer prints on both sides of the paper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PrintDuplex {
+    None = 0,
+    LongEdge = 1,
+    ShortEdge = 2,
+}
+impl PrintDuplex {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "PRINT_DUPLEX_NONE",
+            Self::LongEdge => "PRINT_DUPLEX_LONG_EDGE",
+            Self::ShortEdge => "PRINT_DUPLEX_SHORT_EDGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PRINT_DUPLEX_NONE" => Some(Self::None),
+            "PRINT_DUPLEX_LONG_EDGE" => Some(Self::LongEdge),
+            "PRINT_DUPLEX_SHORT_EDGE" => Some(Self::ShortEdge),
             _ => None,
         }
     }

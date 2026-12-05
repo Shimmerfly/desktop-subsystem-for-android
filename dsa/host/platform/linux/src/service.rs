@@ -353,6 +353,7 @@ pub fn create_user_android(
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
             grow_memory: config.grow_memory,
+            print_shared_memory_mb: config.print_shared_memory_mb,
         },
         plan,
     )
@@ -623,6 +624,14 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         "{build}: serving the local API on {}",
         config.socket.display()
     );
+    // The IIO sensors' buffers, which only root may set up, lent to each user's device lender.
+    let sensor_socket = crate::sensor_buffers::socket_beside(&config.socket);
+    if let Err(why) = crate::sensor_buffers::serve(&sensor_socket, build) {
+        eprintln!(
+            "{build}: {why}; the sensors the guest shares are read at the rate an app asks \
+             for, and a hinge is not shared"
+        );
+    }
     if !crate::users::is_root() {
         eprintln!(
             "{build}: running without root: only this user's Android can run, and advanced \

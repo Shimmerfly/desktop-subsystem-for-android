@@ -17,6 +17,7 @@
 #include "control.pb.h"
 #include "controller.h"
 #include "hci_opcodes.h"
+#include "secure_connections.h"
 #include "test_main.h"
 
 using namespace dsa::bluetooth;
@@ -24,6 +25,8 @@ using namespace dsa::bluetooth;
 namespace {
 
 std::string gProtocolDir;
+// A folder the tests may write in, as the HAL writes its central bonds.
+std::string gScratchDir;
 
 Bytes vectorBytes(const std::string& name) {
     std::ifstream in(gProtocolDir + "/vectors/control.vectors");
@@ -601,11 +604,903 @@ TEST(fr26_bluetooth_aes_and_c1_match_the_specifications) {
     EXPECT_EQ(smpC1(Block{}, r, preq, pres, 0x01, 0xA1A2A3A4A5A6ull, 0x00, 0xB1B2B3B4B5B6ull), expected);
 }
 
+namespace {
+
+constexpr uint64_t kWatch = 0xD244197A0C5Eull;
+constexpr uint64_t kPhone = 0x5A1022334455ull;
+
+// A controller whose stack started and whose host can advertise and serve GATT.
+Controller startedAsPeripheral(const std::string& bondFile = {}) {
+    Controller controller{bondFile};
+    controller.open(0);
+    v1::Envelope adapter = adapterOn();
+    adapter.mutable_host_bluetooth_adapter()->set_peripheral(true);
+    controller.hostMessage(adapter, 0);
+    controller.take();
+    return controller;
+}
+
+uint16_t handleOf(const Bytes& leConnectionComplete) {
+    return static_cast<uint16_t>(leConnectionComplete[2] | (leConnectionComplete[3] << 8));
+}
+
+// The ATT request the controller last made of the stack's GATT server.
+Bytes lastAtt(const Sent& sent) {
+    const auto att = l2capOn(sent, 0x0004);
+    return att.empty() ? Bytes() : att.back();
+}
+
+// The stack answers over ATT on `handle`, and what the controller sends next comes back.
+Sent stackAnswers(Controller& controller, uint16_t handle, const Bytes& pdu) {
+    controller.acl(aclFrame(handle, 0x0004, pdu), 0);
+    return take(controller);
+}
+
+Bytes multiAdvertising(uint8_t sub, const Bytes& body) {
+    Bytes params{sub};
+    putBytes(params, body);
+    return command(op::LE_MULTI_ADVT, params);
+}
+
+// An element of a GATT service as the stack's Bluetooth app hands it over: type, handle,
+// properties, permissions (read and write), UUID.
+Bytes serviceElement(uint8_t type, uint16_t handle, uint8_t properties, uint16_t uuid,
+                     uint16_t permissions = 0x0011) {
+    Bytes out{type};
+    put16(out, handle);
+    put8(out, properties);
+    put16(out, permissions);
+    const std::string printed = uuidMessage(uuid);
+    out.insert(out.end(), printed.begin(), printed.end());
+    return out;
+}
+
+// DSA_GATT_SERVICE's parameters: `what` (1 a part, 2 the last part), then the elements.
+Bytes serviceCommand(uint8_t what, const std::vector<Bytes>& elements) {
+    Bytes out{what};
+    for (const Bytes& element : elements) putBytes(out, element);
+    return out;
+}
+
+// The heart rate service, as the stack numbered it, whole in one command.
+Bytes heartRateService() {
+    return serviceCommand(0x02, {serviceElement(0, 40, 0, 0x180D), serviceElement(3, 42, 0x10, 0x2A37),
+                                 serviceElement(4, 43, 0, 0x2902), serviceElement(3, 45, 0x02, 0x2A38)});
+}
+
+std::vector<uint32_t> servedHandles(const Sent& sent) {
+    std::vector<uint32_t> handles;
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    if (serve == nullptr) return {0xFFFFFFFF};
+    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
+    return handles;
+}
+
+}  // namespace
+
+TEST(fr26_bluetooth_a_connection_the_stack_waits_for_waits_on_the_host_not_a_timer) {
+    Controller controller = started();
+    for (uint64_t address : {kSensor, kWatch}) {
+        Bytes entry{1};
+        putAddress(entry, address);
+        controller.command(command(op::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST, entry), 0);
+    }
+    Bytes params;
+    put16(params, 0x60);
+    put16(params, 0x30);
+    put8(params, 1);  // the accept list
+    put8(params, 0);
+    putAddress(params, 0);
+    put8(params, 0);
+    putBytes(params, Bytes(12, 0));
+    controller.command(command(op::LE_CREATE_CONNECTION, params), 0);
+    Sent sent = take(controller);
+    std::vector<v1::BluetoothConnect> asked;
+    for (const auto& envelope : sent.host) {
+        if (envelope.has_bluetooth_connect()) asked.push_back(envelope.bluetooth_connect());
+    }
+    // The host waits for both at once, and nothing wakes the controller meanwhile.
+    EXPECT_EQ(asked.size(), 2u);
+    for (const auto& connect : asked) EXPECT_TRUE(connect.wait());
+    EXPECT_EQ(controller.nextDeadline(), -1);
+    // The stack holds a connection it waits for: the host hears the stack is busy.
+    const v1::Envelope* use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && use->bluetooth_use().busy());
+    controller.tick(1'000'000);
+    EXPECT_TRUE(hostOf(take(controller), v1::Envelope::kBluetoothConnect) == nullptr);
+
+    // The watch comes in reach: it connects, and the host stops waiting for the sensor.
+    v1::Envelope answer;
+    auto* connected = answer.mutable_bluetooth_connected();
+    connected->set_request_id(asked[1].request_id());
+    connected->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    connected->set_link(9);
+    controller.hostMessage(answer, 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x01).has_value());
+    const v1::Envelope* cancel = hostOf(sent, v1::Envelope::kBluetoothConnectCancel);
+    EXPECT_TRUE(cancel != nullptr &&
+                cancel->bluetooth_connect_cancel().request_id() == asked[0].request_id());
+}
+
+TEST(fr26_an_app_can_advertise_and_serve_gatt) {
+    Controller controller = startedAsPeripheral();
+    // The stack learns it has Android's multi-advertising.
+    controller.command(command(op::LE_GET_VENDOR_CAPABILITIES), 0);
+    const auto capabilities = completed(take(controller), op::LE_GET_VENDOR_CAPABILITIES);
+    EXPECT_TRUE(capabilities.has_value() && (*capabilities)[0] == 0x00 &&
+                (*capabilities)[1] == Controller::kAdvertisingSets);
+
+    // An app adds the heart rate service. The stack's Bluetooth app hands it to the controller
+    // as the stack adds it: the service at 40, the measurement (value 42) with its client
+    // configuration at 43, and the body sensor location (value 45).
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    Sent sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x00}));
+    // The host publishes it at once, with the stack's handles, and nothing connects to the
+    // stack to learn it.
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    EXPECT_TRUE(serve != nullptr);
+    if (serve == nullptr) return;
+    std::vector<uint32_t> handles;
+    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
+    EXPECT_TRUE((handles == std::vector<uint32_t>{40, 41, 43, 44}));
+    const auto& service = serve->bluetooth_serve().attributes(0);
+    EXPECT_EQ(service.kind(), v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE);
+    EXPECT_EQ(service.end_handle(), 45u);
+    EXPECT_EQ(service.uuid(), uuidMessage(0x180D));
+    EXPECT_EQ(serve->bluetooth_serve().attributes(1).value_handle(), 42u);
+    EXPECT_EQ(serve->bluetooth_serve().attributes(1).properties(), 0x10u);
+    EXPECT_EQ(serve->bluetooth_serve().attributes(2).uuid(), uuidMessage(0x2902));
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x01).has_value());
+    EXPECT_EQ(controller.linkCount(), 0u);
+
+    // It advertises set 1, connectable, with the heart rate service: on the air at once.
+    Bytes parameters;
+    put16(parameters, 0xA0);
+    put16(parameters, 0xA0);
+    put8(parameters, 0x00);  // ADV_IND
+    putBytes(parameters, Bytes(1 + 6 + 1 + 6 + 1 + 1, 0));
+    put8(parameters, 1);  // the set
+    put8(parameters, 0);
+    controller.command(multiAdvertising(0x01, parameters), 0);
+    const Bytes data{2, 0x01, 0x06, 3, 0x03, 0x0D, 0x18};
+    Bytes setData{static_cast<uint8_t>(data.size())};
+    putBytes(setData, data);
+    setData.resize(1 + 31, 0);
+    put8(setData, 1);
+    controller.command(multiAdvertising(0x02, setData), 0);
+    controller.take();
+    controller.command(multiAdvertising(0x05, Bytes{1, 1}), 0);
+    sent = take(controller);
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x01).has_value());
+    const v1::Envelope* advertise = hostOf(sent, v1::Envelope::kBluetoothAdvertise);
+    EXPECT_TRUE(advertise != nullptr);
+    if (advertise == nullptr) return;
+    EXPECT_TRUE(advertise->bluetooth_advertise().on());
+    EXPECT_TRUE(advertise->bluetooth_advertise().connectable());
+    EXPECT_EQ(advertise->bluetooth_advertise().set(), 1u);
+    EXPECT_EQ(advertise->bluetooth_advertise().data(), std::string(data.begin(), data.end()));
+    EXPECT_TRUE(controller.busy());
+
+    // A remote central reads the measurement: the stack is asked over that central's own
+    // connection, and its answer goes back.
+    v1::Envelope read;
+    auto* request = read.mutable_bluetooth_central_request();
+    request->set_request_id(5);
+    request->set_central(kPhone);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_READ);
+    request->set_handle(42);
+    request->set_mtu(185);
+    controller.hostMessage(read, 0);
+    sent = take(controller);
+    const auto central = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(central.has_value());
+    if (!central) return;
+    const uint16_t phone = handleOf(*central);
+    EXPECT_EQ((*central)[4], 0x01);
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 185, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x03, 185, 0});
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x0A, 42, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x0B, 0x00, 72});
+    const v1::Envelope* answer = hostOf(sent, v1::Envelope::kBluetoothCentralAnswer);
+    EXPECT_TRUE(answer != nullptr && answer->bluetooth_central_answer().request_id() == 5u &&
+                answer->bluetooth_central_answer().value() == std::string("\x00\x48", 2));
+
+    // It subscribes: the client configuration the stack declared is written.
+    v1::Envelope subscribe;
+    request = subscribe.mutable_bluetooth_central_request();
+    request->set_request_id(6);
+    request->set_central(kPhone);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE);
+    request->set_handle(42);
+    request->set_subscription(1);
+    controller.hostMessage(subscribe, 0);
+    sent = take(controller);
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x12, 43, 0, 0x01, 0x00}));
+    sent = stackAnswers(controller, phone, Bytes{0x13});
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothCentralAnswer) != nullptr);
+
+    // The app indicates: the host sends it, and the stack hears it confirmed once it has.
+    sent = stackAnswers(controller, phone, Bytes{0x1D, 42, 0, 0x00, 75});
+    const v1::Envelope* notify = hostOf(sent, v1::Envelope::kBluetoothServerNotify);
+    EXPECT_TRUE(notify != nullptr);
+    if (notify == nullptr) return;
+    EXPECT_EQ(notify->bluetooth_server_notify().central(), kPhone);
+    EXPECT_TRUE(notify->bluetooth_server_notify().indication());
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    v1::Envelope notified;
+    notified.mutable_bluetooth_server_notified()->set_request_id(notify->bluetooth_server_notify().request_id());
+    notified.mutable_bluetooth_server_notified()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    controller.hostMessage(notified, 0);
+    EXPECT_TRUE((lastAtt(take(controller)) == Bytes{0x1E}));
+
+    // The central leaves; the app stops advertising.
+    v1::Envelope gone;
+    gone.mutable_bluetooth_central_gone()->set_central(kPhone);
+    controller.hostMessage(gone, 0);
+    EXPECT_TRUE(eventOf(take(controller), 0x05).has_value());
+    controller.command(multiAdvertising(0x05, Bytes{0, 1}), 0);
+    sent = take(controller);
+    advertise = hostOf(sent, v1::Envelope::kBluetoothAdvertise);
+    EXPECT_TRUE(advertise != nullptr && !advertise->bluetooth_advertise().on());
+    EXPECT_TRUE(!controller.busy());
+}
+
+TEST(fr26_bluetooth_without_a_host_that_advertises_the_stack_has_no_advertiser) {
+    Controller controller = started();
+    controller.command(command(op::LE_GET_VENDOR_CAPABILITIES), 0);
+    const auto capabilities = completed(take(controller), op::LE_GET_VENDOR_CAPABILITIES);
+    EXPECT_TRUE(capabilities.has_value() && (*capabilities)[0] == 0x01);
+    controller.command(command(op::LE_SET_ADVERTISING_ENABLE, Bytes{1}), 0);
+    const Sent sent = take(controller);
+    const auto enabled = completed(sent, op::LE_SET_ADVERTISING_ENABLE);
+    EXPECT_TRUE(enabled.has_value() && (*enabled)[0] == 0x0C);
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
+}
+
+TEST(fr26_bluetooth_an_apps_connection_priority_reaches_the_host) {
+    Controller controller = started();
+    const uint16_t handle = connectSensor(controller);
+    Bytes params;
+    put16(params, handle);
+    put16(params, 6);
+    put16(params, 12);  // high priority: at most 15 ms
+    put16(params, 0);
+    put16(params, 500);
+    put16(params, 0);
+    put16(params, 0);
+    controller.command(command(op::LE_CONNECTION_UPDATE, params), 0);
+    const Sent sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x03).has_value());
+    const v1::Envelope* parameters = hostOf(sent, v1::Envelope::kBluetoothLinkParameters);
+    EXPECT_TRUE(parameters != nullptr);
+    if (parameters == nullptr) return;
+    EXPECT_EQ(parameters->bluetooth_link_parameters().link(), 7u);
+    EXPECT_EQ(parameters->bluetooth_link_parameters().interval_max(), 12u);
+}
+
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol folder>\n", argv[0]);
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: %s <dsa/protocol folder> <scratch folder>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];
+    gScratchDir = argv[2];
     return ::dsa::test::runAll();
+}
+
+TEST(fr26_bluetooth_a_gatt_server_is_published_without_advertising) {
+    Controller controller = startedAsPeripheral();
+    // A service of thirteen elements comes in two parts; the host hears of it once whole.
+    std::vector<Bytes> elements{serviceElement(0, 1, 0, 0x180F)};
+    for (uint16_t i = 0; i < 12; ++i) elements.push_back(serviceElement(3, static_cast<uint16_t>(3 + 2 * i), 0x02, 0x2A19));
+    controller.command(command(op::DSA_GATT_SERVICE,
+                               serviceCommand(0x01, std::vector<Bytes>(elements.begin(), elements.begin() + 11))), 0);
+    Sent sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x00}));
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothServe) == nullptr);
+    controller.command(command(op::DSA_GATT_SERVICE,
+                               serviceCommand(0x02, std::vector<Bytes>(elements.begin() + 11, elements.end()))), 0);
+    sent = take(controller);
+    EXPECT_EQ(servedHandles(sent).size(), 13u);
+    // No app advertises: the database is published all the same, and nothing is on the air.
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
+
+    // A second service joins it, in handle order.
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    std::vector<uint32_t> handles = servedHandles(take(controller));
+    EXPECT_EQ(handles.size(), 17u);
+    EXPECT_EQ(handles.front(), 1u);
+    EXPECT_EQ(handles[13], 40u);
+
+    // The app removes the first: the host keeps the other.
+    Bytes removed{0x03};
+    put16(removed, 1);
+    controller.command(command(op::DSA_GATT_SERVICE, removed), 0);
+    EXPECT_TRUE((servedHandles(take(controller)) == std::vector<uint32_t>{40, 41, 43, 44}));
+
+    // A service whose first element is no service is refused, and the database stays.
+    controller.command(command(op::DSA_GATT_SERVICE, serviceCommand(0x02, {serviceElement(3, 60, 0x02, 0x2A19)})), 0);
+    sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x12}));
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothServe) == nullptr);
+
+    // The stack starts anew: its GATT server is empty, and the host takes the database down.
+    controller.command(command(op::RESET), 0);
+    EXPECT_TRUE(servedHandles(take(controller)).empty());
+}
+
+TEST(nfr3_a_served_database_wakes_nothing) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    controller.take();
+    // Publishing waits on nothing: no timer runs for it, idle or not.
+    EXPECT_EQ(controller.nextDeadline(), -1);
+    EXPECT_TRUE(!controller.busy());
+}
+
+TEST(fr26_the_hosts_connected_audio_devices_show_as_connected) {
+    Controller controller = started();
+    // The host connects its headphones (an audio and video device that renders audio).
+    v1::Envelope adapter = adapterOn();
+    adapter.mutable_host_bluetooth_adapter()->mutable_paired(0)->set_connected(true);
+    controller.hostMessage(adapter, 0);
+    Sent sent = take(controller);
+    const auto listed = eventOf(sent, 0xFF);
+    EXPECT_TRUE(listed.has_value());
+    if (!listed) return;
+    // DSA_HOST_AUDIO, one device: its address as printed, then A2DP.
+    EXPECT_TRUE((*listed == Bytes{op::DSA_HOST_AUDIO, 1, 0x00, 0x1A, 0x7D, 0xDA, 0x71, 0x13, 0x01}));
+    // Nothing changed: nothing is sent again.
+    controller.hostMessage(adapter, 0);
+    EXPECT_TRUE(!eventOf(take(controller), 0xFF).has_value());
+    // The stack resets its controller: its Bluetooth app hears the list again.
+    controller.command(command(op::RESET), 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0xFF).has_value());
+    // The host lets them go: the list is empty.
+    controller.hostMessage(adapterOn(), 0);
+    const auto empty = eventOf(take(controller), 0xFF);
+    EXPECT_TRUE(empty.has_value() && (*empty == Bytes{op::DSA_HOST_AUDIO, 0}));
+    // A headset says it takes calls too: A2DP and the headset profile.
+    adapter = adapterOn();
+    auto* headset = adapter.mutable_host_bluetooth_adapter()->mutable_paired(0);
+    headset->set_connected(true);
+    headset->set_class_of_device(0x240404);
+    controller.hostMessage(adapter, 0);
+    const auto both = eventOf(take(controller), 0xFF);
+    EXPECT_TRUE(both.has_value() && both->size() == 9 && (*both)[8] == 0x03);
+}
+
+namespace {
+
+// Octets from hexadecimal as the specifications print them, spaces ignored.
+template <size_t N>
+std::array<uint8_t, N> hex(const char* text) {
+    std::array<uint8_t, N> out{};
+    size_t at = 0;
+    int high = -1;
+    for (const char* c = text; *c != '\0' && at < N; ++c) {
+        if (*c == ' ') continue;
+        const int nibble = std::stoi(std::string(1, *c), nullptr, 16);
+        if (high < 0) {
+            high = nibble;
+        } else {
+            out[at++] = static_cast<uint8_t>((high << 4) | nibble);
+            high = -1;
+        }
+    }
+    return out;
+}
+
+// An SMP PDU: its code, then a value most significant first, put least significant first.
+template <typename Value>
+Bytes smpPdu(uint8_t code, const Value& value) {
+    Bytes out{code};
+    for (size_t i = value.size(); i > 0; --i) out.push_back(value[i - 1]);
+    return out;
+}
+
+// A value an SMP PDU carries from octet 1, most significant first.
+template <typename Value>
+Value smpValue(const Bytes& pdu, size_t at = 1) {
+    Value out{};
+    for (size_t i = 0; i < out.size() && at + out.size() - 1 - i < pdu.size(); ++i) {
+        out[i] = pdu[at + out.size() - 1 - i];
+    }
+    return out;
+}
+
+v1::Envelope centralRead(uint32_t id, uint32_t handle, v1::BluetoothLinkSecurity security) {
+    v1::Envelope envelope;
+    auto* request = envelope.mutable_bluetooth_central_request();
+    request->set_request_id(id);
+    request->set_central(kPhone);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_READ);
+    request->set_handle(handle);
+    request->set_security(security);
+    return envelope;
+}
+
+// The stack sends an SMP PDU over `handle`; what the controller sends next comes back.
+Sent stackSmp(Controller& controller, uint16_t handle, const Bytes& pdu) {
+    controller.acl(aclFrame(handle, 0x0006, pdu), 0);
+    return take(controller);
+}
+
+Bytes ltkReply(uint16_t handle) {
+    Bytes params;
+    put16(params, handle);
+    putBytes(params, Bytes(16, 0x5A));
+    return command(op::LE_LONG_TERM_KEY_REQUEST_REPLY, params);
+}
+
+// A characteristic whose value is read only over an encrypted link (Android's
+// PERMISSION_READ_ENCRYPTED), at 46, in a service of its own at 45.
+Bytes encryptedService() {
+    return serviceCommand(0x02, {serviceElement(0, 45, 0, 0x180A), serviceElement(3, 47, 0x02, 0x2A29, 0x0002)});
+}
+
+}  // namespace
+
+TEST(fr26_bluetooth_secure_connections_functions_match_the_specifications) {
+    // AES-CMAC of nothing and of one block: RFC 4493 section 4, which the Core specification
+    // repeats as Vol 3, Part H, Appendix D.1 (D.1.1 and D.1.2, checked against the published
+    // text).
+    const Block key = hex<16>("2b7e1516 28aed2a6 abf71588 09cf4f3c");
+    EXPECT_EQ(aesCmac(key, nullptr, 0), hex<16>("bb1d6929 e9593728 7fa37d12 9b756746"));
+    const Block one = hex<16>("6bc1bee2 2e409f96 e93d7e11 7393172a");
+    EXPECT_EQ(aesCmac(key, one.data(), one.size()), hex<16>("070a16b4 6b4d4144 f79bdd9d d04a287c"));
+
+    // The Core specification's sample data, Vol 3, Part H: D.2 for f4, D.3 for f5 (whose SALT
+    // is the one 2.2.7 gives), D.4 for f6.
+    const Key256 u = hex<32>("20b003d2 f297be2c 5e2c83a7 e9f9a5b9 eff49111 acf4fddb cc030148 0e359de6");
+    const Key256 v = hex<32>("55188b3d 32f6bb9a 900afcfb eed4e72a 59cb9ac2 f19d7cfb 6b4fdd49 f47fc5fd");
+    const Block n1 = hex<16>("d5cb8454 d177733e ffffb2ec 712baeab");
+    const Block n2 = hex<16>("a6e8e7cc 25a75f6e 216583f7 ff3dc4cf");
+    EXPECT_EQ(smpF4(u, v, n1, 0), hex<16>("f2c916f1 07a9bd1c f1eda1be a974872d"));
+    const Key256 dhKey = hex<32>("ec0234a3 57c8ad05 341010a6 0a397d9b 99796b13 b4f866f1 868d34f3 73bfa698");
+    const SmpAddress a1 = hex<7>("00561237 37bfce");
+    const SmpAddress a2 = hex<7>("00a71370 2dcfc1");
+    Block macKey, ltk;
+    smpF5(dhKey, n1, n2, a1, a2, macKey, ltk);
+    EXPECT_EQ(macKey, hex<16>("2965f176 a1084a02 fd3f6a20 ce636e20"));
+    EXPECT_EQ(ltk, hex<16>("69867911 69d7cd23 980522b5 94750a38"));
+    const Block r = hex<16>("12a3343b b453bb54 08da42d2 0c2d0fc8");
+    EXPECT_EQ(smpF6(macKey, n1, n2, r, {0x01, 0x01, 0x02}, a1, a2), hex<16>("e3c47398 9cd0e8c5 d26c0b09 da958f61"));
+
+    // P-256: the key 1 is the base point (FIPS 186-4, D.1.2.3). The debug key pair of Vol 3,
+    // Part H, 2.3.5.6.1 is key A, and B with A gives the DHKey that D.3 feeds f5, from both
+    // sides.
+    Key256 x, y;
+    Key256 unit{};
+    unit[31] = 1;
+    EXPECT_TRUE(p256PublicKey(unit, x, y));
+    EXPECT_EQ(x, hex<32>("6b17d1f2 e12c4247 f8bce6e5 63a440f2 77037d81 2deb33a0 f4a13945 d898c296"));
+    EXPECT_EQ(y, hex<32>("4fe342e2 fe1a7f9b 8ee7eb4a 7c0f9e16 2bce3357 6b315ece cbb64068 37bf51f5"));
+    const Key256 privateA = hex<32>("3f49f6d4 a3c55f38 74c9b3e3 d2103f50 4aff607b eb40b799 5899b8a6 cd3c1abd");
+    const Key256 privateB = hex<32>("55188b3d 32f6bb9a 900afcfb eed4e72a 59cb9ac2 f19d7cfb 6b4fdd49 f47fc5fd");
+    Key256 ax, ay, bx, by;
+    EXPECT_TRUE(p256PublicKey(privateA, ax, ay));
+    EXPECT_TRUE(p256PublicKey(privateB, bx, by));
+    EXPECT_EQ(ax, hex<32>("20b003d2 f297be2c 5e2c83a7 e9f9a5b9 eff49111 acf4fddb cc030148 0e359de6"));
+    EXPECT_EQ(ay, hex<32>("dc809c49 652aeb6d 63329abf 5a52155c 766345c2 8fed3024 741c8ed0 1589d28b"));
+    EXPECT_EQ(bx, hex<32>("1ea1f0f0 1faf1d96 09592284 f19e4c00 47b58afd 8615a69f 559077b2 2faaa190"));
+    EXPECT_EQ(by, hex<32>("4c55f33e 429dad37 7356703a 9ab85160 472d1130 e28e3676 5f89aff9 15b1214a"));
+    Key256 fromA, fromB;
+    EXPECT_TRUE(p256SharedKey(privateA, bx, by, fromA));
+    EXPECT_TRUE(p256SharedKey(privateB, ax, ay, fromB));
+    EXPECT_EQ(fromA, dhKey);
+    EXPECT_EQ(fromB, dhKey);
+    // A point off the curve is refused.
+    Key256 off = by;
+    off[31] ^= 1;
+    EXPECT_TRUE(!p256SharedKey(privateA, bx, off, fromA));
+    // A key of 0, or not below the curve's order, is no key.
+    EXPECT_TRUE(!p256PublicKey(Key256{}, x, y));
+    Key256 order = hex<32>("ffffffff 00000000 ffffffff ffffffff bce6faad a7179e84 f3b9cac2 fc632551");
+    EXPECT_TRUE(!p256PublicKey(order, x, y));
+
+    // A new key pair is the platform's: its public key is the one its private key gives, and no
+    // two are alike.
+    Key256 privateC, cx, cy, privateD, dx, dy, checkX, checkY;
+    EXPECT_TRUE(p256GenerateKey(privateC, cx, cy));
+    EXPECT_TRUE(p256GenerateKey(privateD, dx, dy));
+    EXPECT_TRUE(p256PublicKey(privateC, checkX, checkY));
+    EXPECT_TRUE(checkX == cx && checkY == cy);
+    EXPECT_TRUE(privateC != privateD);
+    Key256 fromC, fromD;
+    EXPECT_TRUE(p256SharedKey(privateC, dx, dy, fromC));
+    EXPECT_TRUE(p256SharedKey(privateD, cx, cy, fromD));
+    EXPECT_EQ(fromC, fromD);
+    EXPECT_TRUE(secureRandomArray<16>() != secureRandomArray<16>());
+}
+
+TEST(fr26_a_remote_centrals_encrypted_link_is_encrypted_to_the_stack) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    Sent sent = take(controller);
+    // The host is given the permissions, so it asks a central for the same protection.
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    EXPECT_TRUE(serve != nullptr && serve->bluetooth_serve().attributes_size() == 2 &&
+                serve->bluetooth_serve().attributes(1).permissions() == 0x0002u);
+
+    // A phone whose connection to the host is encrypted reads the value. Nothing reaches the
+    // stack's GATT server before the stack hears the link is encrypted too: the controller,
+    // playing the phone, pairs first.
+    controller.hostMessage(centralRead(9, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    auto smp = l2capOn(sent, 0x0006);
+    // Bonding and Secure Connections, no protection from a man in the middle, NoInputNoOutput;
+    // the stack's encryption key asked for.
+    const Bytes preq{0x01, 0x03, 0x00, 0x09, 16, 0x00, 0x01};
+    EXPECT_TRUE(smp.size() == 1 && smp[0] == preq);
+
+    // This stack has no Secure Connections: legacy Just Works.
+    const Bytes pres{0x02, 0x03, 0x00, 0x01, 16, 0x00, 0x01};
+    sent = stackSmp(controller, phone, pres);
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && smp[0].size() == 17 && smp[0][0] == 0x03);
+    if (smp.size() != 1 || smp[0].size() != 17) return;
+    const Bytes mconfirm = smp[0];
+    std::array<uint8_t, 7> preqArray{}, presArray{};
+    std::copy(preq.begin(), preq.end(), preqArray.begin());
+    std::copy(pres.begin(), pres.end(), presArray.begin());
+    const Block srand = hex<16>("0102030405060708090a0b0c0d0e0f10");
+    const Block sconfirm = smpC1(Block{}, srand, preqArray, presArray, 0, kPhone, 0, controller.address());
+    Bytes confirm{0x03};
+    putBytes(confirm, sconfirm.data(), sconfirm.size());
+    sent = stackSmp(controller, phone, confirm);
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && smp[0].size() == 17 && smp[0][0] == 0x04);
+    if (smp.size() != 1 || smp[0].size() != 17) return;
+    // The controller's confirm matches its random value, as the stack checks (legacy pairing
+    // carries both as c1 takes them).
+    Block mrand{}, sentConfirm{};
+    std::copy(smp[0].begin() + 1, smp[0].end(), mrand.begin());
+    std::copy(mconfirm.begin() + 1, mconfirm.end(), sentConfirm.begin());
+    EXPECT_TRUE(smpC1(Block{}, mrand, preqArray, presArray, 0, kPhone, 0, controller.address()) == sentConfirm);
+    Bytes random{0x04};
+    putBytes(random, srand.data(), srand.size());
+    sent = stackSmp(controller, phone, random);
+    // The phone starts encryption with the short-term key: the stack is asked for it.
+    auto request = eventOf(sent, 0x3E, 0x05);
+    EXPECT_TRUE(request.has_value() && request->size() == 13 &&
+                static_cast<uint16_t>((*request)[1] | ((*request)[2] << 8)) == phone &&
+                std::all_of(request->begin() + 3, request->end(), [](uint8_t b) { return b == 0; }));
+    EXPECT_TRUE(!eventOf(sent, 0x08).has_value());
+
+    // The stack gives it: the link is encrypted, as a controller says.
+    controller.command(ltkReply(phone), 0);
+    sent = take(controller);
+    const auto change = eventOf(sent, 0x08);
+    EXPECT_TRUE(change.has_value() && (*change == Bytes{0x00, static_cast<uint8_t>(phone), static_cast<uint8_t>(phone >> 8), 0x01}));
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    // It hands over its key; then the phone's requests reach the stack.
+    Bytes information{0x06};
+    putBytes(information, Bytes(16, 0x77));
+    EXPECT_TRUE(l2capOn(stackSmp(controller, phone, information), 0x0004).empty());
+    const Bytes identification{0x07, 0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8};
+    sent = stackSmp(controller, phone, identification);
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x03, 23, 0});
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x0A, 47, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x0B, 'D', 'S', 'A'});
+    const v1::Envelope* answer = hostOf(sent, v1::Envelope::kBluetoothCentralAnswer);
+    EXPECT_TRUE(answer != nullptr && answer->bluetooth_central_answer().att_error() == 0u);
+
+    // The phone leaves and comes back: the stack keeps the key, so the link is encrypted
+    // with it at once, named as the stack named it, without pairing again.
+    v1::Envelope gone;
+    gone.mutable_bluetooth_central_gone()->set_central(kPhone);
+    controller.hostMessage(gone, 0);
+    controller.take();
+    controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    sent = take(controller);
+    const auto again = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(again.has_value());
+    if (!again) return;
+    const uint16_t back = handleOf(*again);
+    EXPECT_TRUE(l2capOn(sent, 0x0006).empty());
+    request = eventOf(sent, 0x3E, 0x05);
+    EXPECT_TRUE(request.has_value() &&
+                (Bytes(request->begin() + 3, request->end()) == Bytes{1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12}));
+    controller.command(ltkReply(back), 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x08).has_value());
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+
+    // The phone's connection becomes authenticated: the controller pairs again, with
+    // protection from a man in the middle. This stack cannot, and says so: the requests go on
+    // over the link as it is, and the stack answers them as it would.
+    controller.take();
+    stackAnswers(controller, back, Bytes{0x03, 23, 0});
+    stackAnswers(controller, back, Bytes{0x0B, 'D'});
+    controller.hostMessage(centralRead(11, 47, v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED), 0);
+    sent = take(controller);
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && (smp[0] == Bytes{0x01, 0x01, 0x00, 0x0D, 16, 0x00, 0x01}));
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    sent = stackSmp(controller, back, Bytes{0x05, 0x05});
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x0A, 47, 0}));
+}
+
+TEST(fr26_a_remote_centrals_authenticated_link_pairs_with_numeric_comparison) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    controller.take();
+    controller.hostMessage(centralRead(9, 47, v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED), 0);
+    Sent sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    auto smp = l2capOn(sent, 0x0006);
+    // DisplayYesNo, bonding, protection from a man in the middle, Secure Connections.
+    EXPECT_TRUE(smp.size() == 1 && (smp[0] == Bytes{0x01, 0x01, 0x00, 0x0D, 16, 0x00, 0x01}));
+
+    // The stack (KeyboardDisplay, Secure Connections): numeric comparison.
+    sent = stackSmp(controller, phone, Bytes{0x02, 0x04, 0x00, 0x0D, 16, 0x00, 0x00});
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && smp[0].size() == 65 && smp[0][0] == 0x0C);
+    if (smp.size() != 1 || smp[0].size() != 65) return;
+    const Key256 ax = smpValue<Key256>(smp[0], 1);
+    const Key256 ay = smpValue<Key256>(smp[0], 33);
+    const Key256 privateB = hex<32>("55188b3d 32f6bb9a 900afcfb eed4e72a 59cb9ac2 f19d7cfb 6b4fdd49 f47fc5fd");
+    Key256 bx, by, dhKey;
+    EXPECT_TRUE(p256PublicKey(privateB, bx, by));
+    EXPECT_TRUE(p256SharedKey(privateB, ax, ay, dhKey));
+    Bytes publicKey = smpPdu(0x0C, bx);
+    for (size_t i = by.size(); i > 0; --i) publicKey.push_back(by[i - 1]);
+    // The controller waits for the stack's confirm value.
+    EXPECT_TRUE(l2capOn(stackSmp(controller, phone, publicKey), 0x0006).empty());
+    const Block nb = hex<16>("a6e8e7cc 25a75f6e 216583f7 ff3dc4cf");
+    sent = stackSmp(controller, phone, smpPdu(0x03, smpF4(bx, ax, nb, 0)));
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && smp[0].size() == 17 && smp[0][0] == 0x04);
+    if (smp.size() != 1 || smp[0].size() != 17) return;
+    const Block na = smpValue<Block>(smp[0]);
+    sent = stackSmp(controller, phone, smpPdu(0x04, nb));
+    smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && smp[0].size() == 17 && smp[0][0] == 0x0D);
+    if (smp.size() != 1 || smp[0].size() != 17) return;
+    // The controller's check value is the one the stack works out from the same keys.
+    SmpAddress a1{}, a2{};
+    for (int i = 0; i < 6; ++i) {
+        a1[1 + i] = static_cast<uint8_t>(kPhone >> (40 - 8 * i));
+        a2[1 + i] = static_cast<uint8_t>(controller.address() >> (40 - 8 * i));
+    }
+    Block macKey, ltk;
+    smpF5(dhKey, na, nb, a1, a2, macKey, ltk);
+    EXPECT_EQ(smpValue<Block>(smp[0]), smpF6(macKey, na, nb, Block{}, {0x0D, 0x00, 0x01}, a1, a2));
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x05).has_value());
+
+    // The user confirmed on the stack's side (the agent does, for a device the host paired):
+    // the stack's check value comes, and the link is encrypted with the key both worked out.
+    sent = stackSmp(controller, phone, smpPdu(0x0D, smpF6(macKey, nb, na, Block{}, {0x0D, 0x00, 0x04}, a2, a1)));
+    const auto request = eventOf(sent, 0x3E, 0x05);
+    EXPECT_TRUE(request.has_value() && request->size() == 13 &&
+                std::all_of(request->begin() + 3, request->end(), [](uint8_t b) { return b == 0; }));
+    controller.command(ltkReply(phone), 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x08).has_value());
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+
+    // The phone comes back authenticated: the key the stack keeps is enough, with no pairing.
+    v1::Envelope gone;
+    gone.mutable_bluetooth_central_gone()->set_central(kPhone);
+    controller.hostMessage(gone, 0);
+    controller.take();
+    controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED), 0);
+    sent = take(controller);
+    EXPECT_TRUE(l2capOn(sent, 0x0006).empty());
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x05).has_value());
+}
+
+TEST(fr26_an_encrypted_link_that_takes_a_new_key_is_refreshed) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    controller.take();
+    // Encrypted first, with Secure Connections Just Works.
+    controller.hostMessage(centralRead(9, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    Sent sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    const Key256 privateB = hex<32>("55188b3d 32f6bb9a 900afcfb eed4e72a 59cb9ac2 f19d7cfb 6b4fdd49 f47fc5fd");
+    Key256 bx, by;
+    EXPECT_TRUE(p256PublicKey(privateB, bx, by));
+    // Pairs with the stack whose answer is `pres`, and returns what follows its check value.
+    auto pair = [&](const Bytes& pres) {
+        Sent out = stackSmp(controller, phone, pres);
+        const auto key = l2capOn(out, 0x0006);
+        if (key.size() != 1 || key[0].size() != 65) return Sent{};
+        const Key256 ax = smpValue<Key256>(key[0], 1);
+        const Key256 ay = smpValue<Key256>(key[0], 33);
+        Key256 dhKey;
+        p256SharedKey(privateB, ax, ay, dhKey);
+        Bytes publicKey = smpPdu(0x0C, bx);
+        for (size_t i = by.size(); i > 0; --i) publicKey.push_back(by[i - 1]);
+        stackSmp(controller, phone, publicKey);
+        const Block nb = hex<16>("0f0e0d0c0b0a09080706050403020100");
+        out = stackSmp(controller, phone, smpPdu(0x03, smpF4(bx, ax, nb, 0)));
+        const auto random = l2capOn(out, 0x0006);
+        if (random.size() != 1) return Sent{};
+        const Block na = smpValue<Block>(random[0]);
+        stackSmp(controller, phone, smpPdu(0x04, nb));
+        SmpAddress a1{}, a2{};
+        for (int i = 0; i < 6; ++i) {
+            a1[1 + i] = static_cast<uint8_t>(kPhone >> (40 - 8 * i));
+            a2[1 + i] = static_cast<uint8_t>(controller.address() >> (40 - 8 * i));
+        }
+        Block macKey, ltk;
+        smpF5(dhKey, na, nb, a1, a2, macKey, ltk);
+        const std::array<uint8_t, 3> ioCap = {pres[3], pres[2], pres[1]};
+        return stackSmp(controller, phone, smpPdu(0x0D, smpF6(macKey, nb, na, Block{}, ioCap, a2, a1)));
+    };
+    sent = pair(Bytes{0x02, 0x03, 0x00, 0x09, 16, 0x00, 0x00});
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x05).has_value());
+    controller.command(ltkReply(phone), 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x08).has_value());
+    EXPECT_TRUE(!eventOf(sent, 0x30).has_value());
+    stackAnswers(controller, phone, Bytes{0x03, 23, 0});
+    stackAnswers(controller, phone, Bytes{0x0B, 'D'});
+
+    // Then authenticated: paired again over the encrypted link, whose new key the stack hears
+    // as a key refresh, as a controller reports one.
+    controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED), 0);
+    sent = take(controller);
+    EXPECT_TRUE(!l2capOn(sent, 0x0006).empty());
+    sent = pair(Bytes{0x02, 0x04, 0x00, 0x0D, 16, 0x00, 0x00});
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x05).has_value());
+    controller.command(ltkReply(phone), 0);
+    sent = take(controller);
+    const auto refreshed = eventOf(sent, 0x30);
+    EXPECT_TRUE(refreshed.has_value() && (*refreshed == Bytes{0x00, static_cast<uint8_t>(phone), static_cast<uint8_t>(phone >> 8)}));
+    EXPECT_TRUE(!eventOf(sent, 0x08).has_value());
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x0A, 47, 0}));
+}
+
+TEST(fr26_a_plain_link_is_not_paired_and_a_pairing_left_unfinished_ends_in_time) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    controller.take();
+    // A central the host knows nothing protects: the stack is asked at once, unencrypted, and
+    // answers as it would (here, that the attribute needs encryption).
+    controller.hostMessage(centralRead(9, 47, v1::BLUETOOTH_LINK_SECURITY_NONE), 0);
+    Sent sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    EXPECT_TRUE(l2capOn(sent, 0x0006).empty());
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+    EXPECT_EQ(controller.nextDeadline(), -1);
+    stackAnswers(controller, phone, Bytes{0x03, 23, 0});
+    sent = stackAnswers(controller, phone, Bytes{0x01, 0x0A, 47, 0, 0x0F});
+    const v1::Envelope* answer = hostOf(sent, v1::Envelope::kBluetoothCentralAnswer);
+    EXPECT_TRUE(answer != nullptr && answer->bluetooth_central_answer().att_error() == 0x0Fu);
+
+    // Then the host says the link is encrypted, and the stack never answers the pairing: the
+    // request waits only as long as SMP allows, then goes on.
+    controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 1000);
+    sent = take(controller);
+    EXPECT_TRUE(!l2capOn(sent, 0x0006).empty());
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    EXPECT_EQ(controller.nextDeadline(), 1000 + Controller::kSecuringTimeoutMs);
+    controller.tick(1000 + Controller::kSecuringTimeoutMs);
+    EXPECT_TRUE((lastAtt(take(controller)) == Bytes{0x0A, 47, 0}));
+    EXPECT_EQ(controller.nextDeadline(), -1);
+}
+
+namespace {
+
+std::string fileText(const std::string& path) {
+    std::ifstream in(path);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// A remote central whose connection to the host is encrypted reads an encrypted value, and the
+// controller pairs it with a stack that has no Secure Connections (legacy Just Works). The
+// stack hands over the key it keeps, named by EDIV 0x1234 and Rand 1 to 8.
+void pairLegacy(Controller& controller, uint32_t id) {
+    controller.hostMessage(centralRead(id, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    Sent sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    const Bytes preq{0x01, 0x03, 0x00, 0x09, 16, 0x00, 0x01};
+    const Bytes pres{0x02, 0x03, 0x00, 0x01, 16, 0x00, 0x01};
+    stackSmp(controller, phone, pres);
+    std::array<uint8_t, 7> preqArray{}, presArray{};
+    std::copy(preq.begin(), preq.end(), preqArray.begin());
+    std::copy(pres.begin(), pres.end(), presArray.begin());
+    const Block srand = hex<16>("0102030405060708090a0b0c0d0e0f10");
+    const Block sconfirm = smpC1(Block{}, srand, preqArray, presArray, 0, kPhone, 0, controller.address());
+    Bytes confirm{0x03};
+    putBytes(confirm, sconfirm.data(), sconfirm.size());
+    stackSmp(controller, phone, confirm);
+    Bytes random{0x04};
+    putBytes(random, srand.data(), srand.size());
+    stackSmp(controller, phone, random);
+    controller.command(ltkReply(phone), 0);
+    take(controller);
+    Bytes information{0x06};
+    putBytes(information, Bytes(16, 0x77));
+    stackSmp(controller, phone, information);
+    sent = stackSmp(controller, phone, Bytes{0x07, 0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8});
+    // Paired: the central's request reaches the stack.
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+}
+
+}  // namespace
+
+TEST(fr26_the_keys_a_remote_central_was_paired_with_outlive_the_hal) {
+    // The HAL exits whenever no app uses Bluetooth, while the stack keeps its bonds. What names
+    // the key the stack keeps for a central is in the HAL's file, so the HAL started again
+    // encrypts with that key instead of pairing again.
+    const std::string bonds = gScratchDir + "/central-bonds";
+    std::remove(bonds.c_str());
+    {
+        Controller controller = startedAsPeripheral(bonds);
+        controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+        take(controller);
+        pairLegacy(controller, 9);
+    }
+    EXPECT_EQ(fileText(bonds), std::string("dsa-bluetooth central bonds 1\n5a1022334455 01 1234 0807060504030201\n"));
+    // Only the finished file is left: nothing half written stays beside it.
+    EXPECT_TRUE(!std::ifstream(bonds + ".new").good());
+
+    {
+        Controller controller = startedAsPeripheral(bonds);
+        controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+        take(controller);
+        controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+        Sent sent = take(controller);
+        const auto connected = eventOf(sent, 0x3E, 0x01);
+        EXPECT_TRUE(connected.has_value());
+        if (!connected) return;
+        const uint16_t phone = handleOf(*connected);
+        EXPECT_TRUE(l2capOn(sent, 0x0006).empty());
+        const auto request = eventOf(sent, 0x3E, 0x05);
+        EXPECT_TRUE(request.has_value() &&
+                    (Bytes(request->begin() + 3, request->end()) == Bytes{1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12}));
+
+        // The stack no longer keeps the key (the device was forgotten in Settings): the HAL
+        // forgets it too, in its file as well, and pairs anew.
+        Bytes params;
+        put16(params, phone);
+        controller.command(command(op::LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY, params), 0);
+        sent = take(controller);
+        const auto smp = l2capOn(sent, 0x0006);
+        EXPECT_TRUE(smp.size() == 1 && !smp[0].empty() && smp[0][0] == 0x01);
+        EXPECT_EQ(fileText(bonds), std::string("dsa-bluetooth central bonds 1\n"));
+    }
+
+    // A line that does not read is no bond: that central is paired, as by a controller that
+    // never saw it.
+    {
+        std::ofstream out(bonds, std::ios::trunc);
+        out << "dsa-bluetooth central bonds 1\nnot a bond\n5a1022334455 07 1234 0807060504030201\n";
+    }
+    Controller controller = startedAsPeripheral(bonds);
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    take(controller);
+    controller.hostMessage(centralRead(11, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    const Sent sent = take(controller);
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x05).has_value());
+    const auto smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && !smp[0].empty() && smp[0][0] == 0x01);
+    std::remove(bonds.c_str());
 }

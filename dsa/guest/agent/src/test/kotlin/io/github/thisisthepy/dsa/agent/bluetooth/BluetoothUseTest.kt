@@ -25,7 +25,9 @@ class BluetoothUseTest {
 
     private class FakePort : BluetoothPort {
         var on = false
-        val users = mutableSetOf("com.example.scanner")
+        val users = mutableSetOf(
+            "com.example.scanner", "com.example.fitness", "com.example.watch", "com.example.music", "android",
+        )
         val bonded = mutableSetOf<String>()
         val bondsStarted = mutableListOf<HostPaired>()
         var confirm: ((String) -> Boolean)? = null
@@ -63,7 +65,28 @@ class BluetoothUseTest {
         override fun bond(device: HostPaired): Boolean {
             bondsStarted += device
             bonded += device.address
+            // Android says the bond changed, as it does once one ends.
+            bondsChanged?.invoke()
             return true
+        }
+        var bondsChanged: (() -> Unit)? = null
+        var servicesChanged: ((Int, Int, Int) -> Unit)? = null
+        val servicesAtStart = mutableMapOf<Int, Pair<Int, Int>>()
+        val packages = mutableMapOf(
+            10_123 to listOf("com.example.fitness"),
+            10_200 to listOf("com.example.notes"),
+            10_300 to listOf("com.example.music"),
+            1_000 to listOf("android", "com.android.phone"),
+        )
+        var companionsChanged: ((Set<String>) -> Unit)? = null
+        override fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit) {
+            servicesChanged = changed
+        }
+        override fun foregroundServicesNow() = servicesAtStart.toMap()
+        override fun packagesOf(uid: Int) = packages[uid].orEmpty()
+        override fun followCompanions(changed: (packages: Set<String>) -> Unit) {
+            companionsChanged = changed
+            changed(emptySet())
         }
         /** How many times each package was asked about, each a call into Android's package manager. */
         val asked = mutableMapOf<String, Int>()
@@ -71,9 +94,14 @@ class BluetoothUseTest {
             asked[packageName] = (asked[packageName] ?: 0) + 1
             return packageName in users
         }
-        override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) {
+        override fun listen(
+            confirm: (address: String) -> Boolean,
+            permissionsChanged: () -> Unit,
+            bondsChanged: () -> Unit,
+        ) {
             this.confirm = confirm
             this.permissionsChanged = permissionsChanged
+            this.bondsChanged = bondsChanged
         }
     }
 
@@ -180,8 +208,9 @@ class BluetoothUseTest {
         use.start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON, headphones, sensor)
-        advance(BluetoothUse.BOND_RETRY_MS)
-        advance(BluetoothUse.BOND_RETRY_MS)
+        // The next bond starts when Android says the last one changed, not on a timer.
+        advance(0)
+        assertTrue(delayed.isEmpty())
         assertEquals(
             listOf(HostPaired("00:1A:7D:DA:71:13", le = false), HostPaired("C4:7C:8D:6A:33:01", le = true)),
             port.bondsStarted,
@@ -281,6 +310,130 @@ class BluetoothUseTest {
         port.systemTurnsOn()
         advance(0)
         assertFalse(port.on)
+    }
+
+    private fun stackHolds(busy: Boolean) {
+        use.handle(
+            Envelope.newBuilder().setBluetoothUse(
+                io.github.thisisthepy.dsa.control.v1.BluetoothUse.newBuilder()
+                    .setRadio(true).setHal(true).setBusy(busy),
+            ).build(),
+        )
+    }
+
+    private val connectedDevice = BluetoothUse.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+
+    /** ServiceInfo's media playback and data sync types. */
+    private val mediaPlayback = 0x02
+    private val dataSync = 0x01
+
+    @Test
+    fun fr26_a_background_app_keeps_using_bluetooth() {
+        use.start()
+        // A fitness app's foreground service of the connected device type starts with no
+        // window open, in its process 501.
+        port.servicesChanged!!(501, 10_123, connectedDevice or dataSync)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+        // A note app that does not use Bluetooth, and the system's own processes, count for
+        // nothing.
+        port.servicesChanged!!(502, 10_200, connectedDevice)
+        port.servicesChanged!!(503, 1_000, connectedDevice)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+
+        // Its service stops, but Android's stack still holds its background scan or connection
+        // (a JobScheduler job's, say): Bluetooth stays on, and its GATT notifications keep
+        // coming.
+        stackHolds(true)
+        port.servicesChanged!!(501, 10_123, dataSync)
+        advance(BluetoothUse.GRACE_MS * 2)
+        assertTrue(port.on)
+
+        // The stack lets it go: the adapter goes off after the grace, and its memory is given
+        // back.
+        stackHolds(false)
+        advance(BluetoothUse.GRACE_MS - 1)
+        assertTrue(port.on)
+        advance(1)
+        assertFalse(port.on)
+        assertEquals(listOf(true, false), usesRadio())
+    }
+
+    @Test
+    fun fr26_a_background_app_keeps_using_bluetooth_through_a_companion_device() {
+        use.start()
+        port.companionsChanged!!(setOf("com.example.watch"))
+        advance(0)
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+        advance(BluetoothUse.GRACE_MS * 2)
+        assertTrue("a companion device keeps Bluetooth on with no window", port.on)
+        port.companionsChanged!!(emptySet())
+        advance(0)
+        advance(BluetoothUse.GRACE_MS)
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun fr26_an_app_working_when_the_agent_starts_turns_bluetooth_on() {
+        port.servicesAtStart[501] = 10_123 to connectedDevice
+        use.start()
+        assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr26_another_foreground_service_does_not_keep_bluetooth_on() {
+        // A music app that holds Bluetooth's permissions plays from a foreground service of
+        // the media playback type: Android does not count that as using Bluetooth, nor does
+        // the agent, so Bluetooth and its memory stay off.
+        port.servicesAtStart[601] = 10_300 to mediaPlayback
+        use.start()
+        port.servicesChanged!!(602, 10_300, mediaPlayback or dataSync)
+        advance(0)
+        assertTrue(usesRadio().isEmpty())
+        assertFalse(port.on)
+        // When it keeps a device connected from one, it does.
+        port.servicesChanged!!(602, 10_300, mediaPlayback or connectedDevice)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+        // Its process ends: the use ends with it.
+        port.servicesChanged!!(602, 10_300, 0)
+        advance(BluetoothUse.GRACE_MS)
+        assertEquals(listOf(true, false), usesRadio())
+    }
+
+    @Test
+    fun fr26_a_device_service_that_ends_at_once_leaves_bluetooth_off() {
+        use.start()
+        advance(0)
+        // The service starts and its process ends before the agent's thread hears of either.
+        port.servicesChanged!!(801, 10_123, connectedDevice)
+        port.servicesChanged!!(801, 10_123, 0)
+        advance(BluetoothUse.GRACE_MS)
+        assertFalse(use.wanted)
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun nfr3_other_processes_foreground_services_wake_nothing() {
+        use.start()
+        advance(0)
+        // Services of other types, and processes that never ran a device service ending, are
+        // not even handed to the agent's thread.
+        port.servicesChanged!!(701, 10_300, mediaPlayback)
+        port.servicesChanged!!(702, 10_200, 0)
+        // Nor do the system's own processes.
+        port.servicesChanged!!(704, 1_000, connectedDevice)
+        assertTrue(delayed.isEmpty())
+        // A device service is, and so is the end of the process that ran it.
+        port.servicesChanged!!(703, 10_123, connectedDevice)
+        assertEquals(1, delayed.size)
+        advance(0)
+        port.servicesChanged!!(703, 10_123, 0)
+        assertEquals(1, delayed.count { it.first <= now })
     }
 
     @Test

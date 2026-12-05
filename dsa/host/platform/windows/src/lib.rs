@@ -60,8 +60,8 @@
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
 //!   video pictures go instead of through the video port (making and mapping it on Windows
 //!   only).
-//! - [`sensors`]: the computer's motion and light sensors, read for the guest's sensors HAL
-//!   (the reading part on Windows only).
+//! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
+//!   sensors HAL (the reading part on Windows only).
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
@@ -138,6 +138,7 @@ pub mod picture_region;
 pub mod pipe;
 pub mod pmem_disk;
 pub mod power;
+pub mod print_section;
 #[cfg(windows)]
 pub mod profile;
 pub mod render_gpu;

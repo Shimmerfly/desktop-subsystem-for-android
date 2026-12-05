@@ -17,6 +17,14 @@ namespace v1 = dsa::control::v1;
 
 namespace {
 
+// A UUID on the Bluetooth base, as the messages carry one: 16 octets in printed order.
+std::string BluetoothUuid(int value) {
+  const char uuid[16] = {0, 0, static_cast<char>(value >> 8), static_cast<char>(value & 0xFF),
+                         0, 0, 0x10, 0, static_cast<char>(0x80), 0, 0, static_cast<char>(0x80),
+                         0x5F, static_cast<char>(0x9B), 0x34, static_cast<char>(0xFB)};
+  return std::string(uuid, 16);
+}
+
 std::vector<std::string> failures;
 
 void Check(bool ok, const std::string& what) {
@@ -416,6 +424,120 @@ std::map<std::string, v1::Envelope> Cases() {
     value->set_link(1);
     value->set_handle(3);
     value->set_value(std::string("W", 1));
+  }
+  cases["bluetooth_use_busy"].mutable_bluetooth_use()->set_radio(true);
+  cases["bluetooth_use_busy"].mutable_bluetooth_use()->set_hal(true);
+  cases["bluetooth_use_busy"].mutable_bluetooth_use()->set_busy(true);
+  {
+    v1::HostBluetoothAdapter* adapter = cases["host_bluetooth_adapter_peripheral"].mutable_host_bluetooth_adapter();
+    adapter->set_radio(v1::BLUETOOTH_RADIO_ON);
+    adapter->set_address(0x001122334455ull);
+    adapter->set_peripheral(true);
+  }
+  {
+    v1::BluetoothConnect* connect = cases["bluetooth_connect_wait"].mutable_bluetooth_connect();
+    connect->set_request_id(4);
+    connect->set_address(0xC47C8D6A3301ull);
+    connect->set_address_type(v1::BLUETOOTH_ADDRESS_TYPE_RANDOM);
+    connect->set_transport(v1::BLUETOOTH_TRANSPORT_LE);
+    connect->set_wait(true);
+  }
+  cases["bluetooth_connect_cancel"].mutable_bluetooth_connect_cancel()->set_request_id(4);
+  {
+    v1::BluetoothAdvertise* advertise = cases["bluetooth_advertise"].mutable_bluetooth_advertise();
+    advertise->set_on(true);
+    advertise->set_connectable(true);
+    advertise->set_scannable(true);
+    advertise->set_data(std::string("\x02\x01\x06\x03\x03\x0D\x18", 7));
+    advertise->set_scan_response(std::string("\x05\x09" "Belt", 6));
+    advertise->set_set(1);
+  }
+  {
+    v1::BluetoothServe* serve = cases["bluetooth_serve"].mutable_bluetooth_serve();
+    v1::BluetoothGattAttribute* service = serve->add_attributes();
+    service->set_handle(40);
+    service->set_kind(v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE);
+    service->set_uuid(BluetoothUuid(0x180D));
+    service->set_end_handle(45);
+    v1::BluetoothGattAttribute* characteristic = serve->add_attributes();
+    characteristic->set_handle(41);
+    characteristic->set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
+    characteristic->set_uuid(BluetoothUuid(0x2A37));
+    characteristic->set_properties(0x10);
+    characteristic->set_value_handle(42);
+    v1::BluetoothGattAttribute* descriptor = serve->add_attributes();
+    descriptor->set_handle(43);
+    descriptor->set_kind(v1::BLUETOOTH_GATT_KIND_DESCRIPTOR);
+    descriptor->set_uuid(BluetoothUuid(0x2902));
+  }
+  {
+    v1::BluetoothCentralRequest* request = cases["bluetooth_central_request"].mutable_bluetooth_central_request();
+    request->set_request_id(5);
+    request->set_central(0x5A1022334455ull);
+    request->set_central_type(v1::BLUETOOTH_ADDRESS_TYPE_PUBLIC);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE);
+    request->set_handle(42);
+    request->set_value(std::string("\x01\x02", 2));
+    request->set_mtu(185);
+  }
+  {
+    v1::BluetoothCentralRequest* request =
+        cases["bluetooth_central_request_subscribe"].mutable_bluetooth_central_request();
+    request->set_request_id(6);
+    request->set_central(0x5A1022334455ull);
+    request->set_central_type(v1::BLUETOOTH_ADDRESS_TYPE_PUBLIC);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE);
+    request->set_handle(42);
+    request->set_subscription(2);
+    request->set_mtu(185);
+  }
+  {
+    v1::BluetoothCentralRequest* request =
+        cases["bluetooth_central_request_secured"].mutable_bluetooth_central_request();
+    request->set_request_id(7);
+    request->set_central(0x5A1022334455ull);
+    request->set_central_type(v1::BLUETOOTH_ADDRESS_TYPE_PUBLIC);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_READ);
+    request->set_handle(47);
+    request->set_mtu(185);
+    request->set_security(v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED);
+  }
+  {
+    v1::BluetoothGattAttribute* characteristic =
+        cases["bluetooth_serve_permissions"].mutable_bluetooth_serve()->add_attributes();
+    characteristic->set_handle(46);
+    characteristic->set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
+    characteristic->set_uuid(BluetoothUuid(0x2A29));
+    characteristic->set_properties(0x02);
+    characteristic->set_value_handle(47);
+    characteristic->set_permissions(0x02);
+  }
+  {
+    v1::BluetoothCentralAnswer* answer = cases["bluetooth_central_answer"].mutable_bluetooth_central_answer();
+    answer->set_request_id(5);
+    answer->set_att_error(0x0E);
+    answer->set_value(std::string("\x00\x48", 2));
+  }
+  cases["bluetooth_central_gone"].mutable_bluetooth_central_gone()->set_central(0x5A1022334455ull);
+  {
+    v1::BluetoothServerNotify* notify = cases["bluetooth_server_notify"].mutable_bluetooth_server_notify();
+    notify->set_request_id(7);
+    notify->set_central(0x5A1022334455ull);
+    notify->set_handle(42);
+    notify->set_value(std::string("\x00\x4B", 2));
+    notify->set_indication(true);
+  }
+  {
+    v1::BluetoothServerNotified* notified = cases["bluetooth_server_notified"].mutable_bluetooth_server_notified();
+    notified->set_request_id(7);
+    notified->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+  }
+  {
+    v1::BluetoothLinkParameters* parameters = cases["bluetooth_link_parameters"].mutable_bluetooth_link_parameters();
+    parameters->set_link(9);
+    parameters->set_interval_max(12);
+    parameters->set_latency(0);
+    parameters->set_timeout(500);
   }
   {
     v1::BluetoothRfcommData* data = cases["bluetooth_rfcomm_data"].mutable_bluetooth_rfcomm_data();
@@ -839,19 +961,67 @@ std::map<std::string, v1::Envelope> Cases() {
     job->set_package_name("com.example.docs");
     job->set_app_label("Docs");
     job->set_document_name("Report");
-    job->set_size(1000);
-    job->set_page_count(3);
-    job->set_copies(2);
-    job->set_color(true);
-    job->set_duplex(true);
-    job->set_media_width_mils(8268);
-    job->set_media_height_mils(11693);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    v1::PrintPageRange* written = document->add_written();
+    written->set_first(3);
+    written->set_last(3);
   }
   {
     v1::PrintJobChunk* chunk = cases["print_job_chunk"].mutable_print_job_chunk();
     chunk->set_job_id(5);
     chunk->set_offset(262144);
     chunk->set_data(std::string("\x01\x02\x03", 3));
+    chunk->set_layout_id(2);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_landscape(true);
+    layout->set_color(true);
+    layout->set_duplex(v1::PRINT_DUPLEX_LONG_EDGE);
+    layout->set_dpi(300);
+    layout->set_preview(true);
+    v1::PrintPageRange* first = layout->add_pages();
+    first->set_first(0);
+    first->set_last(1);
+    v1::PrintPageRange* second = layout->add_pages();
+    second->set_first(3);
+    second->set_last(3);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document_in_slot"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    document->set_in_slot(true);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout_slot"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_color(true);
+    layout->set_dpi(300);
+    layout->set_region_id(0x1122334455667788ULL);
+    layout->set_slot_offset(65536);
+    layout->set_slot_length(4194304);
+  }
+  {
+    v1::PrintLayoutFailed* failed = cases["print_layout_failed"].mutable_print_layout_failed();
+    failed->set_job_id(5);
+    failed->set_layout_id(2);
+    failed->set_message("the app failed");
   }
   cases["print_job_cancel"].mutable_print_job_cancel()->set_job_id(5);
   {
@@ -878,6 +1048,57 @@ std::map<std::string, v1::Envelope> Cases() {
     reading->set_kind(v1::SENSOR_KIND_LIGHT);
     reading->set_timestamp_us(1000);
     reading->add_values(2.5f);
+  }
+  {
+    v1::SensorList* list = cases["sensor_list_more_kinds"].mutable_sensor_list();
+    v1::SensorDescription* magnetometer = list->add_sensors();
+    magnetometer->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetometer->set_name("Magnetometer");
+    magnetometer->set_max_range(4912.0f);
+    magnetometer->set_resolution(0.15f);
+    magnetometer->set_min_interval_us(20000);
+    v1::SensorDescription* barometer = list->add_sensors();
+    barometer->set_kind(v1::SENSOR_KIND_PRESSURE);
+    barometer->set_name("Barometer");
+    barometer->set_max_range(1100.0f);
+    barometer->set_min_interval_us(100000);
+    v1::SensorDescription* proximity = list->add_sensors();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_name("Proximity");
+    proximity->set_max_range(5.0f);
+    v1::SensorDescription* hinge = list->add_sensors();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_name("Hinge");
+    hinge->set_max_range(360.0f);
+    hinge->set_resolution(1.0f);
+  }
+  {
+    v1::SensorActivate* activate = cases["sensor_activate_hinge_angle"].mutable_sensor_activate();
+    activate->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    activate->set_enabled(true);
+    activate->set_interval_us(100000);
+  }
+  {
+    v1::SensorReadings* readings = cases["sensor_readings_more_kinds"].mutable_sensor_readings();
+    v1::SensorReading* magnetic = readings->add_readings();
+    magnetic->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetic->set_timestamp_us(1000);
+    magnetic->add_values(12.5f);
+    magnetic->add_values(-20.0f);
+    magnetic->add_values(-40.25f);
+    magnetic->add_values(2.0f);
+    v1::SensorReading* pressure = readings->add_readings();
+    pressure->set_kind(v1::SENSOR_KIND_PRESSURE);
+    pressure->set_timestamp_us(1000);
+    pressure->add_values(1013.25f);
+    v1::SensorReading* proximity = readings->add_readings();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_timestamp_us(2000);
+    proximity->add_values(0.0f);
+    v1::SensorReading* hinge = readings->add_readings();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_timestamp_us(3000);
+    hinge->add_values(135.0f);
   }
   {
     const std::string provider = "com.example.clock/.ClockWidget";

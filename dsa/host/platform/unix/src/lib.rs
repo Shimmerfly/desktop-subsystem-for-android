@@ -17,6 +17,9 @@
 //! process, whose frames can carry file descriptors, and [`renderer_launch`] starts that
 //! process.
 //!
+//! [`shared_region`] is memory the host shares with its Android VM and its window manager, the
+//! region printed documents go through.
+//!
 //! [`fetch`] downloads the image updates through `curl`.
 //!
 //! [`https_get`] is the HTTPS fetch, through `curl`, that the passkey check reads a website's
@@ -44,6 +47,7 @@ pub mod process;
 pub mod raw_disk;
 #[cfg(unix)]
 pub mod renderer_launch;
+pub mod shared_region;
 #[cfg(unix)]
 pub mod signals;
 #[cfg(unix)]

@@ -181,6 +181,32 @@ class AndroidKernelConfigTests(unittest.TestCase):
                       "_IOW('D', 0x52, struct dsa_graphics_memory_grant)", "_IOW('D', 0x53, __u64)"]:
             self.assertIn(ioctl, body)
 
+    def test_fr26_the_agent_maps_the_memory_the_host_shares_for_print_documents(self):
+        # The agent reads an app's PDF straight into the slot the host named, and the host reads
+        # it there: the driver maps the region for reading and writing, page by page on a fault,
+        # never the guest's RAM, and a child does not inherit the mapping.
+        self.assertIn("CONFIG_DSA_SHARED_REGIONS=y", CONFIG.read_text())
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        self.assertIn("+obj-$(CONFIG_DSA_SHARED_MEMORY)\t+= dsa_print_documents.o", patch)
+        self.assertIn("+obj-$(CONFIG_DSA_SHARED_REGIONS)\t+= dsa_shared_regions.o", patch)
+        self.assertIn("+config DSA_SHARED_REGIONS", patch)
+        body = patch[patch.index("+++ b/drivers/misc/dsa_print_documents.c"):
+                     patch.index("+++ b/drivers/misc/dsa_shared_regions.c")]
+        self.assertIn("+module_param_cb(print_documents, &dsa_print_ops, NULL, 0644);", body)
+        self.assertIn('+\t.name = "dsa_print_documents",', body)
+        self.assertIn('+#define DSA_PRINT_MAGIC "DSAPDOC1"', body)
+        self.assertIn("IORESOURCE_SYSTEM_RAM", body)
+        self.assertIn("+\treturn vmf_insert_pfn(", body)
+        self.assertNotIn("remap_pfn_range", body)
+        self.assertIn("VM_DONTCOPY", body)
+        self.assertIn("+\tif (!(vma->vm_flags & VM_SHARED))", body)
+        # The file says the region's length as its size, so the agent maps it as a file.
+        self.assertIn("+\ti_size_write(inode, length);", body)
+        regions = patch[patch.index("+++ b/drivers/misc/dsa_shared_regions.c"):]
+        self.assertIn("+#define VIRTIO_ID_DSA_SHARED_REGIONS 63", regions)
+        self.assertIn("virtio_get_shm_region(vdev, &region, DSA_REGION_PRINT_DOCUMENTS)", regions)
+        self.assertIn("dsa_print_documents_attach(region.addr, region.len)", regions)
+
     def test_pr7_the_shared_memory_patch_hunks_count_their_lines(self):
         patch = (PATCHES / "dsa-shared-memory.patch").read_text()
         for header, body in re.findall(r"^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*)\n((?:[ +-].*\n?)*)",

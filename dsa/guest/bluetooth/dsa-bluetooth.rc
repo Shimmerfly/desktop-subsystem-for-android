@@ -9,3 +9,10 @@ service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth
     group bluetooth system
     disabled
     oneshot
+
+# Where the HAL keeps what names the keys Android's stack holds for remote centrals it paired the
+# stack with, so they outlive the HAL's process as the stack's bonds do. Only the HAL reads or
+# writes it: it is the bluetooth user's, and its label (dsa_bluetooth_data_file) is the Bluetooth
+# HAL's alone.
+on post-fs-data
+    mkdir /data/vendor/dsa_bluetooth 0700 bluetooth bluetooth

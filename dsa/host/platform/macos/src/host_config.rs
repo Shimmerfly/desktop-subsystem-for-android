@@ -64,6 +64,11 @@ pub struct MacHostConfig {
     pub memory_mb: Option<u32>,
     #[serde(default = "default_processors")]
     pub processors: u32,
+    /// The size in MiB of the memory the VM shares for the PDFs apps print (64 when absent, 0 for
+    /// none), on macOS 27 and later. The agent writes each document there and the print panel
+    /// reads it where it lies, instead of the document crossing the control channel in pieces.
+    #[serde(default)]
+    pub print_shared_memory_mb: Option<u64>,
     /// The user's DSA folder. Unset, `~/Library/Application Support/DSA`.
     #[serde(default)]
     pub data_dir: Option<PathBuf>,

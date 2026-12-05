@@ -5,8 +5,11 @@
 use std::time::Duration;
 
 use dsa_host_core::sensors::ScreenOrientation;
+use dsa_host_core::sensors::{MagneticAccuracy, PROXIMITY_FAR_CM};
 use dsa_host_windows::sensors::display_config::*;
-use dsa_host_windows::sensors::{built_in_orientation, report_interval_ms};
+use dsa_host_windows::sensors::{
+    built_in_orientation, magnetic_accuracy, proximity_range_cm, report_interval_ms,
+};
 
 #[test]
 fn fr26_the_report_interval_is_never_shorter_than_the_sensor_gives() {
@@ -101,4 +104,23 @@ fn fr26_a_sensor_the_computer_lacks_does_not_start() {
         let started = WindowsSensors::default().start(kind, interval, sink);
         assert!(started.is_err(), "the {} started", kind.name());
     }
+}
+
+#[test]
+fn fr26_the_magnetometers_calibration_is_androids_sensor_status() {
+    // MagnetometerAccuracy: Unknown, Unreliable, Approximate, High.
+    assert_eq!(magnetic_accuracy(0), MagneticAccuracy::High);
+    assert_eq!(magnetic_accuracy(1), MagneticAccuracy::Unreliable);
+    assert_eq!(magnetic_accuracy(2), MagneticAccuracy::Medium);
+    assert_eq!(magnetic_accuracy(3), MagneticAccuracy::High);
+    assert_eq!(MagneticAccuracy::Unreliable.to_android(), 0.0);
+    assert_eq!(MagneticAccuracy::High.to_android(), 3.0);
+}
+
+#[test]
+fn fr26_a_proximity_sensors_range_is_in_centimetres() {
+    assert_eq!(proximity_range_cm(Some(100)), 10.0);
+    // A sensor that does not say how far it sees, or says 0, has the usual far reading.
+    assert_eq!(proximity_range_cm(None), PROXIMITY_FAR_CM);
+    assert_eq!(proximity_range_cm(Some(0)), PROXIMITY_FAR_CM);
 }

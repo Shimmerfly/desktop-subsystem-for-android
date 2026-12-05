@@ -120,14 +120,27 @@ on property:vendor.dsa.video_pictures=*
 on property:vendor.dsa.graphics_memory=*
     write /sys/module/dsa_graphics_memory/parameters/graphics_memory ${vendor.dsa.graphics_memory}
 
+# The memory the host shares for the PDFs apps print: the host's print dialog names a slot of it
+# for each layout, the agent reads the app's PDF into its mapping of the slot, and the host reads
+# it there, so a document crosses without a copy through the control channel. dsa-channeld sets
+# vendor.dsa.print_documents to "<address>,<length>" when the host says where it is, and init
+# hands that to DSA's kernel driver, which takes the first value of a boot. Only the daemon may
+# set the property and only init may write the parameter (memory.cil). A macOS 27 host names it
+# through a virtio device instead, which the kernel reads itself.
+on property:vendor.dsa.print_documents=*
+    write /sys/module/dsa_print_documents/parameters/print_documents ${vendor.dsa.print_documents}
+
 # ueventd makes the drivers' devices root's alone. The codec HAL runs as mediacodec: every user
 # may read the pictures' device before the HALs start, SELinux opens it to the codec HAL's domain
 # and no other (codec2.cil), and nobody may write it. Every process that draws with the GPU maps
 # its own graphics memory: SELinux opens the graphics device as it opens the GPU's, and the
 # driver lets each file map only the grants whose keys the host's renderer gave that process.
+# The agent, an app with a uid of its own, maps the print documents' device: every user may open
+# it, and SELinux opens it to the agent's domain and no other (memory.cil).
 on early-boot
     chmod 0444 /dev/dsa_video_pictures
     chmod 0666 /dev/dsa_graphics_memory
+    chmod 0666 /dev/dsa_print_documents
 
 # A second zram device for memory the guest gains after boot. fs_mgr sizes zram0 once, from the
 # memory at boot, and a device in use cannot be resized, so a guest that grew would fill zram0

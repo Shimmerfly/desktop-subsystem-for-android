@@ -1361,8 +1361,7 @@ impl Compositor {
             .name("dsa-wm-print-jobs".into())
             .spawn(move || {
                 let printer = Arc::new(print::WindowsPrinter);
-                let spool = print::default_spool_dir();
-                print::serve(connector, printer, spool, stop, logger);
+                print::serve(connector, printer, stop, logger);
             })
             .map_err(|e| {
                 note(
