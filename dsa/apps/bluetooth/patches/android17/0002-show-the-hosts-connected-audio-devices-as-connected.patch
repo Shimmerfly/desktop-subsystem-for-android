@@ -99,7 +99,7 @@ diff --git a/android/app/src/com/android/bluetooth/btservice/DsaHostLink.java b/
          sLink = link;
      }
  
-@@ -158,4 +202,147 @@
+@@ -158,4 +202,151 @@
          mService.getBluetoothHciVendorSpecificNativeInterface()
                  .sendCommand(OCF_GATT_SERVICE, parameters, cookie.get());
      }
@@ -156,28 +156,32 @@ diff --git a/android/app/src/com/android/bluetooth/btservice/DsaHostLink.java b/
 +        for (BluetoothDevice device : devices) {
 +            int was = before.getOrDefault(device, 0);
 +            int now = after.getOrDefault(device, 0);
-+            announce(device, HOST_AUDIO_A2DP, BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED, was, now);
-+            announce(
-+                    device,
-+                    HOST_AUDIO_HEADSET,
-+                    BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
-+                    was,
-+                    now);
++            // Each broadcast names its action where its intent is made, as the profiles' own do,
++            // so the build's permission check can see which protected broadcast it sends.
++            if (changed(HOST_AUDIO_A2DP, was, now)) {
++                Intent intent = new Intent(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
++                describe(intent, device, HOST_AUDIO_A2DP, was, now);
++                mService.sendBroadcast(intent, BLUETOOTH_CONNECT);
++            }
++            if (changed(HOST_AUDIO_HEADSET, was, now)) {
++                Intent intent = new Intent(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
++                describe(intent, device, HOST_AUDIO_HEADSET, was, now);
++                mService.sendBroadcast(intent, BLUETOOTH_CONNECT);
++            }
 +        }
 +    }
 +
-+    private void announce(BluetoothDevice device, int profile, String action, int was, int now) {
++    private static boolean changed(int profile, int was, int now) {
++        return ((was ^ now) & profile) != 0;
++    }
++
++    private static void describe(Intent intent, BluetoothDevice device, int profile, int was, int now) {
 +        boolean before = (was & profile) != 0;
 +        boolean after = (now & profile) != 0;
-+        if (before == after) {
-+            return;
-+        }
-+        Intent intent = new Intent(action);
 +        intent.putExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, before ? STATE_CONNECTED : STATE_DISCONNECTED);
 +        intent.putExtra(BluetoothProfile.EXTRA_STATE, after ? STATE_CONNECTED : STATE_DISCONNECTED);
 +        intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device);
 +        intent.addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
-+        mService.sendBroadcast(intent, BLUETOOTH_CONNECT);
 +    }
 +
 +    /** The host's audio devices connected over `profile` (BluetoothProfile's), while on. */
