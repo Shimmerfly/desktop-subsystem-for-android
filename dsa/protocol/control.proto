@@ -2237,10 +2237,10 @@ message SensorReadings {
 // in the user's session, which does them with the host's Bluetooth API. The host's adapter is
 // never handed to the guest, so the host and its other Bluetooth devices keep it.
 //
-// Nothing of Bluetooth runs while the guest does not use it. The agent says when an app that
-// uses Bluetooth is open, and the HAL says when Android's stack runs (BluetoothUse, which
-// dsa-channeld sends for both together); the host watches its adapter and does Bluetooth only
-// while one of them does.
+// Nothing of Bluetooth runs while the guest does not use it. The agent says when an app uses
+// Bluetooth (with a window open, in the background, or for a companion device), and the HAL
+// says when Android's stack runs (BluetoothUse, which dsa-channeld sends for both together); the
+// host watches its adapter and does Bluetooth only while one of them does.
 //
 // Addresses are 48-bit values with the first octet of the printed form most significant
 // (AA:BB:CC:DD:EE:FF is 0xAABBCCDDEEFF). UUIDs are 16 octets in the order they are printed.
@@ -2306,11 +2306,17 @@ message HostBluetoothDevice {
 
 // Guest to host, from dsa-channeld: what the guest's processes want of Bluetooth together. It
 // is sent when that changes, when the host connects, and when a process that wanted it dies.
+//
+// dsa-channeld also hands the joint message to the guest's processes that use Bluetooth, so the
+// agent hears `busy` from the HAL without asking.
 message BluetoothUse {
-  // An app that uses Bluetooth is open: the host watches its adapter and its paired devices.
+  // An app uses Bluetooth: the host watches its adapter and its paired devices.
   bool radio = 1;
   // Android's Bluetooth stack runs: the host serves the HAL's requests.
   bool hal = 2;
+  // Android's stack holds something an app asked for: a scan, a connection or one it waits for,
+  // an advertisement, or a GATT server it serves. The agent keeps the adapter on while it does.
+  bool busy = 3;
 }
 
 // Host to guest: the host's adapter and the devices paired with it. Sent when the guest starts
@@ -2322,6 +2328,9 @@ message HostBluetoothAdapter {
   repeated HostBluetoothDevice paired = 4;
   // Why the radio is not on, in words for the logs.
   string detail = 5;
+  // The host can play the low energy peripheral role: advertise and serve GATT. Without it the
+  // guest's controller offers neither, and Android's apps see no advertiser.
+  bool peripheral = 6;
 }
 
 // Guest to host, from the HAL: the discovery the stack runs now. Both false stops it.
@@ -2354,6 +2363,17 @@ message BluetoothConnect {
   uint64 address = 2;
   BluetoothAddressType address_type = 3;
   BluetoothTransport transport = 4;
+  // Over low energy: the host waits for the device to come in reach, from its own reconnection
+  // event, instead of failing at once, until it connects or the guest cancels the request
+  // (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+  bool wait = 5;
+}
+
+// Guest to host, from the HAL: the stack no longer waits for the connection a BluetoothConnect
+// asked for. The host stops waiting and answers that request with BLUETOOTH_OUTCOME_FAILED, or
+// lets go of the connection if it was made meanwhile.
+message BluetoothConnectCancel {
+  uint32 request_id = 1;
 }
 
 // An RFCOMM service of a BR/EDR device. `channel` is its server channel (1 to 30).
@@ -2384,6 +2404,13 @@ message BluetoothGattAttribute {
   uint32 end_handle = 5;
   // A characteristic's value handle.
   uint32 value_handle = 6;
+  // In a database the guest serves: the permissions the stack gave a characteristic's value or
+  // a descriptor, as Android's BluetoothGattCharacteristic and BluetoothGattDescriptor number
+  // them (read 0x01, read encrypted 0x02, read encrypted with protection from a man in the
+  // middle 0x04, write 0x10, write encrypted 0x20, write encrypted with that protection 0x40,
+  // signed write 0x80, signed write with that protection 0x100). The host's GATT server asks a
+  // central for the same protection before it passes a request on.
+  uint32 permissions = 7;
 }
 
 // Host to guest: the answer to a BluetoothConnect. `link` names the connection from now on.
@@ -2498,6 +2525,123 @@ message BluetoothName {
   uint32 request_id = 1;
   BluetoothOutcome outcome = 2;
   string name = 3;
+}
+
+// The low energy peripheral role: an app advertises (BluetoothLeAdvertiser) and serves GATT
+// (BluetoothGattServer) through the host's adapter. The HAL sees both as the stack drives its
+// controller: the advertisement as HCI commands, and the GATT server's database as the image's
+// Bluetooth app hands each service over while the stack adds it (a vendor-specific HCI
+// command). The host advertises and publishes the database with its own Bluetooth, and every
+// request a remote central makes of it comes back to the stack as that central's own requests
+// over a connection of its own, so the app's callbacks name the central that made them.
+
+// Guest to host, from the HAL: what one of the stack's advertising sets advertises now. `on`
+// false stops that set. Each set advertises on its own, as on a phone's controller.
+message BluetoothAdvertise {
+  bool on = 1;
+  // Centrals may connect: the GATT database is served.
+  bool connectable = 2;
+  // Centrals may ask for the scan response.
+  bool scannable = 3;
+  // The advertising data and the scan response as the stack set them: length, type, data, and
+  // so on (31 octets at most each).
+  bytes data = 4;
+  bytes scan_response = 5;
+  // The set, as the stack numbers its advertising instances (0 to 15).
+  uint32 set = 6;
+}
+
+// Guest to host, from the HAL: the database of the stack's GATT server, the services apps
+// added, in handle order, with the stack's own handles (a characteristic's `value_handle`, a
+// descriptor's handle). Sent whenever an app adds or removes a service, whether or not it
+// advertises: the host publishes it at once. The stack's own GAP and GATT services are not in
+// it; the host has its own. Empty: no app serves GATT.
+message BluetoothServe {
+  repeated BluetoothGattAttribute attributes = 1;
+}
+
+enum BluetoothCentralRequestKind {
+  BLUETOOTH_CENTRAL_REQUEST_KIND_UNSPECIFIED = 0;
+  BLUETOOTH_CENTRAL_REQUEST_KIND_READ = 1;
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE = 2;
+  // A write the central wants no answer to; the guest answers none.
+  BLUETOOTH_CENTRAL_REQUEST_KIND_WRITE_WITHOUT_RESPONSE = 3;
+  // The central turned the characteristic's notifications or indications on or off, at
+  // `handle` (its value); `subscription` is the configuration's bits (1 notify, 2 indicate).
+  BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE = 4;
+}
+
+// Host to guest: a remote central's request of the database the guest serves. The HAL makes it
+// of the stack over that central's connection, which it opens first if there is none.
+message BluetoothCentralRequest {
+  uint32 request_id = 1;
+  uint64 central = 2;
+  BluetoothAddressType central_type = 3;
+  BluetoothCentralRequestKind kind = 4;
+  // The stack's handle of the attribute.
+  uint32 handle = 5;
+  uint32 offset = 6;
+  bytes value = 7;
+  uint32 subscription = 8;
+  // The central's ATT MTU, as the host agreed it.
+  uint32 mtu = 9;
+  // How the central's connection to the host is protected, as far as the host knows. The HAL
+  // gives the central's connection to the stack the same protection before it makes the
+  // request, as a phone's controller reports a link's encryption, so the stack grants or
+  // refuses an attribute that asks for encryption as a phone would.
+  BluetoothLinkSecurity security = 10;
+}
+
+// The protection of a remote central's connection to the host.
+enum BluetoothLinkSecurity {
+  // Not known to be encrypted.
+  BLUETOOTH_LINK_SECURITY_NONE = 0;
+  // Encrypted with a key from a pairing without protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_ENCRYPTED = 1;
+  // Encrypted with a key from a pairing with protection from a man in the middle.
+  BLUETOOTH_LINK_SECURITY_AUTHENTICATED = 2;
+}
+
+// Guest to host, from the HAL: the stack's answer to a BluetoothCentralRequest. `att_error` is
+// the ATT error the stack answered with, or 0.
+message BluetoothCentralAnswer {
+  uint32 request_id = 1;
+  uint32 att_error = 2;
+  bytes value = 3;
+}
+
+// Host to guest: a remote central disconnected from the host.
+message BluetoothCentralGone {
+  uint64 central = 1;
+}
+
+// Guest to host, from the HAL: the stack notifies or indicates a characteristic's value to a
+// central (BluetoothGattServer.notifyCharacteristicChanged). The host answers with
+// BluetoothServerNotified once the central has it (for an indication, once it confirmed).
+message BluetoothServerNotify {
+  uint32 request_id = 1;
+  uint64 central = 2;
+  // The stack's handle of the characteristic's value.
+  uint32 handle = 3;
+  bytes value = 4;
+  bool indication = 5;
+}
+
+// Host to guest: the answer to a BluetoothServerNotify.
+message BluetoothServerNotified {
+  uint32 request_id = 1;
+  BluetoothOutcome outcome = 2;
+}
+
+// Guest to host, from the HAL: the connection parameters the stack asked for on a low energy
+// connection (an app's requestConnectionPriority), in HCI units: the longest interval (1.25 ms
+// steps), the latency, and the supervision timeout (10 ms steps). The host asks its own
+// Bluetooth for the nearest it offers.
+message BluetoothLinkParameters {
+  uint32 link = 1;
+  uint32 interval_max = 2;
+  uint32 latency = 3;
+  uint32 timeout = 4;
 }
 
 // Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
@@ -4218,6 +4362,15 @@ message Envelope {
     BluetoothPaired bluetooth_paired = 818;
     BluetoothNameRequest bluetooth_name_request = 819;
     BluetoothName bluetooth_name = 820;
+    BluetoothConnectCancel bluetooth_connect_cancel = 821;
+    BluetoothAdvertise bluetooth_advertise = 822;
+    BluetoothServe bluetooth_serve = 823;
+    BluetoothCentralRequest bluetooth_central_request = 824;
+    BluetoothCentralAnswer bluetooth_central_answer = 825;
+    BluetoothCentralGone bluetooth_central_gone = 826;
+    BluetoothServerNotify bluetooth_server_notify = 827;
+    BluetoothServerNotified bluetooth_server_notified = 828;
+    BluetoothLinkParameters bluetooth_link_parameters = 829;
     GuestDiskSpaceQuery guest_disk_space_query = 830;
     GuestDiskSpace guest_disk_space = 831;
     GuestDiskReserve guest_disk_reserve = 832;

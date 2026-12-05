@@ -44,13 +44,15 @@ class BluetoothHci : public hal::BnBluetoothHci {
    private:
     void deliver();
     void run();
+    // Wakes the timekeeping thread; called with the controller locked.
+    void moved();
     void stop();
     static void onStackDied(void* cookie);
 
     std::function<bool(const std::vector<uint8_t>&)> mSendToHost;
     // The controller and the stack's callbacks.
     std::mutex mMutex;
-    Controller mController;
+    Controller mController{Controller::kCentralBondFile};
     std::shared_ptr<hal::IBluetoothHciCallbacks> mCallbacks;
     bool mOpen = false;
     bool mInitialized = false;
@@ -59,6 +61,7 @@ class BluetoothHci : public hal::BnBluetoothHci {
     // The thread that tells the stack the controller is ready, and keeps time.
     std::thread mTicker;
     std::condition_variable mWake;
+    bool mMoved = false;
     ndk::ScopedAIBinder_DeathRecipient mDeath;
 };
 

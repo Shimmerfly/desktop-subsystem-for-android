@@ -33,6 +33,14 @@ def disabled_angle_features(props):
     return lines[0].split(":") if lines else []
 
 
+def bluetooth_hal(arch):
+    """A dsa-bluetooth for `arch` that links what the real one does: the platform's C libraries
+    and its BoringSSL."""
+    machine = {"x86_64": 62, "arm64": 183}[arch]
+    return KeyMintImageTests._elf(machine, ["libbinder_ndk.so", "libcrypto.so", "liblog.so", "libc.so", "libdl.so"],
+                                  b"dsa-bluetooth")
+
+
 class ImageLayoutTests(unittest.TestCase):
     def test_nfr2_the_cached_process_limit_applies_where_android_17_reads_it(self):
         # Android 17 takes the limit from the device configuration, which the agent sets, and
@@ -2169,11 +2177,14 @@ class ImageLayoutTests(unittest.TestCase):
                     root = Path(tmp)
                     source = root / "target-files.zip"
                     bluetooth = root / "dsa-bluetooth"
-                    bluetooth.write_bytes(b"\x7fELF bluetooth")
+                    hal = bluetooth_hal(arch)
+                    bluetooth.write_bytes(hal)
                     channeld = root / "dsa-channeld"
                     channeld.write_bytes(b"\x7fELF channeld")
                     with zipfile.ZipFile(source, "w") as archive:
                         archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                        # The platform's BoringSSL, which the HAL links for LE pairing.
+                        archive.writestr("VENDOR/lib64/libcrypto.so", b"libcrypto")
                         archive.writestr("VENDOR/apex/com.google.cf.bt.apex", b"apex")
                         archive.writestr("META/apexkeys.txt", 'name="com.google.cf.bt.apex" public_key="a"\n')
                         archive.writestr("META/vendor_filesystem_config.txt",
@@ -2186,8 +2197,12 @@ class ImageLayoutTests(unittest.TestCase):
                         names = archive.namelist()
                         self.assertNotIn("VENDOR/apex/com.google.cf.bt.apex", names)
                         self.assertNotIn("cf.bt", archive.read("META/apexkeys.txt").decode())
-                        self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), b"\x7fELF bluetooth")
+                        self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), hal)
                         rc = archive.read("VENDOR/etc/init/dsa-bluetooth.rc").decode()
+                        # The keys it paired the stack with outlive the HAL's process, in a folder
+                        # init makes for the bluetooth user and labels for the Bluetooth HAL alone.
+                        self.assertIn("on post-fs-data\n    mkdir /data/vendor/dsa_bluetooth 0700 bluetooth bluetooth\n",
+                                      rc)
                         self.assertIn("service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth", rc)
                         self.assertIn("interface aidl android.hardware.bluetooth.IBluetoothHci/default", rc)
                         self.assertIn("    disabled\n", rc)
@@ -2208,11 +2223,46 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
                                       policy)
                         self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        self.assertIn("/data/vendor/dsa_bluetooth(/.*)? u:object_r:dsa_bluetooth_data_file:s0",
+                                      contexts.splitlines())
+                        self.assertIn("(typeattributeset data_file_type (dsa_bluetooth_data_file))", policy)
+                        self.assertIn("(allow vendor_init dsa_bluetooth_data_file (dir (create", policy)
+                        self.assertIn("(allow hal_bluetooth_server dsa_bluetooth_data_file (file (create read write "
+                                      "open getattr setattr unlink rename)))", policy)
+                        # No other domain is given the folder.
+                        self.assertEqual(
+                            {line.split()[1] for line in policy.splitlines()
+                             if line.startswith("(allow ") and "dsa_bluetooth_data_file (" in line},
+                            {"init", "vendor_init", "hal_bluetooth_server"})
                         features = archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode()
                         for feature in make_image.BLUETOOTH_FEATURES:
                             self.assertNotIn(f'<unavailable-feature name="{feature}" />', features)
                         # The other withdrawn features stay withdrawn.
                         self.assertIn('<unavailable-feature name="android.hardware.nfc" />', features)
+
+    def test_fr26_a_bluetooth_hal_needing_a_library_the_vendor_lacks_is_refused(self):
+        # The HAL links the platform's BoringSSL for LE pairing. Every supported release's vendor
+        # partition carries libcrypto.so; one that did not would leave Android a HAL the linker
+        # stops, so the image is not made.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for major in supported["supported_majors"]:
+            for arch in ["x86_64", "arm64"]:
+                with self.subTest(android=major, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / "target-files.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                    bluetooth = root / "dsa-bluetooth"
+                    bluetooth.write_bytes(bluetooth_hal(arch))
+                    channeld = root / "dsa-channeld"
+                    channeld.write_bytes(b"\x7fELF channeld")
+                    with self.assertRaisesRegex(ValueError, "needs libcrypto.so"):
+                        make_image.modify(source, root / "modified.zip", channeld=channeld,
+                                          bluetooth_hal=bluetooth, arch=arch)
+        self.assertEqual(make_image.bluetooth_library_problems(bluetooth_hal("x86_64"), ["VENDOR/lib64/libcrypto.so"]),
+                         [])
+        self.assertEqual(make_image.bluetooth_library_problems(b"not an ELF file", []),
+                         ["the Bluetooth HAL is not an ELF file whose libraries can be read"])
 
     def test_fr26_the_bluetooth_hal_needs_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4292,6 +4342,44 @@ class SettingsWithoutBluetoothTests(unittest.TestCase):
         # Started at boot, it would hold memory while no app uses Bluetooth.
         self.assertIn("would run while no app uses Bluetooth", outputs[1])
 
+    def test_fr26_check_image_rejects_a_bluetooth_hal_without_its_bond_folder(self):
+        # The HAL keeps what names the keys it paired the stack with in a folder of its own; an
+        # image without the folder, its label or its rules would have it forget them whenever it
+        # stops, and the stack would be paired again.
+        check_script = Path(__file__).with_name("check-image.py")
+        policy = (Path(make_image.__file__).parent / "sepolicy/bluetooth.cil").read_text()
+        rc = (Path(make_image.__file__).parents[1] / "bluetooth/dsa-bluetooth.rc").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            outputs = []
+            for whole in [False, True]:
+                with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                    archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                    archive.writestr("META/apkcerts.txt", "")
+                    archive.writestr("VENDOR/bin/hw/dsa-bluetooth", bluetooth_hal("x86_64"))
+                    archive.writestr("VENDOR/etc/init/dsa-bluetooth.rc",
+                                     rc if whole else rc.replace(make_image.BLUETOOTH_DATA_MKDIR + "\n", ""))
+                    archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                     make_image.BLUETOOTH_DATA_CONTEXT + "\n" if whole else "")
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", policy if whole else "(type init)\n")
+                outputs.append(subprocess.run(
+                    [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                    capture_output=True,
+                    text=True,
+                ).stdout)
+        self.assertIn("dsa-bluetooth.rc does not make /data/vendor/dsa_bluetooth", outputs[0])
+        self.assertIn("vendor_file_contexts lacks \"/data/vendor/dsa_bluetooth", outputs[0])
+        self.assertIn("does not let the Bluetooth HAL keep its file", outputs[0])
+        for problem in ["does not make /data/vendor/dsa_bluetooth", "lacks \"/data/vendor/dsa_bluetooth",
+                        "does not let the Bluetooth HAL keep its file"]:
+            self.assertNotIn(problem, outputs[1])
+
     def test_fr1_compiled_xml_that_is_not_xml_is_refused(self):
         with self.assertRaises(ValueError):
             make_image.remove_xml_elements(b"\x02\x00\x0c\x00" + b"\0" * 8, "controller", {MEDIA_OUTPUT})
@@ -6273,6 +6361,48 @@ class ListBottomRoomTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(files["priv-app/PermissionController@BP4A/PermissionController.apk"])) as apk:
             found = layout_attributes(apk.read(PREFERENCE_LIST))
         self.assertIn(("paddingBottom", TYPE_DIMENSION, dp(make_image.SETTINGS_LIST_END_DP)), found[0][2])
+
+    @staticmethod
+    def bluetooth_apex(app):
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as image:
+            image.writestr("apex_manifest.pb", b"manifest")
+            image.writestr("app/Bluetooth/Bluetooth.apk", app)
+            image.writestr("lib64/libbluetooth_jni.so", b"stack")
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", b"build info")
+            outer.writestr("apex_payload.img", payload.getvalue())
+        return apex.getvalue()
+
+    def test_fr26_an_app_can_advertise_and_serve_gatt_the_patched_bluetooth_app_goes_into_its_apex(self):
+        app, = make_image.module_apps()
+        self.assertEqual(app["name"], "bluetooth")
+        self.assertTrue(make_image.in_apex(app))
+        self.assertEqual(make_image.apex_members(app),
+                         ["SYSTEM/apex/com.android.bt.apex", "SYSTEM/apex/com.android.bt.capex"])
+        # Not a default app: it keeps the build's configuration and replaces nothing.
+        self.assertNotIn(app, make_image.default_apps())
+        self.assertEqual(app["replaces"], [])
+        name = "SYSTEM/apex/com.android.bt.apex"
+        payloads = {app["image"]: (app, b"patched")}
+        self.assertEqual(make_image.apex_app_for(name, payloads), (app, b"patched"))
+        self.assertIsNone(make_image.apex_app_for("SYSTEM/apex/com.android.permission.apex", payloads))
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", self.fake_apex_tools(calls)):
+            edited = make_image.edit_apex_app(self.bluetooth_apex(b"published"), name, app,
+                                              Path(tmp) / "otatools", Path(tmp), b"patched")
+        with zipfile.ZipFile(io.BytesIO(edited)) as outer,                 zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
+            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), b"patched")
+            # The stack's native half is the published build's own.
+            self.assertEqual(payload.read("lib64/libbluetooth_jni.so"), b"stack")
+        self.assertTrue(any(Path(c[0]).name == "apexer" for c in calls))
+        # Without otatools nothing can pack it again: it is left as it is.
+        published = self.bluetooth_apex(b"published")
+        with patch.object(make_image, "run") as run:
+            self.assertEqual(make_image.edit_apex_app(published, name, app, None, Path("."), b"patched"), published)
+        run.assert_not_called()
 
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
@@ -11778,8 +11908,10 @@ class SystemScreensTests(unittest.TestCase):
         self.apps = make_image.system_screen_apps()
         self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
         self.files["SYSTEM/apex/com.android.permission.apex"] = b"apex"
+        # The module apps are checked the same way: the Bluetooth app is in the Bluetooth APEX.
+        self.files["SYSTEM/apex/com.android.bt.capex"] = b"apex"
         self.records = [{**make_image.default_app_provenance(app, self.ANDROID), "image": app["image"]}
-                        for app in self.apps]
+                        for app in self.apps + make_image.module_apps()]
 
     def problems(self, files=None, records="same"):
         files = self.files if files is None else files
@@ -11823,6 +11955,19 @@ class SystemScreensTests(unittest.TestCase):
         self.assertTrue(any("is com.example, not com.android.packageinstaller" in p for p in self.problems(renamed)))
         no_apex = {k: v for k, v in self.files.items() if "apex" not in k}
         self.assertTrue(any("no permission APEX" in p for p in self.problems(no_apex)))
+
+    def test_fr26_the_image_check_refuses_the_published_bluetooth_app(self):
+        # The published app hands the controller no GATT database: the image needs DSA's.
+        records = [r for r in self.records if r["name"] != "bluetooth"]
+        self.assertTrue(any("does not say what the Bluetooth app was built from" in p
+                            for p in self.problems(records=records)))
+        stale = [dict(r) for r in self.records]
+        for record in stale:
+            if record["name"] == "bluetooth":
+                record["patches"] = {"android17/0001-hand-the-gatt-servers-database-to-the-controller.patch": "0" * 64}
+        self.assertTrue(any("the Bluetooth app was built from another source" in p for p in self.problems(records=stale)))
+        no_apex = {k: v for k, v in self.files.items() if "com.android.bt" not in k}
+        self.assertTrue(any("no Bluetooth APEX, so it has no Bluetooth app" in p for p in self.problems(no_apex)))
 
     def test_fr34_system_screens_are_signed_on_their_own_partition_and_keep_their_configuration(self):
         by_name = {app["name"]: app for app in self.apps}

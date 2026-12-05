@@ -4,7 +4,8 @@
 # - the frozen AIDL definition of the HAL it serves (android.hardware.bluetooth version 1, the
 #   newest the compatibility matrix of every supported image accepts);
 # - libbinder_ndk's C++ headers, which the NDK does not ship;
-# - the protobuf-lite runtime matching the protoc that generated dsa/protocol/cpp/generated.
+# - the protobuf-lite runtime matching the protoc that generated dsa/protocol/cpp/generated;
+# - BoringSSL's headers, for the platform's libcrypto, which the HAL links for LE pairing.
 #
 #   dsa/guest/bluetooth/fetch.sh [scratch dir]
 #
@@ -53,3 +54,16 @@ fi
 git -C "$protobuf_dir" fetch --depth=1 --no-tags origin "$protobuf_revision"
 git -C "$protobuf_dir" checkout --detach "$protobuf_revision"
 git -C "$protobuf_dir" reset --hard "$protobuf_revision"
+
+# android-16.0.0_r1's external/boringssl (the commit the framework lock pins for Android 16):
+# only the headers. The HAL calls functions whose signatures both supported releases' libcrypto
+# share, and the image build checks that the vendor partition of each carries libcrypto.so.
+boringssl_dir="$scratch/boringssl"
+boringssl_revision="1e3b727981831886a0910cd9e82d5bbee4cc7029"
+if [[ ! -d "$boringssl_dir/.git" ]]; then
+    git clone --filter=blob:none --no-checkout         https://android.googlesource.com/platform/external/boringssl "$boringssl_dir"
+fi
+git -C "$boringssl_dir" sparse-checkout set --no-cone 'src/include/'
+git -C "$boringssl_dir" fetch --depth=1 --no-tags origin "$boringssl_revision"
+git -C "$boringssl_dir" checkout --detach "$boringssl_revision"
+git -C "$boringssl_dir" reset --hard "$boringssl_revision"

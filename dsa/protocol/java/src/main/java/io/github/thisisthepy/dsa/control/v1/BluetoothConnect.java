@@ -154,6 +154,50 @@ public  final class BluetoothConnect extends
     transport_ = 0;
   }
 
+  public static final int WAIT_FIELD_NUMBER = 5;
+  private boolean wait_;
+  /**
+   * <pre>
+   * Over low energy: the host waits for the device to come in reach, from its own reconnection
+   * event, instead of failing at once, until it connects or the guest cancels the request
+   * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+   * </pre>
+   *
+   * <code>bool wait = 5;</code>
+   * @return The wait.
+   */
+  @java.lang.Override
+  public boolean getWait() {
+    return wait_;
+  }
+  /**
+   * <pre>
+   * Over low energy: the host waits for the device to come in reach, from its own reconnection
+   * event, instead of failing at once, until it connects or the guest cancels the request
+   * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+   * </pre>
+   *
+   * <code>bool wait = 5;</code>
+   * @param value The wait to set.
+   */
+  private void setWait(boolean value) {
+    
+    wait_ = value;
+  }
+  /**
+   * <pre>
+   * Over low energy: the host waits for the device to come in reach, from its own reconnection
+   * event, instead of failing at once, until it connects or the guest cancels the request
+   * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+   * </pre>
+   *
+   * <code>bool wait = 5;</code>
+   */
+  private void clearWait() {
+    
+    wait_ = false;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.BluetoothConnect parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -402,6 +446,52 @@ public  final class BluetoothConnect extends
       return this;
     }
 
+    /**
+     * <pre>
+     * Over low energy: the host waits for the device to come in reach, from its own reconnection
+     * event, instead of failing at once, until it connects or the guest cancels the request
+     * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+     * </pre>
+     *
+     * <code>bool wait = 5;</code>
+     * @return The wait.
+     */
+    @java.lang.Override
+    public boolean getWait() {
+      return instance.getWait();
+    }
+    /**
+     * <pre>
+     * Over low energy: the host waits for the device to come in reach, from its own reconnection
+     * event, instead of failing at once, until it connects or the guest cancels the request
+     * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+     * </pre>
+     *
+     * <code>bool wait = 5;</code>
+     * @param value The wait to set.
+     * @return This builder for chaining.
+     */
+    public Builder setWait(boolean value) {
+      copyOnWrite();
+      instance.setWait(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Over low energy: the host waits for the device to come in reach, from its own reconnection
+     * event, instead of failing at once, until it connects or the guest cancels the request
+     * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+     * </pre>
+     *
+     * <code>bool wait = 5;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearWait() {
+      copyOnWrite();
+      instance.clearWait();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.BluetoothConnect)
   }
   @java.lang.Override
@@ -422,10 +512,11 @@ public  final class BluetoothConnect extends
             "address_",
             "addressType_",
             "transport_",
+            "wait_",
           };
           java.lang.String info =
-              "\u0000\u0004\u0000\u0000\u0001\u0004\u0004\u0000\u0000\u0000\u0001\u000b\u0002\u0003" +
-              "\u0003\f\u0004\f";
+              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0000\u0000\u0001\u000b\u0002\u0003" +
+              "\u0003\f\u0004\f\u0005\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

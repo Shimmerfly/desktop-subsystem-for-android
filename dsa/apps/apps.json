@@ -1,5 +1,5 @@
 {
-  "comment": "The default apps of the guest image: where each one's source is pinned, the patches and design files apps.py lays over it, how it is built, and where make-image.py puts it. The LineageOS apps come from their lineage-24.0 branch, pinned to a commit; DocumentsUI comes from AOSP at the commit each image's own build was made from (the build's manifest_<build_id>.xml names it), so it matches the framework it runs on. Move a pin by changing its commit and checking that the app's patches still apply (apps.py fetch). The system screens (role \"system\": Settings, PermissionController, PackageInstaller and the share sheet) are AOSP apps too, built the same way at the image's own pins with DSA's design, and stand in place of the published ones. `libraries` are folders of the tree that several of them build from (SettingsLib), patched once before them.",
+  "comment": "The default apps of the guest image: where each one's source is pinned, the patches and design files apps.py lays over it, how it is built, and where make-image.py puts it. The LineageOS apps come from their lineage-24.0 branch, pinned to a commit; DocumentsUI comes from AOSP at the commit each image's own build was made from (the build's manifest_<build_id>.xml names it), so it matches the framework it runs on. Move a pin by changing its commit and checking that the app's patches still apply (apps.py fetch). The system screens (role \"system\": Settings, PermissionController, PackageInstaller and the share sheet) are AOSP apps too, built the same way at the image's own pins with DSA's design, and stand in place of the published ones. `libraries` are folders of the tree that several of them build from (SettingsLib), patched once before them. The Bluetooth module's app (role \"module\") is built the same way at the image's own pins, with patches per Android version (patches/<android>/), and stands in place of the published one inside the Bluetooth APEX: it hands the stack's GATT server database to the guest's Bluetooth HAL and shows the host's connected audio devices to apps as connected.",
   "branch": "lineage-24.0",
   "apps": [
     {
@@ -294,6 +294,38 @@
       "design_files": [],
       "image": "SYSTEM/priv-app/IntentResolver/IntentResolver.apk",
       "certificate": "platform",
+      "replaces": [],
+      "sysconfig": [],
+      "default_permissions": []
+    },
+    {
+      "name": "bluetooth",
+      "label": "Bluetooth",
+      "package": "com.android.bluetooth",
+      "role": "module",
+      "upstream": "AOSP Bluetooth",
+      "url": "https://android.googlesource.com/platform/packages/modules/Bluetooth",
+      "commits": {
+        "android16": "5323f31677c7dfa04de2e6e9fce1012ef4edaff2",
+        "android17": "c77db469de80f86660bc053bec4dee0c5d4b947c"
+      },
+      "build": {
+        "kind": "aosp",
+        "project": "packages/modules/Bluetooth",
+        "tree_path": "packages/modules/Bluetooth",
+        "module": "Bluetooth",
+        "apex": "com.android.bt",
+        "apk_patterns": [
+          "/android/app/Bluetooth/android_common_apex[0-9]+/Bluetooth[.]apk$",
+          "/android/app/Bluetooth/android_common_com[.]android[.]bt/Bluetooth[.]apk$"
+        ],
+        "java": "android/app/src",
+        "res": "android/app/res",
+        "preference": false
+      },
+      "libraries": [],
+      "design_files": [],
+      "image": "SYSTEM/apex/com.android.bt.apex/Bluetooth.apk",
       "replaces": [],
       "sysconfig": [],
       "default_permissions": []

@@ -29,6 +29,13 @@ use dsa_protocol::control::{
     WidgetFrame, WidgetList, WidgetPointer, WidgetProvider, WidgetProviders, WidgetReconfigured,
     WidgetUpdated,
 };
+use dsa_protocol::control::{
+    BluetoothAddressType, BluetoothAdvertise, BluetoothCentralAnswer, BluetoothCentralGone,
+    BluetoothCentralRequest, BluetoothCentralRequestKind, BluetoothConnect, BluetoothConnectCancel,
+    BluetoothGattAttribute, BluetoothGattKind, BluetoothLinkParameters, BluetoothLinkSecurity,
+    BluetoothOutcome, BluetoothRadio, BluetoothServe, BluetoothServerNotified,
+    BluetoothServerNotify, BluetoothTransport, HostBluetoothAdapter,
+};
 use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUse};
 use dsa_protocol::control::{
     CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
@@ -664,6 +671,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::BluetoothUse(BluetoothUse {
                 radio: false,
                 hal: true,
+                busy: false,
             })),
         ),
         (
@@ -673,6 +681,171 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 handle: 3,
                 value: vec![0x57],
                 indication: false,
+            })),
+        ),
+        (
+            "bluetooth_use_busy",
+            wrap(Body::BluetoothUse(BluetoothUse {
+                radio: true,
+                hal: true,
+                busy: true,
+            })),
+        ),
+        (
+            "host_bluetooth_adapter_peripheral",
+            wrap(Body::HostBluetoothAdapter(HostBluetoothAdapter {
+                radio: BluetoothRadio::On as i32,
+                address: 0x0011_2233_4455,
+                peripheral: true,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_connect_wait",
+            wrap(Body::BluetoothConnect(BluetoothConnect {
+                request_id: 4,
+                address: 0xC47C_8D6A_3301,
+                address_type: BluetoothAddressType::Random as i32,
+                transport: BluetoothTransport::Le as i32,
+                wait: true,
+            })),
+        ),
+        (
+            "bluetooth_connect_cancel",
+            wrap(Body::BluetoothConnectCancel(BluetoothConnectCancel {
+                request_id: 4,
+            })),
+        ),
+        (
+            "bluetooth_advertise",
+            wrap(Body::BluetoothAdvertise(BluetoothAdvertise {
+                on: true,
+                connectable: true,
+                scannable: true,
+                data: vec![2, 0x01, 0x06, 3, 0x03, 0x0D, 0x18],
+                scan_response: b"\x05\x09Belt".to_vec(),
+                set: 1,
+            })),
+        ),
+        (
+            "bluetooth_serve",
+            wrap(Body::BluetoothServe(BluetoothServe {
+                attributes: vec![
+                    BluetoothGattAttribute {
+                        handle: 40,
+                        kind: BluetoothGattKind::PrimaryService as i32,
+                        uuid: bluetooth_uuid(0x180D),
+                        end_handle: 45,
+                        ..Default::default()
+                    },
+                    BluetoothGattAttribute {
+                        handle: 41,
+                        kind: BluetoothGattKind::Characteristic as i32,
+                        uuid: bluetooth_uuid(0x2A37),
+                        properties: 0x10,
+                        value_handle: 42,
+                        ..Default::default()
+                    },
+                    BluetoothGattAttribute {
+                        handle: 43,
+                        kind: BluetoothGattKind::Descriptor as i32,
+                        uuid: bluetooth_uuid(0x2902),
+                        ..Default::default()
+                    },
+                ],
+            })),
+        ),
+        (
+            "bluetooth_central_request",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 5,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Write as i32,
+                handle: 42,
+                value: vec![0x01, 0x02],
+                mtu: 185,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_central_request_subscribe",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 6,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Subscribe as i32,
+                handle: 42,
+                subscription: 2,
+                mtu: 185,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_central_request_secured",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 7,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Read as i32,
+                handle: 47,
+                mtu: 185,
+                security: BluetoothLinkSecurity::Authenticated as i32,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_serve_permissions",
+            wrap(Body::BluetoothServe(BluetoothServe {
+                attributes: vec![BluetoothGattAttribute {
+                    handle: 46,
+                    kind: BluetoothGattKind::Characteristic as i32,
+                    uuid: bluetooth_uuid(0x2A29),
+                    properties: 0x02,
+                    value_handle: 47,
+                    permissions: 0x02,
+                    ..Default::default()
+                }],
+            })),
+        ),
+        (
+            "bluetooth_central_answer",
+            wrap(Body::BluetoothCentralAnswer(BluetoothCentralAnswer {
+                request_id: 5,
+                att_error: 0x0E,
+                value: vec![0x00, 0x48],
+            })),
+        ),
+        (
+            "bluetooth_central_gone",
+            wrap(Body::BluetoothCentralGone(BluetoothCentralGone {
+                central: 0x5A10_2233_4455,
+            })),
+        ),
+        (
+            "bluetooth_server_notify",
+            wrap(Body::BluetoothServerNotify(BluetoothServerNotify {
+                request_id: 7,
+                central: 0x5A10_2233_4455,
+                handle: 42,
+                value: vec![0x00, 0x4B],
+                indication: true,
+            })),
+        ),
+        (
+            "bluetooth_server_notified",
+            wrap(Body::BluetoothServerNotified(BluetoothServerNotified {
+                request_id: 7,
+                outcome: BluetoothOutcome::Ok as i32,
+            })),
+        ),
+        (
+            "bluetooth_link_parameters",
+            wrap(Body::BluetoothLinkParameters(BluetoothLinkParameters {
+                link: 9,
+                interval_max: 12,
+                latency: 0,
+                timeout: 500,
             })),
         ),
         (
@@ -1701,6 +1874,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A UUID on the Bluetooth base, as the messages carry one: 16 octets in printed order.
+fn bluetooth_uuid(short: u16) -> Vec<u8> {
+    let [high, low] = short.to_be_bytes();
+    vec![
+        0, 0, high, low, 0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB,
+    ]
 }
 
 fn from_hex(text: &str) -> Vec<u8> {

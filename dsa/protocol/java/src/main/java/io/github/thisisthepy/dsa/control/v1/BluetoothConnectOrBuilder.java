@@ -40,4 +40,16 @@ public interface BluetoothConnectOrBuilder extends
    * @return The transport.
    */
   io.github.thisisthepy.dsa.control.v1.BluetoothTransport getTransport();
+
+  /**
+   * <pre>
+   * Over low energy: the host waits for the device to come in reach, from its own reconnection
+   * event, instead of failing at once, until it connects or the guest cancels the request
+   * (BluetoothConnectCancel). Android's stack waits so for a device it connects to on its own.
+   * </pre>
+   *
+   * <code>bool wait = 5;</code>
+   * @return The wait.
+   */
+  boolean getWait();
 }
