@@ -470,7 +470,10 @@ fn sync_clipboard(to_main: ToMain) -> DesktopCopies {
 /// The session bus's socket, to wait for when the bus cannot be reached: the path in
 /// `address` (`DBUS_SESSION_BUS_ADDRESS`, `unix:path=...`), else the standard place in the
 /// user's runtime folder. `None` for an abstract socket, which no folder shows.
-fn session_bus_socket(address: Option<&str>, runtime: Option<&std::path::Path>) -> Option<PathBuf> {
+pub(crate) fn session_bus_socket(
+    address: Option<&str>,
+    runtime: Option<&std::path::Path>,
+) -> Option<PathBuf> {
     match address {
         Some(address) => address.split(';').find_map(|one| {
             let rest = one.strip_prefix("unix:")?;
@@ -482,17 +485,24 @@ fn session_bus_socket(address: Option<&str>, runtime: Option<&std::path::Path>) 
     }
 }
 
-/// A connection to the desktop's notification service, made when the session bus can be
-/// reached and otherwise when its socket appears. `None` when the bus's socket cannot be
-/// watched (an abstract socket): nothing would say when it comes, so the caller gives up.
-fn notifier_when_ready(icons: &std::path::Path, warned: &mut bool) -> Option<Notifier> {
-    let socket = session_bus_socket(
+/// What tells that this session's bus has begun listening: its socket appearing, at the place
+/// `DBUS_SESSION_BUS_ADDRESS` names, else in the user's runtime folder. `None` for an abstract
+/// socket, which no folder shows.
+pub(crate) fn session_bus_starts() -> Option<SocketStarts> {
+    session_bus_socket(
         std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .as_deref(),
-    );
-    let mut starts = socket.map(SocketStarts::new);
+    )
+    .map(SocketStarts::new)
+}
+
+/// A connection to the desktop's notification service, made when the session bus can be
+/// reached and otherwise when its socket appears. `None` when the bus's socket cannot be
+/// watched (an abstract socket): nothing would say when it comes, so the caller gives up.
+fn notifier_when_ready(icons: &std::path::Path, warned: &mut bool) -> Option<Notifier> {
+    let mut starts = session_bus_starts();
     let never = dsa_transport::Stop::new();
     loop {
         if let Some(starts) = starts.as_mut() {
