@@ -2156,6 +2156,10 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertNotIn("cf.bt", archive.read("META/apexkeys.txt").decode())
                         self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), hal)
                         rc = archive.read("VENDOR/etc/init/dsa-bluetooth.rc").decode()
+                        # The keys it paired the stack with outlive the HAL's process, in a folder
+                        # init makes for the bluetooth user and labels for the Bluetooth HAL alone.
+                        self.assertIn("on post-fs-data\n    mkdir /data/vendor/dsa_bluetooth 0700 bluetooth bluetooth\n",
+                                      rc)
                         self.assertIn("service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth", rc)
                         self.assertIn("interface aidl android.hardware.bluetooth.IBluetoothHci/default", rc)
                         self.assertIn("    disabled\n", rc)
@@ -2176,6 +2180,17 @@ class ImageLayoutTests(unittest.TestCase):
                         self.assertIn("(allow hal_bluetooth_server dsa_channel_service (service_manager (find)))",
                                       policy)
                         self.assertIn("(allow dsa_channeld hal_bluetooth_server (binder (call transfer)))", policy)
+                        self.assertIn("/data/vendor/dsa_bluetooth(/.*)? u:object_r:dsa_bluetooth_data_file:s0",
+                                      contexts.splitlines())
+                        self.assertIn("(typeattributeset data_file_type (dsa_bluetooth_data_file))", policy)
+                        self.assertIn("(allow vendor_init dsa_bluetooth_data_file (dir (create", policy)
+                        self.assertIn("(allow hal_bluetooth_server dsa_bluetooth_data_file (file (create read write "
+                                      "open getattr setattr unlink rename)))", policy)
+                        # No other domain is given the folder.
+                        self.assertEqual(
+                            {line.split()[1] for line in policy.splitlines()
+                             if line.startswith("(allow ") and "dsa_bluetooth_data_file (" in line},
+                            {"init", "vendor_init", "hal_bluetooth_server"})
                         features = archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode()
                         for feature in make_image.BLUETOOTH_FEATURES:
                             self.assertNotIn(f'<unavailable-feature name="{feature}" />', features)
@@ -4245,6 +4260,44 @@ class SettingsWithoutBluetoothTests(unittest.TestCase):
         self.assertIn("android.hardware.bluetooth is still withdrawn", outputs[0])
         # Started at boot, it would hold memory while no app uses Bluetooth.
         self.assertIn("would run while no app uses Bluetooth", outputs[1])
+
+    def test_fr26_check_image_rejects_a_bluetooth_hal_without_its_bond_folder(self):
+        # The HAL keeps what names the keys it paired the stack with in a folder of its own; an
+        # image without the folder, its label or its rules would have it forget them whenever it
+        # stops, and the stack would be paired again.
+        check_script = Path(__file__).with_name("check-image.py")
+        policy = (Path(make_image.__file__).parent / "sepolicy/bluetooth.cil").read_text()
+        rc = (Path(make_image.__file__).parents[1] / "bluetooth/dsa-bluetooth.rc").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            outputs = []
+            for whole in [False, True]:
+                with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                    archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                    archive.writestr("META/apkcerts.txt", "")
+                    archive.writestr("VENDOR/bin/hw/dsa-bluetooth", bluetooth_hal("x86_64"))
+                    archive.writestr("VENDOR/etc/init/dsa-bluetooth.rc",
+                                     rc if whole else rc.replace(make_image.BLUETOOTH_DATA_MKDIR + "\n", ""))
+                    archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                     make_image.BLUETOOTH_DATA_CONTEXT + "\n" if whole else "")
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", policy if whole else "(type init)\n")
+                outputs.append(subprocess.run(
+                    [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                    capture_output=True,
+                    text=True,
+                ).stdout)
+        self.assertIn("dsa-bluetooth.rc does not make /data/vendor/dsa_bluetooth", outputs[0])
+        self.assertIn("vendor_file_contexts lacks \"/data/vendor/dsa_bluetooth", outputs[0])
+        self.assertIn("does not let the Bluetooth HAL keep its file", outputs[0])
+        for problem in ["does not make /data/vendor/dsa_bluetooth", "lacks \"/data/vendor/dsa_bluetooth",
+                        "does not let the Bluetooth HAL keep its file"]:
+            self.assertNotIn(problem, outputs[1])
 
     def test_fr1_compiled_xml_that_is_not_xml_is_refused(self):
         with self.assertRaises(ValueError):

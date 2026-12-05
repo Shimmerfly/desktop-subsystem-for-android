@@ -4,6 +4,7 @@
 #include "controller.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "hci_opcodes.h"
 
@@ -119,7 +120,9 @@ Bytes name248(const std::string& name) {
 
 }  // namespace
 
-Controller::Controller() = default;
+Controller::Controller(std::string bondFile) : mBondFile(std::move(bondFile)) {
+    loadCentralBonds();
+}
 
 // ---- Out ----
 

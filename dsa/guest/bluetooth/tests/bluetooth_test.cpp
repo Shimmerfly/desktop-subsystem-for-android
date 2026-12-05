@@ -25,6 +25,8 @@ using namespace dsa::bluetooth;
 namespace {
 
 std::string gProtocolDir;
+// A folder the tests may write in, as the HAL writes its central bonds.
+std::string gScratchDir;
 
 Bytes vectorBytes(const std::string& name) {
     std::ifstream in(gProtocolDir + "/vectors/control.vectors");
@@ -608,8 +610,8 @@ constexpr uint64_t kWatch = 0xD244197A0C5Eull;
 constexpr uint64_t kPhone = 0x5A1022334455ull;
 
 // A controller whose stack started and whose host can advertise and serve GATT.
-Controller startedAsPeripheral() {
-    Controller controller;
+Controller startedAsPeripheral(const std::string& bondFile = {}) {
+    Controller controller{bondFile};
     controller.open(0);
     v1::Envelope adapter = adapterOn();
     adapter.mutable_host_bluetooth_adapter()->set_peripheral(true);
@@ -879,11 +881,12 @@ TEST(fr26_bluetooth_an_apps_connection_priority_reaches_the_host) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol folder>\n", argv[0]);
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: %s <dsa/protocol folder> <scratch folder>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];
+    gScratchDir = argv[2];
     return ::dsa::test::runAll();
 }
 
@@ -1396,4 +1399,108 @@ TEST(fr26_a_plain_link_is_not_paired_and_a_pairing_left_unfinished_ends_in_time)
     controller.tick(1000 + Controller::kSecuringTimeoutMs);
     EXPECT_TRUE((lastAtt(take(controller)) == Bytes{0x0A, 47, 0}));
     EXPECT_EQ(controller.nextDeadline(), -1);
+}
+
+namespace {
+
+std::string fileText(const std::string& path) {
+    std::ifstream in(path);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// A remote central whose connection to the host is encrypted reads an encrypted value, and the
+// controller pairs it with a stack that has no Secure Connections (legacy Just Works). The
+// stack hands over the key it keeps, named by EDIV 0x1234 and Rand 1 to 8.
+void pairLegacy(Controller& controller, uint32_t id) {
+    controller.hostMessage(centralRead(id, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    Sent sent = take(controller);
+    const auto connected = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(connected.has_value());
+    if (!connected) return;
+    const uint16_t phone = handleOf(*connected);
+    const Bytes preq{0x01, 0x03, 0x00, 0x09, 16, 0x00, 0x01};
+    const Bytes pres{0x02, 0x03, 0x00, 0x01, 16, 0x00, 0x01};
+    stackSmp(controller, phone, pres);
+    std::array<uint8_t, 7> preqArray{}, presArray{};
+    std::copy(preq.begin(), preq.end(), preqArray.begin());
+    std::copy(pres.begin(), pres.end(), presArray.begin());
+    const Block srand = hex<16>("0102030405060708090a0b0c0d0e0f10");
+    const Block sconfirm = smpC1(Block{}, srand, preqArray, presArray, 0, kPhone, 0, controller.address());
+    Bytes confirm{0x03};
+    putBytes(confirm, sconfirm.data(), sconfirm.size());
+    stackSmp(controller, phone, confirm);
+    Bytes random{0x04};
+    putBytes(random, srand.data(), srand.size());
+    stackSmp(controller, phone, random);
+    controller.command(ltkReply(phone), 0);
+    take(controller);
+    Bytes information{0x06};
+    putBytes(information, Bytes(16, 0x77));
+    stackSmp(controller, phone, information);
+    sent = stackSmp(controller, phone, Bytes{0x07, 0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8});
+    // Paired: the central's request reaches the stack.
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 23, 0}));
+}
+
+}  // namespace
+
+TEST(fr26_the_keys_a_remote_central_was_paired_with_outlive_the_hal) {
+    // The HAL exits whenever no app uses Bluetooth, while the stack keeps its bonds. What names
+    // the key the stack keeps for a central is in the HAL's file, so the HAL started again
+    // encrypts with that key instead of pairing again.
+    const std::string bonds = gScratchDir + "/central-bonds";
+    std::remove(bonds.c_str());
+    {
+        Controller controller = startedAsPeripheral(bonds);
+        controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+        take(controller);
+        pairLegacy(controller, 9);
+    }
+    EXPECT_EQ(fileText(bonds), std::string("dsa-bluetooth central bonds 1\n5a1022334455 01 1234 0807060504030201\n"));
+    // Only the finished file is left: nothing half written stays beside it.
+    EXPECT_TRUE(!std::ifstream(bonds + ".new").good());
+
+    {
+        Controller controller = startedAsPeripheral(bonds);
+        controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+        take(controller);
+        controller.hostMessage(centralRead(10, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+        Sent sent = take(controller);
+        const auto connected = eventOf(sent, 0x3E, 0x01);
+        EXPECT_TRUE(connected.has_value());
+        if (!connected) return;
+        const uint16_t phone = handleOf(*connected);
+        EXPECT_TRUE(l2capOn(sent, 0x0006).empty());
+        const auto request = eventOf(sent, 0x3E, 0x05);
+        EXPECT_TRUE(request.has_value() &&
+                    (Bytes(request->begin() + 3, request->end()) == Bytes{1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12}));
+
+        // The stack no longer keeps the key (the device was forgotten in Settings): the HAL
+        // forgets it too, in its file as well, and pairs anew.
+        Bytes params;
+        put16(params, phone);
+        controller.command(command(op::LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY, params), 0);
+        sent = take(controller);
+        const auto smp = l2capOn(sent, 0x0006);
+        EXPECT_TRUE(smp.size() == 1 && !smp[0].empty() && smp[0][0] == 0x01);
+        EXPECT_EQ(fileText(bonds), std::string("dsa-bluetooth central bonds 1\n"));
+    }
+
+    // A line that does not read is no bond: that central is paired, as by a controller that
+    // never saw it.
+    {
+        std::ofstream out(bonds, std::ios::trunc);
+        out << "dsa-bluetooth central bonds 1\nnot a bond\n5a1022334455 07 1234 0807060504030201\n";
+    }
+    Controller controller = startedAsPeripheral(bonds);
+    controller.command(command(op::DSA_GATT_SERVICE, encryptedService()), 0);
+    take(controller);
+    controller.hostMessage(centralRead(11, 47, v1::BLUETOOTH_LINK_SECURITY_ENCRYPTED), 0);
+    const Sent sent = take(controller);
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x05).has_value());
+    const auto smp = l2capOn(sent, 0x0006);
+    EXPECT_TRUE(smp.size() == 1 && !smp[0].empty() && smp[0][0] == 0x01);
+    std::remove(bonds.c_str());
 }

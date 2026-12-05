@@ -86,6 +86,13 @@ Over each connection the controller plays the remote device's side of what the s
   key, nonce and random value. Only the pairing functions c1, f4, f5 and f6, which the Core
   specification defines over those, are written here (`src/aes.cpp`,
   `src/secure_connections.cpp`). The tests link OpenSSL's `libcrypto` in its place.
+- What names the key the stack keeps for each central (the EDIV and Rand it handed over, and
+  how strong the key is) is kept in `/data/vendor/dsa_bluetooth/central-bonds`, not the key
+  itself. The HAL stops whenever no app uses Bluetooth while the stack keeps its bonds, so it
+  reads the file when it starts and writes it whole whenever a bond is added or forgotten. The
+  folder is the `bluetooth` user's (`dsa-bluetooth.rc` makes it) and its label,
+  `dsa_bluetooth_data_file`, is the Bluetooth HAL's alone. When the stack no longer keeps a key
+  (the device was forgotten), the HAL forgets it too and pairs anew.
 - The audio devices the host has connected over BR/EDR (headphones, a headset, a speaker, by
   their Class of Device) are listed to the stack's Bluetooth app in a vendor event
   (`DSA_HOST_AUDIO`, `0xA0`) after each reset and whenever they change, and apps see them

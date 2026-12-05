@@ -276,7 +276,14 @@ class Controller {
     static constexpr uint16_t kLeBufferLength = 251;
     static constexpr uint8_t kBuffers = 16;
 
-    Controller();
+    // Where the HAL keeps what names the keys the stack holds for remote centrals this side
+    // paired it with, so they outlive the process: the HAL is a lazy service and exits whenever
+    // no app uses Bluetooth, while the stack keeps its bonds. init makes the folder
+    // (dsa-bluetooth.rc), owned by the bluetooth user and labelled for the Bluetooth HAL alone.
+    static constexpr const char* kCentralBondFile = "/data/vendor/dsa_bluetooth/central-bonds";
+
+    // `bondFile` is where the central bonds are kept; empty keeps them only in memory.
+    explicit Controller(std::string bondFile = {});
 
     // The stack opened the HAL: the host is told Android's stack runs.
     void open(int64_t nowMs);
@@ -401,6 +408,9 @@ class Controller {
     void centralSmp(Link& link, const Bytes& pdu, int64_t nowMs);
     void keyAnswered(Link& link, bool given, int64_t nowMs);
     void pairingDone(Link& link, bool paired, int64_t nowMs);
+    // The central bonds from the bond file, and back to it after they change.
+    void loadCentralBonds();
+    void saveCentralBonds() const;
     void failPairing(Link& link, uint8_t reason, int64_t nowMs);
     void securityDone(Link& link, int64_t nowMs);
     void centralGone(uint64_t central);
@@ -465,6 +475,7 @@ class Controller {
     uint32_t mNextNotify = 1;
     // The keys the stack keeps for remote centrals this side paired it with, by address.
     std::map<uint64_t, CentralBond> mCentralBonds;
+    std::string mBondFile;
     // The host's connected audio devices and their profiles, as the stack was last told.
     std::vector<std::pair<uint64_t, uint8_t>> mHostAudio;
     bool mBusyTold = false;

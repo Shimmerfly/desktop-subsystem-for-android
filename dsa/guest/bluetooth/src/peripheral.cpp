@@ -23,7 +23,14 @@
 // that central go to the host too (BluetoothServerNotify), and an indication is confirmed to
 // the stack once the host says the central has it.
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 
 #include "controller.h"
 #include "hci_opcodes.h"
@@ -778,7 +785,7 @@ void Controller::keyAnswered(Link& link, bool given, int64_t nowMs) {
         if (pairing) {
             failPairing(link, kSmpUnspecifiedReason, nowMs);
         } else {
-            mCentralBonds.erase(link.address);
+            if (mCentralBonds.erase(link.address) > 0) saveCentralBonds();
             startPairing(link, false);
         }
         return;
@@ -842,6 +849,7 @@ void Controller::pairingDone(Link& link, bool paired, int64_t nowMs) {
             bond.rand = pairing.rand;
         }
         mCentralBonds[link.address] = bond;
+        saveCentralBonds();
     }
     securityDone(link, nowMs);
 }
@@ -1031,6 +1039,74 @@ void Controller::centralSmp(Link& link, const Bytes& pdu, int64_t nowMs) {
             // Keys handed over after a Secure Connections pairing, or anything else: taken.
             return;
     }
+}
+
+// ---- The central bonds' file ----
+//
+// One line per central: its address, the protection of the key the stack keeps for it, and
+// the EDIV and Rand that name that key in an LE Long Term Key Request (both 0 for Secure
+// Connections), in hexadecimal. The keys themselves stay with the stack. A line that does not
+// read is skipped: that central is paired anew, as a controller that never saw it would.
+//
+// The file is written whole, to a new file that replaces the old one only once it is on disk,
+// and only when a bond is added or forgotten; nothing reads or writes it otherwise. Should a
+// write fail, the bonds stay in memory, and after a restart the stack is asked to pair again,
+// which it answers without asking the user.
+
+namespace {
+
+constexpr char kBondFileHeader[] = "dsa-bluetooth central bonds 1";
+
+}  // namespace
+
+void Controller::loadCentralBonds() {
+    if (mBondFile.empty()) return;
+    std::ifstream in(mBondFile);
+    std::string line;
+    if (!in || !std::getline(in, line) || line != kBondFileHeader) return;
+    while (std::getline(in, line)) {
+        unsigned long long address = 0, rand = 0;
+        unsigned level = 0, ediv = 0;
+        char rest = 0;
+        if (std::sscanf(line.c_str(), "%12llx %2x %4x %16llx %c", &address, &level, &ediv, &rand, &rest) != 4 ||
+            address == 0 || address > 0xFFFFFFFFFFFFull || level == kSecurityNone || level > kSecurityAuthenticated ||
+            ediv > 0xFFFF) {
+            continue;
+        }
+        CentralBond bond;
+        bond.level = static_cast<uint8_t>(level);
+        bond.ediv = static_cast<uint16_t>(ediv);
+        for (size_t i = 0; i < bond.rand.size(); ++i) bond.rand[i] = static_cast<uint8_t>(rand >> (8 * i));
+        mCentralBonds[address] = bond;
+    }
+}
+
+void Controller::saveCentralBonds() const {
+    if (mBondFile.empty()) return;
+    std::ostringstream text;
+    text << kBondFileHeader << '\n';
+    for (const auto& [address, bond] : mCentralBonds) {
+        unsigned long long rand = 0;
+        for (size_t i = 0; i < bond.rand.size(); ++i) rand |= static_cast<unsigned long long>(bond.rand[i]) << (8 * i);
+        char line[64];
+        std::snprintf(line, sizeof(line), "%012llx %02x %04x %016llx\n", static_cast<unsigned long long>(address),
+                      static_cast<unsigned>(bond.level), static_cast<unsigned>(bond.ediv), rand);
+        text << line;
+    }
+    const std::string data = text.str();
+    const std::string next = mBondFile + ".new";
+    const int fd = ::open(next.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    size_t written = 0;
+    while (written < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        written += static_cast<size_t>(n);
+    }
+    const bool whole = written == data.size() && ::fsync(fd) == 0;
+    ::close(fd);
+    if (!whole || std::rename(next.c_str(), mBondFile.c_str()) != 0) ::unlink(next.c_str());
 }
 
 }  // namespace dsa::bluetooth

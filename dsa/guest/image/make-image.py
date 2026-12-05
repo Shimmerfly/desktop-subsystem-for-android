@@ -3957,6 +3957,12 @@ BLUETOOTH_FILES = {
     "VENDOR/etc/vintf/manifest/dsa-bluetooth.xml": BLUETOOTH_DIR / "dsa-bluetooth.xml",
 }
 BLUETOOTH_CONTEXT = "/vendor/bin/hw/dsa-bluetooth u:object_r:hal_bluetooth_default_exec:s0"
+# Where the HAL keeps what names the keys the stack holds for remote centrals it paired the stack
+# with, so they outlive its process: dsa-bluetooth.rc makes the folder, and this label keeps it
+# to the Bluetooth HAL (bluetooth.cil).
+BLUETOOTH_DATA_DIR = "/data/vendor/dsa_bluetooth"
+BLUETOOTH_DATA_CONTEXT = f"{BLUETOOTH_DATA_DIR}(/.*)? u:object_r:dsa_bluetooth_data_file:s0"
+BLUETOOTH_DATA_MKDIR = f"    mkdir {BLUETOOTH_DATA_DIR} 0700 bluetooth bluetooth"
 # The features unavailable-features.xml withdraws only while the image has no Bluetooth HAL:
 # declared without one, system_server starts a Bluetooth stack that waits for a controller
 # forever.
@@ -7027,6 +7033,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-gnss", GNSS_CONTEXT))
     if bluetooth:
         entries.append((r"/vendor/bin/hw/dsa-bluetooth", BLUETOOTH_CONTEXT))
+        entries.append((f"{BLUETOOTH_DATA_DIR}(", BLUETOOTH_DATA_CONTEXT))
     if keymint:
         entries.append((r"/vendor/bin/hw/dsa-keymint", KEYMINT_CONTEXT))
     if sensors:

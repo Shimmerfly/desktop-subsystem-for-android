@@ -47,4 +47,4 @@ mkdir -p "$out"
     "$here/src/aes.cpp" "$here/src/secure_connections.cpp" \
     "$here/tests/bluetooth_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -lcrypto -pthread -o "$out/bluetooth_test"
-"$out/bluetooth_test" "$protocol"
+"$out/bluetooth_test" "$protocol" "$out"
