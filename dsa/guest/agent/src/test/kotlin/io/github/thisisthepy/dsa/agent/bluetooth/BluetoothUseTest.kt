@@ -25,7 +25,9 @@ class BluetoothUseTest {
 
     private class FakePort : BluetoothPort {
         var on = false
-        val users = mutableSetOf("com.example.scanner", "com.example.fitness", "com.example.watch", "android")
+        val users = mutableSetOf(
+            "com.example.scanner", "com.example.fitness", "com.example.watch", "com.example.music", "android",
+        )
         val bonded = mutableSetOf<String>()
         val bondsStarted = mutableListOf<HostPaired>()
         var confirm: ((String) -> Boolean)? = null
@@ -68,18 +70,19 @@ class BluetoothUseTest {
             return true
         }
         var bondsChanged: (() -> Unit)? = null
-        var workChanged: ((Int, Boolean) -> Unit)? = null
-        val workingAtStart = mutableSetOf<Int>()
+        var servicesChanged: ((Int, Int, Int) -> Unit)? = null
+        val servicesAtStart = mutableMapOf<Int, Pair<Int, Int>>()
         val packages = mutableMapOf(
             10_123 to listOf("com.example.fitness"),
             10_200 to listOf("com.example.notes"),
+            10_300 to listOf("com.example.music"),
             1_000 to listOf("android", "com.android.phone"),
         )
         var companionsChanged: ((Set<String>) -> Unit)? = null
-        override fun followWork(changed: (uid: Int, working: Boolean) -> Unit) {
-            workChanged = changed
+        override fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit) {
+            servicesChanged = changed
         }
-        override fun workingNow() = workingAtStart.toSet()
+        override fun foregroundServicesNow() = servicesAtStart.toMap()
         override fun packagesOf(uid: Int) = packages[uid].orEmpty()
         override fun followCompanions(changed: (packages: Set<String>) -> Unit) {
             companionsChanged = changed
@@ -318,26 +321,34 @@ class BluetoothUseTest {
         )
     }
 
+    private val connectedDevice = BluetoothUse.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+
+    /** ServiceInfo's media playback and data sync types. */
+    private val mediaPlayback = 0x02
+    private val dataSync = 0x01
+
     @Test
     fun fr26_a_background_app_keeps_using_bluetooth() {
         use.start()
-        // A fitness app's foreground service or job starts with no window open.
-        port.workChanged!!(10_123, true)
+        // A fitness app's foreground service of the connected device type starts with no
+        // window open, in its process 501.
+        port.servicesChanged!!(501, 10_123, connectedDevice or dataSync)
         advance(0)
         assertEquals(listOf(true), usesRadio())
         host(BluetoothRadio.BLUETOOTH_RADIO_ON)
         assertTrue(port.on)
         // A note app that does not use Bluetooth, and the system's own processes, count for
         // nothing.
-        port.workChanged!!(10_200, true)
-        port.workChanged!!(1_000, true)
+        port.servicesChanged!!(502, 10_200, connectedDevice)
+        port.servicesChanged!!(503, 1_000, connectedDevice)
         advance(0)
         assertEquals(listOf(true), usesRadio())
 
-        // Its work ends, but Android's stack still holds its background scan or connection:
-        // Bluetooth stays on, and its GATT notifications keep coming.
+        // Its service stops, but Android's stack still holds its background scan or connection
+        // (a JobScheduler job's, say): Bluetooth stays on, and its GATT notifications keep
+        // coming.
         stackHolds(true)
-        port.workChanged!!(10_123, false)
+        port.servicesChanged!!(501, 10_123, dataSync)
         advance(BluetoothUse.GRACE_MS * 2)
         assertTrue(port.on)
 
@@ -368,9 +379,47 @@ class BluetoothUseTest {
 
     @Test
     fun fr26_an_app_working_when_the_agent_starts_turns_bluetooth_on() {
-        port.workingAtStart += 10_123
+        port.servicesAtStart[501] = 10_123 to connectedDevice
         use.start()
         assertEquals(listOf(true), usesRadio())
+    }
+
+    @Test
+    fun fr26_another_foreground_service_does_not_keep_bluetooth_on() {
+        // A music app that holds Bluetooth's permissions plays from a foreground service of
+        // the media playback type: Android does not count that as using Bluetooth, nor does
+        // the agent, so Bluetooth and its memory stay off.
+        port.servicesAtStart[601] = 10_300 to mediaPlayback
+        use.start()
+        port.servicesChanged!!(602, 10_300, mediaPlayback or dataSync)
+        advance(0)
+        assertTrue(usesRadio().isEmpty())
+        assertFalse(port.on)
+        // When it keeps a device connected from one, it does.
+        port.servicesChanged!!(602, 10_300, mediaPlayback or connectedDevice)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+        // Its process ends: the use ends with it.
+        port.servicesChanged!!(602, 10_300, 0)
+        advance(BluetoothUse.GRACE_MS)
+        assertEquals(listOf(true, false), usesRadio())
+    }
+
+    @Test
+    fun nfr3_other_processes_foreground_services_wake_nothing() {
+        use.start()
+        advance(0)
+        // Services of other types, and processes that never ran a device service ending, are
+        // not even handed to the agent's thread.
+        port.servicesChanged!!(701, 10_300, mediaPlayback)
+        port.servicesChanged!!(702, 10_200, 0)
+        assertTrue(delayed.isEmpty())
+        // A device service is, and so is the end of the process that ran it.
+        port.servicesChanged!!(703, 10_123, connectedDevice)
+        assertEquals(1, delayed.size)
+        advance(0)
+        port.servicesChanged!!(703, 10_123, 0)
+        assertEquals(1, delayed.count { it.first <= now })
     }
 
     @Test

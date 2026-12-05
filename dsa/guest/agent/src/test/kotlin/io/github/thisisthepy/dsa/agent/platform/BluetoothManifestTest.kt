@@ -35,6 +35,9 @@ class BluetoothManifestTest {
             "android.permission.BLUETOOTH_PRIVILEGED",
             "android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS",
             "android.permission.MANAGE_COMPANION_DEVICES",
+            // The process observer, which says when an app's foreground service of the
+            // connected device type starts and stops.
+            "android.permission.SET_ACTIVITY_WATCHER",
         )
         for (permission in runtime + privileged) assertTrue(permission, permission in manifest)
         val granted = names("default-permissions-dsa-agent.xml", "permission")

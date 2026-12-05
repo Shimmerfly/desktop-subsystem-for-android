@@ -68,15 +68,17 @@ interface BluetoothPort {
     fun followState(changed: () -> Unit)
 
     /**
-     * Calls [changed] whenever an app's user ID starts or stops working without a window: a
-     * foreground service, a running JobScheduler job, or a service an app in front is bound to
-     * (the activity manager ranks such a process perceptible or above). Android says so itself
-     * as it happens.
+     * Calls [changed] whenever the types of the foreground services a process runs change
+     * (`ServiceInfo.FOREGROUND_SERVICE_TYPE_*` bits, 0 for none), and with 0 when the process
+     * ends. Android says so itself as it happens (the activity manager's process observer).
      */
-    fun followWork(changed: (uid: Int, working: Boolean) -> Unit)
+    fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit)
 
-    /** The user IDs that work so now, read once as the agent starts. */
-    fun workingNow(): Set<Int>
+    /**
+     * The processes that run foreground services now, by process ID: their user IDs and the
+     * services' types. Read once as the agent starts.
+     */
+    fun foregroundServicesNow(): Map<Int, Pair<Int, Int>>
 
     /** The packages of a user ID. */
     fun packagesOf(uid: Int): List<String>
@@ -105,8 +107,8 @@ interface BluetoothPort {
                 bondsChanged: () -> Unit,
             ) = Unit
             override fun followState(changed: () -> Unit) = Unit
-            override fun followWork(changed: (uid: Int, working: Boolean) -> Unit) = Unit
-            override fun workingNow() = emptySet<Int>()
+            override fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit) = Unit
+            override fun foregroundServicesNow() = emptyMap<Int, Pair<Int, Int>>()
             override fun packagesOf(uid: Int) = emptyList<String>()
             override fun followCompanions(changed: (packages: Set<String>) -> Unit) = Unit
         }
@@ -117,12 +119,15 @@ interface BluetoothPort {
  * Android's Bluetooth while apps use it, and only then.
  *
  * Android's adapter is the host's Bluetooth, lent through the guest's Bluetooth HAL. An app
- * uses Bluetooth as it does on a phone: with a window open, from a foreground service or a
- * running JobScheduler job without one, through a companion device association, or through
- * something Android's stack holds for it (a background scan with a `PendingIntent`, a
- * connection it keeps or waits for, an advertisement, a GATT server's centrals), which the
- * Bluetooth HAL says through dsa-channeld (`BluetoothUse.busy`). Each of these is learned from
- * Android's own events, never by looking again on a timer.
+ * uses Bluetooth as Android itself counts it: with a window open; from a foreground service of
+ * the connected device type, the type Android asks of a service that keeps a Bluetooth device
+ * connected; through a companion device association; or through something Android's stack
+ * holds for it, which is how a JobScheduler job or any background work holds Bluetooth (a
+ * background scan with a `PendingIntent`, a connection it keeps or waits for, an
+ * advertisement, a GATT server's centrals), as the Bluetooth HAL says through dsa-channeld
+ * (`BluetoothUse.busy`). Any other foreground service, a music player's or Google Play
+ * services', does not keep Bluetooth on, whatever permissions its app holds. Each of these is
+ * learned from Android's own events, never by looking again on a timer.
  *
  * While any app uses Bluetooth the agent says so to the host (`BluetoothUse`), the host
  * answers with its adapter (`HostBluetoothAdapter`), and the agent turns Android's adapter on
@@ -150,11 +155,17 @@ class BluetoothUse(
     /** The open apps that use Bluetooth. */
     private var windows: Set<String> = emptySet()
 
-    /** The apps that use Bluetooth and work without a window now. */
-    private var working: Set<String> = emptySet()
+    /** The apps that use Bluetooth and run a foreground service of the connected device type now. */
+    private var serving: Set<String> = emptySet()
 
-    /** The user IDs of apps that work without a window now, as Android last said. */
-    private val workingUids = mutableSetOf<Int>()
+    /** The processes that run such a service now, with their user IDs, as Android last said. */
+    private val deviceServices = mutableMapOf<Int, Int>()
+
+    /**
+     * The same processes, as the binder threads that hear of them see them: a change of any
+     * other process's services wakes nothing.
+     */
+    private val deviceServicePids = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
     /** The apps with a companion device association with a Bluetooth device. */
     private var companions: Set<String> = emptySet()
@@ -196,9 +207,9 @@ class BluetoothUse(
 
     /** Whether an app uses Bluetooth now, in any of the ways above. */
     val wanted: Boolean
-        get() = windows.isNotEmpty() || working.isNotEmpty() || companions.isNotEmpty() || busy
+        get() = windows.isNotEmpty() || serving.isNotEmpty() || companions.isNotEmpty() || busy
 
-    /** Starts following the apps' permissions, their work, their companions and Android's pairings. */
+    /** Starts following the apps' permissions, their device services, their companions and Android's pairings. */
     fun start() {
         if (started || !present) return
         started = true
@@ -208,9 +219,19 @@ class BluetoothUse(
         // other threads: looked at on the agent's.
         port.followState { schedule(0) { adapterChanged() } }
         port.listen(::confirm, { schedule(0) { recheck() } }, { schedule(0) { bondNext() } })
-        port.followWork { uid, isWorking -> schedule(0) { workChanged(uid, isWorking) } }
-        workingUids += port.workingNow()
-        working = workingApps()
+        port.followForegroundServices { pid, uid, types ->
+            // Only a change that can matter wakes the agent's thread: a device service, or a
+            // process that ran one.
+            if (types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0 || deviceServicePids.containsKey(pid)) {
+                schedule(0) { deviceServiceChanged(pid, uid, types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0) }
+            }
+        }
+        for ((pid, running) in port.foregroundServicesNow()) {
+            val (uid, types) = running
+            if (types and FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE != 0) deviceServices[pid] = uid
+        }
+        deviceServicePids.putAll(deviceServices)
+        serving = servingApps()
         port.followCompanions { packages -> schedule(0) { companionsChanged(packages) } }
         // Android may have kept the adapter on from before: off until an app uses it.
         if (port.enabled() && !wanted) {
@@ -244,7 +265,7 @@ class BluetoothUse(
     /** The packages whose windows are open now. */
     fun openApps(packages: Set<String>) {
         if (!present) return
-        usesBluetooth.keys.retainAll(packages + working)
+        usesBluetooth.keys.retainAll(packages + serving)
         val now = packages.filterTo(mutableSetOf()) { packageName -> uses(packageName) }
         if (now == windows) return
         val opened = now - windows
@@ -265,7 +286,7 @@ class BluetoothUse(
     /** The apps' permissions may have changed: the same apps are asked about again. */
     private fun recheck() {
         usesBluetooth.clear()
-        working = workingApps()
+        serving = servingApps()
         windows = emptySet()
         openApps(pendingOpen)
         changed()
@@ -274,22 +295,26 @@ class BluetoothUse(
     private fun uses(packageName: String): Boolean =
         usesBluetooth.getOrPut(packageName) { port.usesBluetooth(packageName) }
 
-    /** The apps that use Bluetooth among those that work without a window now. */
-    private fun workingApps(): Set<String> =
-        workingUids
+    /** The apps that use Bluetooth among those that run a foreground service of the connected device type now. */
+    private fun servingApps(): Set<String> =
+        deviceServices.values
+            .toSet()
             .filter { it >= FIRST_APPLICATION_UID }
             .flatMap { port.packagesOf(it) }
             .filterTo(mutableSetOf()) { uses(it) }
 
-    private fun workChanged(uid: Int, isWorking: Boolean) {
+    private fun deviceServiceChanged(pid: Int, uid: Int, running: Boolean) {
         if (uid < FIRST_APPLICATION_UID) return
-        val changedNow = if (isWorking) workingUids.add(uid) else workingUids.remove(uid)
+        val changedNow = if (running) deviceServices.put(pid, uid) != uid else deviceServices.remove(pid) != null
+        if (running) deviceServicePids[pid] = uid else deviceServicePids.remove(pid)
         if (!changedNow) return
-        val now = workingApps()
-        if (now == working) return
-        val began = now - working
-        working = now
-        if (began.isNotEmpty()) log.info("bluetooth: ${began.sorted().joinToString()} uses Bluetooth without a window")
+        val now = servingApps()
+        if (now == serving) return
+        val began = now - serving
+        serving = now
+        if (began.isNotEmpty()) {
+            log.info("bluetooth: ${began.sorted().joinToString()} keeps a device connected from a foreground service")
+        }
         changed()
     }
 
@@ -427,6 +452,12 @@ class BluetoothUse(
 
         /** Android's first user ID of an app; those below are the system's own. */
         const val FIRST_APPLICATION_UID = 10_000
+
+        /**
+         * `ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE`: the type Android asks of a
+         * foreground service that keeps a Bluetooth device connected or reaches it.
+         */
+        const val FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE = 0x10
 
         /** A 48-bit address, the first octet most significant, as Android prints it. */
         fun addressText(address: Long): String =

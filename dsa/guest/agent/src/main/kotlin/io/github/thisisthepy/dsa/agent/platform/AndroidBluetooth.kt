@@ -2,6 +2,7 @@ package io.github.thisisthepy.dsa.agent.platform
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.IProcessObserver
 import android.companion.AssociationInfo
 import android.companion.CompanionDeviceManager
 import android.bluetooth.BluetoothAdapter
@@ -27,11 +28,12 @@ import java.util.concurrent.Executor
  * agent answers first, so Settings shows no dialog for it).
  *
  * Which apps use Bluetooth without a window comes from Android's own listeners: the activity
- * manager's importance of each app's user ID (`addOnUidImportanceListener`, a system API the
- * agent holds PACKAGE_USAGE_STATS for), and the companion device manager's associations
- * (`addOnAssociationsChangedListener`, which the agent, a platform app, may follow with
- * MANAGE_COMPANION_DEVICES). Neither is in the public SDK the agent compiles against, so both
- * are found at run time.
+ * manager's process observer (`registerProcessObserver`, which the agent, a platform app, may
+ * call with SET_ACTIVITY_WATCHER), whose `onForegroundServicesChanged` gives the types of each
+ * process's foreground services as they change, and the companion device manager's
+ * associations (`addOnAssociationsChangedListener`, under MANAGE_COMPANION_DEVICES). Neither
+ * is in the public SDK the agent compiles against: the observer is built against the hidden
+ * API's declaration, and both are reached at run time.
  */
 @SuppressLint("MissingPermission")
 class AndroidBluetooth(private val context: Context, private val log: Log) : BluetoothPort {
@@ -223,32 +225,60 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
         )
     }
 
-    override fun followWork(changed: (uid: Int, working: Boolean) -> Unit) {
+    override fun followForegroundServices(changed: (pid: Int, uid: Int, types: Int) -> Unit) {
+        val observer = object : IProcessObserver.Stub() {
+            override fun onProcessStarted(
+                pid: Int,
+                processUid: Int,
+                packageUid: Int,
+                packageName: String?,
+                processName: String?,
+            ) = Unit
+
+            override fun onForegroundActivitiesChanged(pid: Int, uid: Int, foregroundActivities: Boolean) = Unit
+
+            override fun onForegroundServicesChanged(pid: Int, uid: Int, serviceTypes: Int) =
+                changed(pid, uid, serviceTypes)
+
+            override fun onProcessDied(pid: Int, uid: Int) = changed(pid, uid, 0)
+        }
         try {
-            val listenerClass = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
-            val listener = listenerProxy(
-                listenerClass,
-                "onUidImportance",
-                "the agent's Bluetooth work listener",
-            ) { args ->
-                val uid = args?.getOrNull(0) as? Int ?: return@listenerProxy
-                val importance = args.getOrNull(1) as? Int ?: return@listenerProxy
-                changed(uid, importance <= WORKING_IMPORTANCE)
-            }
-            ActivityManager::class.java
-                .getMethod("addOnUidImportanceListener", listenerClass, Int::class.javaPrimitiveType)
-                .invoke(activities, listener, WORKING_IMPORTANCE)
+            // ActivityManager.getService() and IActivityManager.registerProcessObserver are
+            // hidden; the agent, a platform app, may call both.
+            val manager = ActivityManager::class.java.getMethod("getService").invoke(null)
+                ?: throw IllegalStateException("the activity manager is not there")
+            manager.javaClass
+                .getMethod("registerProcessObserver", IProcessObserver::class.java)
+                .invoke(manager, observer)
         } catch (e: ReflectiveOperationException) {
-            log.warn("bluetooth: the agent cannot follow apps that work without a window", e)
-        } catch (e: SecurityException) {
-            log.warn("bluetooth: the agent cannot follow apps that work without a window", e)
+            log.warn("bluetooth: the agent cannot follow apps' foreground services", e)
+        } catch (e: RuntimeException) {
+            log.warn("bluetooth: the agent cannot follow apps' foreground services", e)
         }
     }
 
-    override fun workingNow(): Set<Int> =
-        activities?.runningAppProcesses.orEmpty()
-            .filter { it.importance <= WORKING_IMPORTANCE }
-            .mapTo(mutableSetOf()) { it.uid }
+    override fun foregroundServicesNow(): Map<Int, Pair<Int, Int>> {
+        // Read once as the agent starts: the foreground services that run already, with the
+        // types their manifests declare (the observer gives the types they run as from now on).
+        val running = try {
+            @Suppress("DEPRECATION")
+            activities?.getRunningServices(Int.MAX_VALUE).orEmpty()
+        } catch (e: SecurityException) {
+            emptyList()
+        }
+        val found = mutableMapOf<Int, Pair<Int, Int>>()
+        for (service in running) {
+            if (!service.foreground || service.pid == 0) continue
+            val types = try {
+                context.packageManager.getServiceInfo(service.service, 0).foregroundServiceType
+            } catch (e: PackageManager.NameNotFoundException) {
+                0
+            }
+            val before = found[service.pid]?.second ?: 0
+            found[service.pid] = service.uid to (before or types)
+        }
+        return found
+    }
 
     override fun packagesOf(uid: Int): List<String> =
         context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
@@ -296,12 +326,6 @@ class AndroidBluetooth(private val context: Context, private val log: Log) : Blu
             "com.google.android.bluetooth",
         )
 
-        /**
-         * The activity manager's importance of a process that works without a window: a
-         * foreground service (125), a running job or a service an app in front is bound to
-         * (perceptible, 230). A cached process (400) does not work.
-         */
-        const val WORKING_IMPORTANCE = ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE
         const val LEGACY_PERMISSION = "android.permission.BLUETOOTH"
         val RUNTIME_PERMISSIONS = listOf(
             "android.permission.BLUETOOTH_CONNECT",
