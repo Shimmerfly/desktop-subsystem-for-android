@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use super::caption::{reported_tone, CaptionBand, CaptionTone};
 use super::frame_requests::FrameRequests;
+use super::manager_looks::earliest;
 use super::resize_queue::DrawnFrames;
 use super::window_mode::WindowMode;
 use super::window_monitor::ClosedSize;
@@ -1786,6 +1787,33 @@ impl TaskWindows {
         self.track_frames(&changes)
     }
 
+    /// When [`tick`](Self::tick) or [`reconfigures`](Self::reconfigures) has something to do
+    /// next if nothing else happens: the earliest of a start size the guest has had
+    /// [`SETTLE`] to give, a window's own timers ([`WindowSizing::next_due`]) and a window's
+    /// next ask for its frame. `None` while everything waits for an event: a look after each
+    /// event does what that event made due.
+    pub fn next_due(&self) -> Option<Instant> {
+        let mut due = None;
+        for pending in self.pending.values() {
+            earliest(&mut due, pending.asked.map(|asked| asked + SETTLE));
+        }
+        for (task_id, sizing) in &self.sizes {
+            if self.closing.contains(task_id) || !self.tasks.contains_key(task_id) {
+                continue;
+            }
+            earliest(&mut due, sizing.next_due());
+        }
+        if self.drawn.is_some() {
+            earliest(
+                &mut due,
+                self.frame_requests.next_due(|task_id| {
+                    self.displays.contains_key(&task_id) && self.has_window(task_id)
+                }),
+            );
+        }
+        due
+    }
+
     /// The requests that reconfigure each task for a size its window gave it live outside a
     /// drag (a maximise, a snap), now that the task has taken it, and that give the caption
     /// inset again, in the task's pixels, to a task whose window shows it at another scale
@@ -2749,6 +2777,23 @@ mod tests {
                 height: 1000
             }]
         );
+    }
+
+    #[test]
+    fn nfr3_a_window_whose_task_has_not_taken_its_size_is_due_once_when_its_time_is_up() {
+        use super::super::window_sizing::SETTLE;
+        let mut windows = TaskWindows::new();
+        windows.apply(&updated(1, "Clock"));
+        assert_eq!(windows.next_due(), None, "nothing waits");
+        let now = Instant::now();
+        windows.window_resized(1, (900, 1000), now);
+        windows.apply(&TaskEvent::Updated(task(1, "Clock", 850, 1000)));
+        assert_eq!(windows.next_due(), Some(now + SETTLE));
+        // A look before then changes nothing, and the time stays.
+        assert!(windows.tick(now + SETTLE / 2).is_empty());
+        assert_eq!(windows.next_due(), Some(now + SETTLE));
+        assert!(!windows.tick(now + SETTLE).is_empty());
+        assert_eq!(windows.next_due(), None, "done, nothing waits");
     }
 
     #[test]

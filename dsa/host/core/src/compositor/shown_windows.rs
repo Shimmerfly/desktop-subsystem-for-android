@@ -70,6 +70,8 @@ pub const COVERED_AFTER: Duration = Duration::from_secs(2);
 #[derive(Debug, Default)]
 pub struct CoverWatch {
     since: BTreeMap<i32, Instant>,
+    /// The windows covered at the last [`seen`](Self::seen), and when it was.
+    last: Option<(BTreeSet<i32>, Instant)>,
 }
 
 impl CoverWatch {
@@ -79,11 +81,33 @@ impl CoverWatch {
         for task_id in covered {
             self.since.entry(*task_id).or_insert(now);
         }
+        self.last = Some((covered.clone(), now));
         self.since
             .iter()
             .filter(|(_, since)| now.duration_since(**since) >= COVERED_AFTER)
             .map(|(task_id, _)| *task_id)
             .collect()
+    }
+
+    /// The windows covered at the last look, unchanged since: no window moved or changed
+    /// above them. Empty before the first look.
+    pub fn last_covered(&self) -> BTreeSet<i32> {
+        self.last
+            .as_ref()
+            .map(|(covered, _)| covered.clone())
+            .unwrap_or_default()
+    }
+
+    /// When a covered window comes to count as hidden if nothing changes on the screen: the
+    /// earliest one covered at the last look, and not long enough then, reaches
+    /// [`COVERED_AFTER`]. `None` while no window is on its way to count.
+    pub fn next_due(&self) -> Option<Instant> {
+        let (_, looked) = self.last.as_ref()?;
+        self.since
+            .values()
+            .map(|since| *since + COVERED_AFTER)
+            .filter(|due| due > looked)
+            .min()
     }
 }
 
@@ -271,6 +295,25 @@ mod tests {
             .seen(&BTreeSet::new(), start + Duration::from_secs(3))
             .is_empty());
         assert!(watch.seen(&one, start + Duration::from_secs(4)).is_empty());
+    }
+
+    #[test]
+    fn nfr3_a_covered_window_is_due_once_when_it_comes_to_count_and_never_after() {
+        let mut watch = CoverWatch::default();
+        let start = Instant::now();
+        assert_eq!(watch.next_due(), None, "never looked, nothing waits");
+        let one = BTreeSet::from([1]);
+        watch.seen(&one, start);
+        assert_eq!(watch.next_due(), Some(start + COVERED_AFTER));
+        assert_eq!(watch.last_covered(), one);
+        // At that time the same windows count, read from the last look: nothing moved.
+        let last = watch.last_covered();
+        let counted = watch.seen(&last, start + COVERED_AFTER);
+        assert_eq!(counted, one);
+        assert_eq!(watch.next_due(), None, "counted, nothing waits");
+        // Uncovered, nothing waits either.
+        watch.seen(&BTreeSet::new(), start + COVERED_AFTER * 2);
+        assert_eq!(watch.next_due(), None);
     }
 
     #[test]
