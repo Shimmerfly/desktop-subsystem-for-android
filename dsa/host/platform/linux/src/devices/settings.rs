@@ -12,16 +12,18 @@
 //! other desktops fill in, and its change signal says when they change. The clock follows
 //! the desktop's own setting where its portal gives it, else the locale's time format.
 
-use std::path::Path;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
 
 use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
-use dsa_transport::Connector;
+use dsa_host_unix::socket_starts::SocketStarts;
+use dsa_transport::{Closer, Connector, Stop};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -36,18 +38,134 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 
-/// Gives the user's Android their desktop settings until `stop` is set.
-pub fn follow(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+/// Gives the user's Android their desktop settings until `stop` comes; `socket` is the local
+/// API's, whose appearance says the service listens again.
+pub fn follow(connector: Box<dyn Connector>, socket: PathBuf, stop: Stop, log: Log) {
     let mut source = DesktopSettings::open();
     let log = move |line: &str| log(line);
-    system_settings::follow(&mut *connector, BUILD, &mut source, &stop, &log);
+    system_settings::follow(
+        connector,
+        BUILD,
+        &mut source,
+        Box::new(SocketStarts::new(socket)),
+        &stop,
+        &log,
+    );
 }
 
 /// The desktop's settings, read when asked, with word of their changes.
 pub struct DesktopSettings {
     session: Option<Connection>,
-    changes: Option<Receiver<()>>,
-    localtime: Option<SystemTime>,
+    /// Set by the portal's change signal, which also rings `word`.
+    portal_changed: Arc<AtomicBool>,
+    word: Word,
+}
+
+/// What the settings thread waits on: a socket pair that the portal's signal and the waker
+/// write a byte to, and an inotify watch of `/etc`, where `localtime` names the time zone.
+struct Word {
+    read: UnixStream,
+    written: Arc<Mutex<UnixStream>>,
+    zone: Option<OwnedFd>,
+}
+
+impl Word {
+    fn new() -> std::io::Result<Word> {
+        let (read, written) = UnixStream::pair()?;
+        read.set_nonblocking(true)?;
+        written.set_nonblocking(true)?;
+        // SAFETY: plain flags.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let zone = (fd >= 0).then(|| {
+            // SAFETY: a descriptor just made and owned by nobody else.
+            let zone = unsafe { OwnedFd::from_raw_fd(fd) };
+            // SAFETY: a NUL-terminated path and plain flags. The time zone is changed by
+            // putting a new link in place of `localtime`, which these report.
+            let added = unsafe {
+                libc::inotify_add_watch(
+                    zone.as_raw_fd(),
+                    c"/etc".as_ptr(),
+                    libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB,
+                )
+            };
+            (added >= 0).then_some(zone)
+        });
+        Ok(Word {
+            read,
+            written: Arc::new(Mutex::new(written)),
+            zone: zone.flatten(),
+        })
+    }
+
+    fn ring(written: &Mutex<UnixStream>) {
+        // A full buffer already wakes the waiter, so a failed write needs nothing more.
+        let _ = written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write(&[1]);
+    }
+
+    fn waker(&self) -> Closer {
+        let written = Arc::clone(&self.written);
+        Closer::new(move || Word::ring(&written))
+    }
+
+    /// Sleeps until a byte comes or the time zone's folder reports a change; true when a byte
+    /// came (the portal's signal or the waker), which it takes.
+    fn wait(&self) -> bool {
+        let mut fds = vec![libc::pollfd {
+            fd: self.read.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        if let Some(zone) = &self.zone {
+            fds.push(libc::pollfd {
+                fd: zone.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        // SAFETY: valid pollfd entries that outlive the call; no time limit.
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        let mut bytes = [0u8; 64];
+        let mut came = false;
+        while matches!((&self.read).read(&mut bytes), Ok(n) if n > 0) {
+            came = true;
+        }
+        came
+    }
+
+    /// Takes every event the time zone's folder reported, and says whether one was about
+    /// `localtime`.
+    fn time_zone_changed(&self) -> bool {
+        let Some(zone) = &self.zone else {
+            return false;
+        };
+        const EVENT: usize = std::mem::size_of::<libc::inotify_event>();
+        let mut buffer = [0u8; 4096];
+        let mut changed = false;
+        loop {
+            // SAFETY: a buffer of the length given, on a non-blocking descriptor.
+            let read =
+                unsafe { libc::read(zone.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            if read <= 0 {
+                return changed;
+            }
+            let read = read as usize;
+            let mut at = 0;
+            while at + EVENT <= read {
+                // SAFETY: the kernel writes whole events; read unaligned from the buffer.
+                let event: libc::inotify_event =
+                    unsafe { std::ptr::read_unaligned(buffer[at..].as_ptr().cast()) };
+                let length = event.len as usize;
+                let name = &buffer[at + EVENT..(at + EVENT + length).min(read)];
+                if name.split(|b| *b == 0).next() == Some(b"localtime".as_slice()) {
+                    changed = true;
+                }
+                at += EVENT + length;
+            }
+        }
+    }
 }
 
 /// Whether the desktop prefers dark windows, and whether its animations are turned off, as
@@ -66,13 +184,23 @@ pub fn starting_look() -> (bool, bool) {
 }
 
 impl DesktopSettings {
+    /// Opens the desktop's settings and the watch of their changes. Only a process that
+    /// cannot make a socket pair fails here, and it panics: nothing would ever wake it.
     pub fn open() -> DesktopSettings {
         let session = Connection::session().ok();
-        let changes = session.as_ref().and_then(watch_portal);
+        let word = Word::new().expect("a socket pair for the settings' word");
+        let portal_changed = Arc::new(AtomicBool::new(false));
+        if let Some(session) = &session {
+            watch_portal(
+                session,
+                Arc::clone(&portal_changed),
+                Arc::clone(&word.written),
+            );
+        }
         DesktopSettings {
             session,
-            changes,
-            localtime: localtime_changed_at(),
+            portal_changed,
+            word,
         }
     }
 
@@ -102,28 +230,23 @@ fn unwrap_variant(value: OwnedValue) -> OwnedValue {
     }
 }
 
-/// A thread that hears the portal's change signal, for as long as the process runs.
-fn watch_portal(session: &Connection) -> Option<Receiver<()>> {
-    let portal = proxy(session, PORTAL, PORTAL_PATH.into(), SETTINGS).ok()?;
-    let signals = portal.receive_signal("SettingChanged").ok()?;
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new()
+/// A thread that hears the portal's change signal, for as long as the process runs: each
+/// signal sets `changed` and writes a byte for the settings thread's wait.
+fn watch_portal(session: &Connection, changed: Arc<AtomicBool>, written: Arc<Mutex<UnixStream>>) {
+    let Some(signals) = proxy(session, PORTAL, PORTAL_PATH.into(), SETTINGS)
+        .ok()
+        .and_then(|portal| portal.receive_signal("SettingChanged").ok())
+    else {
+        return;
+    };
+    let _ = thread::Builder::new()
         .name("dsa-settings-watch".into())
         .spawn(move || {
             for _ in signals {
-                if tx.send(()).is_err() {
-                    break;
-                }
+                changed.store(true, Ordering::SeqCst);
+                Word::ring(&written);
             }
-        })
-        .ok()?;
-    Some(rx)
-}
-
-fn localtime_changed_at() -> Option<SystemTime> {
-    std::fs::symlink_metadata("/etc/localtime")
-        .and_then(|m| m.modified())
-        .ok()
+        });
 }
 
 /// A POSIX locale name (`ko_KR.UTF-8@euro`) as a BCP 47 tag (`ko-KR`); none for `C` and
@@ -314,23 +437,24 @@ impl SystemSettingsSource for DesktopSettings {
         .checked()
     }
 
-    fn wait_for_change(&mut self, timeout: Duration) -> bool {
-        let changed_by_portal = match &self.changes {
-            Some(changes) => {
-                let got = changes.recv_timeout(timeout).is_ok();
-                // Several settings often change at once; one read covers them all.
-                while changes.try_recv().is_ok() {}
-                got
+    /// Waits, with no time limit, for the portal's change signal, a change of
+    /// `/etc/localtime` (the time zone) and the waker.
+    fn wait_for_change(&mut self) -> bool {
+        loop {
+            let woken = self.word.wait();
+            let portal = self.portal_changed.swap(false, Ordering::SeqCst);
+            let zone = self.word.time_zone_changed();
+            if portal || zone {
+                return true;
             }
-            None => {
-                thread::sleep(timeout);
-                false
+            if woken {
+                return false;
             }
-        };
-        let localtime = localtime_changed_at();
-        let zone_changed = localtime != self.localtime;
-        self.localtime = localtime;
-        changed_by_portal || zone_changed
+        }
+    }
+
+    fn waker(&self) -> Closer {
+        self.word.waker()
     }
 }
 

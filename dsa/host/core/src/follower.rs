@@ -21,6 +21,34 @@ pub fn wait(stop: &Stop, time: Duration) {
     stop.wait_timeout(time);
 }
 
+/// What tells a follower that the service has begun listening on its local API, so that a
+/// follower that could not reach it, or whose watch ended, tries again then and not on a
+/// timer. Each host gives one for its transport: on Windows the service's start as the
+/// Service Control Manager reports it (a client cannot wait for a named pipe that does not
+/// exist yet: `WaitNamedPipe` returns at once then), and on Linux and macOS the socket
+/// appearing in its folder.
+pub trait ServiceStarts: Send {
+    /// Called before each try to reach the service, so that a start during the try is not
+    /// missed by the [`wait`](Self::wait) after it.
+    fn arm(&mut self);
+    /// Called after a try failed or a watch ended: returns once the service may have begun
+    /// listening since the last [`arm`](Self::arm), or once `stop` comes. A service that was
+    /// already listening at the arm, and refused or ended the watch, is waited for until it
+    /// starts again.
+    fn wait(&mut self, stop: &Stop);
+}
+
+/// A [`ServiceStarts`] for a service nothing announces: it waits for the stop. For a test,
+/// or a host whose transport has no way to tell a start.
+pub struct NoStarts;
+
+impl ServiceStarts for NoStarts {
+    fn arm(&mut self) {}
+    fn wait(&mut self, stop: &Stop) {
+        stop.wait();
+    }
+}
+
 /// Runs one connection of a follower both ways until it ends.
 ///
 /// `inbound` waits on the connection with no time limit (a stream's `next` with
@@ -68,18 +96,19 @@ pub fn both_ways(
 /// `connect` opens a connection to the service. `news` gets everything the watch says: the
 /// state as it is when each watch begins, then each change, and each save of settings.
 /// `lost` gets why the service could not be reached, or why a watch ended; until the next
-/// watch begins nothing is known of the state. Between watches the follower waits `retry`,
-/// which the stop ends at once, since there is no event for a service that comes back.
-/// Otherwise it waits on the watch with no time limit: nothing wakes it but what the service
-/// says, and the stop ends that wait too.
+/// watch begins nothing is known of the state. Between watches the follower waits until
+/// `starts` says the service has begun listening, which the stop ends at once. Otherwise it
+/// waits on the watch with no time limit: nothing wakes it but what the service says, and the
+/// stop ends that wait too. No wait in it has a time limit.
 pub fn follow_status(
     stop: &Stop,
-    retry: Duration,
+    starts: &mut dyn ServiceStarts,
     mut connect: impl FnMut() -> Result<HostApiClient, String>,
     mut news: impl FnMut(StatusNews),
     mut lost: impl FnMut(&str),
 ) {
     while !stop.is_stopped() {
+        starts.arm();
         let watched = connect().and_then(|client| {
             client
                 .watch_status()
@@ -89,7 +118,7 @@ pub fn follow_status(
             Ok(stream) => stream,
             Err(why) => {
                 lost(&why);
-                wait(stop, retry);
+                starts.wait(stop);
                 continue;
             }
         };
@@ -116,7 +145,7 @@ pub fn follow_status(
                 }
             }
         }
-        wait(stop, retry);
+        starts.wait(stop);
     }
 }
 

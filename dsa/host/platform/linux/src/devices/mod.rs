@@ -194,9 +194,11 @@ impl Default for Followers {
 
 /// Follows the local API for the devices it carries (the location, print jobs, web links, the
 /// user's settings, speech and spelling, address lookups and shares) until `stop`, each on a
-/// thread of its own with its own connection.
+/// thread of its own with its own connection. `socket` is the local API's, whose appearance
+/// says the service listens again.
 pub fn start_followers(
     connect: ConnectorFactory,
+    socket: std::path::PathBuf,
     which: Followers,
     stop: &Stop,
     log: &Log,
@@ -222,9 +224,10 @@ pub fn start_followers(
         }));
     }
     if which.settings {
-        let (connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
+        let socket = socket.clone();
         threads.extend(spawn("dsa-settings", &Arc::clone(&log), move || {
-            settings::follow(connector, stop, log)
+            settings::follow(connector, socket, stop, log)
         }));
     }
     if which.language {

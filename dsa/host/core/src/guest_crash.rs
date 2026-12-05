@@ -402,18 +402,16 @@ impl CrashNotices {
     }
 }
 
-/// How long [`watch_in_background`] waits before it tries the service again, when it could not
-/// be reached or its watch of the status ended.
-pub const RETRY: Duration = Duration::from_secs(2);
-
 /// Follows the status through `connector`, from a thread of its own, and hands `tell` the
 /// notice for each crash, and the notice that virtualization is off when the computer cannot
 /// run Android for that reason ([`crate::start_failure::VirtualizationNotices`]), in the
 /// language `language` gives at the time. The service sends the status when the watch begins
 /// and at each change ([`crate::follower::follow_status`]); the thread sleeps in between. It
-/// reconnects whenever the service goes away, and runs for as long as the process does.
+/// reconnects each time `starts` says the service has begun listening again, and runs for as
+/// long as the process does.
 pub fn watch_in_background(
     mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn crate::follower::ServiceStarts>,
     build: String,
     language: Arc<dyn Fn() -> UiLanguage + Send + Sync>,
     tell: Arc<dyn Fn(Notification) + Send + Sync>,
@@ -432,7 +430,7 @@ pub fn watch_in_background(
             let forever = dsa_transport::Stop::new();
             crate::follower::follow_status(
                 &forever,
-                RETRY,
+                &mut *starts,
                 || {
                     HostApiClient::connect(&mut *connector, &build, Duration::from_secs(5))
                         .map_err(|why| why.to_string())

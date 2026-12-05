@@ -424,10 +424,12 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
     // settings were saved: the app window settings are read when the watch begins and then.
     {
         let host_api = places.host_api.clone();
+        let starts = dsa_host_unix::socket_starts::SocketStarts::new(places.host_api.clone());
         let settings_api = places.host_api.clone();
         let settings_events = events.clone();
         if let Err(why) = follow_presence(
             move || connect(&host_api),
+            Box::new(starts),
             presence,
             stop_signal.clone(),
             move || match app_windows(&settings_api) {
@@ -478,6 +480,9 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
             Box::new(UnixLocalConnector {
                 path: places.host_api.clone(),
             }),
+            Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+                places.host_api.clone(),
+            )),
             format!("{BUILD} crash watch"),
             Arc::new(crate::ui_language::current),
             tell,

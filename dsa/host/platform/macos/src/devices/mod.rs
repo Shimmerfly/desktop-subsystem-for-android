@@ -234,6 +234,7 @@ mod lender {
     /// each on a thread of its own with its own connection.
     pub fn start_followers(
         connect: ConnectorFactory,
+        socket: std::path::PathBuf,
         which: Followers,
         stop: &Stop,
         log: &Log,
@@ -287,14 +288,16 @@ mod lender {
             }));
         }
         if which.settings {
-            let (mut connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
+            let socket = socket.clone();
             threads.extend(spawn("dsa-settings", &Arc::clone(&log), move || {
                 let mut source = super::settings::MacSettingsSource::new();
                 let line = move |line: &str| log(line);
                 dsa_host_core::system_settings::follow(
-                    &mut *connector,
+                    connector,
                     &build("settings"),
                     &mut source,
+                    Box::new(dsa_host_unix::socket_starts::SocketStarts::new(socket)),
                     &stop,
                     &line,
                 )

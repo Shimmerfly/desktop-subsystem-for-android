@@ -19,13 +19,11 @@
 //! key is watched for changes too ([`TextSizeWatch`]).
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
 
 use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
-use dsa_transport::Connector;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use dsa_transport::{Closer, Connector, Stop};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 
 use super::log::{note, CompositorLogger};
 use crate::sensors::ScreenWatch;
@@ -293,8 +291,8 @@ pub struct TextSizeWatch {
 }
 
 impl TextSizeWatch {
-    /// Opens the key and arms the watch, or `None` when the key is not there (a text size
-    /// that was never changed is then read again every so often instead).
+    /// Opens the key and arms the watch, or `None` when the key is not there; the size is then
+    /// read with the other settings, on their changes.
     pub fn open() -> Option<TextSizeWatch> {
         use windows_sys::Win32::System::Registry::{RegOpenKeyExW, HKEY_CURRENT_USER, KEY_NOTIFY};
         use windows_sys::Win32::System::Threading::CreateEventW;
@@ -403,18 +401,43 @@ unsafe extern "system" fn window_proc(
     windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, message, wparam, lparam)
 }
 
+/// An auto-reset event another thread sets to end the settings thread's wait
+/// ([`SystemSettingsSource::waker`]).
+struct WakeEvent(HANDLE);
+
+// SAFETY: an event handle may be set and waited on from any thread.
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Option<Arc<WakeEvent>> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: an unnamed auto-reset event, not set.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        (!event.is_null()).then(|| Arc::new(WakeEvent(event)))
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        // SAFETY: the event this value made.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// The user's settings, with the hidden window that hears of their changes. It belongs to
 /// the thread that made it, which must also wait on it.
 pub struct WindowsSettings {
     window: HWND,
     text_size: Option<TextSizeWatch>,
+    wake: Option<Arc<WakeEvent>>,
 }
 
 impl WindowsSettings {
     /// Opens the hidden window, which also hands display changes to `screen`, and changes of
     /// the monitors to `monitors` ([`monitors_may_have_changed`]), which is called once now as
-    /// well. Without the window, settings changes are still found when the settings are read
-    /// again every so often, and the monitors are recorded as each app starts Android.
+    /// well. Without the window, only the text size's changes are heard, and the monitors are
+    /// recorded as each app starts Android.
     pub fn open(screen: ScreenWatch, mut monitors: Box<dyn FnMut()>) -> WindowsSettings {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::HiDpi::{
@@ -471,6 +494,7 @@ impl WindowsSettings {
         WindowsSettings {
             window,
             text_size: TextSizeWatch::open(),
+            wake: WakeEvent::new(),
         }
     }
 }
@@ -489,71 +513,79 @@ impl SystemSettingsSource for WindowsSettings {
         read()
     }
 
-    fn wait_for_change(&mut self, timeout: Duration) -> bool {
+    /// Waits, with no time limit, for the hidden window's messages (answered as they come),
+    /// the text size key's change and the waker. A message that is not about the settings
+    /// (a display change handed to the sensors and the monitors) is answered and the wait
+    /// goes on.
+    fn wait_for_change(&mut self) -> bool {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::INFINITE;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
             PM_REMOVE, QS_ALLINPUT,
         };
-        let millis = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1);
-        let handles: Vec<_> = self.text_size.iter().map(|watch| watch.event).collect();
-        // SAFETY: the watch's event, if there is one, and this thread's messages.
-        let waited = unsafe {
-            MsgWaitForMultipleObjects(
-                handles.len() as u32,
-                if handles.is_empty() {
-                    std::ptr::null()
-                } else {
-                    handles.as_ptr()
-                },
-                0,
-                millis,
-                QS_ALLINPUT,
-            )
-        };
-        let text_size_changed = !handles.is_empty() && waited == WAIT_OBJECT_0;
-        if text_size_changed {
-            if let Some(watch) = &self.text_size {
-                if !watch.arm() {
-                    // Changes are still found when the settings are read again.
-                    self.text_size = None;
+        loop {
+            let mut handles: Vec<HANDLE> = self.wake.iter().map(|wake| wake.0).collect();
+            let woken_at = handles.len();
+            handles.extend(self.text_size.iter().map(|watch| watch.event));
+            // SAFETY: the events this source owns, and this thread's messages.
+            let waited = unsafe {
+                MsgWaitForMultipleObjects(
+                    handles.len() as u32,
+                    if handles.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        handles.as_ptr()
+                    },
+                    0,
+                    INFINITE,
+                    QS_ALLINPUT,
+                )
+            };
+            let woken = woken_at == 1 && waited == WAIT_OBJECT_0;
+            let text_size_changed =
+                self.text_size.is_some() && waited == WAIT_OBJECT_0 + woken_at as u32;
+            if text_size_changed {
+                if let Some(watch) = &self.text_size {
+                    if !watch.arm() {
+                        // The key is read with the rest on every other change.
+                        self.text_size = None;
+                    }
                 }
             }
-        }
-        // SAFETY: a message structure this thread owns, for its own messages.
-        unsafe {
-            let mut message: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+            // SAFETY: a message structure this thread owns, for its own messages.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            let changed = CHANGED.with(|changed| changed.replace(false)) || text_size_changed;
+            if changed || woken {
+                return changed;
             }
         }
-        CHANGED.with(|changed| changed.replace(false)) || text_size_changed
     }
 
-    /// Answers the hidden window's messages while the service cannot be reached, so a display
-    /// change reaches the sensors at once and broadcasters are not held up. A settings change
-    /// heard meanwhile is read with the rest once the service answers.
-    fn idle(&mut self, wait: Duration) {
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return;
+    fn waker(&self) -> Closer {
+        let wake = self.wake.clone();
+        Closer::new(move || {
+            if let Some(wake) = &wake {
+                // SAFETY: the event, kept alive by this closer.
+                unsafe { windows_sys::Win32::System::Threading::SetEvent(wake.0) };
             }
-            self.wait_for_change(left);
-        }
+        })
     }
 }
 
-/// Gives the user's Android their Windows settings until `stop` is set, hands each display
+/// Gives the user's Android their Windows settings until `stop` comes, hands each display
 /// change Windows announces to `screen`, and records the monitors for the service when they
 /// may have changed ([`monitors_may_have_changed`]): the next start of Android sizes its
 /// display from that record, and each window that opens grows it from there.
 pub fn follow(
-    mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    connector: Box<dyn Connector>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
     screen: ScreenWatch,
 ) {
@@ -566,7 +598,14 @@ pub fn follow(
     });
     let mut source = WindowsSettings::open(screen, monitors);
     let log = |line: &str| note(logger.as_deref(), line);
-    system_settings::follow(&mut *connector, BUILD, &mut source, &stop, &log);
+    system_settings::follow(
+        connector,
+        BUILD,
+        &mut source,
+        Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
+        &stop,
+        &log,
+    );
 }
 
 #[cfg(test)]

@@ -38,10 +38,6 @@ use crate::session::SessionState;
 /// released. A restart of Android stops and starts it within this time.
 pub const STOP_LINGER: Duration = Duration::from_secs(10);
 
-/// How long [`follow_in_background`] waits before it tries the service again, when it could
-/// not be reached or its watch of the status ended.
-pub const RETRY: Duration = Duration::from_secs(1);
-
 /// Where Android is, as far as the host's processes need to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -289,13 +285,15 @@ impl SharedPresence {
 /// `stop` comes: the state when the watch of the status begins, and each change the service
 /// sends ([`crate::follower::follow_status`]). The thread sleeps while the state stays.
 /// `connect` opens a connection to the service; while it cannot, or after the watch ended,
-/// it tries again after [`RETRY`], and the state stays as it was.
+/// it tries again once `starts` says the service has begun listening, and the state stays as
+/// it was.
 ///
 /// `read_settings` is called when each watch begins and each time the service says settings
 /// were saved, so a window manager that follows settings of the service reads them then, on
 /// the same connection's news, and never on a timer.
 pub fn follow_in_background(
     connect: impl FnMut() -> Result<HostApiClient, String> + Send + 'static,
+    mut starts: Box<dyn crate::follower::ServiceStarts>,
     presence: Arc<SharedPresence>,
     stop: Stop,
     mut read_settings: impl FnMut() + Send + 'static,
@@ -307,7 +305,7 @@ pub fn follow_in_background(
             let fresh = std::cell::Cell::new(true);
             crate::follower::follow_status(
                 &stop,
-                RETRY,
+                &mut *starts,
                 connect,
                 |news| match news {
                     StatusNews::Status(now) => {
@@ -317,6 +315,7 @@ pub fn follow_in_background(
                         }
                     }
                     StatusNews::SettingsChanged => read_settings(),
+                    StatusNews::AndroidVersionsChanged => {}
                 },
                 |_| {
                     fresh.set(true);

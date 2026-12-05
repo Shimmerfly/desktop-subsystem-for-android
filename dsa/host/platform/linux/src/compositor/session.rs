@@ -35,6 +35,7 @@ use dsa_host_core::notifications::{NotificationAction, NotificationEvent};
 use dsa_host_core::tasks::{AppInfo, PinShortcutRequest, TaskEvent, TaskRequest};
 use dsa_host_core::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
 use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_host_unix::socket_starts::SocketStarts;
 use dsa_transport::Connector;
 
 use super::frames::{LatestFrames, Shown};
@@ -194,9 +195,6 @@ enum Message {
 /// What the widget windows' watch calls itself to the service.
 const WIDGETS_BUILD: &str = "dsa-compositor widgets";
 
-/// How long the desktop's theme is waited on before it is read again.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
-
 /// The widget windows on the main thread, as the widgets' watch drives them: its commands go
 /// to the main thread, which hands the windows' reports back.
 struct MainWidgets {
@@ -236,7 +234,8 @@ fn show_widgets(to_main: ToMain, reports: dsa_host_core::queue::Receiver<WindowR
                 if !to_main.send(look) {
                     return;
                 }
-                settings.wait_for_change(LOOK_EVERY);
+                // Wakes on the desktop portal's change signal and nothing else.
+                settings.wait_for_change();
             }
         });
     }
@@ -768,6 +767,7 @@ fn start_renderer(
     };
     if let Err(why) = follow_presence(
         connect,
+        Box::new(SocketStarts::new(socket_path())),
         Arc::clone(&presence),
         stop.clone(),
         read_app_windows,
@@ -824,6 +824,7 @@ fn tell_crashes(icons: Option<PathBuf>) {
         });
     if let Err(why) = dsa_host_core::guest_crash::watch_in_background(
         Box::new(connector()),
+        Box::new(SocketStarts::new(socket_path())),
         format!("dsa-compositor {BUILD} crash watch"),
         Arc::new(ui_language),
         tell,

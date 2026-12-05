@@ -151,6 +151,7 @@ fn main() -> std::process::ExitCode {
     };
 
     let log: Log = Arc::new(|line: &str| eprintln!("{line}"));
+    let api_socket = socket.clone();
     let connect: ConnectorFactory = Arc::new(move || {
         Box::new(UnixLocalConnector {
             path: socket.clone(),
@@ -160,7 +161,9 @@ fn main() -> std::process::ExitCode {
     if ports {
         threads.extend(devices::start_guest_ports(&connect, &user, &stop, &log));
     }
-    threads.extend(devices::start_followers(connect, which, &stop, &log));
+    threads.extend(devices::start_followers(
+        connect, api_socket, which, &stop, &log,
+    ));
     eprintln!(
         "dsa-devices {}: running for {}",
         dsa_host_macos::VERSION,

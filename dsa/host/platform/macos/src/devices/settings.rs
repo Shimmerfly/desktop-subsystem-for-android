@@ -121,19 +121,132 @@ pub use source::MacSettingsSource;
 
 #[cfg(target_os = "macos")]
 mod source {
-    use std::time::{Duration, Instant};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use dsa_host_core::system_settings::{SystemSettings, SystemSettingsSource};
+    use dsa_transport::Closer;
     use objc2::msg_send;
-    use objc2::rc::autoreleasepool;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::AnyObject;
 
     use super::{system_settings, MacSettings};
     use crate::objc::{class, ns_string, string_of};
 
-    /// How often a change is looked for: macOS posts its notices of these changes to the
-    /// distributed notification center of a run loop the service does not run.
-    const POLL: Duration = Duration::from_secs(1);
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: CFTypeRef;
+        static kCFLocaleCurrentLocaleDidChangeNotification: CFTypeRef;
+        static kCFTimeZoneSystemTimeZoneDidChangeNotification: CFTypeRef;
+        fn CFRunLoopGetCurrent() -> CFTypeRef;
+        fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, after_source: u8) -> i32;
+        fn CFRunLoopWakeUp(run_loop: CFTypeRef);
+        fn CFRunLoopSourceCreate(
+            allocator: CFTypeRef,
+            order: isize,
+            context: *mut SourceContext,
+        ) -> CFTypeRef;
+        fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+        fn CFRunLoopSourceSignal(source: CFTypeRef);
+        fn CFRunLoopSourceInvalidate(source: CFTypeRef);
+        fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+        fn CFRelease(object: CFTypeRef);
+        fn CFNotificationCenterGetLocalCenter() -> CFTypeRef;
+        fn CFNotificationCenterGetDistributedCenter() -> CFTypeRef;
+        fn CFNotificationCenterAddObserver(
+            center: CFTypeRef,
+            observer: *const c_void,
+            callback: extern "C" fn(CFTypeRef, *mut c_void, CFTypeRef, CFTypeRef, CFTypeRef),
+            name: CFTypeRef,
+            object: CFTypeRef,
+            suspension: isize,
+        );
+        fn CFNotificationCenterRemoveEveryObserver(center: CFTypeRef, observer: *const c_void);
+    }
+
+    /// `CFRunLoopSourceContext`, version 0: only `perform` is used.
+    #[repr(C)]
+    struct SourceContext {
+        version: isize,
+        info: *mut c_void,
+        retain: *const c_void,
+        release: *const c_void,
+        copy_description: *const c_void,
+        equal: *const c_void,
+        hash: *const c_void,
+        schedule: *const c_void,
+        cancel: *const c_void,
+        perform: extern "C" fn(*mut c_void),
+    }
+
+    extern "C" fn woken(_info: *mut c_void) {
+        // The run loop returns after this source; the wait sees why from the flags.
+    }
+
+    /// `CFNotificationSuspensionBehaviorDeliverImmediately`.
+    const DELIVER_IMMEDIATELY: isize = 4;
+
+    /// The distributed notices macOS posts when the user changes a setting the guest follows:
+    /// the appearance (light or dark), the accent and highlight colors, the preferred
+    /// languages, and the date and time formats (the 24-hour clock, the first day of the
+    /// week). The current locale's and the time zone's changes come as Core Foundation's own
+    /// notices on the local center.
+    const DISTRIBUTED: [&str; 5] = [
+        "AppleInterfaceThemeChangedNotification",
+        "AppleColorPreferencesChangedNotification",
+        "AppleLanguagePreferencesChangedNotification",
+        "AppleDatePreferencesChangedNotification",
+        "AppleTimePreferencesChangedNotification",
+    ];
+
+    extern "C" fn heard(
+        _center: CFTypeRef,
+        observer: *mut c_void,
+        _name: CFTypeRef,
+        _object: CFTypeRef,
+        _info: CFTypeRef,
+    ) {
+        // SAFETY: the observer is the flag the source keeps alive while it is registered.
+        let changed = unsafe { &*(observer as *const AtomicBool) };
+        changed.store(true, Ordering::SeqCst);
+    }
+
+    /// The settings thread's run loop and the source a waker on another thread signals. The
+    /// source also keeps the run loop from having nothing to run, so a wait never returns at
+    /// once for want of sources.
+    struct RunLoop {
+        run_loop: CFTypeRef,
+        source: CFTypeRef,
+    }
+
+    // SAFETY: a run loop source may be signalled, and a run loop woken, from any thread; both
+    // references are retained for as long as this value lives.
+    unsafe impl Send for RunLoop {}
+    unsafe impl Sync for RunLoop {}
+
+    impl RunLoop {
+        fn wake(&self) {
+            // SAFETY: the retained source and run loop.
+            unsafe {
+                CFRunLoopSourceSignal(self.source);
+                CFRunLoopWakeUp(self.run_loop);
+            }
+        }
+    }
+
+    impl Drop for RunLoop {
+        fn drop(&mut self) {
+            // SAFETY: made and retained when this value was made.
+            unsafe {
+                CFRunLoopSourceInvalidate(self.source);
+                CFRelease(self.source);
+                CFRelease(self.run_loop);
+            }
+        }
+    }
 
     unsafe fn read_mac() -> MacSettings {
         let mut mac = MacSettings::default();
@@ -202,38 +315,127 @@ mod source {
         mac
     }
 
-    /// Reads the Mac's settings for the platform-neutral settings bridge.
-    #[derive(Default)]
+    /// Reads the Mac's settings for the platform-neutral settings bridge, and hears macOS
+    /// announce their changes on the run loop of the thread that made it, which must also
+    /// wait on it.
     pub struct MacSettingsSource {
-        last: Option<SystemSettings>,
+        changed: Arc<AtomicBool>,
+        /// Set by the waker before it signals the run loop.
+        woken: Arc<AtomicBool>,
+        run_loop: Arc<RunLoop>,
+        /// The notice names, kept while they are registered.
+        _names: Vec<Retained<AnyObject>>,
     }
 
     impl MacSettingsSource {
         pub fn new() -> MacSettingsSource {
-            MacSettingsSource::default()
+            let changed = Arc::new(AtomicBool::new(false));
+            let observer = Arc::as_ptr(&changed) as *const c_void;
+            let names: Vec<Retained<AnyObject>> =
+                DISTRIBUTED.iter().map(|name| ns_string(name)).collect();
+            // SAFETY: the centers are Core Foundation's own; the observer is the flag this
+            // source keeps until it removes the observer on drop, and the names (NSString is a
+            // CFString) live as long. The run loop is this thread's, retained here.
+            let run_loop = unsafe {
+                let local = CFNotificationCenterGetLocalCenter();
+                for name in [
+                    kCFLocaleCurrentLocaleDidChangeNotification,
+                    kCFTimeZoneSystemTimeZoneDidChangeNotification,
+                ] {
+                    CFNotificationCenterAddObserver(
+                        local,
+                        observer,
+                        heard,
+                        name,
+                        std::ptr::null(),
+                        DELIVER_IMMEDIATELY,
+                    );
+                }
+                let distributed = CFNotificationCenterGetDistributedCenter();
+                for name in &names {
+                    CFNotificationCenterAddObserver(
+                        distributed,
+                        observer,
+                        heard,
+                        Retained::as_ptr(name) as CFTypeRef,
+                        std::ptr::null(),
+                        DELIVER_IMMEDIATELY,
+                    );
+                }
+                let run_loop = CFRetain(CFRunLoopGetCurrent());
+                let mut context = SourceContext {
+                    version: 0,
+                    info: std::ptr::null_mut(),
+                    retain: std::ptr::null(),
+                    release: std::ptr::null(),
+                    copy_description: std::ptr::null(),
+                    equal: std::ptr::null(),
+                    hash: std::ptr::null(),
+                    schedule: std::ptr::null(),
+                    cancel: std::ptr::null(),
+                    perform: woken,
+                };
+                // The context is copied by the call.
+                let source = CFRunLoopSourceCreate(std::ptr::null(), 0, &mut context);
+                CFRunLoopAddSource(run_loop, source, kCFRunLoopDefaultMode);
+                RunLoop { run_loop, source }
+            };
+            MacSettingsSource {
+                changed,
+                woken: Arc::new(AtomicBool::new(false)),
+                run_loop: Arc::new(run_loop),
+                _names: names,
+            }
+        }
+    }
+
+    impl Drop for MacSettingsSource {
+        fn drop(&mut self) {
+            let observer = Arc::as_ptr(&self.changed) as *const c_void;
+            // SAFETY: the observer this source registered on both centers.
+            unsafe {
+                CFNotificationCenterRemoveEveryObserver(
+                    CFNotificationCenterGetLocalCenter(),
+                    observer,
+                );
+                CFNotificationCenterRemoveEveryObserver(
+                    CFNotificationCenterGetDistributedCenter(),
+                    observer,
+                );
+            }
         }
     }
 
     impl SystemSettingsSource for MacSettingsSource {
         fn read(&mut self) -> SystemSettings {
-            let settings = autoreleasepool(|_| system_settings(&unsafe { read_mac() }));
-            self.last = Some(settings.clone());
-            settings
+            autoreleasepool(|_| system_settings(&unsafe { read_mac() }))
         }
 
-        fn wait_for_change(&mut self, timeout: Duration) -> bool {
-            let until = Instant::now() + timeout;
+        /// Runs this thread's run loop, with no time limit, until macOS posts one of the
+        /// notices or the waker stops it.
+        fn wait_for_change(&mut self) -> bool {
             loop {
-                let now = autoreleasepool(|_| system_settings(&unsafe { read_mac() }));
-                if self.last.as_ref() != Some(&now) {
+                // SAFETY: this thread's run loop, in the default mode, returning after each
+                // notice it handles. The time is a bound the run loop needs, not a wake-up.
+                let ended = unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e10, 1) };
+                if self.changed.swap(false, Ordering::SeqCst) {
                     return true;
                 }
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                // `kCFRunLoopRunHandledSource` with no notice: the waker's source; any other
+                // end (stopped, or finished for want of sources) is no notice either.
+                if ended != 4 || self.woken.swap(false, Ordering::SeqCst) {
                     return false;
                 }
-                std::thread::sleep(left.min(POLL));
             }
+        }
+
+        fn waker(&self) -> Closer {
+            let (run_loop, woken) = (Arc::clone(&self.run_loop), Arc::clone(&self.woken));
+            // A signal while the run loop does not run is handled by its next run, at once.
+            Closer::new(move || {
+                woken.store(true, Ordering::SeqCst);
+                run_loop.wake();
+            })
         }
     }
 }

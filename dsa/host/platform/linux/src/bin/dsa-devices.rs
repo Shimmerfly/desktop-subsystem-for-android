@@ -57,6 +57,7 @@ fn main() {
     }
 
     let log: Log = Arc::new(|line: &str| eprintln!("{line}"));
+    let api_socket = socket.clone();
     let connect: ConnectorFactory = Arc::new(move || {
         Box::new(UnixLocalConnector {
             path: socket.clone(),
@@ -67,7 +68,9 @@ fn main() {
         threads.extend(devices::start_guest_ports(&connect, &stop, &log));
     }
     let flag = stop.shared_flag();
-    threads.extend(devices::start_followers(connect, which, &stop, &log));
+    threads.extend(devices::start_followers(
+        connect, api_socket, which, &stop, &log,
+    ));
     threads.extend(devices::start_monitor_refresh(&flag, &log));
     eprintln!("dsa-devices {}: running", dsa_host_linux::VERSION);
     stop.wait();

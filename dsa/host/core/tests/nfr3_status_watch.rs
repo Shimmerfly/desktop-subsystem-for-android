@@ -68,6 +68,9 @@ fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between()
             state: SessionState::Stopped,
             last_reason: Some("stopped on request".into()),
             vm_id: None,
+            update_notice: None,
+            problem: None,
+            program_update: None,
         }
     );
     let android = androids
@@ -160,7 +163,7 @@ fn nfr3_a_follower_hears_the_state_without_asking_and_ends_at_once_on_stop() {
             let mut connector = As(connector, "carol");
             dsa_host_core::follower::follow_status(
                 &stop,
-                Duration::from_secs(60),
+                &mut dsa_host_core::follower::NoStarts,
                 || HostApiClient::connect(&mut connector, "test", WAIT).map_err(|e| e.to_string()),
                 |said| {
                     let _ = heard.send(said);
@@ -204,6 +207,7 @@ fn fr4_the_presence_follows_the_watch_and_reads_settings_when_it_begins_and_at_a
     let mut connect = As(connector.clone(), "dave");
     let follower = follow_in_background(
         move || HostApiClient::connect(&mut connect, "test", WAIT).map_err(|e| e.to_string()),
+        Box::new(dsa_host_core::follower::NoStarts),
         Arc::clone(&presence),
         stop.clone(),
         move || {
@@ -236,5 +240,80 @@ fn fr4_the_presence_follows_the_watch_and_reads_settings_when_it_begins_and_at_a
         .expect("the settings are read again after a save");
 
     stop.stop();
+    follower.join().unwrap();
+}
+
+/// Starts a test sets off by hand: each `wait` returns when the test sends, or once the test
+/// lets go of its end.
+struct StartsByHand {
+    started: mpsc::Receiver<()>,
+    arms: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl dsa_host_core::follower::ServiceStarts for StartsByHand {
+    fn arm(&mut self) {
+        self.arms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn wait(&mut self, _stop: &Stop) {
+        let _ = self.started.recv();
+    }
+}
+
+#[test]
+fn nfr3_a_follower_that_cannot_reach_the_service_tries_again_only_when_it_starts() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_service, _androids, connector) = service();
+    let stop = Stop::new();
+    let (start, started) = mpsc::channel();
+    let arms = Arc::new(AtomicUsize::new(0));
+    let tries = Arc::new(AtomicUsize::new(0));
+    let (heard, news) = mpsc::channel();
+    let follower = {
+        let (stop, arms, tries) = (stop.clone(), Arc::clone(&arms), Arc::clone(&tries));
+        thread::spawn(move || {
+            let mut connector = As(connector, "erin");
+            let mut starts = StartsByHand { started, arms };
+            dsa_host_core::follower::follow_status(
+                &stop,
+                &mut starts,
+                || {
+                    // The service is away for the first try.
+                    if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err("the service is not listening".into());
+                    }
+                    HostApiClient::connect(&mut connector, "test", WAIT).map_err(|e| e.to_string())
+                },
+                |said| {
+                    let _ = heard.send(said);
+                },
+                |_| {},
+            )
+        })
+    };
+    assert!(
+        news.recv_timeout(QUIET).is_err(),
+        "the follower heard a status from a service it could not reach"
+    );
+    assert_eq!(
+        tries.load(Ordering::SeqCst),
+        1,
+        "tried again without a start"
+    );
+    assert_eq!(arms.load(Ordering::SeqCst), 1, "armed once, before the try");
+
+    start.send(()).unwrap();
+    assert_eq!(
+        status(news.recv_timeout(WAIT).ok()).state,
+        SessionState::Stopped
+    );
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "one try for the start");
+    assert_eq!(
+        arms.load(Ordering::SeqCst),
+        2,
+        "armed before the second try"
+    );
+
+    stop.stop();
+    drop(start);
     follower.join().unwrap();
 }

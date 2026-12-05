@@ -299,6 +299,9 @@ fn main() {
             Box::new(NamedPipeConnector {
                 name: config.pipe_name.clone(),
             }),
+            Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
+                dsa_host_windows::scm::SERVICE_NAME,
+            )),
             format!("dsa-wm {} crash watch", dsa_host_windows::VERSION),
             Arc::new(user_language),
             tell,

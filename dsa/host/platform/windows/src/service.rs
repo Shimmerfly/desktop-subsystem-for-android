@@ -1050,6 +1050,9 @@ where
         "{build}: serving the local API on \\\\.\\pipe\\{}",
         config.pipe_name
     );
+    // The pipe is there now: a client waiting for the service to start learns of it, and its
+    // connection is answered once the service is ready.
+    crate::scm::report_listening();
     if config.test_package {
         eprintln!(
             "{build}: this is a TEST PACKAGE made to check the installer: its kernel and \

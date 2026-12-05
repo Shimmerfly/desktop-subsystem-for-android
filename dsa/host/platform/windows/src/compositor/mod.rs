@@ -108,11 +108,6 @@ use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 
-/// How long the window manager waits before it tries the service again, when it could not be
-/// reached or its watch of the status ended. There is no event for a service that comes back;
-/// Android is stopped while the service is away, so nothing waits on this but the next start.
-const STATUS_RETRY: Duration = Duration::from_secs(1);
-
 /// How long the window manager waits for the service's answer when it reads the settings it
 /// follows.
 const SETTINGS_ANSWER: Duration = Duration::from_secs(5);
@@ -572,7 +567,7 @@ impl Compositor {
         let screen = crate::sensors::ScreenWatch::default();
         let sensors_thread = self.start_sensors(&stop, screen.clone());
         let camera_thread = self.start_camera(&stop);
-        let system_settings_thread = self.start_system_settings(&flag, screen);
+        let system_settings_thread = self.start_system_settings(&stop, screen);
         let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. The thread that follows the service's watch of the status: whether Android runs,
@@ -648,7 +643,7 @@ impl Compositor {
                 };
                 dsa_host_core::follower::follow_status(
                     &monitor_stop,
-                    STATUS_RETRY,
+                    &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                     || {
                         HostApiClient::connect(
                             &mut **connector.borrow_mut(),
@@ -695,6 +690,7 @@ impl Compositor {
                             }
                         }
                         StatusNews::SettingsChanged => read_settings(),
+                        StatusNews::AndroidVersionsChanged => {}
                     },
                     |why| {
                         fresh.set(true);
@@ -1091,11 +1087,11 @@ impl Compositor {
     /// Its hidden window also hands each display change Windows announces to `screen`.
     fn start_system_settings(
         &self,
-        stop: &Arc<AtomicBool>,
+        stop: &Stop,
         screen: crate::sensors::ScreenWatch,
     ) -> Option<thread::JoinHandle<()>> {
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
