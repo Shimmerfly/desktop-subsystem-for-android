@@ -19,6 +19,7 @@
 //! and the router must not wait. The file system calls are behind [`DataVolume`], so the rules
 //! here run and are tested off Android.
 
+use crate::to_host::ToHost;
 use std::io;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
@@ -165,11 +166,7 @@ pub struct DataDisk {
 impl DataDisk {
     /// Handles the host's disk messages on `volume`, sending the answers to `to_host` and the
     /// log lines to `log`.
-    pub fn new(
-        mut volume: Box<dyn DataVolume>,
-        to_host: Sender<Vec<u8>>,
-        log: fn(&str),
-    ) -> DataDisk {
+    pub fn new(mut volume: Box<dyn DataVolume>, to_host: ToHost, log: fn(&str)) -> DataDisk {
         let (work, jobs) = mpsc::channel::<Body>();
         let spawned = std::thread::Builder::new()
             .name("data-disk".into())

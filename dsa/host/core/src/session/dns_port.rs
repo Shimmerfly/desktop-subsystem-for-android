@@ -81,16 +81,22 @@ fn accept_dns(
     hello: control::Hello,
 ) {
     let mut reported = false;
-    while !shared.log_port_stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(200)) {
+    let stop = shared.log_port_stop.clone();
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 if !reported {
                     eprintln!("dns: accepting on the DNS port failed: {error}");
                     reported = true;
                 }
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };
@@ -120,8 +126,11 @@ fn accept_dns(
                     }
                     eprintln!("dns: the guest's DNS queries are answered by this host's resolver");
                     let _open = OpenConnection::count(&shared);
-                    let ended =
-                        dns::serve_connection(connection.as_mut(), &service, &shared.log_port_stop);
+                    let ended = dns::serve_connection(
+                        connection.as_mut(),
+                        &service,
+                        shared.log_port_stop.flag(),
+                    );
                     eprintln!("dns: the guest's DNS connection ended ({ended})");
                 }));
                 if served.is_err() {

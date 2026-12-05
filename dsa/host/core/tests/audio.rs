@@ -24,7 +24,7 @@ use dsa_protocol::handshake::local_hello;
 use dsa_protocol::{decode, encode};
 use dsa_transport::local;
 use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -354,7 +354,7 @@ fn serve(
 ) {
     let (mut listener, mut connector) = memory::pair();
     let guest = connector.connect(WAIT).unwrap();
-    let mut host = listener.accept(WAIT).unwrap();
+    let mut host = listener.accept(Some(WAIT)).unwrap();
     let handle =
         thread::spawn(move || serve_stream(host.as_mut(), &device, "dsa-wm test", &|_: &str| {}));
     (handle, guest)
@@ -469,10 +469,10 @@ fn pr4_a_piece_that_is_not_whole_frames_ends_the_stream() {
 fn pr4_streams_play_side_by_side_up_to_the_limit() {
     let device = FakeDevice::default();
     let (mut listener, mut connector) = memory::pair();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let server = {
         let device: Arc<dyn AudioDevice> = Arc::new(device.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             serve_port(
                 &mut listener,
@@ -510,7 +510,7 @@ fn pr4_streams_play_side_by_side_up_to_the_limit() {
     for mut guest in guests {
         guest.close();
     }
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     server.join().unwrap();
 }
 
@@ -608,10 +608,10 @@ fn fr26_a_blocked_microphone_fails_the_open_and_the_host_goes_on() {
         ..FakeDevice::default()
     };
     let (mut listener, mut connector) = memory::pair();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let server = {
         let device: Arc<dyn AudioDevice> = Arc::new(device.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || {
             serve_port(
                 &mut listener,
@@ -641,7 +641,7 @@ fn fr26_a_blocked_microphone_fails_the_open_and_the_host_goes_on() {
     let mut again = connector.connect(WAIT).unwrap();
     assert!(!open_input(again.as_mut()).error.is_empty());
     output.close();
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     server.join().unwrap();
 }
 
@@ -756,7 +756,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     };
     let (mut listener, mut audio) = memory::pair();
     let mut guest = audio.connect(WAIT).unwrap();
-    let mut host = listener.accept(WAIT).unwrap();
+    let mut host = listener.accept(Some(WAIT)).unwrap();
     let handle = {
         let device = device.clone();
         thread::spawn(move || serve_stream(host.as_mut(), &device, "dsa-wm test", &|_: &str| {}))

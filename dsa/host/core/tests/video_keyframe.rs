@@ -328,7 +328,7 @@ fn opened(codec: VideoCodec) -> Opened {
         given: Arc::clone(&given),
     };
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &decoders, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");

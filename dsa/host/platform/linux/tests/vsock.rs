@@ -51,7 +51,7 @@ fn pr1_a_connection_from_a_guest_no_session_runs_is_closed() {
     let _ = stream.write_all(b"x");
     assert_eq!(stream.read(&mut byte).unwrap_or(0), 0);
     assert!(matches!(
-        other.accept(Duration::from_millis(200)),
+        other.accept(Some(Duration::from_millis(200))),
         Err(TransportError::Timeout)
     ));
 }
@@ -63,7 +63,7 @@ fn fr29_the_file_server_port_carries_plain_bytes() {
     let mut listener = hub.listener(VMADDR_CID_LOCAL, true);
     let mut stream = VsockStream::connect(VMADDR_CID_LOCAL, port, Duration::from_secs(5)).unwrap();
     stream.write_all(b"9P2000").unwrap();
-    let mut connection = listener.accept(Duration::from_secs(5)).unwrap();
+    let mut connection = listener.accept(Some(Duration::from_secs(5))).unwrap();
     let received = connection.recv(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(&received[..], b"9P2000");
 }
@@ -79,7 +79,7 @@ fn pr1_a_newer_session_for_the_same_guest_takes_its_connections() {
     let mut guest = LoopbackGuest { port };
     let mut connection = guest.connect(Duration::from_secs(5)).unwrap();
     connection.send(b"hello").unwrap();
-    let mut accepted = new.accept(Duration::from_secs(5)).unwrap();
+    let mut accepted = new.accept(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(
         &accepted.recv(Some(Duration::from_secs(5))).unwrap()[..],
         b"hello"

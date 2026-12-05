@@ -28,19 +28,11 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, OnceLock};
 
     use dsa_host_macos::wm::run::{run, Places};
+    use dsa_transport::Stop;
 
     dsa_host_macos::app_service::log_to_agent_file();
-
-    static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-    extern "C" fn on_signal(_: libc::c_int) {
-        if let Some(stop) = STOP.get() {
-            stop.store(true, Ordering::Relaxed);
-        }
-    }
 
     if std::env::args().any(|arg| arg == "version") {
         println!("dsa-wm {}", dsa_host_macos::VERSION);
@@ -50,18 +42,14 @@ fn main() -> std::process::ExitCode {
         eprintln!("dsa-wm: HOME is not set, so DSA's folder cannot be found");
         return std::process::ExitCode::FAILURE;
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let _ = STOP.set(Arc::clone(&stop));
-    // SAFETY: the handler only stores to an atomic.
+    // SIGTERM and SIGINT end the window manager the moment they come.
+    let stop = Stop::new();
+    if let Err(error) = dsa_host_unix::signals::stop_on_signals(stop.clone()) {
+        eprintln!("dsa-wm: the stop signals cannot be handled: {error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    // SAFETY: ignoring a signal has no preconditions.
     unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
         // A window host that goes away mid-write must not end the window manager.
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }

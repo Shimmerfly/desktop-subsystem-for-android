@@ -30,7 +30,7 @@
 //! [`HostSensors`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread;
@@ -42,7 +42,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, Listener, TransportError};
+use dsa_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port the guest's sensors HAL connects to.
 pub const SENSOR_PORT: u32 = 5580;
@@ -592,21 +592,26 @@ pub fn serve(
     mut listener: Box<dyn Listener>,
     sensors: Arc<dyn HostSensors>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let screen = ScreenOrientationCell::default();
     sensors.follow_screen(screen.clone());
     let running = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(250)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 log(&format!(
                     "sensors: the sensor port took no connection: {error}"
                 ));
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };

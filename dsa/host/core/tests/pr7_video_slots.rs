@@ -161,7 +161,7 @@ fn open(decoders: SharedDecoders, guest_id: u64) -> Stream {
     let log = Arc::new(Mutex::new(Vec::new()));
     let host_log = Arc::clone(&log);
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection_logged(connection, &decoders, "dsa-host test", &|line: &str| {
             host_log.lock().unwrap().push(line.to_string())
         })
@@ -464,7 +464,7 @@ fn pr7_the_default_host_shares_nothing_and_says_so() {
     // A connection to it still works the old way.
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &Plain, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");

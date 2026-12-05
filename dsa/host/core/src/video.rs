@@ -39,7 +39,7 @@
 //! [`VideoDecoders`].
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -52,7 +52,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
@@ -1528,19 +1528,24 @@ pub fn serve(
     mut listener: Box<dyn Listener>,
     decoders: Arc<dyn VideoDecoders>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let running = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(250)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 log(&format!(
                     "video: the video port took no connection: {error}"
                 ));
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };

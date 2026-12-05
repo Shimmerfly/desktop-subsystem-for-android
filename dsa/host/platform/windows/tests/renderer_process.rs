@@ -194,7 +194,7 @@ impl WindowManager {
         )
         .unwrap();
         // The guest is this computer, over Hyper-V loopback.
-        let vm: VmIdSlot = Arc::new(Mutex::new(Some(Guid::LOOPBACK)));
+        let vm = VmIdSlot::with(Some(Guid::LOOPBACK));
         let vm_thread = client.follow_vm(vm, Arc::clone(&stop)).unwrap();
         WindowManager {
             client,

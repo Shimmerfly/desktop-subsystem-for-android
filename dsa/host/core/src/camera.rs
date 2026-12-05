@@ -32,7 +32,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's camera provider HAL connects to.
 pub const CAMERA_PORT: u32 = 5572;
@@ -787,19 +787,24 @@ pub fn serve(
     mut listener: Box<dyn Listener>,
     cameras: Arc<dyn Cameras>,
     build: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let running = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Relaxed) {
-        let mut connection = match listener.accept(Duration::from_millis(250)) {
+    let _closing = stop.close_on_stop(listener.closer());
+    while !stop.is_stopped() {
+        let mut connection = match listener.accept(None) {
             Ok(connection) => connection,
-            Err(TransportError::Timeout) => continue,
             Err(error) => {
+                if stop.is_stopped() {
+                    break;
+                }
                 log(&format!(
                     "camera: the camera port took no connection: {error}"
                 ));
-                thread::sleep(Duration::from_secs(1));
+                if error == TransportError::Closed || stop.wait_timeout(Duration::from_secs(1)) {
+                    break;
+                }
                 continue;
             }
         };

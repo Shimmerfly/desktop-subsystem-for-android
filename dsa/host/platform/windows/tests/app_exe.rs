@@ -827,7 +827,9 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
         .spawn()
         .unwrap();
 
-    let (mut connection, _) = listener.accept(WAIT).expect("the window host connects");
+    let (mut connection, _) = listener
+        .accept(Some(WAIT))
+        .expect("the window host connects");
     let attach = accept_window_host(&mut *connection, "test", WAIT).unwrap();
     assert_eq!(attach.package_name, "com.example.clock");
     assert_eq!(attach.process_id, child.id());

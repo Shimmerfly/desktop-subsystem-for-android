@@ -182,7 +182,7 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
     thread::sleep(Duration::from_millis(300));
     assert_eq!(logd.open.load(Ordering::SeqCst), 0, "logd was read");
     assert!(matches!(
-        listener.accept(Duration::from_millis(200)),
+        listener.accept(Some(Duration::from_millis(200))),
         Err(TransportError::Timeout)
     ));
 
@@ -192,7 +192,7 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
         min_priority: 5,
         tail: 10,
     }))));
-    let mut connection = listener.accept(WAIT).expect("the log port is opened");
+    let mut connection = listener.accept(Some(WAIT)).expect("the log port is opened");
     wait_until("logd being opened", || {
         !logd.requests.lock().unwrap().is_empty()
     });
@@ -237,7 +237,7 @@ fn fr21_a_full_queue_drops_records_and_says_how_many_in_order() {
         logd.consumed.load(Ordering::SeqCst) == 10
     });
     open.store(true, Ordering::SeqCst);
-    let mut connection = listener.accept(WAIT).expect("the log port is opened");
+    let mut connection = listener.accept(Some(WAIT)).expect("the log port is opened");
     let first = records(&mut connection, 4);
     let messages: Vec<_> = first.iter().map(|r| r.message.as_str()).collect();
     assert_eq!(messages, ["r0", "r1", "r2", "r3"]);
@@ -260,7 +260,7 @@ fn fr21_a_dump_sends_what_logd_holds_then_ends() {
         buffers: 1 << 4,
         min_priority: 4,
     }))));
-    let mut connection = listener.accept(WAIT).unwrap();
+    let mut connection = listener.accept(Some(WAIT)).unwrap();
     let mut kept = Vec::new();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
@@ -293,7 +293,7 @@ fn fr21_diagnostics_carry_the_log_pstore_and_the_agents_part() {
             request_id: 9
         })))
     );
-    let mut connection = listener.accept(WAIT).unwrap();
+    let mut connection = listener.accept(Some(WAIT)).unwrap();
     agent
         .send(host(Body::DiagnosticsFile(DiagnosticsFile {
             request_id: 9,
@@ -384,7 +384,7 @@ fn long_packet() -> Vec<u8> {
 
 #[test]
 fn fr21_only_the_agent_sends_diagnostics_and_no_client_sends_the_log() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let agent = Peer(10);
     let router = Router::new(to_host, move |peer| {
         if peer == agent {
@@ -434,7 +434,7 @@ fn fr21_pstore_records_are_cleared_once_the_host_has_them() {
     bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
         request_id: 3,
     })));
-    let mut connection = listener.accept(WAIT).unwrap();
+    let mut connection = listener.accept(Some(WAIT)).unwrap();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
         if let Some(Body::DiagnosticsDone(_)) = decode(&frame).unwrap().body {
@@ -544,7 +544,7 @@ fn nfr1_the_diagnostics_ask_for_the_kernel_memory_report_first_and_carry_it_at_t
     bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
         request_id: 12,
     })));
-    let mut connection = listener.accept(WAIT).unwrap();
+    let mut connection = listener.accept(Some(WAIT)).unwrap();
     let mut files = Vec::new();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();

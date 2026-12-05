@@ -2,7 +2,6 @@
 //! it holds, and the growth of /data, on a volume held in memory. The calls on a real /data
 //! are checked on Linux where the test can make a file system call of its own.
 
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -216,7 +215,7 @@ fn guest_disk_space(frame: &[u8]) -> GuestDiskSpace {
 #[test]
 fn nfr9_the_daemon_answers_the_host_and_reports_again_after_a_growth() {
     let volume = fake(64 * GIB, 12 * GIB, 0);
-    let (to_host, from_daemon) = mpsc::channel();
+    let (to_host, from_daemon) = dsa_guest_channeld::to_host::channel();
     let disk = DataDisk::new(Box::new(volume.clone()), to_host, |_| {});
     assert!(disk.handle(&Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})));
     let first = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());

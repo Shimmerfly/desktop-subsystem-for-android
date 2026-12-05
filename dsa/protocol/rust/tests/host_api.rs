@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(5);
 fn connected() -> (Box<dyn Connection>, Box<dyn Connection>) {
     let (mut listener, mut connector) = memory::pair();
     let client = connector.connect(WAIT).unwrap();
-    let service = listener.accept(WAIT).unwrap();
+    let service = listener.accept(Some(WAIT)).unwrap();
     (service, client)
 }
 

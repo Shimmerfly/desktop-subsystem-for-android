@@ -168,7 +168,7 @@ fn stream_refusing(hold: bool, refused: u32) -> Stream {
     let host = {
         let lines = Arc::clone(&lines);
         thread::spawn(move || {
-            let connection = listener.accept(WAIT).expect("accepts");
+            let connection = listener.accept(Some(WAIT)).expect("accepts");
             serve_connection_idle(
                 connection,
                 &decoders,

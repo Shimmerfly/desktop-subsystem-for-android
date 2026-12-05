@@ -156,6 +156,8 @@ pub mod service;
 pub mod setup;
 #[cfg(windows)]
 pub mod start_menu;
+#[cfg(windows)]
+pub(crate) mod stop_event;
 pub mod ui_automation;
 pub mod ui_language;
 pub mod uninstall;

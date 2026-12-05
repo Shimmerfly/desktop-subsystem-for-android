@@ -67,7 +67,7 @@ fn pr6_the_daemon_reads_the_secret_and_is_accepted_over_vsock() {
         .spawn()
         .unwrap();
     let mut connection = listener
-        .accept(Duration::from_secs(15))
+        .accept(Some(Duration::from_secs(15)))
         .expect("the daemon connects");
     let guest = host_accept(
         connection.as_mut(),

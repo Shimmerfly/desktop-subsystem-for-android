@@ -22,7 +22,7 @@ fn secret(byte: u8) -> BootSecret {
 fn pair() -> (Box<dyn Connection>, Box<dyn Connection>) {
     let (mut listener, mut connector) = memory::pair();
     let guest = connector.connect(WAIT).unwrap();
-    let host = listener.accept(WAIT).unwrap();
+    let host = listener.accept(Some(WAIT)).unwrap();
     (host, guest)
 }
 
@@ -217,7 +217,7 @@ fn pr6_a_proof_replayed_on_a_new_connection_is_refused() {
         let local = local_hello(Role::Host, "dsa-host test");
         let mut results = Vec::new();
         for _ in 0..2 {
-            let mut connection = listener.accept(WAIT).unwrap();
+            let mut connection = listener.accept(Some(WAIT)).unwrap();
             results.push(host_accept(connection.as_mut(), &local, &secret(7), WAIT));
         }
         results

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope, ErrorCode, Role};
 use dsa_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
 use dsa_transport::local::LocalListener;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::accessibility::{
     AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility, Node, NodeAction,
@@ -1198,7 +1198,7 @@ impl UpdateProgram for FakeProgramUpdates {
 
 /// A service running on its own thread, stopped and joined on drop.
 pub struct RunningService {
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1219,9 +1219,9 @@ impl RunningService {
 
     /// Serves `service`, configured as the test needs.
     pub fn start_service(listener: Box<dyn LocalListener>, service: HostApiService) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new();
         let service = Arc::new(service);
-        let flag = Arc::clone(&stop);
+        let flag = stop.clone();
         let thread = thread::spawn(move || service.serve(listener, flag));
         RunningService {
             stop,
@@ -1232,7 +1232,7 @@ impl RunningService {
 
 impl Drop for RunningService {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

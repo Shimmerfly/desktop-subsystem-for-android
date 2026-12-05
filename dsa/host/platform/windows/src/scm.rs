@@ -9,8 +9,10 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use dsa_transport::Stop;
 
 use windows_sys::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
@@ -28,7 +30,7 @@ use windows_sys::Win32::System::Services::{
 };
 
 /// The service's work: runs until the flag is set.
-pub type ServiceBody = Box<dyn FnOnce(Arc<AtomicBool>) -> Result<(), String> + Send>;
+pub type ServiceBody = Box<dyn FnOnce(Stop) -> Result<(), String> + Send>;
 
 /// The exit code reported when the body fails. A service-specific code, so the SCM shows
 /// it as the service's own failure.
@@ -48,7 +50,7 @@ pub fn stopped_exit_code(stop_requested: bool, failed: bool) -> u32 {
 
 struct State {
     body: Mutex<Option<ServiceBody>>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     handle: Mutex<SERVICE_STATUS_HANDLE>,
     result: Mutex<Option<Result<(), String>>>,
     /// Set by a stop or shutdown request from the SCM.
@@ -144,7 +146,7 @@ unsafe extern "system" fn control_handler(
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             let first = STATE.get().is_some_and(|shared| {
-                shared.stop.store(true, Ordering::Relaxed);
+                shared.stop.stop();
                 !shared.stop_requested.swap(true, Ordering::Relaxed)
             });
             // Stopping every VM may take a while; say so, so the SCM waits.
@@ -180,7 +182,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     report(SERVICE_RUNNING, 0, 0);
     let result = match body {
         Some(body) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            body(Arc::clone(&shared.stop))
+            body(shared.stop.clone())
         })) {
             Ok(res) => res,
             Err(payload) => {
@@ -201,8 +203,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     }
     // A service that stopped itself (to restart into new files) set the flag, not the SCM;
     // it ends with success all the same, so the flag counts as a stop that was asked for.
-    let asked =
-        shared.stop_requested.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed);
+    let asked = shared.stop_requested.load(Ordering::Relaxed) || shared.stop.is_stopped();
     {
         let _order = shared.reporting.lock().unwrap_or_else(|e| e.into_inner());
         shared.stopped.store(true, Ordering::Relaxed);
@@ -221,7 +222,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
 pub fn run_as_service(body: ServiceBody) -> Result<(), String> {
     let state = State {
         body: Mutex::new(Some(body)),
-        stop: Arc::new(AtomicBool::new(false)),
+        stop: Stop::new(),
         handle: Mutex::new(std::ptr::null_mut()),
         result: Mutex::new(None),
         stop_requested: AtomicBool::new(false),

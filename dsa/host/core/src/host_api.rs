@@ -61,7 +61,7 @@ use dsa_protocol::host_api::{
     client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
 };
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Connection, Connector, Stop, TransportError};
 
 /// How setting an app's root level went, as [`HostApiClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -2666,10 +2666,10 @@ fn wait_to_retry_gapps(
 /// Runs each boot's upkeep of the add-ons ([`HostApiService::addon_upkeep`]) once that boot
 /// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
 /// again once their Android leaves the running states.
-fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Arc<AtomicBool>) {
+fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
     let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut tries: HashMap<String, u32> = HashMap::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let Some(running) = service.upgrade() else {
             return;
         };
@@ -2699,7 +2699,9 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Arc<AtomicB
             }
         }
         drop(running);
-        thread::sleep(ADDON_UPKEEP_POLL);
+        if stop.wait_timeout(ADDON_UPKEEP_POLL) {
+            return;
+        }
     }
 }
 
@@ -3071,16 +3073,17 @@ impl HostApiService {
         facts
     }
 
-    /// Accepts connections until `stop` is set, serving each on its own thread. A failed
-    /// accept is logged and the loop goes on; only `stop` ends it.
-    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Arc<AtomicBool>) {
+    /// Accepts connections until `stop` is set, serving each on its own thread. The accept
+    /// waits with no time limit and the stop ends it at once. A failed accept is logged and
+    /// the loop goes on; only `stop`, or a listener that reports itself closed, ends it.
+    pub fn serve(self: Arc<Self>, mut listener: Box<dyn LocalListener>, stop: Stop) {
         // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
         // the packages a DSA from before kept.
         if let Some(source) = &self.gapps {
             source.remove_leftovers();
         }
         if (self.gapps.is_some() || self.addon_disks.is_some()) && self.settings.is_some() {
-            let (service, stop) = (Arc::downgrade(&self), Arc::clone(&stop));
+            let (service, stop) = (Arc::downgrade(&self), stop.clone());
             if let Err(error) = thread::Builder::new()
                 .name("dsa-addon-upkeep".into())
                 .spawn(move || addon_upkeep_loop(service, stop))
@@ -3088,8 +3091,9 @@ impl HostApiService {
                 eprintln!("add-ons: cannot look after the add-ons of each boot: {error}");
             }
         }
-        while !stop.load(Ordering::Relaxed) {
-            match listener.accept(Duration::from_millis(200)) {
+        let _closing = stop.close_on_stop(listener.closer());
+        while !stop.is_stopped() {
+            match listener.accept(None) {
                 Ok((connection, peer)) => {
                     let service = Arc::clone(&self);
                     let spawned =
@@ -3105,10 +3109,14 @@ impl HostApiService {
                         eprintln!("local API: could not start a connection thread: {error}");
                     }
                 }
-                Err(TransportError::Timeout) => {}
+                Err(_) if stop.is_stopped() => break,
                 Err(error) => {
                     eprintln!("local API: accepting a connection failed: {error}");
-                    thread::sleep(Duration::from_millis(200));
+                    if error == TransportError::Closed
+                        || stop.wait_timeout(Duration::from_millis(200))
+                    {
+                        break;
+                    }
                 }
             }
         }

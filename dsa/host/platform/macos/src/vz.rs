@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ use objc2_virtualization::{
 };
 
 use crate::vm_config::MacVmConfig;
+use crate::vsock::PortConnections;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -75,56 +76,35 @@ pub fn max_memory_mb() -> u64 {
 }
 
 /// Where the guest's connections to one host port arrive.
-pub type Incoming = Arc<Mutex<Receiver<OwnedFd>>>;
+pub type Incoming = PortConnections;
 
-/// The channels the guest's connections to each host port arrive on. They outlive each VM:
+/// The queues the guest's connections to each host port arrive on. They outlive each VM:
 /// the session's listeners read from them across boots.
 #[derive(Default)]
 pub struct PortChannels {
-    ports: Mutex<HashMap<u32, (Sender<OwnedFd>, Incoming)>>,
+    ports: Mutex<HashMap<u32, PortConnections>>,
 }
 
 impl PortChannels {
-    fn entry(&self, port: u32) -> (Sender<OwnedFd>, Incoming) {
-        let mut ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
-        let (tx, rx) = ports.entry(port).or_insert_with(|| {
-            let (tx, rx) = mpsc::channel();
-            (tx, Arc::new(Mutex::new(rx)))
-        });
-        (tx.clone(), Arc::clone(rx))
-    }
-
     /// Where port `port`'s connections arrive.
     pub fn receiver(&self, port: u32) -> Incoming {
-        self.entry(port).1
+        let mut ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
+        ports.entry(port).or_default().clone()
     }
 
-    fn sender(&self, port: u32) -> Sender<OwnedFd> {
-        self.entry(port).0
-    }
-
-    /// Drops connections a previous VM left unaccepted.
-    ///
-    /// A receiver whose lock is held has a reader waiting on it, and a waiting reader takes
-    /// whatever arrives, so nothing is left there to drop. Waiting for that lock instead
-    /// never ends: the reader takes it again the moment it lets go, and the macOS mutex does
-    /// not hand it to the thread that has waited longest.
+    /// Drops connections a previous VM left unaccepted. A listener waiting on a port holds
+    /// no lock while it sleeps, so this never waits for one.
     pub fn drain(&self) {
         let ports = self.ports.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, rx) in ports.values() {
-            let rx = match rx.try_lock() {
-                Ok(rx) => rx,
-                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => continue,
-            };
-            while rx.try_recv().is_ok() {}
+        for connections in ports.values() {
+            connections.drain();
         }
     }
 }
 
 /// What each listener delegate holds: where its port's connections go.
 pub struct DelegateIvars {
-    connections: Mutex<Sender<OwnedFd>>,
+    connections: PortConnections,
 }
 
 define_class!(
@@ -152,21 +132,15 @@ define_class!(
             }
             // SAFETY: a descriptor just duplicated, owned by nothing else.
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let sender = self
-                .ivars()
-                .connections
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            Bool::new(sender.send(fd).is_ok())
+            self.ivars().connections.push(fd);
+            Bool::YES
         }
     }
 );
 
 impl ListenerDelegate {
-    fn new(connections: Sender<OwnedFd>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(DelegateIvars {
-            connections: Mutex::new(connections),
-        });
+    fn new(connections: PortConnections) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(DelegateIvars { connections });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -352,10 +326,10 @@ impl VirtualMachine {
         config.validate()?;
         let configuration = OnQueue(configuration(config)?);
         let queue = DispatchQueue::new("io.github.thisisthepy.dsa.vm", None);
-        let senders: Vec<(u32, Sender<OwnedFd>)> = config
+        let senders: Vec<(u32, PortConnections)> = config
             .listen_ports
             .iter()
-            .map(|&port| (port, channels.sender(port)))
+            .map(|&port| (port, channels.receiver(port)))
             .collect();
         let stopped: Arc<Mutex<Option<String>>> = Arc::default();
         let delegate = VmDelegate::new(Arc::clone(&stopped));

@@ -103,8 +103,6 @@ pub use windows_impl::{
 #[cfg(windows)]
 mod windows_impl {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     use dsa_host_core::update::program_service::{ProgramInstaller, RunningSetup, SetupOutcome};
     use windows_sys::Win32::Foundation::{
@@ -375,12 +373,12 @@ mod windows_impl {
         /// The installed dsa-hostd, which setup replaces.
         program: PathBuf,
         /// The service's stop flag.
-        stop: Arc<AtomicBool>,
+        stop: dsa_transport::Stop,
     }
 
     impl SetupInstaller {
         /// For the service that runs from `program` and stops when `stop` is set.
-        pub fn for_service(program: PathBuf, stop: Arc<AtomicBool>) -> SetupInstaller {
+        pub fn for_service(program: PathBuf, stop: dsa_transport::Stop) -> SetupInstaller {
             SetupInstaller {
                 service: Some(ServiceRestart { program, stop }),
             }
@@ -418,7 +416,7 @@ mod windows_impl {
                 .as_ref()
                 .ok_or("this is not the service, so it cannot restart it")?;
             spawn_detached(&service.program, &restart_command_line(&service.program))?;
-            service.stop.store(true, Ordering::Relaxed);
+            service.stop.stop();
             Ok(())
         }
     }
