@@ -102,6 +102,7 @@ fn unbootable(dir: &std::path::Path) -> AndroidVmConfig {
         direct_mapped: None,
         picture_region: None,
         graphics_region: None,
+        print_region: None,
         gpu_paravirtualization: false,
     }
 }

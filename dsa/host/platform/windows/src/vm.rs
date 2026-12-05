@@ -204,6 +204,10 @@ pub struct AndroidVmConfig {
     /// shared memory regions (see `crate::graphics_region`). `None` attaches neither, and every
     /// host-visible byte goes through the graphics stream.
     pub graphics_region: Option<crate::graphics_region::GraphicsRegion>,
+    /// The section the VM shares with the window manager for the PDFs apps print, attached as a
+    /// shared memory region the guest writes (see `crate::print_section`). `None` attaches none,
+    /// and every document goes through the control channel in pieces.
+    pub print_region: Option<crate::print_section::PrintRegion>,
     /// Give the guest Hyper-V's paravirtualized GPU (GPU-PV, the guest kernel's `/dev/dxg`),
     /// as WSL does: room in the high MMIO window for the host GPU memory the guest maps, the
     /// boot arguments that tell the image to pick its dxg drivers, and, once the VM runs,
@@ -381,7 +385,8 @@ pub fn shared_memory_regions_supported(build: u32) -> bool {
 pub enum StartAttempt {
     /// The VM as configured.
     AsConfigured,
-    /// Without the memory shared for graphics.
+    /// Without the memory shared for graphics, and for print documents: the regions the guest
+    /// writes.
     WithoutGraphicsMemory,
     /// Without the memory shared for decoded video pictures as well.
     WithoutPictureMemory,
@@ -700,12 +705,15 @@ impl AndroidVmConfig {
             hosting_process_name_suffix_supported(build, update_revision)
                 .then(|| HOSTING_PROCESS_NAME_SUFFIX.to_string());
         self.always_allow_sparse_files = sparse_files_setting_supported(build);
-        let had_regions = self.graphics_region.is_some() || self.picture_region.is_some();
+        let had_regions = self.graphics_region.is_some()
+            || self.picture_region.is_some()
+            || self.print_region.is_some();
         if shared_memory_regions_supported(build) {
             return false;
         }
         self.graphics_region = None;
         self.picture_region = None;
+        self.print_region = None;
         had_regions
     }
 
@@ -838,6 +846,7 @@ impl AndroidVmConfig {
         if let Some(shared) = crate::graphics_region::shared_memory_device(
             self.picture_region.as_ref(),
             self.graphics_region.as_ref(),
+            self.print_region.as_ref(),
         ) {
             devices["SharedMemory"] = shared;
         }
