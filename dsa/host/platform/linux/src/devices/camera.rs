@@ -9,16 +9,24 @@
 //! right away) is listed as blocked, which the guest does not see. Where the camera faces
 //! comes from the driver's orientation control when it has one; a camera built into the
 //! computer that does not say faces the user, and any other is external.
+//!
+//! A camera plugged in or out, or one whose access changes, is heard from the kernel: udev
+//! makes and removes the `/dev/video*` nodes and changes their access, and inotify on `/dev`
+//! reports each ([`VideoNodeWatch`]). Nothing lists the cameras on a timer.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dsa_host_core::camera::{
-    sensor_orientation, Camera, CameraStream, Cameras, Facing, Frame, Mode,
+    sensor_orientation, Camera, CameraStream, CameraWatch, Cameras, Facing, Frame, Mode,
 };
+use dsa_host_unix::wake::ListenWake;
+use dsa_transport::stream::Readiness;
+use dsa_transport::Closer;
 
 use super::v4l2::{self, Capture, Device};
 use super::Log;
@@ -197,7 +205,111 @@ pub fn facing_from_name(card: &str, bus_info: &str) -> Facing {
     }
 }
 
+/// Whether an inotify event on `/dev` named `name` concerns a camera node.
+pub fn is_video_node(name: &[u8]) -> bool {
+    name.starts_with(b"video")
+}
+
+/// The names in a buffer of inotify events, as `read(2)` returns them.
+pub fn inotify_names(buffer: &[u8]) -> Vec<&[u8]> {
+    const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at + HEADER <= buffer.len() {
+        // The name's length is the event's last field, a u32 after wd, mask and cookie.
+        let len_at = at + HEADER - 4;
+        let len = u32::from_ne_bytes([
+            buffer[len_at],
+            buffer[len_at + 1],
+            buffer[len_at + 2],
+            buffer[len_at + 3],
+        ]) as usize;
+        let name_at = at + HEADER;
+        let Some(name) = buffer.get(name_at..name_at + len) else {
+            break;
+        };
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        names.push(&name[..end]);
+        at = name_at + len;
+    }
+    names
+}
+
+/// The kernel's reports of a camera node made, removed or given other access under `/dev`,
+/// read by a thread that sleeps in `poll` until one comes. Dropping it ends the thread.
+pub struct VideoNodeWatch {
+    closer: Closer,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl VideoNodeWatch {
+    pub fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<VideoNodeWatch, String> {
+        // SAFETY: plain inotify creation; the result is checked.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(format!(
+                "the kernel does not report camera nodes: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: a fresh descriptor nothing else owns.
+        let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB;
+        // SAFETY: a valid inotify descriptor and a null-terminated path.
+        if unsafe { libc::inotify_add_watch(raw, c"/dev".as_ptr(), mask) } < 0 {
+            return Err(format!(
+                "the kernel does not report changes under /dev: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let wake = ListenWake::new().map_err(|e| format!("cannot make the watch's wake: {e}"))?;
+        let closer = wake.closer();
+        let thread = std::thread::Builder::new()
+            .name("dsa-camera-nodes".into())
+            .spawn(move || {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok(Readiness::Ready) = wake.wait(raw, None) {
+                    let mut camera = false;
+                    loop {
+                        // SAFETY: the buffer and its length describe the same memory.
+                        let read =
+                            unsafe { libc::read(raw, buffer.as_mut_ptr().cast(), buffer.len()) };
+                        if read <= 0 {
+                            break;
+                        }
+                        camera |= inotify_names(&buffer[..read as usize])
+                            .into_iter()
+                            .any(is_video_node);
+                    }
+                    if camera {
+                        changed();
+                    }
+                }
+                drop(fd);
+            })
+            .map_err(|e| format!("cannot start the camera nodes' watch: {e}"))?;
+        Ok(VideoNodeWatch {
+            closer,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for VideoNodeWatch {
+    fn drop(&mut self) {
+        self.closer.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Cameras for V4l2Cameras {
+    fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+        Ok(Box::new(VideoNodeWatch::start(Arc::from(changed))?))
+    }
+
     fn list(&self) -> Vec<Camera> {
         let mut cameras = Vec::new();
         let mut formats = HashMap::new();
@@ -509,6 +621,30 @@ pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One inotify event as the kernel writes it: wd, mask, cookie, the name's padded length,
+    /// then the name.
+    fn event(name: &str, padded: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&1i32.to_ne_bytes());
+        bytes.extend_from_slice(&(libc::IN_CREATE).to_ne_bytes());
+        bytes.extend_from_slice(&0u32.to_ne_bytes());
+        bytes.extend_from_slice(&(padded as u32).to_ne_bytes());
+        let mut name = name.as_bytes().to_vec();
+        name.resize(padded, 0);
+        bytes.extend_from_slice(&name);
+        bytes
+    }
+
+    #[test]
+    fn fr26_a_camera_node_made_or_removed_is_a_camera_change() {
+        let mut buffer = event("tty5", 16);
+        buffer.extend(event("video2", 16));
+        let names = inotify_names(&buffer);
+        assert_eq!(names, [b"tty5".as_slice(), b"video2".as_slice()]);
+        assert!(!is_video_node(names[0]));
+        assert!(is_video_node(names[1]));
+    }
 
     #[test]
     fn fr26_yuyv_pictures_become_nv12() {

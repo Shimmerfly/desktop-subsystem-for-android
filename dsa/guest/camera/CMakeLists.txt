@@ -92,6 +92,7 @@ add_executable(dsa-camera
     src/frame_copy.cpp
     src/graphic_buffer.cpp
     src/host_link.cpp
+    src/list_follower.cpp
     src/camera_messages.cpp
     ${PLATFORM_SOURCES}
     ${AIDL_SOURCES}
