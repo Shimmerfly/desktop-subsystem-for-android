@@ -4,7 +4,9 @@
 //! What gives the host its disk back, and when:
 //! - **While Android runs.** On Windows builds whose HCS knows `AlwaysAllowSparseFiles` (Windows
 //!   11 and Server 2022 builds from 22000), the disk file is made an NTFS sparse file before each
-//!   boot ([`make_sparse`]), as WSL does for its sparse disks. The guest mounts `/data` with
+//!   boot ([`make_sparse`]), as WSL does for its sparse disks. Every host-side open of the disk
+//!   then passes `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` ([`user_disk_open_flags`]),
+//!   without which virtdisk refuses a sparse file. The guest mounts `/data` with
 //!   `discard`, so each block it frees is unmapped on the virtual disk, and the VHDX driver
 //!   punches the same range out of the sparse file: the space returns to the volume at once.
 //! - **After Android stops.** What the discards could not give back (a range smaller than the
@@ -32,10 +34,11 @@ use windows_sys::Win32::Storage::Vhd::{
     CompactVirtualDisk, GetVirtualDiskInformation, OpenVirtualDisk, ResizeVirtualDisk,
     COMPACT_VIRTUAL_DISK_FLAG_NONE, COMPACT_VIRTUAL_DISK_PARAMETERS,
     COMPACT_VIRTUAL_DISK_VERSION_1, GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_SIZE,
-    OPEN_VIRTUAL_DISK_FLAG_NONE, OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1,
-    OPEN_VIRTUAL_DISK_VERSION_2, RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS,
-    RESIZE_VIRTUAL_DISK_VERSION_1, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_DISK_ACCESS_MASK,
-    VIRTUAL_DISK_ACCESS_METAOPS, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
+    OPEN_VIRTUAL_DISK_FLAG, OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS,
+    OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_1, OPEN_VIRTUAL_DISK_VERSION_2,
+    RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS, RESIZE_VIRTUAL_DISK_VERSION_1,
+    VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_DISK_ACCESS_MASK, VIRTUAL_DISK_ACCESS_METAOPS,
+    VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
@@ -86,8 +89,8 @@ pub fn volume(file: &Path) -> Result<HostVolume, String> {
 
 /// Makes `file` an NTFS sparse file, so the ranges the VHDX driver unmaps for the guest's
 /// discards leave the volume. Space the file already holds stays until the guest discards it or
-/// the file is compacted. Only for a host whose HCS attaches sparse disk files: Hyper-V on older
-/// builds refuses them.
+/// the file is compacted. Only where [`sparse_disk_files_supported_here`]: an older build's HCS
+/// and virtdisk refuse a sparse file, and clearing the flag again would allocate every hole.
 pub fn make_sparse(file: &Path) -> Result<(), String> {
     let handle = std::fs::OpenOptions::new()
         .read(true)
@@ -116,6 +119,32 @@ pub fn make_sparse(file: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// The flag the build test hands out is the one virtdisk.h defines.
+const _: () = assert!(
+    crate::vm::OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS
+        == OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS
+);
+
+/// This Windows build's number, read once: it does not change while the service runs.
+fn this_build() -> Option<u32> {
+    static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+    *BUILD.get_or_init(|| crate::android_vm::windows_build().map(|(build, _)| build))
+}
+
+/// Whether the user's disk file may be made sparse on this Windows build: only where both HCS
+/// and the host's own virtual disk calls open a sparse file (see
+/// [`crate::vm::sparse_disk_files_supported`]).
+pub fn sparse_disk_files_supported_here() -> bool {
+    crate::vm::sparse_disk_files_supported(this_build())
+}
+
+/// The flags every host-side `OpenVirtualDisk` of a user's disk passes on this Windows build,
+/// so a disk made sparse is still opened: to read its size, grow it, compact it, and attach it
+/// to update its Android, fit its partitions or reset its data.
+pub fn user_disk_open_flags() -> OPEN_VIRTUAL_DISK_FLAG {
+    crate::vm::user_disk_open_flags(this_build())
 }
 
 /// A virtual disk opened through `virtdisk.dll`, closed on drop.
@@ -152,7 +181,7 @@ fn open_disk(
             &storage,
             path_wide.as_ptr(),
             access,
-            OPEN_VIRTUAL_DISK_FLAG_NONE,
+            user_disk_open_flags(),
             &parameters,
             &mut handle,
         )
