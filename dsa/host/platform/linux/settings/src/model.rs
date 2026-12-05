@@ -324,7 +324,25 @@ pub struct Settings {
     /// The root certificates the service found added to this computer, whether or not
     /// [`Settings::host_certificates`] is on. Those the system ships are left out.
     pub imported_certificates: Vec<ImportedCertificate>,
+    /// Which installs Android lets through: "open" (the default), "no-sideload" or
+    /// "allowlist". The computer's; loosening it asks an administrator.
+    pub install_policy: String,
+    /// The install allowlist, one entry per item: a signing certificate's SHA-256, then the
+    /// package after a space when the entry allows only that app.
+    pub install_allowlist: Vec<String>,
+    /// The settings the organization's policy decides on this computer, by the names
+    /// `dsa settings set` takes ("install-policy", "developer-mode", "alternative-stores" and
+    /// so on). The app locks each of them and says it is managed by the organization.
+    pub managed: Vec<String>,
+    /// Whether the alternative stores (and microG) may be installed. True from a service that
+    /// does not say.
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed. True from a service that does not say.
+    pub google_play_allowed: bool,
 }
+
+/// The settings names the organization's policy can decide, as [`Settings::managed`] lists them.
+pub use dsa_host_core::org_policy::settings_names as managed_names;
 
 /// A root certificate the service found added to this computer's trust stores.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,7 +470,21 @@ impl Settings {
                 .filter(|c| c.is_object())
                 .map(ImportedCertificate::read)
                 .collect(),
+            install_policy: match text(json, "install_policy").as_str() {
+                "" => "open".to_string(),
+                mode => mode.to_string(),
+            },
+            install_allowlist: texts(json, "install_allowlist"),
+            managed: texts(json, "managed"),
+            alternative_stores_allowed: flag(json, "alternative_stores_allowed", true),
+            google_play_allowed: flag(json, "google_play_allowed", true),
         }
+    }
+
+    /// Whether the organization's policy decides the setting `name` (as `dsa settings set`
+    /// names it), so it cannot be changed here.
+    pub fn is_managed(&self, name: &str) -> bool {
+        self.managed.iter().any(|managed| managed == name)
     }
 
     /// What to type to connect adb while developer mode is on.
@@ -2308,6 +2340,28 @@ impl Client {
             name,
             on_off(on),
         ])?))
+    }
+
+    /// Sets which installs Android lets through: "open", "no-sideload" or "allowlist". A less
+    /// restricted mode makes the service ask an administrator first; a refusal, by the
+    /// administrator or by the organization's policy, is a failure with the service's reason.
+    pub fn set_install_policy(&self, mode: &str) -> Result<Settings, Failure> {
+        self.set("install-policy", mode)
+    }
+
+    /// Adds an entry to the install allowlist: a signing certificate's SHA-256, optionally
+    /// with a package. The entry is read here first, so one that is not a certificate or a
+    /// package name is refused with why before anything is sent. Adding an entry loosens the
+    /// policy, so the service asks an administrator first.
+    pub fn add_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        let entry = dsa_host_core::install_policy::AllowEntry::parse(entry)
+            .map_err(|why| Failure::new(Problem::Refused, why))?;
+        self.set("install-allowlist-add", &entry.to_string())
+    }
+
+    /// Takes an entry, as [`Settings::install_allowlist`] lists it, off the install allowlist.
+    pub fn remove_install_allowlist_entry(&self, entry: &str) -> Result<Settings, Failure> {
+        self.set("install-allowlist-remove", entry)
     }
 
     /// Whether Android trusts the root certificates a user or an administrator added to this

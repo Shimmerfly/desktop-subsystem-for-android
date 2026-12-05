@@ -482,6 +482,124 @@ impl Combo {
     }
 }
 
+/// The lock GNOME shows on what cannot be changed, named for a screen reader and with a tool
+/// tip that says the organization manages it.
+pub fn lock_icon() -> gtk::Image {
+    let icon = gtk::Image::from_icon_name("changes-prevent-symbolic");
+    let text = view::managed_text();
+    icon.set_tooltip_text(Some(&text));
+    accessible_name(&icon, &text);
+    icon
+}
+
+/// A row that says, with the lock, that the organization manages the settings of its group;
+/// hidden until it does. A group of several rows shows it once instead of a lock on each.
+pub fn managed_row() -> adw::ActionRow {
+    let row = action_row(&view::managed_text(), "");
+    row.add_prefix(&lock_icon());
+    row.set_visible(false);
+    row
+}
+
+/// The organization's lock on one row: while the setting is managed, the row shows the lock
+/// before its title and "Managed by your organization" above its own subtitle. Whether the row
+/// can be used is up to its page, which knows what else keeps it from being used.
+#[derive(Clone)]
+pub struct Lock {
+    row: adw::ActionRow,
+    icon: gtk::Image,
+    subtitle: Rc<RefCell<String>>,
+    managed: Rc<Cell<bool>>,
+}
+
+impl Lock {
+    pub fn new(row: &impl IsA<adw::ActionRow>) -> Lock {
+        let row: adw::ActionRow = row.clone().upcast();
+        let icon = lock_icon();
+        icon.set_visible(false);
+        row.add_prefix(&icon);
+        let subtitle = row.subtitle().map(|s| s.to_string()).unwrap_or_default();
+        Lock {
+            row,
+            icon,
+            subtitle: Rc::new(RefCell::new(subtitle)),
+            managed: Rc::default(),
+        }
+    }
+
+    /// Shows the lock while `managed`, and takes it away when the policy no longer decides it.
+    pub fn set(&self, managed: bool) {
+        self.managed.set(managed);
+        self.icon.set_visible(managed);
+        self.show();
+    }
+
+    /// Changes what the row says under its title, keeping the lock's words above it.
+    pub fn set_subtitle(&self, subtitle: &str) {
+        *self.subtitle.borrow_mut() = subtitle.to_string();
+        self.show();
+    }
+
+    fn show(&self) {
+        let text = view::managed_subtitle(&self.subtitle.borrow(), self.managed.get());
+        self.row.set_subtitle(&text);
+    }
+}
+
+/// Reads the settings again each time the service's watch says they changed (a save, or a
+/// change of the organization's policy), while `widget` is in a window, and hands them to
+/// `apply`. A change told while a read is under way is read once more after it, so the last
+/// one is never missed. Nothing is asked on a timer.
+pub fn follow_settings(
+    widget: &impl IsA<gtk::Widget>,
+    ctx: &Shared,
+    apply: impl Fn(crate::model::Settings) + 'static,
+) {
+    struct Reads {
+        asking: Cell<bool>,
+        again: Cell<bool>,
+    }
+    fn read(ctx: &Shared, reads: Rc<Reads>, apply: Rc<dyn Fn(crate::model::Settings)>) {
+        reads.asking.set(true);
+        let again = ctx.clone();
+        request(
+            ctx,
+            |c| c.settings(),
+            move |r| {
+                reads.asking.set(false);
+                if let Ok(now) = r {
+                    apply(now);
+                }
+                if reads.again.replace(false) {
+                    read(&again, reads, apply);
+                }
+            },
+        );
+    }
+    let reads = Rc::new(Reads {
+        asking: Cell::new(false),
+        again: Cell::new(false),
+    });
+    let apply: Rc<dyn Fn(crate::model::Settings)> = Rc::new(apply);
+    let shown = widget.upcast_ref::<gtk::Widget>().downgrade();
+    let ctx = ctx.clone();
+    follow_status(widget, move |news| {
+        if !matches!(news, News::Settings) {
+            return;
+        }
+        // A page the window no longer shows reads nothing; the page built in its place reads
+        // the settings when it is made.
+        if !shown.upgrade().is_some_and(|w| w.root().is_some()) {
+            return;
+        }
+        if reads.asking.get() {
+            reads.again.set(true);
+            return;
+        }
+        read(&ctx, reads.clone(), apply.clone());
+    });
+}
+
 /// Rows added to a group that are replaced together.
 pub struct Rows {
     pub group: adw::PreferencesGroup,
