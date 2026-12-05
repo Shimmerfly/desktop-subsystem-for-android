@@ -458,6 +458,41 @@ pub fn check_host_install(
     )
 }
 
+/// Whether the install policy lets the host install `file` (an APK, or a bundle by its base
+/// APK): the rule the guest's verifier applies to it, checked before anything is sent so a
+/// refused install is not started. A file whose package or signer cannot be read is left to
+/// the guest's verifier, which decides it from what Android reads. The file is read from its
+/// start again afterwards.
+pub fn check_install_file(
+    file: &mut crate::apk_bundle::InstallFile,
+    policy: &InstallPolicy,
+    locks: Locks,
+) -> Verdict {
+    use std::io::{Seek, SeekFrom};
+    let info = match file {
+        crate::apk_bundle::InstallFile::Apk(apk) => {
+            let size = apk.size;
+            let read = crate::apk_info::ApkInfo::read_from(&mut apk.file, size);
+            if let Err(why) = apk.file.seek(SeekFrom::Start(0)) {
+                return Verdict::Refused(format!("the APK could not be read again: {why}"));
+            }
+            match read {
+                Ok(info) => info,
+                Err(_) => return Verdict::Allowed,
+            }
+        }
+        crate::apk_bundle::InstallFile::Bundle(bundle) => bundle.base.clone(),
+    };
+    let signers: Vec<Vec<u8>> = info.signer.iter().map(|signer| signer.sha256()).collect();
+    check_host_install(
+        policy,
+        locks,
+        &info.package,
+        info.label.as_deref().unwrap_or_default(),
+        &signers,
+    )
+}
+
 /// Has `android` decide each install by the install policy and the locks `store` holds now.
 /// A policy that cannot be read is logged and the Android keeps the one it had.
 pub fn apply(

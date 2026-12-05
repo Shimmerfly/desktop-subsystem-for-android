@@ -5385,3 +5385,66 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
         assert!(!line.contains("  "), "a run of spaces in: {line}");
     }
 }
+
+#[test]
+fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_manages() {
+    use dsa_cli::Change;
+    use dsa_host_core::host_api::{HostApiService, ServiceFacts};
+    use dsa_host_core::install_policy::Mode;
+    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy};
+    use dsa_host_core::settings::MemorySettings;
+    assert_eq!(
+        parse(&args("settings set install-policy no-sideload"))
+            .unwrap()
+            .change,
+        Some(Change::InstallPolicy(Mode::NoSideload))
+    );
+    assert!(parse(&args("settings set install-policy closed")).is_err());
+    assert!(parse(&args("settings set install-allowlist-add nothex")).is_err());
+
+    let policy = OrganizationPolicy::fixed(OrgPolicy {
+        developer_mode: Some(false),
+        ..OrgPolicy::default()
+    });
+    let store = Arc::new(ManagedSettings::new(
+        Arc::new(MemorySettings::default()),
+        policy.clone(),
+    ));
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_settings(store, ServiceFacts::default())
+        .with_organization_policy(policy);
+    let _service = RunningService::start_service(listener, service);
+
+    let shown = json_of(&dsa(&endpoint, "settings --json"));
+    assert_eq!(shown["install_policy"], "open");
+    assert_eq!(shown["managed"][0], "developer-mode");
+    assert_eq!(shown["alternative_stores_allowed"], true);
+    // Tightening needs no approval.
+    let tightened = json_of(&dsa(
+        &endpoint,
+        "settings set install-policy no-sideload --json",
+    ));
+    assert_eq!(tightened["install_policy"], "no-sideload");
+    let entry = format!("{} com.example.notes", "ab".repeat(32));
+    // Removing what is not there says so.
+    let missing = dsa_words(
+        &endpoint,
+        &["settings", "set", "install-allowlist-remove", &entry],
+    );
+    assert!(!missing.status.success());
+    // A managed setting is refused with why.
+    let refused = dsa(&endpoint, "settings set developer-mode on");
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("managed by your organization"),
+        "{}",
+        stderr(&refused)
+    );
+    let text = stdout(&dsa(&endpoint, "settings"));
+    assert!(text.contains("Install policy: no-sideload"), "{text}");
+    assert!(
+        text.contains("Developer mode: off (adb port 58526) [managed by your organization]"),
+        "{text}"
+    );
+}

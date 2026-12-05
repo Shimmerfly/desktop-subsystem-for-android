@@ -920,6 +920,32 @@ pub enum Change {
     RootElevation(bool),
     /// How the account's root requests are approved: "admin" or "owner".
     RootApproval(String),
+    /// The computer's install mode.
+    InstallPolicy(dsa_host_core::install_policy::Mode),
+    /// The whole install allowlist.
+    InstallAllowlist(Vec<dsa_host_core::install_policy::AllowEntry>),
+    /// One entry more on the install allowlist.
+    InstallAllowlistAdd(dsa_host_core::install_policy::AllowEntry),
+    /// One entry off the install allowlist.
+    InstallAllowlistRemove(dsa_host_core::install_policy::AllowEntry),
+}
+
+impl Change {
+    /// The name of the setting the change is to, as the organization's policy names what it
+    /// manages; `None` for a setting no policy decides.
+    fn managed_name(&self) -> Option<&'static str> {
+        use dsa_host_core::org_policy::settings_names as names;
+        Some(match self {
+            Change::RootElevation(_) => names::ROOT_ELEVATION,
+            Change::RootApproval(_) => names::ROOT_APPROVAL,
+            Change::DeveloperMode(_) => names::DEVELOPER_MODE,
+            Change::InstallPolicy(_) => names::INSTALL_POLICY,
+            Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => names::INSTALL_ALLOWLIST,
+            _ => return None,
+        })
+    }
 }
 
 impl Change {
@@ -945,6 +971,18 @@ impl Change {
             "input-trace" => switch().map(Change::InputTrace),
             "resize-trace" => switch().map(Change::ResizeTrace),
             "root-elevation" => switch().map(Change::RootElevation),
+            "install-policy" => {
+                dsa_host_core::install_policy::Mode::parse(value).map(Change::InstallPolicy)
+            }
+            "install-allowlist" => parse_install_allowlist(value).map(Change::InstallAllowlist),
+            "install-allowlist-add" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistAdd)
+            }
+            "install-allowlist-remove" => {
+                dsa_host_core::install_policy::AllowEntry::parse(value)
+                    .map(Change::InstallAllowlistRemove)
+            }
             "root-approval" => dsa_host_core::root_approval::ApprovalMode::from_code(value)
                 .map(|mode| Change::RootApproval(mode.code().to_string()))
                 .ok_or_else(|| format!("root-approval is admin or owner, not {value:?}")),
@@ -971,7 +1009,9 @@ impl Change {
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
-                 image-updates, input-trace, resize-trace, root-elevation, root-approval, memory-limit, developer-mode, adb-port, adb-auto-connect, \
+                 image-updates, input-trace, resize-trace, root-elevation, root-approval, \
+                 install-policy, install-allowlist, install-allowlist-add, \
+                 install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
@@ -979,6 +1019,24 @@ impl Change {
             )),
         }
     }
+}
+
+/// The allowlist `dsa settings set install-allowlist` takes: `none`, or entries separated by
+/// `;`, each a signing certificate's SHA-256 and optionally a space and a package, such as
+/// `ab12...ef com.example.notes; cd34...01`.
+fn parse_install_allowlist(
+    value: &str,
+) -> Result<Vec<dsa_host_core::install_policy::AllowEntry>, String> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let items: Vec<&str> = value.split(';').collect();
+    dsa_host_core::install_policy::parse_allowlist(&items).map_err(|why| {
+        format!(
+            "install-allowlist is none or entries separated by ';', each a certificate's SHA-256 \
+             and optionally a package: {why}"
+        )
+    })
 }
 
 /// The folders `dsa settings set shared-folders` takes: `all`, `none`, or names separated by
@@ -3378,6 +3436,11 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     // expands.
     settings["root_approval"] = Value::from(report.root_approval.as_str());
     settings["root_approver_unrecorded"] = Value::from(report.root_approver_unrecorded);
+    settings["install_policy"] = Value::from(report.install.policy.mode.code());
+    settings["install_allowlist"] = Value::from(report.install.policy.allowlist_text());
+    settings["managed"] = Value::from(report.install.managed.clone());
+    settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
+    settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
     settings
 }
 
@@ -4249,6 +4312,27 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             }
         ),
         format!(
+            "Install policy: {} ({})",
+            report.install.policy.mode,
+            match report.install.policy.mode {
+                dsa_host_core::install_policy::Mode::Open => "every install goes through",
+                dsa_host_core::install_policy::Mode::NoSideload => {
+                    "installs from a store app, and APKs signed by a certificate on the allowlist"
+                }
+                dsa_host_core::install_policy::Mode::Allowlist => {
+                    "only APKs signed by a certificate on the allowlist"
+                }
+            }
+        ),
+        if report.install.policy.allowlist.is_empty() {
+            "Install allowlist: empty".to_string()
+        } else {
+            format!(
+                "Install allowlist: {}",
+                report.install.policy.allowlist_text().join("; ")
+            )
+        },
+        format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
                 0 => "automatic".to_string(),
@@ -4343,6 +4427,30 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             certificate.issuer,
             describe_certificate_source(&certificate.source, &certificate.location)
         ));
+    }
+    if !report.install.alternative_stores_allowed {
+        lines.push(
+            "Alternative stores and microG: not allowed (managed by your organization)".into(),
+        );
+    }
+    if !report.install.google_play_allowed {
+        lines.push("Google Play: not allowed (managed by your organization)".into());
+    }
+    // What the organization's policy decides is marked where it is shown, so a person sees
+    // why it does not change.
+    let managed_lines = [
+        ("install-policy", "Install policy:"),
+        ("install-allowlist", "Install allowlist:"),
+        ("root-elevation", "Root elevation:"),
+        ("root-approval", "Root approval:"),
+        ("developer-mode", "Developer mode:"),
+    ];
+    for (name, start) in managed_lines {
+        if report.install.is_managed(name) {
+            if let Some(line) = lines.iter_mut().find(|line| line.starts_with(start)) {
+                line.push_str(" [managed by your organization]");
+            }
+        }
     }
     lines.push(format!("Service version: {}", facts.version));
     if let Some(version) = &facts.android_version {
@@ -4643,7 +4751,51 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
         );
     }
     let mut report = client.settings().map_err(|e| e.to_string())?;
-    if let Some(change) = &invocation.change {
+    // A setting the organization's policy decides is refused here, with why, before asking the
+    // service, which refuses it too.
+    if let Some(name) = invocation.change.as_ref().and_then(Change::managed_name) {
+        if report.install.is_managed(name) {
+            return Err(format!(
+                "{name} is managed by your organization on this computer, so it cannot be \
+                 changed here; ask whoever manages this computer"
+            ));
+        }
+    }
+    let install_change = match &invocation.change {
+        Some(Change::InstallPolicy(mode)) => Some(dsa_host_core::install_policy::InstallPolicy {
+            mode: *mode,
+            ..report.install.policy.clone()
+        }),
+        Some(Change::InstallAllowlist(list)) => {
+            Some(dsa_host_core::install_policy::InstallPolicy {
+                allowlist: list.clone(),
+                ..report.install.policy.clone()
+            })
+        }
+        Some(Change::InstallAllowlistAdd(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                policy.allowlist.push(entry.clone());
+                policy.allowlist.sort();
+            }
+            Some(policy)
+        }
+        Some(Change::InstallAllowlistRemove(entry)) => {
+            let mut policy = report.install.policy.clone();
+            if !policy.allowlist.contains(entry) {
+                return Err(format!("{entry} is not on the install allowlist"));
+            }
+            policy.allowlist.retain(|kept| kept != entry);
+            Some(policy)
+        }
+        _ => None,
+    };
+    if let Some(policy) = install_change {
+        client
+            .set_install_policy(&policy)
+            .map_err(|e| e.to_string())?;
+        report = client.settings().map_err(|e| e.to_string())?;
+    } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
             Change::RenderGpu(value) => {
@@ -4678,6 +4830,10 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
             Change::RootApproval(_) => {}
+            Change::InstallPolicy(_)
+            | Change::InstallAllowlist(_)
+            | Change::InstallAllowlistAdd(_)
+            | Change::InstallAllowlistRemove(_) => unreachable!("answered above"),
         }
         let account = invocation.account.as_deref().unwrap_or_default();
         if let Change::RootApproval(mode) = change {
@@ -5105,6 +5261,19 @@ fn install(
     // sent, judged by every APK of a bundle, whichever splits it would send.
     file.check_translation(client.arm_translation().ok().as_ref())
         .map_err(|refusal| describe_file_refusal(path, &refusal))?;
+    // An app the computer's install policy refuses is not sent: the guest would refuse it too.
+    let mut file = file;
+    if let Ok(report) = client.settings() {
+        if let dsa_host_core::install_policy::Verdict::Refused(why) =
+            dsa_host_core::install_policy::check_install_file(
+                &mut file,
+                &report.install.policy,
+                report.install.locks(),
+            )
+        {
+            return Err(format!("{} was not installed: {why}", path.display()));
+        }
+    }
     let (name, outcome) = match file {
         InstallFile::Apk(mut apk) => {
             drop(client);
@@ -5671,11 +5840,19 @@ fn show_stores(
 /// `dsa install` does. The folder, with the download, is removed whatever happens.
 fn install_store(
     invocation: &Invocation,
-    client: HostApiClient,
+    mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
     let id = alt_stores::StoreId::parse(invocation.package.as_deref().unwrap_or_default())?;
     let store = id.store();
+    if let Ok(report) = client.settings() {
+        if !report.install.alternative_stores_allowed {
+            return Err(format!(
+                "{} was not installed: your organization's policy does not allow alternative                  stores on this computer",
+                store.name
+            ));
+        }
+    }
     if invocation.progress {
         println!("stage downloading");
     }
