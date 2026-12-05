@@ -628,45 +628,90 @@ message ActOnNotification {
 }
 
 // Turns the connection into a watch of the print jobs of the caller's Android: after the
-// answer (Done), the service sends a PrintJobOffer for each document an app prints, followed
-// by its PrintJobData pieces, and a PrintJobWithdrawn when a job is canceled in Android or
-// Android stops before the job is answered. Each job goes to one watcher only. The client
-// answers each job with ReportPrintJob, on another connection, and sends nothing on this
-// one. The watch lasts across restarts of the Android.
+// answer (Done), the service sends a PrintJobOffer each time an app starts printing, and the
+// client opens its print dialog for it at once. The client asks for the job's document with
+// LayOutPrintJob, on another connection, each time the user's choices change what the app
+// lays out; each document comes here as PrintJobDocument followed by its PrintJobData pieces,
+// or as PrintJobLayoutFailed. A PrintJobWithdrawn says the job was canceled in Android, or
+// Android stopped, and the dialog closes. Each job goes to one watcher only. The client
+// answers each job with ReportPrintJob, on another connection, and sends nothing on this one.
+// The watch lasts across restarts of the Android.
 message WatchPrintJobs {}
 
-// A print job of the caller's Android, on a connection that watches them. Its PDF document of
-// `size` bytes follows in PrintJobData pieces, in order. The settings are what the user chose
-// in Android's print dialog.
+// How the printer prints on both sides of the paper.
+enum PrintDuplex {
+  PRINT_DUPLEX_NONE = 0;
+  PRINT_DUPLEX_LONG_EDGE = 1;
+  PRINT_DUPLEX_SHORT_EDGE = 2;
+}
+
+// A run of pages, numbered from 0, both ends included.
+message PrintPageRange {
+  uint32 first = 1;
+  uint32 last = 2;
+}
+
+// An app of the caller's Android started printing, on a connection that watches print jobs.
 message PrintJobOffer {
   // The service's number for the job, unique while the service runs.
   uint32 job_id = 1;
   string package_name = 2;
   string app_label = 3;
   string document_name = 4;
-  uint64 size = 5;
-  // 0 when the app did not say.
-  uint32 page_count = 6;
-  uint32 copies = 7;
-  bool color = 8;
-  bool duplex = 9;
-  bool landscape = 10;
-  // The paper's size, in thousandths of an inch; 0 when unknown.
-  uint32 media_width_mils = 11;
-  uint32 media_height_mils = 12;
 }
 
-// One piece of a print job's document, at most 1 MiB. The piece that reaches the job's size
-// ends it.
+// A document the app wrote for one of the client's LayOutPrintJob requests: a PDF of `size`
+// bytes, whose PrintJobData pieces follow in order.
+message PrintJobDocument {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  uint64 size = 3;
+  // How many pages the whole document has; 0 when the app did not say.
+  uint32 page_count = 4;
+  // The pages of the whole document the PDF holds, in order; empty when it holds every page.
+  repeated PrintPageRange written = 5;
+}
+
+// One piece of a document, at most 1 MiB. The piece that reaches the document's size ends it.
 message PrintJobData {
   uint32 job_id = 1;
   uint64 offset = 2;
   bytes data = 3;
+  uint32 layout_id = 4;
+}
+
+// The app could not lay out or write the document for a LayOutPrintJob request.
+message PrintJobLayoutFailed {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  string message = 3;
 }
 
 // The job is gone from Android, canceled there or ended with it; it is not to be printed.
 message PrintJobWithdrawn {
   uint32 job_id = 1;
+}
+
+// Asks the app that prints a job of the caller's Android to lay its document out for these
+// settings and write these pages. Answered with Done once Android was asked; the document
+// comes on the connection that watches print jobs. A newer request for the same job replaces
+// one still under way.
+message LayOutPrintJob {
+  uint32 job_id = 1;
+  // The client's number for this layout, rising within the job; the document carries it.
+  uint32 layout_id = 2;
+  // The paper's size as it stands upright, in thousandths of an inch.
+  uint32 media_width_mils = 3;
+  uint32 media_height_mils = 4;
+  bool landscape = 5;
+  bool color = 6;
+  PrintDuplex duplex = 7;
+  // The printer's resolution, in dots per inch; 0 when unknown.
+  uint32 dpi = 8;
+  // True while the user looks at the preview; false for the document that is printed.
+  bool preview = 9;
+  // The pages to write; empty for every page.
+  repeated PrintPageRange pages = 10;
 }
 
 // What became of a print job on the host.
@@ -3364,6 +3409,7 @@ message Request {
     StopApp stop_app = 37;
     WatchPrintJobs watch_print_jobs = 120;
     ReportPrintJob report_print_job = 121;
+    LayOutPrintJob lay_out_print_job = 122;
     WatchLocation watch_location = 200;
     InstallArmTranslation install_arm_translation = 72;
     GetArmTranslation get_arm_translation = 73;
@@ -3503,6 +3549,8 @@ message Envelope {
     PrintJobOffer print_job_offer = 120;
     PrintJobData print_job_data = 121;
     PrintJobWithdrawn print_job_withdrawn = 122;
+    PrintJobDocument print_job_document = 123;
+    PrintJobLayoutFailed print_job_layout_failed = 124;
     LocationWanted location_wanted = 200;
     LocationStatus location_status = 201;
     LocationFix location_fix = 202;

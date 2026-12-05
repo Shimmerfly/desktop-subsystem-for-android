@@ -43,7 +43,8 @@ use dsa_protocol::control::{
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
-    PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult, PrintOutcome,
+    PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
+    PrintLayout, PrintLayoutFailed, PrintOutcome, PrintPageRange,
 };
 use dsa_protocol::control::{
     RecognitionEvent, RecognitionEventKind, SpeakText, SpeechAudio, SpellingMistake,
@@ -1438,20 +1439,22 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "print_document",
+            wrap(Body::PrintDocument(PrintDocument {
+                job_id: 5,
+                layout_id: 2,
+                size: 1000,
+                page_count: 3,
+                written: vec![PrintPageRange { first: 3, last: 3 }],
+            })),
+        ),
+        (
             "print_job",
             wrap(Body::PrintJob(PrintJob {
                 job_id: 5,
                 package_name: "com.example.docs".into(),
                 app_label: "Docs".into(),
                 document_name: "Report".into(),
-                size: 1000,
-                page_count: 3,
-                copies: 2,
-                color: true,
-                duplex: true,
-                landscape: false,
-                media_width_mils: 8268,
-                media_height_mils: 11693,
             })),
         ),
         (
@@ -1460,6 +1463,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 job_id: 5,
                 offset: 262_144,
                 data: vec![1, 2, 3],
+                layout_id: 2,
             })),
         ),
         (
@@ -1472,6 +1476,32 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 job_id: 5,
                 outcome: PrintOutcome::Failed as i32,
                 message: "out of paper".into(),
+            })),
+        ),
+        (
+            "print_layout",
+            wrap(Body::PrintLayout(PrintLayout {
+                job_id: 5,
+                layout_id: 2,
+                media_width_mils: 8268,
+                media_height_mils: 11693,
+                landscape: true,
+                color: true,
+                duplex: PrintDuplex::LongEdge as i32,
+                dpi: 300,
+                preview: true,
+                pages: vec![
+                    PrintPageRange { first: 0, last: 1 },
+                    PrintPageRange { first: 3, last: 3 },
+                ],
+            })),
+        ),
+        (
+            "print_layout_failed",
+            wrap(Body::PrintLayoutFailed(PrintLayoutFailed {
+                job_id: 5,
+                layout_id: 2,
+                message: "the app failed".into(),
             })),
         ),
         (
