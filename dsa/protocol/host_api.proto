@@ -3136,7 +3136,14 @@ message TestGamepadRumble {
   uint32 duration_ms = 4;
 }
 
-// The answer to ListGamepads and SetGamepadAndroid.
+// Watches the caller's controllers, for the Games page's list and input test. The service
+// answers Gamepads with the list as it is now, and the connection then carries a Response with
+// id 0 and Gamepads each time it changes: when the caller's window manager tells of a change,
+// one starts or stops reading the controllers, or the caller's choice changes. The client sends
+// nothing more; closing the connection ends the watch.
+message WatchGamepadList {}
+
+// The answer to ListGamepads, SetGamepadAndroid and WatchGamepadList.
 message Gamepads {
   repeated GamepadReport controllers = 1;
   // Whether a window manager of the caller's reads the controllers now. False when none
@@ -3430,6 +3437,7 @@ message Request {
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
     WatchKeyMaps watch_key_maps = 765;
+    WatchGamepadList watch_gamepad_list = 766;
     ServeBluetooth serve_bluetooth = 800;
   }
 }
