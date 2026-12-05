@@ -30,7 +30,10 @@
 //! With UAC turned off, Windows shows no prompt. A user who is not one of the computer's
 //! administrators is refused ([`exit::NOT_ADMINISTRATOR`]); for an administrator the program
 //! delivers the approval saying no dialog was shown ([`NO_DIALOG`]), and the owner check is the
-//! one check.
+//! one check. UAC set to elevate administrators without asking (`ConsentPromptBehaviorAdmin`
+//! 0) shows no prompt either: the service reads both policy values from the registry itself
+//! at each request ([`elevates_without_dialog`]), and reports the session user's own silent
+//! elevation as no dialog too ([`admin_approval_with`]), so root never opens with no check.
 //!
 //! The owner check ([`OWNER_ARGUMENT`]) runs the app's window program in the user's session as
 //! the user: it asks Windows Hello (`UserConsentVerifier`, over a window of its own that carries
@@ -50,11 +53,10 @@
 //! the user's session ([`SCREEN_READER_ARGUMENT`]), which answers with its exit code.
 //!
 //! Both prompts can be used with a screen reader and the keyboard alone. The UAC dialog is
-//! Windows' own, which Narrator reads on the secure desktop. The program's own dialog is a
-//! standard message box: a screen reader reads its caption and text as it opens, its buttons
-//! are named Yes and No, the keyboard focus starts on No, so a stray Enter refuses rather than
-//! approves, and its text says how long it has as a fixed sentence, with no countdown that
-//! would be read out again and again.
+//! Windows' own, which Narrator reads on the secure desktop. The owner check's dialogs
+//! (Windows Hello, the credential prompt) are Windows' own too, and their text says how long
+//! the request has as a fixed sentence, with no countdown that would be read out again and
+//! again.
 //!
 //! [`wait_for_answer`] and the argument and exit code handling are platform neutral, so they are
 //! tested without a real prompt.
@@ -460,7 +462,23 @@ pub fn admin_approval(
     session_sid: &str,
     name_of: &dyn Fn(&str) -> String,
 ) -> AdminApproval {
-    let approver = if delivered.no_dialog {
+    admin_approval_with(delivered, session_sid, false, name_of)
+}
+
+/// [`admin_approval`] on a computer whose policy, as the service read it for this request,
+/// elevates an administrator without any dialog when `without_dialog` is set
+/// ([`elevates_without_dialog`]). The session user's own elevation then showed nothing, so it
+/// is reported as no dialog and the owner check becomes the one check. Another account's
+/// elevation (an administrator's password typed for a standard user) went through a dialog
+/// of its own and stays that account's.
+pub fn admin_approval_with(
+    delivered: &Delivered,
+    session_sid: &str,
+    without_dialog: bool,
+    name_of: &dyn Fn(&str) -> String,
+) -> AdminApproval {
+    let silent = without_dialog && delivered.sid == session_sid;
+    let approver = if delivered.no_dialog || silent {
         Approver::NoDialog
     } else {
         Approver::Account(Account::new(&delivered.sid, &name_of(&delivered.sid)))
@@ -475,6 +493,24 @@ pub fn admin_approval(
 /// it (`None` when it cannot be read): on unless it is 0, as Windows has it by default.
 pub fn uac_on(enable_lua: Option<u32>) -> bool {
     enable_lua != Some(0)
+}
+
+/// Whether User Account Control elevates an administrator without asking, from the
+/// `ConsentPromptBehaviorAdmin` policy value as the registry holds it (`None` when it cannot
+/// be read). 0 is "Elevate without prompting": no dialog appears at all. Every other value
+/// shows one, and so does a value that cannot be read, as Windows asks by default.
+pub fn silent_elevation(consent_prompt_behavior_admin: Option<u32>) -> bool {
+    consent_prompt_behavior_admin == Some(0)
+}
+
+/// Whether an administrator's elevation on this computer shows no dialog: User Account
+/// Control is off, or it elevates administrators without asking. Both values are read from
+/// the registry at each request.
+pub fn elevates_without_dialog(
+    enable_lua: Option<u32>,
+    consent_prompt_behavior_admin: Option<u32>,
+) -> bool {
+    !uac_on(enable_lua) || silent_elevation(consent_prompt_behavior_admin)
 }
 
 /// The security descriptor of the owner check's pipe: only SYSTEM and the account with SID
@@ -501,10 +537,10 @@ mod os {
     };
 
     use super::{
-        admin_approval, approval_arguments, exit, helper_mode, owner_arguments, owner_pipe_sddl,
-        pipe_name, prompt_program, screen_reader_of_exit, uac_on, wait_for_delivery, AskedWords,
-        HelperMode, PromptProcess, APPROVAL_PIPE_SDDL, APPROVED_ARGUMENT, NO_DIALOG, RECEIVED,
-        SCREEN_READER_ARGUMENT,
+        admin_approval_with, approval_arguments, elevates_without_dialog, exit, helper_mode,
+        owner_arguments, owner_pipe_sddl, pipe_name, prompt_program, screen_reader_of_exit, uac_on,
+        wait_for_delivery, AskedWords, HelperMode, PromptProcess, APPROVAL_PIPE_SDDL,
+        APPROVED_ARGUMENT, NO_DIALOG, RECEIVED, SCREEN_READER_ARGUMENT,
     };
     use crate::pipe::{token_user_sid, wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
     use crate::stop_event::CloseOnSignal;
@@ -708,9 +744,15 @@ mod os {
                 &|peer, _| peer.administrator,
             );
             match answered {
-                Ok((delivered, session_sid)) => PromptAnswer::ApprovedBy(admin_approval(
+                // The policy is read now, for this request: an administrator who changed it a
+                // moment ago is asked by the rule that holds when the answer arrives.
+                Ok((delivered, session_sid)) => PromptAnswer::ApprovedBy(admin_approval_with(
                     &delivered,
                     &session_sid,
+                    elevates_without_dialog(
+                        policy_value("EnableLUA"),
+                        policy_value("ConsentPromptBehaviorAdmin"),
+                    ),
                     &account_name,
                 )),
                 Err(answer) => answer,
@@ -879,17 +921,17 @@ mod os {
     /// Whether UAC is on: `EnableLUA` is not 0. On when it cannot be read, as Windows has it by
     /// default.
     fn uac_enabled() -> bool {
-        uac_on(enable_lua())
+        uac_on(policy_value("EnableLUA"))
     }
 
-    /// The `EnableLUA` policy value as the registry holds it now, or `None` when it cannot be
-    /// read.
-    fn enable_lua() -> Option<u32> {
+    /// The User Account Control policy value `name` (`EnableLUA`, `ConsentPromptBehaviorAdmin`)
+    /// as the registry holds it now, or `None` when it cannot be read.
+    fn policy_value(name: &str) -> Option<u32> {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
         };
         let key = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System");
-        let value = wide("EnableLUA");
+        let value = wide(name);
         let mut data = 0u32;
         let mut size = std::mem::size_of::<u32>() as u32;
         // SAFETY: NUL-terminated names and a DWORD buffer of the size given.

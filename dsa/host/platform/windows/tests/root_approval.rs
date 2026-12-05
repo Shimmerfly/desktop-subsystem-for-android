@@ -535,3 +535,135 @@ fn fr35_the_owner_check_answers_only_as_the_session_user() {
     ));
     assert_eq!(answer_of_exit(exit::REFUSED), PromptAnswer::Denied);
 }
+
+/// A platform whose administrator approval is the one the test gives and whose owner check
+/// passes, remembering which of the two it showed.
+struct OnePlatform {
+    admin: std::sync::Mutex<Option<PromptAnswer>>,
+    shown: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl dsa_host_core::root_approval::ApprovalPrompt for OnePlatform {
+    fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+        self.shown.lock().unwrap().push("admin");
+        self.admin
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(PromptAnswer::Denied)
+    }
+
+    fn check_owner(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+        self.shown.lock().unwrap().push("owner");
+        PromptAnswer::Approved
+    }
+}
+
+/// What the core asks after the approval `answer`, for one su call of an app at the ask level.
+fn asked_after(answer: PromptAnswer) -> Vec<&'static str> {
+    use dsa_host_core::root_approval::RootApproval;
+    use dsa_host_core::settings::{MachineSettings, MemorySettings, SettingsStore};
+    let store = Arc::new(MemorySettings::default());
+    store
+        .set_machine(MachineSettings {
+            root_elevation: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .set_root_app(SESSION_USER, "com.example.backup", "ask")
+        .unwrap();
+    let platform = Arc::new(OnePlatform {
+        admin: std::sync::Mutex::new(Some(answer)),
+        shown: std::sync::Mutex::new(Vec::new()),
+    });
+    let approval = RootApproval::new(
+        SESSION_USER,
+        store as Arc<dyn SettingsStore>,
+        Arc::clone(&platform) as Arc<dyn dsa_host_core::root_approval::ApprovalPrompt>,
+        Arc::new(|_: &str| {}),
+    )
+    .with_timeout(Duration::from_secs(5));
+    let decision = approval.decide(
+        &dsa_protocol::control::SuRequest {
+            request_id: 1,
+            package: "com.example.backup".into(),
+            uid: 10_123,
+            command: vec!["id".into()],
+            interactive: false,
+        },
+        None,
+    );
+    assert!(decision.approved, "{}", decision.reason);
+    let shown = platform.shown.lock().unwrap().clone();
+    shown
+}
+
+#[test]
+fn fr35_silent_elevation_asks_the_owner_check() {
+    use dsa_host_windows::root_approval::{
+        admin_approval_with, elevates_without_dialog, silent_elevation,
+    };
+    // `ConsentPromptBehaviorAdmin` 0 elevates an administrator without any dialog; every other
+    // value, and one that cannot be read, shows one.
+    assert!(silent_elevation(Some(0)));
+    for shown in [Some(1), Some(2), Some(3), Some(4), Some(5), None] {
+        assert!(!silent_elevation(shown), "{shown:?}");
+    }
+    assert!(elevates_without_dialog(Some(1), Some(0)));
+    assert!(elevates_without_dialog(Some(0), Some(5)));
+    assert!(!elevates_without_dialog(Some(1), Some(5)));
+    assert!(!elevates_without_dialog(None, None));
+
+    // An administrator's own request, elevated silently: no dialog was shown, so the owner
+    // check is the one check.
+    let pipe = secret();
+    let own = delivered_as(
+        Peer {
+            user: SESSION_USER.into(),
+            administrator: true,
+        },
+        pipe.as_bytes().to_vec(),
+    )
+    .unwrap();
+    let silent = admin_approval_with(
+        &own,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(0)),
+        &named,
+    );
+    assert_eq!(silent.approver, Approver::NoDialog);
+    assert!(silent.needs_owner_check());
+    assert_eq!(
+        asked_after(PromptAnswer::ApprovedBy(silent)),
+        vec!["admin", "owner"]
+    );
+
+    // The same request where UAC asks (the default, 5): the consent click was the one dialog.
+    let asked = admin_approval_with(
+        &own,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(5)),
+        &named,
+    );
+    assert_eq!(
+        asked.approver,
+        Approver::Account(Account::new(SESSION_USER, "PC\\ann"))
+    );
+    assert_eq!(asked_after(PromptAnswer::ApprovedBy(asked)), vec!["admin"]);
+
+    // Another administrator's password typed for a standard user went through a dialog of its
+    // own, so it stays that account's, and the owner check follows as it always does.
+    let other = delivered_as(administrator(), pipe.as_bytes().to_vec()).unwrap();
+    let theirs = admin_approval_with(
+        &other,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(0)),
+        &named,
+    );
+    assert_eq!(theirs.approver_shown(), "PC\\admin (S-1-5-21-1-2-3-500)");
+    assert_eq!(
+        asked_after(PromptAnswer::ApprovedBy(theirs)),
+        vec!["admin", "owner"]
+    );
+}
