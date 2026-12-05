@@ -601,6 +601,266 @@ TEST(fr26_bluetooth_aes_and_c1_match_the_specifications) {
     EXPECT_EQ(smpC1(Block{}, r, preq, pres, 0x01, 0xA1A2A3A4A5A6ull, 0x00, 0xB1B2B3B4B5B6ull), expected);
 }
 
+namespace {
+
+constexpr uint64_t kWatch = 0xD244197A0C5Eull;
+constexpr uint64_t kPhone = 0x5A1022334455ull;
+
+// A controller whose stack started and whose host can advertise and serve GATT.
+Controller startedAsPeripheral() {
+    Controller controller;
+    controller.open(0);
+    v1::Envelope adapter = adapterOn();
+    adapter.mutable_host_bluetooth_adapter()->set_peripheral(true);
+    controller.hostMessage(adapter, 0);
+    controller.take();
+    return controller;
+}
+
+uint16_t handleOf(const Bytes& leConnectionComplete) {
+    return static_cast<uint16_t>(leConnectionComplete[2] | (leConnectionComplete[3] << 8));
+}
+
+// The ATT request the controller last made of the stack's GATT server.
+Bytes lastAtt(const Sent& sent) {
+    const auto att = l2capOn(sent, 0x0004);
+    return att.empty() ? Bytes() : att.back();
+}
+
+// The stack answers over ATT on `handle`, and what the controller sends next comes back.
+Sent stackAnswers(Controller& controller, uint16_t handle, const Bytes& pdu) {
+    controller.acl(aclFrame(handle, 0x0004, pdu), 0);
+    return take(controller);
+}
+
+Bytes attError(uint8_t request, uint16_t handle, uint8_t code) {
+    Bytes out{0x01, request};
+    put16(out, handle);
+    put8(out, code);
+    return out;
+}
+
+Bytes multiAdvertising(uint8_t sub, const Bytes& body) {
+    Bytes params{sub};
+    putBytes(params, body);
+    return command(op::LE_MULTI_ADVT, params);
+}
+
+}  // namespace
+
+TEST(fr26_bluetooth_a_connection_the_stack_waits_for_waits_on_the_host_not_a_timer) {
+    Controller controller = started();
+    for (uint64_t address : {kSensor, kWatch}) {
+        Bytes entry{1};
+        putAddress(entry, address);
+        controller.command(command(op::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST, entry), 0);
+    }
+    Bytes params;
+    put16(params, 0x60);
+    put16(params, 0x30);
+    put8(params, 1);  // the accept list
+    put8(params, 0);
+    putAddress(params, 0);
+    put8(params, 0);
+    putBytes(params, Bytes(12, 0));
+    controller.command(command(op::LE_CREATE_CONNECTION, params), 0);
+    Sent sent = take(controller);
+    std::vector<v1::BluetoothConnect> asked;
+    for (const auto& envelope : sent.host) {
+        if (envelope.has_bluetooth_connect()) asked.push_back(envelope.bluetooth_connect());
+    }
+    // The host waits for both at once, and nothing wakes the controller meanwhile.
+    EXPECT_EQ(asked.size(), 2u);
+    for (const auto& connect : asked) EXPECT_TRUE(connect.wait());
+    EXPECT_EQ(controller.nextDeadline(), -1);
+    // The stack holds a connection it waits for: the host hears the stack is busy.
+    const v1::Envelope* use = hostOf(sent, v1::Envelope::kBluetoothUse);
+    EXPECT_TRUE(use != nullptr && use->bluetooth_use().busy());
+    controller.tick(1'000'000);
+    EXPECT_TRUE(hostOf(take(controller), v1::Envelope::kBluetoothConnect) == nullptr);
+
+    // The watch comes in reach: it connects, and the host stops waiting for the sensor.
+    v1::Envelope answer;
+    auto* connected = answer.mutable_bluetooth_connected();
+    connected->set_request_id(asked[1].request_id());
+    connected->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    connected->set_link(9);
+    controller.hostMessage(answer, 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x01).has_value());
+    const v1::Envelope* cancel = hostOf(sent, v1::Envelope::kBluetoothConnectCancel);
+    EXPECT_TRUE(cancel != nullptr &&
+                cancel->bluetooth_connect_cancel().request_id() == asked[0].request_id());
+}
+
+TEST(fr26_an_app_can_advertise_and_serve_gatt) {
+    Controller controller = startedAsPeripheral();
+    // The stack learns it has Android's multi-advertising.
+    controller.command(command(op::LE_GET_VENDOR_CAPABILITIES), 0);
+    const auto capabilities = completed(take(controller), op::LE_GET_VENDOR_CAPABILITIES);
+    EXPECT_TRUE(capabilities.has_value() && (*capabilities)[0] == 0x00 &&
+                (*capabilities)[1] == Controller::kAdvertisingSets);
+
+    // An app advertises set 1, connectable, with the heart rate service.
+    Bytes parameters;
+    put16(parameters, 0xA0);
+    put16(parameters, 0xA0);
+    put8(parameters, 0x00);  // ADV_IND
+    putBytes(parameters, Bytes(1 + 6 + 1 + 6 + 1 + 1, 0));
+    put8(parameters, 1);  // the set
+    put8(parameters, 0);
+    controller.command(multiAdvertising(0x01, parameters), 0);
+    const Bytes data{2, 0x01, 0x06, 3, 0x03, 0x0D, 0x18};
+    Bytes setData{static_cast<uint8_t>(data.size())};
+    putBytes(setData, data);
+    setData.resize(1 + 31, 0);
+    put8(setData, 1);
+    controller.command(multiAdvertising(0x02, setData), 0);
+    controller.take();
+    controller.command(multiAdvertising(0x05, Bytes{1, 1}), 0);
+    Sent sent = take(controller);
+
+    // Before it goes on the air the controller reads the stack's database, as a central of
+    // its own.
+    const auto link = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(link.has_value());
+    if (!link) return;
+    EXPECT_EQ((*link)[4], 0x01);  // the stack is the peripheral
+    const uint16_t discovery = handleOf(*link);
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
+    EXPECT_EQ(lastAtt(sent)[0], 0x02);  // MTU
+    sent = stackAnswers(controller, discovery, Bytes{0x03, 0x05, 0x02});
+    EXPECT_EQ(lastAtt(sent)[0], 0x10);  // primary services
+    // The stack's GAP service, then the app's heart rate service.
+    sent = stackAnswers(controller, discovery,
+                        Bytes{0x11, 6, 1, 0, 5, 0, 0x00, 0x18, 40, 0, 45, 0, 0x0D, 0x18});
+    sent = stackAnswers(controller, discovery, attError(0x10, 46, 0x0A));
+    sent = stackAnswers(controller, discovery, attError(0x10, 1, 0x0A));  // no secondary ones
+    EXPECT_EQ(lastAtt(sent)[0], 0x08);  // characteristics of the GAP service
+    sent = stackAnswers(controller, discovery, Bytes{0x09, 7, 2, 0, 0x02, 3, 0, 0x00, 0x2A});
+    sent = stackAnswers(controller, discovery, attError(0x08, 4, 0x0A));
+    EXPECT_EQ(lastAtt(sent)[0], 0x08);  // and of the heart rate service
+    sent = stackAnswers(controller, discovery,
+                        Bytes{0x09, 7, 41, 0, 0x10, 42, 0, 0x37, 0x2A, 44, 0, 0x08, 45, 0, 0x39, 0x2A});
+    EXPECT_EQ(lastAtt(sent)[0], 0x04);  // descriptors
+    sent = stackAnswers(controller, discovery, attError(0x04, 4, 0x0A));
+    EXPECT_EQ(lastAtt(sent)[0], 0x04);
+    sent = stackAnswers(controller, discovery, Bytes{0x05, 1, 43, 0, 0x02, 0x29});
+
+    // The host gets the app's database with the stack's handles, and then the advertisement.
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    EXPECT_TRUE(serve != nullptr);
+    if (serve == nullptr) return;
+    std::vector<uint32_t> handles;
+    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
+    EXPECT_TRUE((handles == std::vector<uint32_t>{40, 41, 43, 44}));
+    EXPECT_TRUE(eventOf(sent, 0x05).has_value());  // the reading link goes
+    const v1::Envelope* advertise = hostOf(sent, v1::Envelope::kBluetoothAdvertise);
+    EXPECT_TRUE(advertise != nullptr);
+    if (advertise == nullptr) return;
+    EXPECT_TRUE(advertise->bluetooth_advertise().on());
+    EXPECT_TRUE(advertise->bluetooth_advertise().connectable());
+    EXPECT_EQ(advertise->bluetooth_advertise().set(), 1u);
+    EXPECT_EQ(advertise->bluetooth_advertise().data(), std::string(data.begin(), data.end()));
+    EXPECT_TRUE(controller.busy());
+
+    // A remote central reads the measurement: the stack is asked over that central's own
+    // connection, and its answer goes back.
+    v1::Envelope read;
+    auto* request = read.mutable_bluetooth_central_request();
+    request->set_request_id(5);
+    request->set_central(kPhone);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_READ);
+    request->set_handle(42);
+    request->set_mtu(185);
+    controller.hostMessage(read, 0);
+    sent = take(controller);
+    const auto central = eventOf(sent, 0x3E, 0x01);
+    EXPECT_TRUE(central.has_value());
+    if (!central) return;
+    const uint16_t phone = handleOf(*central);
+    EXPECT_EQ((*central)[4], 0x01);
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x02, 185, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x03, 185, 0});
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x0A, 42, 0}));
+    sent = stackAnswers(controller, phone, Bytes{0x0B, 0x00, 72});
+    const v1::Envelope* answer = hostOf(sent, v1::Envelope::kBluetoothCentralAnswer);
+    EXPECT_TRUE(answer != nullptr && answer->bluetooth_central_answer().request_id() == 5u &&
+                answer->bluetooth_central_answer().value() == std::string("\x00\x48", 2));
+
+    // It subscribes: the client configuration the stack declared is written.
+    v1::Envelope subscribe;
+    request = subscribe.mutable_bluetooth_central_request();
+    request->set_request_id(6);
+    request->set_central(kPhone);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE);
+    request->set_handle(42);
+    request->set_subscription(1);
+    controller.hostMessage(subscribe, 0);
+    sent = take(controller);
+    EXPECT_TRUE((lastAtt(sent) == Bytes{0x12, 43, 0, 0x01, 0x00}));
+    sent = stackAnswers(controller, phone, Bytes{0x13});
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothCentralAnswer) != nullptr);
+
+    // The app indicates: the host sends it, and the stack hears it confirmed once it has.
+    sent = stackAnswers(controller, phone, Bytes{0x1D, 42, 0, 0x00, 75});
+    const v1::Envelope* notify = hostOf(sent, v1::Envelope::kBluetoothServerNotify);
+    EXPECT_TRUE(notify != nullptr);
+    if (notify == nullptr) return;
+    EXPECT_EQ(notify->bluetooth_server_notify().central(), kPhone);
+    EXPECT_TRUE(notify->bluetooth_server_notify().indication());
+    EXPECT_TRUE(l2capOn(sent, 0x0004).empty());
+    v1::Envelope notified;
+    notified.mutable_bluetooth_server_notified()->set_request_id(notify->bluetooth_server_notify().request_id());
+    notified.mutable_bluetooth_server_notified()->set_outcome(v1::BLUETOOTH_OUTCOME_OK);
+    controller.hostMessage(notified, 0);
+    EXPECT_TRUE((lastAtt(take(controller)) == Bytes{0x1E}));
+
+    // The central leaves; the app stops advertising.
+    v1::Envelope gone;
+    gone.mutable_bluetooth_central_gone()->set_central(kPhone);
+    controller.hostMessage(gone, 0);
+    EXPECT_TRUE(eventOf(take(controller), 0x05).has_value());
+    controller.command(multiAdvertising(0x05, Bytes{0, 1}), 0);
+    sent = take(controller);
+    advertise = hostOf(sent, v1::Envelope::kBluetoothAdvertise);
+    EXPECT_TRUE(advertise != nullptr && !advertise->bluetooth_advertise().on());
+    EXPECT_TRUE(!controller.busy());
+}
+
+TEST(fr26_bluetooth_without_a_host_that_advertises_the_stack_has_no_advertiser) {
+    Controller controller = started();
+    controller.command(command(op::LE_GET_VENDOR_CAPABILITIES), 0);
+    const auto capabilities = completed(take(controller), op::LE_GET_VENDOR_CAPABILITIES);
+    EXPECT_TRUE(capabilities.has_value() && (*capabilities)[0] == 0x01);
+    controller.command(command(op::LE_SET_ADVERTISING_ENABLE, Bytes{1}), 0);
+    const Sent sent = take(controller);
+    const auto enabled = completed(sent, op::LE_SET_ADVERTISING_ENABLE);
+    EXPECT_TRUE(enabled.has_value() && (*enabled)[0] == 0x0C);
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
+}
+
+TEST(fr26_bluetooth_an_apps_connection_priority_reaches_the_host) {
+    Controller controller = started();
+    const uint16_t handle = connectSensor(controller);
+    Bytes params;
+    put16(params, handle);
+    put16(params, 6);
+    put16(params, 12);  // high priority: at most 15 ms
+    put16(params, 0);
+    put16(params, 500);
+    put16(params, 0);
+    put16(params, 0);
+    controller.command(command(op::LE_CONNECTION_UPDATE, params), 0);
+    const Sent sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0x3E, 0x03).has_value());
+    const v1::Envelope* parameters = hostOf(sent, v1::Envelope::kBluetoothLinkParameters);
+    EXPECT_TRUE(parameters != nullptr);
+    if (parameters == nullptr) return;
+    EXPECT_EQ(parameters->bluetooth_link_parameters().link(), 7u);
+    EXPECT_EQ(parameters->bluetooth_link_parameters().interval_max(), 12u);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <dsa/protocol folder>\n", argv[0]);

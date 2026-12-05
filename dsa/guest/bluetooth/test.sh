@@ -40,7 +40,8 @@ mkdir -p "$out"
 "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
-    "$here/src/controller.cpp" "$here/src/peer.cpp" "$here/src/aes.cpp" \
+    "$here/src/controller.cpp" "$here/src/peer.cpp" "$here/src/peripheral.cpp" \
+    "$here/src/aes.cpp" \
     "$here/tests/bluetooth_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/bluetooth_test"
 "$out/bluetooth_test" "$protocol"

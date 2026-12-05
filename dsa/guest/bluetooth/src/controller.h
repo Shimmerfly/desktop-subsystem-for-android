@@ -103,11 +103,51 @@ struct Smp {
     uint8_t responderKeys = 0;
 };
 
+// Something this side asks of the stack's GATT server, over a link where it plays a remote
+// central: a central's request the host passed on, or a step of reading the database.
+struct ClientOp {
+    enum class Kind {
+        Mtu,
+        Read,
+        Write,
+        Prepare,
+        Execute,
+        Command,
+        Services,
+        Characteristics,
+        Descriptors,
+    };
+    Kind kind = Kind::Read;
+    uint32_t requestId = 0;  // the host's request it answers, or 0
+    uint16_t handle = 0;     // the attribute; for discovery, where the range starts
+    uint16_t end = 0;        // for discovery, where the range ends
+    uint16_t offset = 0;
+    uint16_t groupType = 0;  // for Services: 0x2800 or 0x2801
+    Bytes value;
+};
+
+// One of the stack's advertising sets, as its commands set it.
+struct AdvertisingSet {
+    uint8_t type = 0;  // ADV_IND 0, ADV_DIRECT_IND 1 and 4, ADV_SCAN_IND 2, ADV_NONCONN_IND 3
+    Bytes data;
+    Bytes scanResponse;
+    bool enabled = false;
+    bool connectable() const { return type == 0 || type == 1 || type == 4; }
+    bool scannable() const { return type == 0 || type == 2; }
+};
+
 // A connection the stack has to a device.
 struct Link {
     uint16_t handle = 0;
     uint64_t address = 0;
     bool le = false;
+    // LE: the stack is the peripheral, and this side plays a remote central that connected
+    // to it through the host; `discovery` for the link that reads the stack's database.
+    bool peripheral = false;
+    bool discovery = false;
+    std::deque<ClientOp> clientOps;  // what this side asks of the stack, one at a time
+    bool clientBusy = false;
+    uint32_t indicationRequest = 0;  // the host's notify request an indication waits on
     uint8_t peerType = 0;    // LE: 0 public, 1 random
     uint8_t ownType = 0;     // LE: the stack's own address type for this connection
     uint64_t ownAddress = 0; // LE: the stack's own address for this connection
@@ -146,6 +186,9 @@ struct Pending {
     uint16_t attHandle = 0;
     uint16_t offset = 0;
     int64_t sentMs = 0;
+    // A connection the host waits for until the device comes in reach: it has no time limit,
+    // and ends when it connects or the stack cancels it.
+    bool wait = false;
 };
 
 class Controller {
@@ -154,8 +197,12 @@ class Controller {
     static constexpr int64_t kHostTimeoutMs = 30000;
     // How long the controller waits for the host's adapter before it starts without it.
     static constexpr int64_t kAdapterWaitMs = 3000;
-    // How often an LE connection with nothing to connect to is tried again.
-    static constexpr int64_t kInitiateRetryMs = 5000;
+    // The advertising sets the controller offers through Android's multi-advertising, as a
+    // phone's controller does; the stack keeps one for itself.
+    static constexpr uint8_t kAdvertisingSets = 16;
+    // The address of the remote central that reads the stack's GATT database (a static random
+    // address no device has).
+    static constexpr uint64_t kDiscoveryCentral = 0xC0D5'A0D1'5C00ull;
     static constexpr uint16_t kAclBufferLength = 1021;
     static constexpr uint16_t kLeBufferLength = 251;
     static constexpr uint8_t kBuffers = 16;
@@ -176,6 +223,9 @@ class Controller {
     void hostMessage(const v1::Envelope& envelope, int64_t nowMs);
     // Time passes: discovery ends, requests the host never answered fail.
     void tick(int64_t nowMs);
+    // When `tick` has something to do next, or -1 for nothing: the service sleeps until then
+    // (or until a packet or a host message comes), never on a fixed period.
+    int64_t nextDeadline() const;
     // What is to be sent, in order.
     std::vector<Outgoing> take();
 
@@ -183,6 +233,10 @@ class Controller {
     size_t linkCount() const { return mLinks.size(); }
     uint64_t address() const { return mAddress; }
     bool leScanning() const { return mLeScan; }
+    // Whether the stack holds something an app asked for: a scan, a connection or one it
+    // waits for, an advertisement, or a database it serves.
+    bool busy() const;
+    size_t advertisingSets() const;
 
    private:
     // HCI out.
@@ -208,15 +262,17 @@ class Controller {
     Link& addLink(uint64_t address, bool le);
     void dropLink(uint16_t handle, uint8_t reason, bool tell);
     void connectionComplete(uint8_t status, uint64_t address, uint16_t handle);
-    void leConnectionComplete(uint8_t status, Link* link, uint64_t address, uint8_t type);
+    void leConnectionComplete(uint8_t status, Link* link, uint64_t address, uint8_t type,
+                              uint8_t role = 0);
     void initiate(int64_t nowMs);
+    void cancelWaits(std::optional<std::pair<uint8_t, uint64_t>> only = std::nullopt);
     void endInquiry(bool tell);
     void mirrorHostConnections();
     std::string nameOf(uint64_t address) const;
     uint32_t classOf(uint64_t address) const;
 
     // Host messages.
-    void adapter(const v1::HostBluetoothAdapter& adapter);
+    void adapter(const v1::HostBluetoothAdapter& adapter, int64_t nowMs);
     void connected(const v1::BluetoothConnected& connected);
     void advertisement(const v1::BluetoothAdvertisement& advertisement, int64_t nowMs);
     void found(const v1::BluetoothFound& found);
@@ -252,6 +308,25 @@ class Controller {
     void rfcommFlush(Link& link, Dlc& dlc);
     void closeDlc(Link& link, uint8_t dlci, bool tellHost);
 
+    // The peripheral role (peripheral.cpp): advertising sets, reading the stack's database
+    // over a link of this side's own, and remote centrals' requests made of the stack.
+    void advertisingCommand(uint16_t opcode, Reader& in);
+    void multiAdvertising(Reader& in);
+    void setChanged(uint8_t set, bool was);
+    void tellAdvertise(uint8_t set);
+    void discover();
+    void discoveryDone(Link& link);
+    void clientNext(Link& link);
+    void clientAsk(Link& link, ClientOp op);
+    void clientAnswer(Link& link, const Bytes& pdu);
+    void centralRequest(const v1::BluetoothCentralRequest& request);
+    void centralGone(uint64_t central);
+    void serverNotified(const v1::BluetoothServerNotified& notified);
+    void serverValue(Link& link, const Bytes& pdu);
+    Link& peripheralLink(uint64_t address, uint8_t type, bool discovery);
+    void answerCentral(uint32_t requestId, uint8_t attError, const Bytes& value);
+    void tellBusy();
+
     std::deque<Outgoing> mOut;
 
     // The host's adapter.
@@ -279,7 +354,8 @@ class Controller {
     int64_t mInquiryEndMs = 0;
     std::set<uint64_t> mInquiryFound;
 
-    // LE connections being made.
+    // LE connections being made: each target the host waits for, by request number. A target
+    // the host could not wait for is asked for again when it is heard advertising.
     struct Initiating {
         bool active = false;
         bool acceptList = false;
@@ -289,12 +365,23 @@ class Controller {
         uint16_t interval = 0x18;
         uint16_t latency = 0;
         uint16_t timeout = 0x1F4;
-        uint64_t trying = 0;   // the address the host is connecting to now, or 0
-        uint8_t tryingType = 0;
-        std::set<uint64_t> tried;
-        int64_t lastRoundMs = 0;
+        std::map<uint32_t, std::pair<uint8_t, uint64_t>> waiting;
+        std::set<uint64_t> failed;
     } mInitiating;
     std::set<std::pair<uint8_t, uint64_t>> mAcceptList;
+
+    // The peripheral role. The host can advertise and serve GATT; the stack drives Android's
+    // multi-advertising; its sets; the database it serves, as last read; the sets waiting for
+    // the database to be read; the host's notify requests an indication waits on.
+    bool mPeripheral = false;
+    bool mMultiAdvertising = false;
+    std::map<uint8_t, AdvertisingSet> mSets;
+    std::vector<v1::BluetoothGattAttribute> mServed;
+    std::vector<v1::BluetoothGattAttribute> mReading;
+    std::set<uint8_t> mAfterDiscovery;
+    bool mDiscovering = false;
+    uint32_t mNextNotify = 1;
+    bool mBusyTold = false;
 
     // Connections, by handle; requests waiting for the host, by request number.
     std::map<uint16_t, Link> mLinks;

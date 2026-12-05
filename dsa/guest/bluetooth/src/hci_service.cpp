@@ -3,6 +3,7 @@
 
 #include "hci_service.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "log.h"
@@ -16,9 +17,6 @@ int64_t nowMs() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-
-// How often the controller is given the time while the stack runs.
-constexpr auto kTick = std::chrono::milliseconds(100);
 
 }  // namespace
 
@@ -82,7 +80,9 @@ void BluetoothHci::onStackDied(void* cookie) {
 }
 
 // The controller tells the stack it is ready once the host's adapter is known (or after a
-// short wait without it), and then keeps time: discovery ends, unanswered requests fail.
+// short wait without it), and then keeps time: discovery ends, unanswered requests fail. The
+// thread sleeps until the controller's next deadline, and is woken early by whatever may move
+// it (a command, ACL data, a host message); with nothing due it sleeps until then.
 void BluetoothHci::run() {
     std::unique_lock<std::mutex> lock(mMutex);
     while (mOpen) {
@@ -99,8 +99,21 @@ void BluetoothHci::run() {
         lock.unlock();
         deliver();
         lock.lock();
-        mWake.wait_for(lock, kTick, [this] { return !mOpen; });
+        mMoved = false;
+        const int64_t next = mController.nextDeadline();
+        auto woken = [this] { return !mOpen || mMoved; };
+        if (next < 0) {
+            mWake.wait(lock, woken);
+        } else {
+            mWake.wait_for(lock, std::chrono::milliseconds(std::max<int64_t>(next - nowMs(), 0)), woken);
+        }
     }
+}
+
+// Something reached the controller that may change its next deadline.
+void BluetoothHci::moved() {
+    mMoved = true;
+    mWake.notify_all();
 }
 
 void BluetoothHci::deliver() {
@@ -132,6 +145,7 @@ ndk::ScopedAStatus BluetoothHci::sendHciCommand(const std::vector<uint8_t>& comm
         std::lock_guard<std::mutex> lock(mMutex);
         if (!mOpen) return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
         mController.command(command, nowMs());
+        moved();
     }
     deliver();
     return ndk::ScopedAStatus::ok();
@@ -142,6 +156,7 @@ ndk::ScopedAStatus BluetoothHci::sendAclData(const std::vector<uint8_t>& data) {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!mOpen) return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
         mController.acl(data, nowMs());
+        moved();
     }
     deliver();
     return ndk::ScopedAStatus::ok();
@@ -159,6 +174,7 @@ void BluetoothHci::hostFrame(const std::vector<uint8_t>& frame) {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!mOpen) return;
         mController.hostMessage(envelope, nowMs());
+        moved();
     }
     deliver();
 }
@@ -168,6 +184,7 @@ void BluetoothHci::channelConnected() {
     if (!mOpen) return;
     v1::Envelope envelope;
     envelope.mutable_bluetooth_use()->set_hal(true);
+    envelope.mutable_bluetooth_use()->set_busy(mController.busy());
     const std::string bytes = envelope.SerializeAsString();
     mSendToHost(std::vector<uint8_t>(bytes.begin(), bytes.end()));
 }

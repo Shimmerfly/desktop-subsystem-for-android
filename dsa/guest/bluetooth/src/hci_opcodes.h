@@ -141,9 +141,13 @@ constexpr uint16_t LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY = 0x201B;
 constexpr uint16_t LE_READ_SUPPORTED_STATES = 0x201C;
 constexpr uint16_t LE_REMOTE_CONNECTION_PARAMETER_REQUEST_REPLY = 0x2020;
 constexpr uint16_t LE_REMOTE_CONNECTION_PARAMETER_REQUEST_NEGATIVE_REPLY = 0x2021;
-// Android's vendor command for the controller's capabilities, which the controller does not
-// have: it is answered as an unknown command, which the stack takes as none.
+// Android's vendor command for the controller's capabilities. While the host can advertise,
+// the controller says it has Android's multi-advertising (LE_MULTI_ADVT), so apps get as many
+// advertising sets as on a phone; otherwise it is answered as an unknown command, which the
+// stack takes as none.
 constexpr uint16_t LE_GET_VENDOR_CAPABILITIES = 0xFD53;
+// Android's multi-advertising: one command with a sub-command for each step of a set.
+constexpr uint16_t LE_MULTI_ADVT = 0xFD54;
 
 // The commands the controller reports as supported, by their bit (octet * 10 + bit).
 constexpr uint16_t kSupportedCommandBits[] = {

@@ -545,6 +545,18 @@ static Bytes typeOfAttribute(const Attribute& attribute) {
 void Controller::att(Link& link, const Bytes& pdu, int64_t nowMs) {
     if (pdu.empty()) return;
     const uint8_t opcode = pdu[0];
+    // Where this side plays a remote central, the stack's GATT server answers this side's
+    // requests and notifies it: those go to the central's side (peripheral.cpp).
+    if (link.peripheral) {
+        if (opcode == kAttNotification || opcode == kAttIndication) {
+            serverValue(link, pdu);
+            return;
+        }
+        if ((opcode & 0x01) != 0) {
+            clientAnswer(link, pdu);
+            return;
+        }
+    }
     if (opcode == kAttConfirmation) {
         link.indicationOut = false;
         sendIndication(link);
