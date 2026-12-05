@@ -5214,6 +5214,16 @@ def declares_type(policy, name):
     return re.search(rf"\(type {re.escape(name)}\)", policy) is not None
 
 
+def sensors_wake_lock_policy(plat_policy):
+    """The rules that let the sensors HAL hold a wake lock (SENSORS_WAKE_LOCK_POLICY), to add to
+    the platform policy `plat_policy`, or nothing when it does not declare sysfs_wake_lock: a
+    rule on a type the policy lacks would stop the policy compiling at boot, and the HAL then
+    only goes without its wake lock."""
+    if not declares_type(plat_policy, "sysfs_wake_lock"):
+        return ""
+    return "\n" + SENSORS_WAKE_LOCK_POLICY.read_text()
+
+
 def needs_widevine_hal_policy(vendor_policy):
     """Whether the image must declare the Widevine service's types itself: the vendor policy
     (its text, or None when the image has none) does not."""
@@ -7190,6 +7200,9 @@ GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
+# The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform
+# policy declares the type of /sys/power/wake_lock (sensors_wake_lock_policy).
+SENSORS_WAKE_LOCK_POLICY = HERE / "sepolicy/sensors-wake-lock.cil"
 CAMERA_POLICY = HERE / "sepolicy/camera.cil"
 AGENT_POLICY = HERE / "sepolicy/agent.cil"
 MEMORY_POLICY = HERE / "sepolicy/memory.cil"
@@ -7924,8 +7937,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The Bluetooth HAL reaches the daemon.
                 plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
             if has_sensors:
-                # The sensors HAL reaches the host's sensor port.
+                # The sensors HAL reaches the host's sensor port, and holds a wake lock for
+                # its wake-up sensors' events.
                 plat_patched += "\n" + SENSORS_POLICY.read_text()
+                plat_patched += sensors_wake_lock_policy(plat_patched)
             if has_camera:
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
