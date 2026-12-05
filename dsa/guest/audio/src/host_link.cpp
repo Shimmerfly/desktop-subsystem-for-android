@@ -11,6 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -27,8 +28,13 @@ namespace {
 
 // 200 ms of sound with its framing: past this the host is not reading, and sound is dropped.
 constexpr size_t kOutboundLimit = 48000 * 4 / 5 + 4096;
-constexpr auto kRetryDelay = std::chrono::seconds(1);
-constexpr auto kRefusedDelay = std::chrono::seconds(10);
+// The wait before connecting again after the host's audio port could not be reached, doubled
+// after each failure up to the longest; a host that refused the stream starts at the longest.
+// A vsock port that starts listening tells nobody, so this is the one wait here; it runs only
+// while the host's window manager, which serves the port, is not there or refuses, and never
+// while the connection is open.
+constexpr std::chrono::milliseconds kFirstRetry{250};
+constexpr std::chrono::milliseconds kLongestRetry{8000};
 
 }  // namespace
 
@@ -104,6 +110,7 @@ bool HostLink::open(int fd) {
 
 void HostLink::run() {
     bool loggedRetry = false;
+    std::chrono::milliseconds retry = kFirstRetry;
     for (;;) {
         {
             std::unique_lock<std::mutex> lock(mLock);
@@ -122,10 +129,13 @@ void HostLink::run() {
                 loggedRetry = true;
             }
             std::unique_lock<std::mutex> lock(mLock);
-            mWake.wait_for(lock, refused ? kRefusedDelay : kRetryDelay, [this] { return mStopping; });
+            const std::chrono::milliseconds wait = refused ? kLongestRetry : retry;
+            mWake.wait_for(lock, wait, [this] { return mStopping; });
+            retry = std::min(wait * 2, kLongestRetry);
             continue;
         }
         loggedRetry = false;
+        retry = kFirstRetry;
         AUDIO_LOGI("the %s stream reaches the host", mName.c_str());
         const int socket = fd.get();
         {

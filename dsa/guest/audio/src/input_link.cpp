@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <chrono>
 #include <variant>
 #include <vector>
@@ -22,7 +23,12 @@ namespace {
 constexpr size_t kTargetFrames = 48000 / 50;
 // 100 ms: past this the oldest sound goes, so the delay never grows.
 constexpr size_t kMaxFrames = 48000 / 10;
-constexpr auto kRetryDelay = std::chrono::seconds(1);
+// The wait before connecting again after the host's audio port could not be reached, doubled
+// after each failure up to the longest. A vsock port that starts listening tells nobody, so
+// this is the one wait here; it runs only while the input is open and the host's window
+// manager is not there.
+constexpr std::chrono::milliseconds kFirstRetry{250};
+constexpr std::chrono::milliseconds kLongestRetry{8000};
 
 void setTimeouts(int fd, int seconds) {
     timeval timeout{seconds, 0};
@@ -135,12 +141,14 @@ void InputLink::run(int fd) {
                    mName.c_str());
         // A new host connection is a new timeline.
         mQueue.clear();
+        std::chrono::milliseconds retry = kFirstRetry;
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(mLock);
-                mWake.wait_for(lock, kRetryDelay, [this] { return mStopping; });
+                mWake.wait_for(lock, retry, [this] { return mStopping; });
                 if (mStopping) return;
             }
+            retry = std::min(retry * 2, kLongestRetry);
             UniqueFd next(mConnect());
             std::string error;
             if (next.ok() && handshake(next.get(), &error)) {
