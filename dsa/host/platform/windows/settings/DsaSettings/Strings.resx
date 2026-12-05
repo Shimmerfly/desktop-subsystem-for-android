@@ -2775,17 +2775,45 @@ Get the app's x86_64 or arm64-v8a build.</value>
     <value>Keep game focus</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Apps turned on below keep running when you click another window, so a game that pauses without focus plays on.
+    <value>The list shows your games and the apps you add with Add app.
+Apps turned on below keep running when you click another window, so a game that pauses without focus plays on.
 Keys and typing still go only to the window you are using.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Select all</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>No app is installed in Android yet.</value>
+    <value>No game is installed in Android. Use Add app to put other apps on the list.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Add app</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Choose the apps to add</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Search apps</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Every installed app is on the list already.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>No app matches the search.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Added · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Game controllers</value>

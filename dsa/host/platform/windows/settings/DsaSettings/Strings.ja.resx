@@ -2774,17 +2774,45 @@ Android はこれを拒否します。</value>
     <value>ゲームのフォーカスを維持</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
+    <value>リストにはゲームと「アプリを追加」で入れたアプリが表示されます。
+下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。
 キー入力と文字入力は、今までどおり使っているウィンドウにだけ送られます。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>すべて選択</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android にはまだアプリがインストールされていません。</value>
+    <value>Android にゲームがインストールされていません。ほかのアプリは「アプリを追加」でリストに入れられます。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>ゲーム · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>アプリを追加</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>追加するアプリを選択</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>アプリを検索</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>追加</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>インストール済みのアプリはすべてリストにあります。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>検索に一致するアプリはありません。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>追加済み · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>ゲーム コントローラー</value>

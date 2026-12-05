@@ -2774,17 +2774,45 @@ Laden Sie den x86_64- oder arm64-v8a-Build der App herunter.</value>
     <value>Spielfokus behalten</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Unten eingeschaltete Apps laufen weiter, wenn Sie ein anderes Fenster anklicken, auch Spiele, die ohne Fokus pausieren.
+    <value>Die Liste zeigt Ihre Spiele und die Apps, die Sie mit „App hinzufügen“ aufnehmen.
+Unten eingeschaltete Apps laufen weiter, wenn Sie ein anderes Fenster anklicken, auch Spiele, die ohne Fokus pausieren.
 Tasten und Texteingaben gehen weiterhin nur an das Fenster, das Sie gerade benutzen.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Alle auswählen</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>In Android ist noch keine App installiert.</value>
+    <value>In Android ist kein Spiel installiert. Mit „App hinzufügen“ kommen andere Apps in die Liste.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Spiel · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>App hinzufügen</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Apps zum Hinzufügen auswählen</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Apps suchen</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Hinzufügen</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Abbrechen</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Alle installierten Apps sind bereits in der Liste.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Keine App passt zur Suche.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Entfernen</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Hinzugefügt · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Gamecontroller</value>

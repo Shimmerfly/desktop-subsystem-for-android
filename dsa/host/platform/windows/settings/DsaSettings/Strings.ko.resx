@@ -2772,17 +2772,45 @@ Android가 설치를 거부합니다.</value>
     <value>게임 포커스 유지</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>아래에서 켠 앱은 다른 창을 눌러도 계속 실행되어, 포커스를 잃으면 멈추는 게임도 계속 돕니다.
+    <value>목록에는 게임과 앱 추가로 넣은 앱이 보입니다.
+아래에서 켠 앱은 다른 창을 눌러도 계속 실행되어, 포커스를 잃으면 멈추는 게임도 계속 돕니다.
 키 입력과 글자 입력은 지금처럼 사용 중인 창에만 갑니다.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>전체 선택</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>아직 Android에 설치된 앱이 없습니다.</value>
+    <value>Android에 설치된 게임이 없습니다. 다른 앱은 앱 추가로 목록에 넣을 수 있습니다.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>게임 · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>앱 추가</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>추가할 앱을 고르세요</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>앱 검색</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>추가</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>취소</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>설치된 앱이 모두 이미 목록에 있습니다.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>검색과 맞는 앱이 없습니다.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>빼기</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>추가함 · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>게임 컨트롤러</value>

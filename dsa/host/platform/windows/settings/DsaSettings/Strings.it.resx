@@ -2774,17 +2774,45 @@ Ottieni la build x86_64 o arm64-v8a dell'app.</value>
     <value>Mantieni lo stato attivo del gioco</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Le app attivate qui sotto restano in esecuzione quando fai clic su un'altra finestra, anche i giochi che vanno in pausa.
+    <value>L'elenco mostra i tuoi giochi e le app che aggiungi con Aggiungi app.
+Le app attivate qui sotto restano in esecuzione quando fai clic su un'altra finestra, anche i giochi che vanno in pausa.
 Tasti e testo vanno sempre solo alla finestra che stai usando.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Seleziona tutto</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>In Android non è ancora installata alcuna app.</value>
+    <value>Nessun gioco è installato in Android. Usa Aggiungi app per mettere altre app nell'elenco.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Gioco · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Aggiungi app</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Scegli le app da aggiungere</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Cerca app</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Aggiungi</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Annulla</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Tutte le app installate sono già nell'elenco.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Nessuna app corrisponde alla ricerca.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Rimuovi</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Aggiunta · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Controller di gioco</value>

@@ -2774,17 +2774,45 @@ Uygulamanın x86_64 veya arm64-v8a derlemesini alın.</value>
     <value>Oyun odağını koru</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Aşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.
+    <value>Liste oyunlarınızı ve Uygulama ekle ile eklediğiniz uygulamaları gösterir.
+Aşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.
 Tuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Tümünü seç</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android'de henüz yüklü uygulama yok.</value>
+    <value>Android'de yüklü oyun yok. Başka uygulamaları listeye koymak için Uygulama ekle'yi kullanın.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Oyun · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Uygulama ekle</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Eklenecek uygulamaları seçin</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Uygulama ara</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Ekle</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>İptal</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Yüklü uygulamaların hepsi zaten listede.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Aramayla eşleşen uygulama yok.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Kaldır</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Eklendi · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Oyun kumandaları</value>
