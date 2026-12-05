@@ -1,17 +1,26 @@
-//! The host's motion and light sensors, read by the guest's sensors HAL.
+//! The host's motion, light and environment sensors, read by the guest's sensors HAL.
 //!
 //! The guest's sensors HAL (`android.hardware.sensors`) opens one connection to the sensor
 //! port. The host answers its Hello (a Hello of [`Role::GuestSensors`], which needs no
 //! secret) with the sensors this computer has ([`SensorList`]): its accelerometer,
-//! gyroscope, orientation and light sensors, each only when it is there and the user lets
-//! DSA read it. A sensor runs only while the HAL has it on (`SensorActivate`), which is
-//! while an app in the guest listens to it, and every sensor stops when the connection ends.
+//! gyroscope, orientation, light, magnetic field, pressure, proximity and hinge angle
+//! sensors, each only when it is there and the user lets DSA read it. A sensor runs only
+//! while the HAL has it on (`SensorActivate`), which is while an app in the guest listens to
+//! it, and every sensor stops when the connection ends. Readings go out as they arrive, so
+//! nothing runs or wakes for a sensor that is off or that gives nothing.
 //!
 //! Readings are converted here to Android's units and axes, so the guest passes them on as
 //! they come: gravity in g becomes m/s^2 and its sign turns (a host reports which way gravity
 //! pulls, Android the acceleration that holds the device up), degrees per second become
 //! radians per second, and the orientation is a unit quaternion whose real part is never
-//! negative.
+//! negative. The magnetic field stays in microtesla and carries the sensor's calibration,
+//! pressure stays in hectopascals, a proximity sensor's near or far becomes centimetres
+//! ([`proximity_cm`]) and the hinge angle stays in degrees.
+//!
+//! With a magnetometer, Android's own sensor service fuses it with the accelerometer into
+//! the geomagnetic rotation vector, and with the gyroscope too into the rotation vector when
+//! the host lends none of its own, so the orientation apps read points north. A host's own
+//! orientation sensor fuses the host's magnetometer on the host, so it points north as well.
 //!
 //! The axes are the screen's as the user sees it now, not the device's own ([`to_screen`]).
 //! The host turns each app window with its desktop when the user turns a convertible, and the
@@ -76,15 +85,26 @@ pub enum SensorKind {
     Gyroscope,
     RotationVector,
     Light,
+    /// The magnetometer, which lets Android's orientation know where north is.
+    MagneticField,
+    /// The barometer.
+    Pressure,
+    Proximity,
+    /// The angle between a foldable's or a convertible's two halves.
+    HingeAngle,
 }
 
 impl SensorKind {
     /// Every kind, in the order the guest lists them.
-    pub const ALL: [SensorKind; 4] = [
+    pub const ALL: [SensorKind; 8] = [
         SensorKind::Accelerometer,
         SensorKind::Gyroscope,
         SensorKind::RotationVector,
         SensorKind::Light,
+        SensorKind::MagneticField,
+        SensorKind::Pressure,
+        SensorKind::Proximity,
+        SensorKind::HingeAngle,
     ];
 
     /// The kind a control message names, if it is one.
@@ -95,6 +115,10 @@ impl SensorKind {
             Ok(Control::Gyroscope) => Some(SensorKind::Gyroscope),
             Ok(Control::RotationVector) => Some(SensorKind::RotationVector),
             Ok(Control::Light) => Some(SensorKind::Light),
+            Ok(Control::MagneticField) => Some(SensorKind::MagneticField),
+            Ok(Control::Pressure) => Some(SensorKind::Pressure),
+            Ok(Control::Proximity) => Some(SensorKind::Proximity),
+            Ok(Control::HingeAngle) => Some(SensorKind::HingeAngle),
             _ => None,
         }
     }
@@ -106,6 +130,10 @@ impl SensorKind {
             SensorKind::Gyroscope => Control::Gyroscope,
             SensorKind::RotationVector => Control::RotationVector,
             SensorKind::Light => Control::Light,
+            SensorKind::MagneticField => Control::MagneticField,
+            SensorKind::Pressure => Control::Pressure,
+            SensorKind::Proximity => Control::Proximity,
+            SensorKind::HingeAngle => Control::HingeAngle,
         }
     }
 
@@ -115,18 +143,29 @@ impl SensorKind {
             SensorKind::Gyroscope => "gyroscope",
             SensorKind::RotationVector => "orientation sensor",
             SensorKind::Light => "light sensor",
+            SensorKind::MagneticField => "magnetometer",
+            SensorKind::Pressure => "barometer",
+            SensorKind::Proximity => "proximity sensor",
+            SensorKind::HingeAngle => "hinge angle sensor",
         }
     }
 
-    /// The largest value the guest is told to expect, in Android's units: 4 g, 2000 degrees
-    /// per second, a unit quaternion, and full sunlight. A host does not say its sensor's
-    /// range, and these cover the sensors PCs carry.
+    /// The largest value the guest is told to expect, in Android's units, when the platform
+    /// does not say its sensor's range: 4 g, 2000 degrees per second, a unit quaternion, full
+    /// sunlight, 2000 microtesla (more than twice what Android asks a magnetometer to cover),
+    /// 1100 hectopascals (above the highest sea-level pressure recorded), 5 centimetres (the
+    /// far reading of a proximity sensor that only knows near or far) and a full turn of a
+    /// hinge. These cover the sensors PCs carry.
     pub fn max_range(self) -> f32 {
         match self {
             SensorKind::Accelerometer => (4.0 * STANDARD_GRAVITY) as f32,
             SensorKind::Gyroscope => 2000f64.to_radians() as f32,
             SensorKind::RotationVector => 1.0,
             SensorKind::Light => 100_000.0,
+            SensorKind::MagneticField => 2000.0,
+            SensorKind::Pressure => 1100.0,
+            SensorKind::Proximity => PROXIMITY_FAR_CM,
+            SensorKind::HingeAngle => 360.0,
         }
     }
 
@@ -137,12 +176,57 @@ impl SensorKind {
             SensorKind::Gyroscope => 0.1f64.to_radians() as f32,
             SensorKind::RotationVector => 0.0001,
             SensorKind::Light => 1.0,
+            SensorKind::MagneticField => 0.1,
+            SensorKind::Pressure => 0.01,
+            SensorKind::Proximity => 0.1,
+            SensorKind::HingeAngle => 1.0,
+        }
+    }
+}
+
+/// The far reading, in centimetres, of a proximity sensor that does not say how far it sees.
+pub const PROXIMITY_FAR_CM: f32 = 5.0;
+
+/// The distance a proximity sensor reports to Android, in centimetres, from what a host says:
+/// whether something is near and, when the sensor measures it, how far in millimetres.
+/// Android reads a distance below the sensor's range as near and its range as far, so nothing
+/// near reads `max_range_cm`, and something near reads its distance, or 0 when the sensor does
+/// not measure one or measures one at or past its own range.
+pub fn proximity_cm(detected: bool, distance_mm: Option<u32>, max_range_cm: f32) -> f64 {
+    let far = f64::from(max_range_cm);
+    if !detected {
+        return far;
+    }
+    match distance_mm.map(|mm| f64::from(mm) / 10.0) {
+        Some(cm) if cm < far => cm,
+        _ => 0.0,
+    }
+}
+
+/// How well a magnetometer is calibrated, as Android's sensor status names it. Android's
+/// compass apps ask the user to calibrate when it is low or unreliable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagneticAccuracy {
+    Unreliable,
+    Low,
+    Medium,
+    High,
+}
+
+impl MagneticAccuracy {
+    /// Android's number for it (`SensorManager.SENSOR_STATUS_ACCURACY_*`).
+    pub fn to_android(self) -> f32 {
+        match self {
+            MagneticAccuracy::Unreliable => 0.0,
+            MagneticAccuracy::Low => 1.0,
+            MagneticAccuracy::Medium => 2.0,
+            MagneticAccuracy::High => 3.0,
         }
     }
 }
 
 /// One sensor this computer has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostSensorInfo {
     pub kind: SensorKind,
     /// What the guest's sensor list calls it.
@@ -150,6 +234,19 @@ pub struct HostSensorInfo {
     pub vendor: String,
     /// The shortest time between readings the sensor gives.
     pub min_interval: Duration,
+    /// The largest value the sensor gives, in Android's units, when the platform knows it;
+    /// otherwise the kind's ([`SensorKind::max_range`]). A proximity sensor's far reading is
+    /// this.
+    pub max_range: Option<f32>,
+}
+
+impl HostSensorInfo {
+    /// The range the guest is told.
+    pub fn range(&self) -> f32 {
+        self.max_range
+            .filter(|range| range.is_finite() && *range > 0.0)
+            .unwrap_or_else(|| self.kind.max_range())
+    }
 }
 
 /// One reading, in the host's own units and on the device's own axes: x to the right of the
@@ -166,6 +263,20 @@ pub enum HostReading {
     Orientation { w: f64, x: f64, y: f64, z: f64 },
     /// Illuminance in lux.
     Illuminance { lux: f64 },
+    /// The magnetic field in microtesla, on the same axes as the acceleration, and how well
+    /// the sensor is calibrated.
+    MagneticField {
+        x: f64,
+        y: f64,
+        z: f64,
+        accuracy: MagneticAccuracy,
+    },
+    /// Air pressure in hectopascals.
+    Pressure { hpa: f64 },
+    /// The distance to the nearest object in centimetres, as [`proximity_cm`] gives it.
+    Proximity { cm: f64 },
+    /// The hinge angle in degrees.
+    HingeAngle { degrees: f64 },
 }
 
 impl HostReading {
@@ -175,6 +286,10 @@ impl HostReading {
             HostReading::AngularVelocity { .. } => SensorKind::Gyroscope,
             HostReading::Orientation { .. } => SensorKind::RotationVector,
             HostReading::Illuminance { .. } => SensorKind::Light,
+            HostReading::MagneticField { .. } => SensorKind::MagneticField,
+            HostReading::Pressure { .. } => SensorKind::Pressure,
+            HostReading::Proximity { .. } => SensorKind::Proximity,
+            HostReading::HingeAngle { .. } => SensorKind::HingeAngle,
         }
     }
 
@@ -211,6 +326,13 @@ impl HostReading {
                 ]
             }
             HostReading::Illuminance { lux } => vec![lux.max(0.0) as f32],
+            // Microtesla on the device's axes, as Android's; then the calibration.
+            HostReading::MagneticField { x, y, z, accuracy } => {
+                vec![x as f32, y as f32, z as f32, accuracy.to_android()]
+            }
+            HostReading::Pressure { hpa } => vec![hpa.max(0.0) as f32],
+            HostReading::Proximity { cm } => vec![cm.max(0.0) as f32],
+            HostReading::HingeAngle { degrees } => vec![degrees.clamp(0.0, 360.0) as f32],
         };
         values.iter().all(|v| v.is_finite()).then_some(values)
     }
@@ -306,12 +428,12 @@ impl ScreenOrientationCell {
 ///
 /// Turned clockwise by an angle a, the screen's right is the device's x turned by a toward
 /// its y, and its up is the device's y turned by a away from its x. A vector (acceleration,
-/// angular velocity) is read along those: x' = x cos a + y sin a, y' = y cos a - x sin a. A
-/// quarter clockwise makes x' = y and y' = -x, as the device's top edge, its y, is then the
-/// screen's right. The orientation's quaternion turns the device's axes into the world's; the
+/// angular velocity, magnetic field) is read along those: x' = x cos a + y sin a,
+/// y' = y cos a - x sin a. A quarter clockwise makes x' = y and y' = -x, as the device's top
+/// edge, its y, is then the screen's right. The orientation's quaternion turns the device's axes into the world's; the
 /// screen's are the device's turned by a about z, so the screen's quaternion is the device's
 /// times the half-angle quaternion of that turn, (cos a/2, 0, 0, sin a/2), on the right.
-/// Illuminance has no axes.
+/// Illuminance, pressure, proximity and the hinge angle have no axes.
 pub fn to_screen(reading: HostReading, screen: ScreenOrientation) -> HostReading {
     // cos a and sin a, exact for the four quarter turns.
     let (cos, sin) = match screen {
@@ -348,7 +470,15 @@ pub fn to_screen(reading: HostReading, screen: ScreenOrientation) -> HostReading
                 z: z * c + w * s,
             }
         }
-        HostReading::Illuminance { lux } => HostReading::Illuminance { lux },
+        HostReading::MagneticField { x, y, z, accuracy } => {
+            let (x, y) = turn(x, y);
+            HostReading::MagneticField { x, y, z, accuracy }
+        }
+        // No axes.
+        reading @ (HostReading::Illuminance { .. }
+        | HostReading::Pressure { .. }
+        | HostReading::Proximity { .. }
+        | HostReading::HingeAngle { .. }) => reading,
     }
 }
 
@@ -541,7 +671,7 @@ pub fn serve_connection(
                 kind: sensor.kind.to_control() as i32,
                 name: sensor.name.chars().take(128).collect(),
                 vendor: sensor.vendor.chars().take(128).collect(),
-                max_range: sensor.kind.max_range(),
+                max_range: sensor.range(),
                 resolution: sensor.kind.resolution(),
                 min_interval_us: micros(sensor.min_interval.clamp(MIN_INTERVAL, MAX_INTERVAL)),
             })

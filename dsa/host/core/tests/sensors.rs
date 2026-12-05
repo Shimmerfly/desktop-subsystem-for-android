@@ -9,9 +9,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::sensors::{
-    interval_for, serve, serve_connection, to_screen, HostReading, HostSensorInfo, HostSensors,
-    ReadingSink, RunningSensor, ScreenOrientation, ScreenOrientationCell, SensorEnd, SensorKind,
-    MAX_INTERVAL, MIN_INTERVAL, STANDARD_GRAVITY,
+    interval_for, proximity_cm, serve, serve_connection, to_screen, HostReading, HostSensorInfo,
+    HostSensors, MagneticAccuracy, ReadingSink, RunningSensor, ScreenOrientation,
+    ScreenOrientationCell, SensorEnd, SensorKind, MAX_INTERVAL, MIN_INTERVAL, PROXIMITY_FAR_CM,
+    STANDARD_GRAVITY,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
@@ -119,6 +120,7 @@ fn sensor(kind: SensorKind, min_interval_ms: u64) -> HostSensorInfo {
         name: format!("Test {}", kind.name()),
         vendor: "DSA".into(),
         min_interval: Duration::from_millis(min_interval_ms),
+        max_range: None,
     }
 }
 
@@ -815,4 +817,160 @@ fn fr26_readings_go_out_as_they_arrive_and_nothing_goes_out_without_one() {
         other => panic!("a stopped sensor's reading went out: {other:?}"),
     }
     assert_eq!(close(connected).0, SensorEnd::Closed);
+}
+
+/// A convertible with a magnetometer, a barometer, a proximity sensor that sees 10 cm and a
+/// hinge.
+fn more_sensors() -> Vec<HostSensorInfo> {
+    let mut proximity = sensor(SensorKind::Proximity, 0);
+    proximity.max_range = Some(10.0);
+    vec![
+        sensor(SensorKind::MagneticField, 20),
+        sensor(SensorKind::Pressure, 100),
+        proximity,
+        sensor(SensorKind::HingeAngle, 0),
+    ]
+}
+
+#[test]
+fn fr26_magnetometer_barometer_proximity_and_hinge_are_listed_only_when_present() {
+    let (connected, list) = connect(more_sensors());
+    let kinds: Vec<i32> = list.iter().map(|s| s.kind).collect();
+    let expected = [
+        ControlKind::MagneticField,
+        ControlKind::Pressure,
+        ControlKind::Proximity,
+        ControlKind::HingeAngle,
+    ];
+    assert_eq!(kinds, expected.map(|k| k as i32));
+    // Ranges in Android's units: microtesla, hectopascals, the proximity sensor's own far
+    // reading in centimetres, and degrees.
+    assert_eq!(list[0].max_range, 2000.0);
+    assert_eq!(list[1].max_range, 1100.0);
+    assert_eq!(list[2].max_range, 10.0);
+    assert_eq!(list[3].max_range, 360.0);
+    assert_eq!(close(connected).0, SensorEnd::Closed);
+
+    // A computer with only a hinge lists only the hinge.
+    let (connected, list) = connect(vec![sensor(SensorKind::HingeAngle, 0)]);
+    let kinds: Vec<i32> = list.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [ControlKind::HingeAngle as i32]);
+    // A proximity sensor that does not say how far it sees reads 5 cm when far.
+    let (connected2, list) = connect(vec![sensor(SensorKind::Proximity, 0)]);
+    assert_eq!(list[0].max_range, PROXIMITY_FAR_CM);
+    assert_eq!(close(connected).0, SensorEnd::Closed);
+    assert_eq!(close(connected2).0, SensorEnd::Closed);
+}
+
+#[test]
+fn fr26_magnetometer_barometer_proximity_and_hinge_reach_the_guest_in_android_units() {
+    let (mut connected, _) = connect(more_sensors());
+    let guest = connected.guest.as_mut();
+
+    // Microtesla stay microtesla, then the calibration as Android's sensor status.
+    turn(guest, ControlKind::MagneticField, true, 20_000);
+    let sink = sink_of(&connected.sinks, SensorKind::MagneticField);
+    sink(HostReading::MagneticField {
+        x: 12.5,
+        y: -20.0,
+        z: -40.25,
+        accuracy: MagneticAccuracy::Medium,
+    });
+    let got = readings(guest);
+    assert_eq!(got[0].kind, ControlKind::MagneticField as i32);
+    assert_eq!(got[0].values, [12.5, -20.0, -40.25, 2.0]);
+
+    // Hectopascals stay hectopascals.
+    turn(guest, ControlKind::Pressure, true, 200_000);
+    let sink = sink_of(&connected.sinks, SensorKind::Pressure);
+    sink(HostReading::Pressure { hpa: 1013.25 });
+    let got = readings(guest);
+    assert_eq!(got[0].kind, ControlKind::Pressure as i32);
+    assert_eq!(got[0].values, [1013.25]);
+
+    // Near and far in centimetres: far is the sensor's range.
+    turn(guest, ControlKind::Proximity, true, 200_000);
+    let sink = sink_of(&connected.sinks, SensorKind::Proximity);
+    sink(HostReading::Proximity {
+        cm: proximity_cm(true, Some(32), 10.0),
+    });
+    sink(HostReading::Proximity {
+        cm: proximity_cm(false, None, 10.0),
+    });
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        got.extend(readings(guest));
+    }
+    assert_eq!(got[0].kind, ControlKind::Proximity as i32);
+    assert_eq!(got[0].values, [3.2]);
+    assert_eq!(got[1].values, [10.0]);
+
+    // Degrees stay degrees, within a full turn.
+    turn(guest, ControlKind::HingeAngle, true, 200_000);
+    let sink = sink_of(&connected.sinks, SensorKind::HingeAngle);
+    sink(HostReading::HingeAngle { degrees: 135.0 });
+    sink(HostReading::HingeAngle { degrees: 400.0 });
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        got.extend(readings(guest));
+    }
+    assert_eq!(got[0].kind, ControlKind::HingeAngle as i32);
+    assert_eq!(got[0].values, [135.0]);
+    assert_eq!(got[1].values, [360.0]);
+    assert_eq!(close(connected).0, SensorEnd::Closed);
+}
+
+#[test]
+fn fr26_a_proximity_sensor_reads_near_and_far_in_centimetres() {
+    // Nothing near: the far reading, whatever the distance says.
+    assert_eq!(proximity_cm(false, None, 5.0), 5.0);
+    assert_eq!(proximity_cm(false, Some(20), 5.0), 5.0);
+    // Something near, measured: its distance.
+    assert_eq!(proximity_cm(true, Some(25), 5.0), 2.5);
+    // Something near that the sensor does not measure, or measures at its edge: 0, so it
+    // never reads as far.
+    assert_eq!(proximity_cm(true, None, 5.0), 0.0);
+    assert_eq!(proximity_cm(true, Some(50), 5.0), 0.0);
+}
+
+#[test]
+fn fr26_the_magnetic_field_follows_the_host_screen_orientation() {
+    let (mx, my, mz) = (5.0, 22.0, -40.0);
+    for screen in SCREENS {
+        let (mut connected, _) = connect(more_sensors());
+        connected.screen.set(screen);
+        let guest = connected.guest.as_mut();
+        turn(guest, ControlKind::MagneticField, true, 20_000);
+        let sink = sink_of(&connected.sinks, SensorKind::MagneticField);
+        sink(HostReading::MagneticField {
+            x: mx,
+            y: my,
+            z: mz,
+            accuracy: MagneticAccuracy::High,
+        });
+        let got = readings(guest);
+        let v = values(&got[0]);
+        let wanted = turned(screen, mx, my, mz);
+        assert_close(&v[..3], &wanted, &format!("magnetic field {screen:?}"));
+        assert_eq!(v[3], 3.0, "{screen:?}");
+
+        // Pressure, proximity and the hinge have no axes.
+        turn(guest, ControlKind::HingeAngle, true, 200_000);
+        let sink = sink_of(&connected.sinks, SensorKind::HingeAngle);
+        sink(HostReading::HingeAngle { degrees: 90.0 });
+        assert_eq!(readings(guest)[0].values, [90.0], "{screen:?}");
+        assert_eq!(close(connected).0, SensorEnd::Closed);
+    }
+}
+
+#[test]
+fn fr26_every_kind_survives_the_protocol() {
+    for kind in SensorKind::ALL {
+        assert_eq!(
+            SensorKind::from_control(kind.to_control() as i32),
+            Some(kind)
+        );
+    }
+    assert_eq!(SensorKind::from_control(0), None);
+    assert_eq!(SensorKind::from_control(99), None);
 }
