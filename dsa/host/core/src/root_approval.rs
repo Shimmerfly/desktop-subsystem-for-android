@@ -51,7 +51,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsa_protocol::control;
 
-use crate::owner_proof::{KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, OwnerProofs, Verdict};
+use crate::owner_proof::{
+    CredentialGate, KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, OwnerProofs, Verdict,
+};
 use crate::resize_trace::utc_stamp;
 use crate::root_elevation::{AppLevel, Decision, DecisionDenied, Level, Policy};
 use crate::root_requester::{
@@ -1015,13 +1017,18 @@ pub trait ApprovalPrompt: Send + Sync {
     /// key or credentials, within `timeout`. Asked instead of [`Self::check_owner`] when the
     /// service verifies the owner check itself ([`RootApproval::with_owner_keys`]). A platform
     /// that only answers [`Self::check_owner`] gives no proof, and that bare answer is refused.
+    ///
+    /// A round that makes a key ([`KeyStep::Create`], [`KeyStep::Replace`]) asks the account's
+    /// credentials first and hands them to `gate`, and makes the key only once the gate
+    /// passed them, so the person sees the credential prompt before the key's own dialog.
     fn prove_owner(
         &self,
         request: &ApprovalRequest,
         challenge: &OwnerChallenge,
+        gate: &CredentialGate,
         timeout: Duration,
     ) -> OwnerProof {
-        let _ = challenge;
+        let _ = (challenge, gate);
         match self.check_owner(request, timeout) {
             PromptAnswer::Approved => OwnerProof::Passed,
             other => OwnerProof::Failed(other),
@@ -1336,13 +1343,15 @@ pub fn ask_step(
     }
 }
 
-/// Asks `prompt` for the owner check of `request` as proof answering `challenge`, on a thread
-/// of its own, and waits at most `timeout`, as [`ask_step`] does: a check that does not answer
-/// in time is withdrawn and has timed out; one whose thread panics could not be shown.
+/// Asks `prompt` for the owner check of `request` as proof answering `challenge`, with the
+/// round's credential `gate`, on a thread of its own, and waits at most `timeout`, as
+/// [`ask_step`] does: a check that does not answer in time is withdrawn and has timed out; one
+/// whose thread panics could not be shown.
 pub fn ask_proof(
     prompt: &Arc<dyn ApprovalPrompt>,
     request: &ApprovalRequest,
     challenge: &OwnerChallenge,
+    gate: CredentialGate,
     timeout: Duration,
 ) -> OwnerProof {
     let (tx, rx) = mpsc::channel();
@@ -1350,7 +1359,7 @@ pub fn ask_proof(
     let spawned = thread::Builder::new()
         .name("dsa-owner-check".into())
         .spawn(move || {
-            let _ = tx.send(asked.prove_owner(&question, &sent, timeout));
+            let _ = tx.send(asked.prove_owner(&question, &sent, &gate, timeout));
         });
     if let Err(why) = spawned {
         return OwnerProof::Failed(PromptAnswer::Unavailable(format!(
@@ -1439,7 +1448,7 @@ pub struct RootApproval {
     /// The rules that make the owner check proof the service verifies itself, where the
     /// platform's check runs outside the deciding process; `None` where the platform asks the
     /// system's own authority directly, whose answer is already verified.
-    owner_proofs: Option<OwnerProofs>,
+    owner_proofs: Option<Arc<OwnerProofs>>,
     log: LogLine,
     /// A fixed time for every prompt, which tests set; `None` picks it by [`prompt_timeout`].
     timeout: Option<Duration>,
@@ -1508,7 +1517,7 @@ impl RootApproval {
         keys: Arc<dyn OwnerKeys>,
         store: Arc<dyn SettingsStore>,
     ) -> RootApproval {
-        self.owner_proofs = Some(OwnerProofs::new(keys, store));
+        self.owner_proofs = Some(Arc::new(OwnerProofs::new(keys, store)));
         self
     }
 
@@ -1826,7 +1835,8 @@ impl RootApproval {
     /// The owner check of `request`, within `deadline`. Where the service verifies it itself
     /// ([`Self::with_owner_keys`]), it takes proof: a fresh challenge for the account's key, and
     /// when the key no longer verifies, one more round that checks the account's credentials
-    /// and replaces the key. `Ok` says how the owner proved it, when by proof.
+    /// and replaces the key. The account's first key, too, is made only after its credentials
+    /// passed the round's gate. `Ok` says how the owner proved it, when by proof.
     fn owner_check(
         &self,
         request: &ApprovalRequest,
@@ -1851,7 +1861,8 @@ impl RootApproval {
             let challenge = proofs
                 .issue(&self.user, request, step, deadline)
                 .map_err(unavailable)?;
-            let proof = ask_proof(&self.prompt, request, &challenge, left);
+            let gate = CredentialGate::new(proofs, &self.user, &challenge);
+            let proof = ask_proof(&self.prompt, request, &challenge, gate, left);
             match proofs.verify(&self.user, &challenge, proof) {
                 Verdict::Passed(how) => return Ok(Some(how)),
                 Verdict::Replace if step == KeyStep::Sign => step = KeyStep::Replace,

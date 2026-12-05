@@ -670,7 +670,7 @@ fn fr35_silent_elevation_asks_the_owner_check() {
 
 #[test]
 fn fr35_the_owner_check_takes_the_challenge_and_returns_proof_through_the_pipe() {
-    use dsa_host_core::owner_proof::{KeyStep, OwnerChallenge, OwnerProof};
+    use dsa_host_core::owner_proof::{CredentialGate, KeyStep, OwnerChallenge, OwnerProof};
     use dsa_host_windows::root_approval::wait_for_owner_proof;
     let pipe = secret();
     let challenge = OwnerChallenge {
@@ -708,6 +708,7 @@ fn fr35_the_owner_check_takes_the_challenge_and_returns_proof_through_the_pipe()
         Duration::from_secs(5),
         &|peer| peer.user == SESSION_USER,
         &challenge,
+        &CredentialGate::none(),
     );
     assert_eq!(client.join().unwrap(), RECEIVED);
     assert_eq!(
@@ -735,7 +736,112 @@ fn fr35_the_owner_check_takes_the_challenge_and_returns_proof_through_the_pipe()
         Duration::from_millis(400),
         &|peer| peer.user == SESSION_USER,
         &challenge,
+        &CredentialGate::none(),
     );
     assert_eq!(got, Err(PromptAnswer::TimedOut));
     assert!(stranger.recv(Some(Duration::from_millis(50))).is_err());
+}
+
+#[test]
+fn fr35_the_owner_check_takes_the_credentials_before_the_key_through_the_pipe() {
+    use dsa_host_core::owner_proof::{
+        CredentialCheck, CredentialGate, Credentials, KeyStep, OwnerKeys, OwnerProof, OwnerProofs,
+        Password,
+    };
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_windows::root_approval::wait_for_owner_proof;
+
+    /// The service's checks: ann's password is "right", and every signature verifies.
+    struct Keys;
+    impl OwnerKeys for Keys {
+        fn verify(&self, _public_key: &[u8], _message: &[u8], _signature: &[u8]) -> bool {
+            true
+        }
+        fn check_credentials(&self, _account: &str, credentials: &Credentials) -> CredentialCheck {
+            if credentials.password.as_bytes() == b"right" {
+                CredentialCheck::Passed
+            } else {
+                CredentialCheck::Refused
+            }
+        }
+    }
+    let ann = |password: &str| Credentials {
+        user: "PC\\ann".into(),
+        domain: String::new(),
+        password: Password::new(password.as_bytes().to_vec()),
+    };
+    let session = || Peer {
+        user: SESSION_USER.into(),
+        administrator: false,
+    };
+    let proofs = Arc::new(OwnerProofs::new(
+        Arc::new(Keys),
+        Arc::new(MemorySettings::default()) as Arc<dyn SettingsStore>,
+    ));
+    let request = ApprovalRequest::owner_mode("en");
+    let pipe = secret();
+
+    for (password, answered) in [
+        ("right", CredentialCheck::Passed),
+        ("wrong", CredentialCheck::Refused),
+    ] {
+        let challenge = proofs
+            .issue(
+                SESSION_USER,
+                &request,
+                KeyStep::Create,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        let gate = CredentialGate::new(&proofs, SESSION_USER, &challenge);
+        // The program sends the credentials typed into the prompt, hears whether they passed,
+        // and only then makes the key and sends it.
+        let (mut listener, connector) = local::pair();
+        let client = {
+            let (mut connector, pipe) = (connector.clone(), pipe.clone());
+            let credentials = ann(password).encode_for_gate();
+            thread::spawn(move || {
+                let mut client = connector.connect_as(session()).unwrap();
+                client.send(pipe.as_bytes()).unwrap();
+                let asked = client.recv(Some(Duration::from_secs(5))).unwrap();
+                let asked = dsa_host_core::owner_proof::OwnerChallenge::decode(&asked).unwrap();
+                client.send(&credentials).unwrap();
+                let checked = client.recv(Some(Duration::from_secs(5))).unwrap();
+                let checked = CredentialCheck::decode(&checked).unwrap();
+                if checked == CredentialCheck::Passed {
+                    let proof = OwnerProof::NewKey {
+                        challenge: asked.message,
+                        public_key: b"key".to_vec(),
+                        signature: b"signed".to_vec(),
+                    };
+                    client.send(&proof.encode().unwrap()).unwrap();
+                    client.recv(Some(Duration::from_secs(5))).unwrap();
+                }
+                checked
+            })
+        };
+        let mut program = FakeProgram::running();
+        let got = wait_for_owner_proof(
+            &mut listener,
+            pipe.as_bytes(),
+            &mut program,
+            Duration::from_secs(5),
+            &|peer| peer.user == SESSION_USER,
+            &challenge,
+            &gate,
+        );
+        assert_eq!(client.join().unwrap(), answered);
+        match answered {
+            CredentialCheck::Passed => assert_eq!(
+                got,
+                Ok(OwnerProof::NewKey {
+                    challenge: challenge.message.clone(),
+                    public_key: b"key".to_vec(),
+                    signature: b"signed".to_vec(),
+                })
+            ),
+            _ => assert_eq!(got, Err(PromptAnswer::Denied)),
+        }
+        drop(connector);
+    }
 }

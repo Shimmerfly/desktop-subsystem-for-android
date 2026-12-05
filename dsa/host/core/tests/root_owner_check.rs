@@ -374,7 +374,8 @@ mod proof {
     use std::time::Duration;
 
     use dsa_host_core::owner_proof::{
-        CredentialCheck, Credentials, KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, Password,
+        CredentialCheck, CredentialGate, Credentials, KeyStep, OwnerChallenge, OwnerKeys,
+        OwnerProof, Password,
     };
     use dsa_host_core::root_approval::{
         ApprovalMode, ApprovalPrompt, ApprovalRequest, PromptAnswer, RootApproval,
@@ -392,7 +393,20 @@ mod proof {
         hmac_sha256(key, message).to_vec()
     }
 
-    type Answer = Box<dyn FnMut(&OwnerChallenge) -> OwnerProof + Send>;
+    /// What happened in an owner check, in order, on the platform's side and the service's.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        /// The platform showed the account's credential prompt.
+        CredentialsAsked,
+        /// The service checked the credentials with the OS.
+        CredentialsChecked,
+        /// The platform made a key, while the service held the key given here.
+        KeyMade { registered: Option<Vec<u8>> },
+    }
+
+    type Events = Arc<Mutex<Vec<Event>>>;
+
+    type Answer = Box<dyn FnMut(&OwnerChallenge, &CredentialGate) -> OwnerProof + Send>;
 
     /// A platform whose owner check answers what the test says, and which keeps each
     /// challenge it was given.
@@ -402,7 +416,10 @@ mod proof {
     }
 
     impl KeyStore {
-        fn answering(&self, answer: impl FnMut(&OwnerChallenge) -> OwnerProof + Send + 'static) {
+        fn answering(
+            &self,
+            answer: impl FnMut(&OwnerChallenge, &CredentialGate) -> OwnerProof + Send + 'static,
+        ) {
             *self.answer.lock().unwrap() = Box::new(answer);
         }
 
@@ -430,18 +447,19 @@ mod proof {
             &self,
             _request: &ApprovalRequest,
             challenge: &OwnerChallenge,
+            gate: &CredentialGate,
             _timeout: Duration,
         ) -> OwnerProof {
             self.challenges.lock().unwrap().push(challenge.clone());
-            (self.answer.lock().unwrap())(challenge)
+            (self.answer.lock().unwrap())(challenge, gate)
         }
     }
 
     /// The service's key operations: HMAC for a signature, and ann's password, "right", for
     /// her credentials.
-    #[derive(Default)]
     struct ServiceKeys {
         checked: Mutex<Vec<String>>,
+        events: Events,
     }
 
     impl OwnerKeys for ServiceKeys {
@@ -451,6 +469,7 @@ mod proof {
 
         fn check_credentials(&self, account: &str, credentials: &Credentials) -> CredentialCheck {
             self.checked.lock().unwrap().push(account.to_string());
+            self.events.lock().unwrap().push(Event::CredentialsChecked);
             if account == USER
                 && credentials.user == "PC\\ann"
                 && credentials.password.as_bytes() == b"right"
@@ -474,6 +493,7 @@ mod proof {
         store: Arc<MemorySettings>,
         platform: Arc<KeyStore>,
         keys: Arc<ServiceKeys>,
+        events: Events,
         approval: RootApproval,
         lines: Arc<Mutex<Vec<String>>>,
     }
@@ -491,10 +511,14 @@ mod proof {
             store.set_root_app(USER, ASK_APP, "ask").unwrap();
             store.set_root_approval(USER, ApprovalMode::Owner).unwrap();
             let platform = Arc::new(KeyStore {
-                answer: Mutex::new(Box::new(|_| OwnerProof::Failed(PromptAnswer::Denied))),
+                answer: Mutex::new(Box::new(|_, _| OwnerProof::Failed(PromptAnswer::Denied))),
                 challenges: Mutex::new(Vec::new()),
             });
-            let keys = Arc::new(ServiceKeys::default());
+            let events = Events::default();
+            let keys = Arc::new(ServiceKeys {
+                checked: Mutex::new(Vec::new()),
+                events: Arc::clone(&events),
+            });
             let lines = Arc::new(Mutex::new(Vec::<String>::new()));
             let logged = Arc::clone(&lines);
             let approval = RootApproval::new(
@@ -512,6 +536,7 @@ mod proof {
                 store,
                 platform,
                 keys,
+                events,
                 approval,
                 lines,
             }
@@ -535,27 +560,104 @@ mod proof {
                 .cloned()
                 .unwrap_or_default()
         }
+
+        /// The events since the last call.
+        fn take_events(&self) -> Vec<Event> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+
+        /// A platform's round that makes `key` the way every platform does: it shows the
+        /// credential prompt, where ann types `password`, hands what was typed to the gate,
+        /// and makes the key and signs only once the gate passed them.
+        fn credentials_then_key(
+            &self,
+            password: &'static str,
+            key: &'static [u8],
+        ) -> impl FnMut(&OwnerChallenge, &CredentialGate) -> OwnerProof + Send + 'static {
+            let (events, store) = (Arc::clone(&self.events), Arc::clone(&self.store));
+            move |c: &OwnerChallenge, gate: &CredentialGate| {
+                events.lock().unwrap().push(Event::CredentialsAsked);
+                let check = gate.check(ann(password));
+                if check != CredentialCheck::Passed {
+                    return OwnerProof::Failed(check.answer());
+                }
+                events.lock().unwrap().push(Event::KeyMade {
+                    registered: store.root_owner_key(USER).unwrap(),
+                });
+                OwnerProof::NewKey {
+                    challenge: c.message.clone(),
+                    public_key: key.to_vec(),
+                    signature: sign(key, &c.message),
+                }
+            }
+        }
     }
 
     #[test]
     fn fr35_the_owner_check_needs_a_signature_the_service_verifies() {
         let service = Service::new();
 
-        // The account's first check makes its key, through Hello, and the service keeps the
-        // public key once the key's signature of the challenge verifies.
-        service.platform.answering(|c| OwnerProof::NewKey {
+        // The account's first key, offered without the account's credentials, as another
+        // program in the session could offer its own before the owner's first check: not
+        // registered.
+        service.platform.answering(|c, _| OwnerProof::NewKey {
             challenge: c.message.clone(),
-            public_key: ANN_KEY.to_vec(),
-            signature: sign(ANN_KEY, &c.message),
-            credentials: None,
+            public_key: BOB_KEY.to_vec(),
+            signature: sign(BOB_KEY, &c.message),
         });
+        let unproven = service.su(101);
+        assert!(!unproven.approved);
+        assert_eq!(service.platform.steps(), vec![KeyStep::Create]);
+        assert_eq!(service.key(), None);
+        assert!(
+            service
+                .last_line()
+                .contains("before the account's credentials passed"),
+            "{}",
+            service.last_line()
+        );
+
+        // ... nor after wrong credentials, even by a platform that offers the key anyway.
+        service.platform.answering(|c, gate| {
+            assert_eq!(gate.check(ann("wrong")), CredentialCheck::Refused);
+            OwnerProof::NewKey {
+                challenge: c.message.clone(),
+                public_key: BOB_KEY.to_vec(),
+                signature: sign(BOB_KEY, &c.message),
+            }
+        });
+        assert!(!service.su(102).approved);
+        assert_eq!(
+            service.platform.steps(),
+            vec![KeyStep::Create, KeyStep::Create]
+        );
+        assert_eq!(service.key(), None);
+
+        // The account's first check takes its credentials, then makes its key, through Hello,
+        // and the service keeps the public key once the key's signature of the challenge
+        // verifies.
+        service
+            .platform
+            .answering(service.credentials_then_key("right", ANN_KEY));
         let first = service.su(1);
         assert!(first.approved, "{}", first.reason);
-        assert_eq!(service.platform.steps(), vec![KeyStep::Create]);
+        assert_eq!(
+            service.platform.steps(),
+            vec![KeyStep::Create, KeyStep::Create, KeyStep::Create]
+        );
         assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+        assert!(
+            service
+                .last_line()
+                .contains("the account's credentials, then a signature by its first key"),
+            "{}",
+            service.last_line()
+        );
+        // The rounds above are done with: they are left out of what follows.
+        let skip = 2;
 
         // The challenge is bound to the account, the app and the request, and is fresh.
-        let challenges = service.platform.challenges.lock().unwrap().clone();
+        let challenges = service.platform.challenges.lock().unwrap()[skip..].to_vec();
         let text = String::from_utf8(challenges[0].message.clone()).unwrap();
         assert!(text.contains(&format!("account {USER}\n")), "{text}");
         assert!(text.contains(&format!("app {ASK_APP}\n")), "{text}");
@@ -563,7 +665,7 @@ mod proof {
         assert!(text.contains("issued "), "{text}");
 
         // A correct signature by the account's key passes.
-        service.platform.answering(|c| OwnerProof::Signed {
+        service.platform.answering(|c, _| OwnerProof::Signed {
             challenge: c.message.clone(),
             signature: sign(ANN_KEY, &c.message),
         });
@@ -576,12 +678,12 @@ mod proof {
             "{}",
             service.last_line()
         );
-        let challenges = service.platform.challenges.lock().unwrap().clone();
+        let challenges = service.platform.challenges.lock().unwrap()[skip..].to_vec();
         assert_ne!(challenges[0].message, challenges[1].message);
         assert_eq!(challenges[1].step, KeyStep::Sign);
 
         // A bare "passed", as a program in the session could send, is refused.
-        service.platform.answering(|_| OwnerProof::Passed);
+        service.platform.answering(|_, _| OwnerProof::Passed);
         let bare = service.su(3);
         assert!(!bare.approved);
         assert!(bare.reason.contains("owner"), "{}", bare.reason);
@@ -595,7 +697,7 @@ mod proof {
         let used = challenges[1].message.clone();
         let used_signature = sign(ANN_KEY, &used);
         let before = service.platform.steps().len();
-        service.platform.answering(move |_| OwnerProof::Signed {
+        service.platform.answering(move |_, _| OwnerProof::Signed {
             challenge: used.clone(),
             signature: used_signature.clone(),
         });
@@ -616,7 +718,7 @@ mod proof {
             let before = service.platform.steps().len();
             let wrong_key = forged.clone();
             let mut round = 0;
-            service.platform.answering(move |c| {
+            service.platform.answering(move |c, _| {
                 round += 1;
                 match round {
                     1 => OwnerProof::Signed {
@@ -639,7 +741,7 @@ mod proof {
         }
         // ... and bob's key itself, signing the real challenge, is not ann's.
         let before = service.platform.steps().len();
-        service.platform.answering(|c| match c.step {
+        service.platform.answering(|c, _| match c.step {
             KeyStep::Sign => OwnerProof::Signed {
                 challenge: c.message.clone(),
                 signature: sign(BOB_KEY, &c.message),
@@ -649,7 +751,6 @@ mod proof {
                 challenge: c.message.clone(),
                 public_key: BOB_KEY.to_vec(),
                 signature: sign(BOB_KEY, &c.message),
-                credentials: None,
             },
         });
         assert!(!service.su(6).approved);
@@ -662,17 +763,13 @@ mod proof {
         // Hello was set up again, so the key that signs is not the registered one: the account's
         // credentials are checked, then the new key replaces the old.
         let before = service.platform.steps().len();
-        service.platform.answering(|c| match c.step {
+        let mut replace = service.credentials_then_key("right", ANN_NEW_KEY);
+        service.platform.answering(move |c, gate| match c.step {
             KeyStep::Sign => OwnerProof::Signed {
                 challenge: c.message.clone(),
                 signature: sign(ANN_NEW_KEY, &c.message),
             },
-            _ => OwnerProof::NewKey {
-                challenge: c.message.clone(),
-                public_key: ANN_NEW_KEY.to_vec(),
-                signature: sign(ANN_NEW_KEY, &c.message),
-                credentials: Some(ann("right")),
-            },
+            _ => replace(c, gate),
         });
         let replaced = service.su(7);
         assert!(replaced.approved, "{}", replaced.reason);
@@ -684,37 +781,35 @@ mod proof {
         assert_eq!(service.keys.checked.lock().unwrap().last().unwrap(), USER);
 
         // A key the store no longer has asks the same: credentials, then a new key.
-        service.platform.answering(|c| match c.step {
+        let mut replace = service.credentials_then_key("right", ANN_KEY);
+        service.platform.answering(move |c, gate| match c.step {
             KeyStep::Sign => OwnerProof::KeyMissing {
                 challenge: c.message.clone(),
             },
-            _ => OwnerProof::NewKey {
-                challenge: c.message.clone(),
-                public_key: ANN_KEY.to_vec(),
-                signature: sign(ANN_KEY, &c.message),
-                credentials: Some(ann("right")),
-            },
+            _ => replace(c, gate),
         });
         assert!(service.su(8).approved);
         assert_eq!(service.key().as_deref(), Some(ANN_KEY));
 
-        // The new key with wrong credentials replaces nothing.
-        service.platform.answering(|c| match c.step {
+        // The new key with wrong credentials replaces nothing, even offered anyway.
+        service.platform.answering(|c, gate| match c.step {
             KeyStep::Sign => OwnerProof::KeyMissing {
                 challenge: c.message.clone(),
             },
-            _ => OwnerProof::NewKey {
-                challenge: c.message.clone(),
-                public_key: BOB_KEY.to_vec(),
-                signature: sign(BOB_KEY, &c.message),
-                credentials: Some(ann("wrong")),
-            },
+            _ => {
+                assert_eq!(gate.check(ann("wrong")), CredentialCheck::Refused);
+                OwnerProof::NewKey {
+                    challenge: c.message.clone(),
+                    public_key: BOB_KEY.to_vec(),
+                    signature: sign(BOB_KEY, &c.message),
+                }
+            }
         });
         assert!(!service.su(9).approved);
         assert_eq!(service.key().as_deref(), Some(ANN_KEY));
 
         // An account without Hello answers with its credentials, which the service checks.
-        service.platform.answering(|c| OwnerProof::Credentials {
+        service.platform.answering(|c, _| OwnerProof::Credentials {
             challenge: c.message.clone(),
             credentials: ann("right"),
         });
@@ -726,7 +821,7 @@ mod proof {
             "{}",
             service.last_line()
         );
-        service.platform.answering(|c| OwnerProof::Credentials {
+        service.platform.answering(|c, _| OwnerProof::Credentials {
             challenge: c.message.clone(),
             credentials: ann("wrong"),
         });
@@ -735,8 +830,118 @@ mod proof {
         // A check the person refused stays refused.
         service
             .platform
-            .answering(|_| OwnerProof::Failed(PromptAnswer::Cancelled));
+            .answering(|_, _| OwnerProof::Failed(PromptAnswer::Cancelled));
         assert!(!service.su(12).approved);
+    }
+
+    /// The person sees the credential check before the key is made, at the first key and at a
+    /// replacement alike: the round hands the credentials to the service first, the service
+    /// checks them, and only then is the key made and registered.
+    #[test]
+    fn fr35_the_credentials_are_asked_before_the_key_is_made() {
+        let service = Service::new();
+
+        // The first key.
+        service
+            .platform
+            .answering(service.credentials_then_key("right", ANN_KEY));
+        let first = service.su(1);
+        assert!(first.approved, "{}", first.reason);
+        assert_eq!(service.platform.steps(), vec![KeyStep::Create]);
+        assert_eq!(
+            service.take_events(),
+            vec![
+                Event::CredentialsAsked,
+                Event::CredentialsChecked,
+                Event::KeyMade { registered: None },
+            ]
+        );
+        assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+
+        // A replacement, after the registered key no longer verified.
+        let mut replace = service.credentials_then_key("right", ANN_NEW_KEY);
+        service.platform.answering(move |c, gate| match c.step {
+            KeyStep::Sign => OwnerProof::Signed {
+                challenge: c.message.clone(),
+                signature: sign(ANN_NEW_KEY, &c.message),
+            },
+            _ => replace(c, gate),
+        });
+        let replaced = service.su(2);
+        assert!(replaced.approved, "{}", replaced.reason);
+        assert_eq!(
+            service.platform.steps()[1..],
+            [KeyStep::Sign, KeyStep::Replace]
+        );
+        assert_eq!(
+            service.take_events(),
+            vec![
+                Event::CredentialsAsked,
+                Event::CredentialsChecked,
+                Event::KeyMade {
+                    registered: Some(ANN_KEY.to_vec())
+                },
+            ]
+        );
+        assert_eq!(service.key().as_deref(), Some(ANN_NEW_KEY));
+
+        // Credentials that do not pass end the round before any key is made.
+        let mut replace = service.credentials_then_key("wrong", BOB_KEY);
+        service.platform.answering(move |c, gate| match c.step {
+            KeyStep::Sign => OwnerProof::KeyMissing {
+                challenge: c.message.clone(),
+            },
+            _ => replace(c, gate),
+        });
+        assert!(!service.su(3).approved);
+        assert_eq!(
+            service.take_events(),
+            vec![Event::CredentialsAsked, Event::CredentialsChecked]
+        );
+        assert_eq!(service.key().as_deref(), Some(ANN_NEW_KEY));
+
+        // A round that only signs takes no credentials at its gate.
+        service.platform.answering(|c, gate| {
+            assert_eq!(gate.check(ann("right")), CredentialCheck::Refused);
+            OwnerProof::Signed {
+                challenge: c.message.clone(),
+                signature: sign(ANN_NEW_KEY, &c.message),
+            }
+        });
+        assert!(service.su(4).approved);
+        assert_eq!(service.take_events(), vec![]);
+
+        // Credentials that passed, with no key made after them (the person chose the password
+        // over Hello), are the proof; said without them, they are not.
+        service.platform.answering(|c, gate| match c.step {
+            KeyStep::Sign => OwnerProof::KeyMissing {
+                challenge: c.message.clone(),
+            },
+            _ => {
+                assert_eq!(gate.check(ann("right")), CredentialCheck::Passed);
+                OwnerProof::CredentialsChecked {
+                    challenge: c.message.clone(),
+                }
+            }
+        });
+        assert!(service.su(5).approved);
+        assert!(
+            service
+                .last_line()
+                .contains("the account's own credentials"),
+            "{}",
+            service.last_line()
+        );
+        service.platform.answering(|c, _| match c.step {
+            KeyStep::Sign => OwnerProof::KeyMissing {
+                challenge: c.message.clone(),
+            },
+            _ => OwnerProof::CredentialsChecked {
+                challenge: c.message.clone(),
+            },
+        });
+        assert!(!service.su(6).approved);
+        assert_eq!(service.key().as_deref(), Some(ANN_NEW_KEY));
     }
 
     #[test]
@@ -758,23 +963,21 @@ mod proof {
                 challenge: b"c".to_vec(),
                 public_key: b"k".to_vec(),
                 signature: b"s".to_vec(),
-                credentials: None,
-            },
-            OwnerProof::NewKey {
-                challenge: b"c".to_vec(),
-                public_key: b"k".to_vec(),
-                signature: b"s".to_vec(),
-                credentials: Some(ann("right")),
             },
             OwnerProof::Credentials {
                 challenge: b"c".to_vec(),
                 credentials: ann("right"),
+            },
+            OwnerProof::CredentialsChecked {
+                challenge: b"c".to_vec(),
             },
             OwnerProof::KeyMissing {
                 challenge: b"c".to_vec(),
             },
         ] {
             let frame = proof.encode().unwrap();
+            // A proof is never taken for credentials at a gate.
+            assert_eq!(Credentials::decode_for_gate(&frame), None);
             assert_eq!(OwnerProof::decode(&frame), Some(proof));
             // A frame cut short, or with bytes after it, is no proof.
             assert_eq!(OwnerProof::decode(&frame[..frame.len() - 1]), None);
@@ -782,6 +985,28 @@ mod proof {
         }
         // "Passed" cannot be sent at all.
         assert_eq!(OwnerProof::Passed.encode(), None);
+        // Credentials for a gate cross whole, and are never taken for a proof.
+        let frame = ann("right").encode_for_gate();
+        assert_eq!(Credentials::decode_for_gate(&frame), Some(ann("right")));
+        assert_eq!(OwnerProof::decode(&frame), None);
+        assert_eq!(
+            Credentials::decode_for_gate(&frame[..frame.len() - 1]),
+            None
+        );
+        // So does the gate's answer.
+        for check in [
+            CredentialCheck::Passed,
+            CredentialCheck::Refused,
+            CredentialCheck::Unavailable("no logon service".into()),
+        ] {
+            assert_eq!(CredentialCheck::decode(&check.encode()), Some(check));
+        }
+        assert_eq!(CredentialCheck::decode(b""), None);
+        // A gate with no service behind it passes nothing.
+        assert_ne!(
+            CredentialGate::none().check(ann("right")),
+            CredentialCheck::Passed
+        );
         // A password's Debug says nothing of it.
         assert_eq!(
             format!("{:?}", Password::new(b"right".to_vec())),

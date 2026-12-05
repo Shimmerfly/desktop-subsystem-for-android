@@ -17,11 +17,14 @@
 //! registered or replaced. The platform supplies only the key operations, through
 //! [`OwnerKeys`]: verifying a signature with a public key, and checking credentials.
 //!
-//! A key is registered at the account's first owner check, made through the platform's own
-//! check of the person ([`KeyStep::Create`]). When a signature no longer verifies (the key was
-//! removed, or Windows Hello was set up again), the account's credentials are checked first,
-//! and only then is a new key registered in its place ([`KeyStep::Replace`]). A new key is never
-//! taken on a signature alone while the account has one.
+//! A key is registered at the account's first owner check ([`KeyStep::Create`]), and made
+//! again when a signature no longer verifies (the key was removed, or Windows Hello was set up
+//! again: [`KeyStep::Replace`]). Both go the same way: the platform hands the account's
+//! credentials to the deciding process first, through the round's [`CredentialGate`], and
+//! makes the key only once they passed. The deciding process cannot tell whether a public key
+//! it is offered was really made in the platform's key store, so a new key is never taken on a
+//! signature alone: not while the account has a key, and not as its first, where another
+//! program in the same session could otherwise register its own key before the owner does.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,11 +45,12 @@ const FIELD_LIMIT: usize = 64 * 1024;
 pub enum KeyStep {
     /// The account has a registered key: sign the challenge with it.
     Sign,
-    /// The account has no key yet: make one through the platform's own check of the person,
-    /// and sign the challenge with it.
+    /// The account has no key yet: hand the account's credentials to the round's
+    /// [`CredentialGate`], then, once they passed, make a key through the platform's own check
+    /// of the person and sign the challenge with it.
     Create,
-    /// The account's key no longer verified: check the account's credentials, then make a new
-    /// key and sign the challenge with it.
+    /// The account's key no longer verified: as [`KeyStep::Create`], credentials through the
+    /// gate first, then a new key that signs the challenge.
     Replace,
 }
 
@@ -152,6 +156,71 @@ pub struct Credentials {
     pub password: Password,
 }
 
+impl Credentials {
+    /// The credentials as one frame for a [`CredentialGate`] in another process. The caller
+    /// wipes the frame once it is sent, as it holds the password.
+    pub fn encode_for_gate(&self) -> Vec<u8> {
+        let mut frame = vec![GATE_CREDENTIALS];
+        put_credentials(&mut frame, self);
+        frame
+    }
+
+    /// The credentials a frame made by [`Self::encode_for_gate`] holds; `None` for anything
+    /// else, such as a proof. The caller wipes the frame afterwards.
+    pub fn decode_for_gate(frame: &[u8]) -> Option<Credentials> {
+        let (&tag, rest) = frame.split_first()?;
+        if tag != GATE_CREDENTIALS {
+            return None;
+        }
+        let mut fields = Fields(rest);
+        let credentials = fields.credentials()?;
+        fields.0.is_empty().then_some(credentials)
+    }
+}
+
+/// Appends `bytes` to `frame`, its length first.
+fn put_field(frame: &mut Vec<u8>, bytes: &[u8]) {
+    frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    frame.extend_from_slice(bytes);
+}
+
+fn put_credentials(frame: &mut Vec<u8>, credentials: &Credentials) {
+    put_field(frame, credentials.user.as_bytes());
+    put_field(frame, credentials.domain.as_bytes());
+    put_field(frame, credentials.password.as_bytes());
+}
+
+/// The fields of a frame, read in order.
+struct Fields<'a>(&'a [u8]);
+
+impl Fields<'_> {
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        if self.0.len() < 4 {
+            return None;
+        }
+        let (len, tail) = self.0.split_at(4);
+        let len = u32::from_le_bytes(len.try_into().ok()?) as usize;
+        if len > FIELD_LIMIT || len > tail.len() {
+            return None;
+        }
+        let (bytes, tail) = tail.split_at(len);
+        self.0 = tail;
+        Some(bytes.to_vec())
+    }
+
+    fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?).ok()
+    }
+
+    fn credentials(&mut self) -> Option<Credentials> {
+        Some(Credentials {
+            user: self.text()?,
+            domain: self.text()?,
+            password: Password::new(self.bytes()?),
+        })
+    }
+}
+
 /// What the owner check's platform part answered.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OwnerProof {
@@ -164,13 +233,12 @@ pub enum OwnerProof {
         challenge: Vec<u8>,
         signature: Vec<u8>,
     },
-    /// A key made in this check, its public key, and its signature of `challenge`. A key that
-    /// replaces another comes with the account's credentials, checked first.
+    /// A key made in this check, after the account's credentials passed the round's
+    /// [`CredentialGate`]: its public key, and its signature of `challenge`.
     NewKey {
         challenge: Vec<u8>,
         public_key: Vec<u8>,
         signature: Vec<u8>,
-        credentials: Option<Credentials>,
     },
     /// The account's own credentials, for an account the platform's key store cannot serve
     /// (Windows Hello not set up), in answer to `challenge`.
@@ -178,6 +246,10 @@ pub enum OwnerProof {
         challenge: Vec<u8>,
         credentials: Credentials,
     },
+    /// The account's credentials passed the round's [`CredentialGate`], and no key was made
+    /// after them: the key store turned out unable to serve the account (no Secure Enclave),
+    /// or the person chose their password over Windows Hello. The credentials are the proof.
+    CredentialsChecked { challenge: Vec<u8> },
     /// The platform's key store no longer has the account's key.
     KeyMissing { challenge: Vec<u8> },
     /// The check did not pass, or could not be shown: refused, dismissed, timed out or
@@ -187,62 +259,52 @@ pub enum OwnerProof {
 
 const SIGNED: u8 = 1;
 const NEW_KEY: u8 = 2;
-const NEW_KEY_WITH_CREDENTIALS: u8 = 3;
+// 3 was a new key with credentials after it, which the order of a key round no longer allows.
 const CREDENTIALS: u8 = 4;
 const KEY_MISSING: u8 = 5;
+const CREDENTIALS_CHECKED: u8 = 6;
+/// Credentials for a [`CredentialGate`], before the key is made; never a proof.
+const GATE_CREDENTIALS: u8 = 7;
 
 impl OwnerProof {
     /// The proof as one frame, for a platform whose owner check runs in another process. Only
     /// proofs travel this way; a check that did not pass says so by how its process ends.
     pub fn encode(&self) -> Option<Vec<u8>> {
         let mut frame = Vec::new();
-        let field = |frame: &mut Vec<u8>, bytes: &[u8]| {
-            frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            frame.extend_from_slice(bytes);
-        };
-        let credentials = |frame: &mut Vec<u8>, credentials: &Credentials| {
-            field(frame, credentials.user.as_bytes());
-            field(frame, credentials.domain.as_bytes());
-            field(frame, credentials.password.as_bytes());
-        };
         match self {
             OwnerProof::Signed {
                 challenge,
                 signature,
             } => {
                 frame.push(SIGNED);
-                field(&mut frame, challenge);
-                field(&mut frame, signature);
+                put_field(&mut frame, challenge);
+                put_field(&mut frame, signature);
             }
             OwnerProof::NewKey {
                 challenge,
                 public_key,
                 signature,
-                credentials: given,
             } => {
-                frame.push(if given.is_some() {
-                    NEW_KEY_WITH_CREDENTIALS
-                } else {
-                    NEW_KEY
-                });
-                field(&mut frame, challenge);
-                field(&mut frame, public_key);
-                field(&mut frame, signature);
-                if let Some(given) = given {
-                    credentials(&mut frame, given);
-                }
+                frame.push(NEW_KEY);
+                put_field(&mut frame, challenge);
+                put_field(&mut frame, public_key);
+                put_field(&mut frame, signature);
             }
             OwnerProof::Credentials {
                 challenge,
-                credentials: given,
+                credentials,
             } => {
                 frame.push(CREDENTIALS);
-                field(&mut frame, challenge);
-                credentials(&mut frame, given);
+                put_field(&mut frame, challenge);
+                put_credentials(&mut frame, credentials);
+            }
+            OwnerProof::CredentialsChecked { challenge } => {
+                frame.push(CREDENTIALS_CHECKED);
+                put_field(&mut frame, challenge);
             }
             OwnerProof::KeyMissing { challenge } => {
                 frame.push(KEY_MISSING);
-                field(&mut frame, challenge);
+                put_field(&mut frame, challenge);
             }
             OwnerProof::Passed | OwnerProof::Failed(_) => return None,
         }
@@ -252,58 +314,31 @@ impl OwnerProof {
     /// The proof a frame made by [`Self::encode`] holds; `None` for anything else. The caller
     /// wipes the frame afterwards, as it may hold a password.
     pub fn decode(frame: &[u8]) -> Option<OwnerProof> {
-        let (&tag, mut rest) = frame.split_first()?;
-        let mut field = || -> Option<Vec<u8>> {
-            if rest.len() < 4 {
-                return None;
-            }
-            let (len, tail) = rest.split_at(4);
-            let len = u32::from_le_bytes(len.try_into().ok()?) as usize;
-            if len > FIELD_LIMIT || len > tail.len() {
-                return None;
-            }
-            let (bytes, tail) = tail.split_at(len);
-            rest = tail;
-            Some(bytes.to_vec())
-        };
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).ok();
+        let (&tag, rest) = frame.split_first()?;
+        let mut fields = Fields(rest);
         let proof = match tag {
             SIGNED => OwnerProof::Signed {
-                challenge: field()?,
-                signature: field()?,
+                challenge: fields.bytes()?,
+                signature: fields.bytes()?,
             },
-            NEW_KEY | NEW_KEY_WITH_CREDENTIALS => {
-                let (challenge, public_key, signature) = (field()?, field()?, field()?);
-                let credentials = if tag == NEW_KEY_WITH_CREDENTIALS {
-                    Some(Credentials {
-                        user: text(field()?)?,
-                        domain: text(field()?)?,
-                        password: Password::new(field()?),
-                    })
-                } else {
-                    None
-                };
-                OwnerProof::NewKey {
-                    challenge,
-                    public_key,
-                    signature,
-                    credentials,
-                }
-            }
+            NEW_KEY => OwnerProof::NewKey {
+                challenge: fields.bytes()?,
+                public_key: fields.bytes()?,
+                signature: fields.bytes()?,
+            },
             CREDENTIALS => OwnerProof::Credentials {
-                challenge: field()?,
-                credentials: Credentials {
-                    user: text(field()?)?,
-                    domain: text(field()?)?,
-                    password: Password::new(field()?),
-                },
+                challenge: fields.bytes()?,
+                credentials: fields.credentials()?,
+            },
+            CREDENTIALS_CHECKED => OwnerProof::CredentialsChecked {
+                challenge: fields.bytes()?,
             },
             KEY_MISSING => OwnerProof::KeyMissing {
-                challenge: field()?,
+                challenge: fields.bytes()?,
             },
             _ => return None,
         };
-        rest.is_empty().then_some(proof)
+        fields.0.is_empty().then_some(proof)
     }
 }
 
@@ -316,6 +351,91 @@ pub enum CredentialCheck {
     Refused,
     /// The OS could not check them; the detail says why.
     Unavailable(String),
+}
+
+const CHECK_PASSED: u8 = 1;
+const CHECK_REFUSED: u8 = 2;
+const CHECK_UNAVAILABLE: u8 = 3;
+
+impl CredentialCheck {
+    /// The result as one frame, for a [`CredentialGate`] answering another process.
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            CredentialCheck::Passed => vec![CHECK_PASSED],
+            CredentialCheck::Refused => vec![CHECK_REFUSED],
+            CredentialCheck::Unavailable(why) => {
+                let mut frame = vec![CHECK_UNAVAILABLE];
+                frame.extend_from_slice(why.as_bytes());
+                frame
+            }
+        }
+    }
+
+    /// The result a frame made by [`Self::encode`] holds; `None` for anything else.
+    pub fn decode(frame: &[u8]) -> Option<CredentialCheck> {
+        match frame.split_first()? {
+            (&CHECK_PASSED, []) => Some(CredentialCheck::Passed),
+            (&CHECK_REFUSED, []) => Some(CredentialCheck::Refused),
+            (&CHECK_UNAVAILABLE, why) => Some(CredentialCheck::Unavailable(
+                String::from_utf8_lossy(why).into_owned(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The result as the answer of the owner check's step it settles.
+    pub fn answer(&self) -> PromptAnswer {
+        match self {
+            CredentialCheck::Passed => PromptAnswer::Approved,
+            CredentialCheck::Refused => PromptAnswer::Denied,
+            CredentialCheck::Unavailable(why) => PromptAnswer::Unavailable(why.clone()),
+        }
+    }
+}
+
+/// Where a round that makes a key ([`KeyStep::Create`], [`KeyStep::Replace`]) hands the
+/// account's credentials to the deciding process, before the key is made. The platform shows
+/// its credential prompt, passes what was typed to [`Self::check`], and makes the key only
+/// when the answer is [`CredentialCheck::Passed`]. The deciding process takes the round's new
+/// key only after its gate passed, so a platform cannot reverse the order. Each gate takes one
+/// try: credentials that do not pass end the round.
+#[derive(Clone)]
+pub struct CredentialGate {
+    proofs: Option<Arc<OwnerProofs>>,
+    account: String,
+    challenge: Vec<u8>,
+}
+
+impl CredentialGate {
+    /// The gate of `challenge`, the round `proofs` made for `account`.
+    pub fn new(proofs: &Arc<OwnerProofs>, account: &str, challenge: &OwnerChallenge) -> Self {
+        CredentialGate {
+            proofs: Some(Arc::clone(proofs)),
+            account: account.to_string(),
+            challenge: challenge.message.clone(),
+        }
+    }
+
+    /// A gate that takes no credentials, for an owner check whose answer the platform got from
+    /// the system's own authority, which makes no key.
+    pub fn none() -> Self {
+        CredentialGate {
+            proofs: None,
+            account: String::new(),
+            challenge: Vec::new(),
+        }
+    }
+
+    /// Checks `credentials`, the account's as the person typed them, with the OS, before the
+    /// round's key is made. They are wiped when this returns.
+    pub fn check(&self, credentials: Credentials) -> CredentialCheck {
+        match &self.proofs {
+            Some(proofs) => proofs.check_gate(&self.account, &self.challenge, credentials),
+            None => CredentialCheck::Unavailable(
+                "this owner check takes no credentials before a key".to_string(),
+            ),
+        }
+    }
 }
 
 /// The key operations the platform supplies to the owner check. Nothing here decides: the
@@ -355,6 +475,9 @@ struct Issued {
     message: Vec<u8>,
     /// When its request runs out of time; an answer after it does not count.
     expires: Instant,
+    /// Whether the account's credentials passed this round's [`CredentialGate`]. A new key is
+    /// taken only after they did.
+    credentials_passed: bool,
 }
 
 /// The owner check's rules for one service: makes each challenge, takes each answer once, and
@@ -426,8 +549,42 @@ impl OwnerProofs {
             step,
             message: message.clone(),
             expires,
+            credentials_passed: false,
         });
         Ok(OwnerChallenge { step, message })
+    }
+
+    /// Checks `credentials` for the open round `challenge` of `account`, before its key is
+    /// made ([`CredentialGate::check`]). Only a round that makes a key takes them, and only
+    /// once: credentials that do not pass end the round. The lock is not held while the OS
+    /// checks them, so other requests' rounds are not held up by it.
+    fn check_gate(
+        &self,
+        account: &str,
+        challenge: &[u8],
+        credentials: Credentials,
+    ) -> CredentialCheck {
+        let this = |issued: &Issued| issued.account == account && issued.message == challenge;
+        let asked = self.open().iter().any(|issued| {
+            this(issued) && issued.step != KeyStep::Sign && !issued.credentials_passed
+        });
+        if !asked {
+            return CredentialCheck::Refused;
+        }
+        let check = self.keys.check_credentials(account, &credentials);
+        drop(credentials);
+        let mut open = self.open();
+        let Some(at) = open.iter().position(this) else {
+            return CredentialCheck::Unavailable(
+                "the owner check ran out of time while the credentials were checked".to_string(),
+            );
+        };
+        if check == CredentialCheck::Passed {
+            open[at].credentials_passed = true;
+        } else {
+            open.swap_remove(at);
+        }
+        check
     }
 
     /// Takes `challenge`, made for `account`, once: `None` when it was not made here, was made
@@ -457,6 +614,7 @@ impl OwnerProofs {
             OwnerProof::Signed { challenge, .. }
             | OwnerProof::NewKey { challenge, .. }
             | OwnerProof::Credentials { challenge, .. }
+            | OwnerProof::CredentialsChecked { challenge }
             | OwnerProof::KeyMissing { challenge } => challenge.clone(),
         };
         let issued = match issued {
@@ -498,31 +656,28 @@ impl OwnerProofs {
             OwnerProof::NewKey {
                 public_key,
                 signature,
-                credentials,
                 ..
             } => {
-                let first = issued.step == KeyStep::Create && stored.is_none();
                 let replacing = issued.step == KeyStep::Replace;
-                match (first, replacing, &credentials) {
-                    (true, _, _) => {}
-                    (_, true, Some(given)) => match self.keys.check_credentials(account, given) {
-                        CredentialCheck::Passed => {}
-                        CredentialCheck::Refused => {
-                            return Verdict::Failed(PromptAnswer::Denied);
-                        }
-                        CredentialCheck::Unavailable(why) => {
-                            return Verdict::Failed(PromptAnswer::Unavailable(why));
-                        }
-                    },
-                    _ => {
-                        return Verdict::Refused(
-                            "the owner check offered a new key while the account has one, \
-                             without the account's credentials"
-                                .to_string(),
-                        )
-                    }
+                let asked = match issued.step {
+                    KeyStep::Create => stored.is_none(),
+                    KeyStep::Replace => true,
+                    KeyStep::Sign => false,
+                };
+                if !asked {
+                    return Verdict::Refused(
+                        "the owner check offered a new key that was not asked for".to_string(),
+                    );
                 }
-                drop(credentials);
+                // The first key as much as a replacement: the service cannot tell whether a
+                // public key was made in the platform's key store, so the credentials decide.
+                if !issued.credentials_passed {
+                    return Verdict::Refused(
+                        "the owner check offered a new key before the account's credentials \
+                         passed"
+                            .to_string(),
+                    );
+                }
                 if public_key.is_empty()
                     || !self.keys.verify(&public_key, &issued.message, &signature)
                 {
@@ -540,9 +695,20 @@ impl OwnerProofs {
                      the old one"
                         .to_string()
                 } else {
-                    "a signature by the account's first key, now registered".to_string()
+                    "the account's credentials, then a signature by its first key, now \
+                     registered"
+                        .to_string()
                 })
             }
+            OwnerProof::CredentialsChecked { .. }
+                if issued.step != KeyStep::Sign && issued.credentials_passed =>
+            {
+                Verdict::Passed("the account's own credentials".to_string())
+            }
+            OwnerProof::CredentialsChecked { .. } => Verdict::Refused(
+                "the owner check said the account's credentials passed, but none passed here"
+                    .to_string(),
+            ),
             OwnerProof::Credentials { credentials, .. } => {
                 match self.keys.check_credentials(account, &credentials) {
                     CredentialCheck::Passed => {

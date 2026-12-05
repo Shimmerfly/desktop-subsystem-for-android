@@ -24,10 +24,11 @@
 //! control needs the person's presence (`kSecAccessControlUserPresence`: Touch ID, or the
 //! login password) signs the core's challenge, and the core checks the signature with the
 //! public key it keeps for the account ([`MacOwnerKeys`]). Its dialog names the app, and is
-//! withdrawn (`invalidate`) when it times out. When the key has to be made again, or the Mac
-//! has no Secure Enclave, the session owner's password is checked by Authorization Services
-//! itself (DSA's right [`OWNER_RIGHT`], rule [`OWNER_RULE`]), whose answer comes to the agent
-//! from macOS directly.
+//! withdrawn (`invalidate`) when it times out. Before the key is made, at the account's first
+//! owner check and whenever it has to be made again, and on a Mac without a Secure Enclave,
+//! the session owner's password is checked by Authorization Services itself (DSA's right
+//! [`OWNER_RIGHT`], rule [`OWNER_RULE`]), whose answer comes to the agent from macOS directly.
+//! The password window therefore comes first, and the key's Touch ID only after it passed.
 //!
 //! The rules (the right, the prompt's words, what each status means) are plain functions,
 //! tested on every host through a fake [`Authorization`]; the calls into the Security framework
@@ -37,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use std::time::Duration;
 
-use dsa_host_core::owner_proof::{OwnerChallenge, OwnerProof};
+use dsa_host_core::owner_proof::{CredentialGate, OwnerChallenge, OwnerProof};
 use dsa_host_core::root_approval::{
     Account, AdminApproval, ApprovalPrompt, ApprovalRequest, Approver, PromptAnswer, PromptIcon,
 };
@@ -201,15 +202,18 @@ pub trait Authorization: Send + Sync {
         let _ = (reason, timeout);
         PromptAnswer::Unavailable("this Mac cannot check who is at it".to_string())
     }
-    /// The owner check as proof: has the account's Secure Enclave key sign `challenge` (or makes
-    /// the key), which asks the person with `reason`, and waits at most `timeout`.
+    /// The owner check as proof: has the account's Secure Enclave key sign `challenge`, which
+    /// asks the person with `reason`, and waits at most `timeout`. A round that makes the key
+    /// has `gate` check the session owner's password first, and makes the key only once it
+    /// passed.
     fn prove_owner(
         &self,
         reason: &str,
         challenge: &OwnerChallenge,
+        gate: &CredentialGate,
         timeout: Duration,
     ) -> OwnerProof {
-        let _ = (reason, challenge, timeout);
+        let _ = (reason, challenge, gate, timeout);
         OwnerProof::Failed(PromptAnswer::Unavailable(
             "this Mac cannot check who is at it".to_string(),
         ))
@@ -316,10 +320,11 @@ impl<A: Authorization> ApprovalPrompt for AuthorizationPrompt<A> {
         &self,
         request: &ApprovalRequest,
         challenge: &OwnerChallenge,
+        gate: &CredentialGate,
         timeout: Duration,
     ) -> OwnerProof {
         self.api
-            .prove_owner(&self.owner_reason(request), challenge, timeout)
+            .prove_owner(&self.owner_reason(request), challenge, gate, timeout)
     }
 
     fn withdraw_owner_check(&self, _request: &ApprovalRequest) {
@@ -368,7 +373,7 @@ mod security {
     use std::ptr;
 
     use dsa_host_core::owner_proof::{
-        CredentialCheck, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
+        CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
     };
     use dsa_host_core::root_approval::{Account, PromptAnswer};
 
@@ -588,9 +593,10 @@ mod security {
             &self,
             reason: &str,
             challenge: &OwnerChallenge,
+            gate: &CredentialGate,
             _timeout: std::time::Duration,
         ) -> OwnerProof {
-            owner_key::prove(reason, challenge)
+            owner_key::prove(reason, challenge, gate)
         }
 
         fn withdraw_owner_check(&self) {
@@ -659,7 +665,8 @@ mod security {
         use objc2::runtime::AnyObject;
 
         use dsa_host_core::owner_proof::{
-            Credentials, KeyStep, OwnerChallenge, OwnerProof, Password,
+            CredentialCheck, CredentialGate, Credentials, KeyStep, OwnerChallenge, OwnerProof,
+            Password,
         };
         use dsa_host_core::root_approval::PromptAnswer;
 
@@ -860,8 +867,8 @@ mod security {
             })
         }
 
-        /// The session owner, whose password Authorization Services checks when there is no
-        /// key to sign with.
+        /// The session owner, whose password Authorization Services checks: before a key is
+        /// made, and when there is no key to sign with.
         fn session_owner() -> Credentials {
             // SAFETY: a plain query of this process's user.
             let uid = unsafe { libc::getuid() };
@@ -872,15 +879,24 @@ mod security {
             }
         }
 
-        /// The owner check's proof for `challenge`, asked with `reason`.
-        pub(super) fn prove(reason: &str, challenge: &OwnerChallenge) -> OwnerProof {
+        /// The owner check's proof for `challenge`, asked with `reason`; a round that makes the
+        /// key has `gate` check the session owner's password first.
+        pub(super) fn prove(
+            reason: &str,
+            challenge: &OwnerChallenge,
+            gate: &CredentialGate,
+        ) -> OwnerProof {
             open().reason = reason.to_string();
-            let proof = prove_with(reason, challenge);
+            let proof = prove_with(reason, challenge, gate);
             open().context = None;
             proof
         }
 
-        fn prove_with(reason: &str, challenge: &OwnerChallenge) -> OwnerProof {
+        fn prove_with(
+            reason: &str,
+            challenge: &OwnerChallenge,
+            gate: &CredentialGate,
+        ) -> OwnerProof {
             let asked = challenge.message.clone();
             let no_enclave = |code: i64| NO_ENCLAVE.contains(&code);
             let unavailable = |step: &str, (code, why): (i64, String)| {
@@ -905,14 +921,18 @@ mod security {
                     Err(error) => unavailable("finding the key", error),
                 };
             }
+            // The account's first key, or a new one: the session owner's password first, which
+            // the gate has Authorization Services check in this process, then the key and its
+            // Touch ID.
+            match gate.check(session_owner()) {
+                CredentialCheck::Passed => {}
+                refused => return OwnerProof::Failed(refused.answer()),
+            }
             let public_key = match make() {
                 Ok(public_key) => public_key,
-                // No Secure Enclave on this Mac: the session owner's password alone.
+                // No Secure Enclave on this Mac: the password that passed is the proof.
                 Err((code, _)) if no_enclave(code) => {
-                    return OwnerProof::Credentials {
-                        challenge: asked,
-                        credentials: session_owner(),
-                    }
+                    return OwnerProof::CredentialsChecked { challenge: asked }
                 }
                 Err(error) => return unavailable("making the key", error),
             };
@@ -928,9 +948,6 @@ mod security {
                     challenge: asked,
                     public_key,
                     signature,
-                    // A key that replaces another counts only after the session owner's
-                    // password, which the core has Authorization Services check.
-                    credentials: (challenge.step == KeyStep::Replace).then(session_owner),
                 },
                 Err(answer) => OwnerProof::Failed(answer),
             }
@@ -1390,7 +1407,7 @@ mod tests {
 
     #[test]
     fn fr35_the_macos_owner_check_answers_the_challenge_with_its_key() {
-        use dsa_host_core::owner_proof::{KeyStep, OwnerChallenge, OwnerProof};
+        use dsa_host_core::owner_proof::{CredentialGate, KeyStep, OwnerChallenge, OwnerProof};
         /// A Secure Enclave that signs what it is given, and a dialog that can be withdrawn.
         struct Enclave {
             asked: Mutex<Vec<(String, Vec<u8>)>>,
@@ -1407,6 +1424,7 @@ mod tests {
                 &self,
                 reason: &str,
                 challenge: &OwnerChallenge,
+                _gate: &CredentialGate,
                 _timeout: Duration,
             ) -> OwnerProof {
                 self.asked
@@ -1435,7 +1453,7 @@ mod tests {
         };
         // The challenge reaches the key as it was made, and the dialog names the app.
         assert_eq!(
-            prompt.prove_owner(&request(), &challenge, WAIT),
+            prompt.prove_owner(&request(), &challenge, &CredentialGate::none(), WAIT),
             OwnerProof::Signed {
                 challenge: b"the challenge".to_vec(),
                 signature: b"signed".to_vec(),

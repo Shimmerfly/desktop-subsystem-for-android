@@ -74,7 +74,9 @@
 use dsa_host_core::hex::encode as hex;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::owner_proof::{OwnerChallenge, OwnerProof};
+use dsa_host_core::owner_proof::{
+    CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerProof,
+};
 use dsa_host_core::root_approval::{
     Account, AdminApproval, ApprovalRequest, Approver, PromptAnswer, PromptIcon,
 };
@@ -472,6 +474,11 @@ pub fn wait_for_delivery(
 /// The frame it came in is wiped, as it may hold a password. The program's exit before that
 /// says why there is no proof. A client that is not admitted, says something else first, or
 /// sends no proof the core can read, is ignored.
+///
+/// In a round that makes a key, the client first sends the credentials typed into the
+/// account's credential prompt. They go to `gate`, which has the core check them, and the
+/// client is told the result before it has Windows Hello make the key. Credentials that do
+/// not pass end the owner check here.
 pub fn wait_for_owner_proof(
     listener: &mut dyn LocalListener,
     secret: &[u8],
@@ -479,6 +486,7 @@ pub fn wait_for_owner_proof(
     timeout: Duration,
     accepted: &dyn Fn(&dsa_transport::local::Peer) -> bool,
     challenge: &OwnerChallenge,
+    gate: &CredentialGate,
 ) -> Result<OwnerProof, PromptAnswer> {
     let deadline = Instant::now() + timeout;
     if let Err(why) = helper.close_on_exit(listener.closer()) {
@@ -487,6 +495,9 @@ pub fn wait_for_owner_proof(
             "the owner check program's end cannot be followed: {why}"
         )));
     }
+    // Whether the account's credentials passed the gate on a connection; the round is then
+    // that connection's alone.
+    let mut gate_passed = false;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -495,7 +506,7 @@ pub fn wait_for_owner_proof(
         }
         match listener.accept(Some(left)) {
             Ok((mut connection, peer)) => {
-                if !accepted(&peer) {
+                if gate_passed || !accepted(&peer) {
                     continue;
                 }
                 let said = connection.recv(Some(left.min(ANSWER_READ)));
@@ -510,6 +521,25 @@ pub fn wait_for_owner_proof(
                 let Ok(mut frame) = connection.recv(Some(left)) else {
                     continue;
                 };
+                if let Some(credentials) = Credentials::decode_for_gate(&frame) {
+                    dsa_host_core::owner_proof::wipe(&mut frame);
+                    let check = gate.check(credentials);
+                    if connection.send(&check.encode()).is_err() {
+                        continue;
+                    }
+                    if check != CredentialCheck::Passed {
+                        return Err(check.answer());
+                    }
+                    // Windows Hello makes the key now, and the proof follows on this same
+                    // connection. No other client may finish the round: without this one's
+                    // proof, it ends by the program's exit or the time.
+                    gate_passed = true;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let Ok(next) = connection.recv(Some(left)) else {
+                        continue;
+                    };
+                    frame = next;
+                }
                 let proof = OwnerProof::decode(&frame);
                 dsa_host_core::owner_proof::wipe(&mut frame);
                 if let Some(proof) = proof {
@@ -612,7 +642,7 @@ mod os {
     use std::time::Duration;
 
     use dsa_host_core::owner_proof::{
-        CredentialCheck, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
+        CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
     };
     use dsa_host_core::root_approval::{
         Account, ApprovalPrompt, ApprovalRequest, PromptAnswer, Purpose,
@@ -860,11 +890,14 @@ mod os {
         /// in the user's session, has Windows Hello sign `challenge` with the account's key
         /// (or make the key), or shows the account's credential prompt and hands over what was
         /// typed. Only the account Android belongs to can answer: the pipe admits only that
-        /// account and SYSTEM, and the client has to be the account the program runs as.
+        /// account and SYSTEM, and the client has to be the account the program runs as. In a
+        /// round that makes a key, the program shows the credential prompt first and the
+        /// service checks what was typed through `gate` before Hello makes the key.
         fn prove_owner(
             &self,
             request: &ApprovalRequest,
             challenge: &OwnerChallenge,
+            gate: &CredentialGate,
             timeout: Duration,
         ) -> OwnerProof {
             let words = AskedWords::of(request).within(timeout);
@@ -882,6 +915,7 @@ mod os {
                 timeout,
                 &|peer| peer.user == session_sid && peer.user == self.sid,
                 challenge,
+                gate,
             );
             proof.unwrap_or_else(OwnerProof::Failed)
         }
@@ -1270,11 +1304,13 @@ mod os {
     /// service's challenge over the pipe and answers it with proof the service verifies itself:
     /// Windows Hello signs the challenge with the account's DSA key (made through Hello at the
     /// account's first check), or, for an account without Hello, the account's own Windows
-    /// credential prompt hands over what was typed for the service to check with Windows. This
-    /// program decides nothing: a "passed" from it would prove nothing, so it sends none.
+    /// credential prompt hands over what was typed for the service to check with Windows. The
+    /// key is made only after the account's credentials, typed into that same prompt, passed
+    /// the service's check. This program decides nothing: a "passed" from it would prove
+    /// nothing, so it sends none.
     mod owner_check {
         use dsa_host_core::owner_proof::{
-            Credentials, KeyStep, OwnerChallenge, OwnerProof, Password,
+            CredentialCheck, Credentials, KeyStep, OwnerChallenge, OwnerProof, Password,
         };
         use dsa_transport::Connector;
         use windows::core::HSTRING;
@@ -1328,7 +1364,22 @@ mod os {
             let Some(challenge) = challenge else {
                 return exit::NOT_DELIVERED;
             };
-            let proof = match answer(&challenge, words) {
+            // The service checks the credentials of a round that makes a key before the key is
+            // made, and says whether they passed.
+            let mut gate = |given: Credentials| -> Result<CredentialCheck, Ended> {
+                let mut frame = given.encode_for_gate();
+                drop(given);
+                let sent = connection.send(&frame);
+                dsa_host_core::owner_proof::wipe(&mut frame);
+                let closed = |_| Ended::Unavailable("the service's pipe closed".to_string());
+                sent.map_err(closed)?;
+                // The service answers once Windows has checked them, or closes the pipe.
+                let answer = connection.recv(None).map_err(closed)?;
+                CredentialCheck::decode(&answer).ok_or_else(|| {
+                    Ended::Unavailable("the service answered the credentials unreadably".into())
+                })
+            };
+            let proof = match answer(&challenge, words, &mut gate) {
                 Ok(proof) => proof,
                 Err(Ended::Refused) => return exit::REFUSED,
                 Err(Ended::Unavailable(why)) => {
@@ -1354,8 +1405,14 @@ mod os {
 
         /// The proof for `challenge`, asked of the person over a window of this program that
         /// carries the app's name, icon and the sentence of what it asks, as Windows Hello's
-        /// own dialog has no words of the app's.
-        fn answer(challenge: &OwnerChallenge, words: &AskedWords) -> Result<OwnerProof, Ended> {
+        /// own dialog has no words of the app's. A round that makes a key shows the account's
+        /// credential prompt first and hands what was typed to `gate`, the service's check;
+        /// Windows Hello makes the key only once they passed.
+        fn answer(
+            challenge: &OwnerChallenge,
+            words: &AskedWords,
+            gate: &mut dyn FnMut(Credentials) -> Result<CredentialCheck, Ended>,
+        ) -> Result<OwnerProof, Ended> {
             let message = owner_check_text_for(words);
             let caption = match words.label.trim() {
                 "" => "Desktop Subsystem for Android".to_string(),
@@ -1387,28 +1444,24 @@ mod os {
                         Hello::PrefersPassword => credentials_only(window.0),
                     }
                 }
-                KeyStep::Create => match new_key(&asked)? {
-                    Hello::Done((public_key, signature)) => Ok(OwnerProof::NewKey {
-                        challenge: asked.clone(),
-                        public_key,
-                        signature,
-                        credentials: None,
-                    }),
-                    Hello::PrefersPassword => credentials_only(window.0),
-                },
-                // The key no longer verified: the account's credentials first, then a new key.
-                KeyStep::Replace => {
+                // The account's first key, or a new one after the key no longer verified: the
+                // account's credentials first, checked by the service, then the key.
+                KeyStep::Create | KeyStep::Replace => {
                     let given = credentials(window.0, &caption, &message)?;
+                    match gate(given)? {
+                        CredentialCheck::Passed => {}
+                        CredentialCheck::Refused => return Err(Ended::Refused),
+                        CredentialCheck::Unavailable(why) => return Err(Ended::Unavailable(why)),
+                    }
                     match new_key(&asked)? {
                         Hello::Done((public_key, signature)) => Ok(OwnerProof::NewKey {
                             challenge: asked.clone(),
                             public_key,
                             signature,
-                            credentials: Some(given),
                         }),
-                        Hello::PrefersPassword => Ok(OwnerProof::Credentials {
+                        // The credentials that passed are the proof; nothing is typed twice.
+                        Hello::PrefersPassword => Ok(OwnerProof::CredentialsChecked {
                             challenge: asked.clone(),
-                            credentials: given,
                         }),
                     }
                 }
