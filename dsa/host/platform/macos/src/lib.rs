@@ -53,6 +53,7 @@ pub mod host_config;
 pub mod input;
 pub mod keychain;
 pub mod launchd;
+pub mod org_policy;
 pub mod power;
 pub mod print_region;
 pub mod root_approval;

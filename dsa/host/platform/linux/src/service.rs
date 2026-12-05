@@ -643,6 +643,15 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let store = service_settings_store(&config, build);
+    // The organization's policy files win over what users choose, and are followed without
+    // a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::PolicyFiles,
+    ));
+    let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
+        store,
+        Arc::clone(&org_policy),
+    ));
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -773,6 +782,8 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                     factory_store.as_ref(),
                     user,
                 );
+                // The install policy the guest's verifier is answered by.
+                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
             }
             Err(why) => eprintln!("{user}: no Android: {why}"),
         }
@@ -813,6 +824,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         .with_data_reset(Arc::new(data_reset))
         .with_program_updates(Arc::new(crate::package_updates::PackageManagerUpdates))
         .with_settings(Arc::clone(&store), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_network({
             let networks = Arc::clone(&networks);

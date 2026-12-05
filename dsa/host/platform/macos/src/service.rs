@@ -730,6 +730,14 @@ pub fn serve(
         None,
         build,
     );
+    // The organization's configuration profile wins over what the user chooses, and is
+    // followed without a restart.
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
+        crate::org_policy::ManagedPreferences,
+    ));
+    let settings: Arc<dyn SettingsStore> = Arc::new(
+        dsa_host_core::org_policy::ManagedSettings::new(settings, Arc::clone(&org_policy)),
+    );
     // A store that cannot be opened turns image updates off; Android still starts from the
     // image it has, and the reason is shown with the Android version.
     let preset_dir = installer_preset_dir();
@@ -795,6 +803,8 @@ pub fn serve(
         apply_settings(&android, factory.settings.get(name).ok(), &factory.build);
         // Root elevation: the computer's switch, and the level of each of the user's apps.
         dsa_host_core::root_elevation::apply(android.as_ref(), factory.settings.as_ref(), name);
+        // The install policy the guest's verifier is answered by.
+        dsa_host_core::install_policy::apply(android.as_ref(), factory.settings.as_ref());
         Ok(android)
     }));
     let facts = ServiceFacts {
@@ -837,6 +847,7 @@ pub fn serve(
     let mut service = HostApiService::new(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
         .with_settings(Arc::clone(&settings), facts)
+        .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
         .with_widget_placements(Arc::new(dsa_host_core::widgets::FileWidgetPlacements::new(
             config.settings_dir(&user),
