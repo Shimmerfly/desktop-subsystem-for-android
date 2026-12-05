@@ -364,3 +364,428 @@ fn fr17_the_owner_check_reads_in_every_language() {
         assert!(request.owner_check_text_in(language).contains("id"));
     }
 }
+
+mod proof {
+    //! The owner check as proof the service verifies: a fake key store stands in for Windows
+    //! Hello and the Secure Enclave, with HMAC standing in for their signatures, so a "key"
+    //! here is the HMAC key and the "public key" the service keeps is the same bytes.
+
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use dsa_host_core::owner_proof::{
+        CredentialCheck, Credentials, KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, Password,
+    };
+    use dsa_host_core::root_approval::{
+        ApprovalMode, ApprovalPrompt, ApprovalRequest, PromptAnswer, RootApproval,
+    };
+    use dsa_host_core::settings::{MachineSettings, MemorySettings, SettingsStore};
+    use dsa_protocol::auth::hmac_sha256;
+
+    use super::{backup_app, su, ASK_APP, USER};
+
+    const ANN_KEY: &[u8] = b"ann's key, made through Hello";
+    const ANN_NEW_KEY: &[u8] = b"ann's key, made after Hello was set up again";
+    const BOB_KEY: &[u8] = b"bob's key";
+
+    fn sign(key: &[u8], message: &[u8]) -> Vec<u8> {
+        hmac_sha256(key, message).to_vec()
+    }
+
+    type Answer = Box<dyn FnMut(&OwnerChallenge) -> OwnerProof + Send>;
+
+    /// A platform whose owner check answers what the test says, and which keeps each
+    /// challenge it was given.
+    struct KeyStore {
+        answer: Mutex<Answer>,
+        challenges: Mutex<Vec<OwnerChallenge>>,
+    }
+
+    impl KeyStore {
+        fn answering(&self, answer: impl FnMut(&OwnerChallenge) -> OwnerProof + Send + 'static) {
+            *self.answer.lock().unwrap() = Box::new(answer);
+        }
+
+        fn steps(&self) -> Vec<KeyStep> {
+            self.challenges
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.step)
+                .collect()
+        }
+    }
+
+    impl ApprovalPrompt for KeyStore {
+        fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            PromptAnswer::Unavailable("the owner-only mode asks no administrator".into())
+        }
+
+        fn check_owner(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            // A program in the session that only says the check passed.
+            PromptAnswer::Approved
+        }
+
+        fn prove_owner(
+            &self,
+            _request: &ApprovalRequest,
+            challenge: &OwnerChallenge,
+            _timeout: Duration,
+        ) -> OwnerProof {
+            self.challenges.lock().unwrap().push(challenge.clone());
+            (self.answer.lock().unwrap())(challenge)
+        }
+    }
+
+    /// The service's key operations: HMAC for a signature, and ann's password, "right", for
+    /// her credentials.
+    #[derive(Default)]
+    struct ServiceKeys {
+        checked: Mutex<Vec<String>>,
+    }
+
+    impl OwnerKeys for ServiceKeys {
+        fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+            sign(public_key, message) == signature
+        }
+
+        fn check_credentials(&self, account: &str, credentials: &Credentials) -> CredentialCheck {
+            self.checked.lock().unwrap().push(account.to_string());
+            if account == USER
+                && credentials.user == "PC\\ann"
+                && credentials.password.as_bytes() == b"right"
+            {
+                CredentialCheck::Passed
+            } else {
+                CredentialCheck::Refused
+            }
+        }
+    }
+
+    fn ann(password: &str) -> Credentials {
+        Credentials {
+            user: "PC\\ann".into(),
+            domain: String::new(),
+            password: Password::new(password.as_bytes().to_vec()),
+        }
+    }
+
+    struct Service {
+        store: Arc<MemorySettings>,
+        platform: Arc<KeyStore>,
+        keys: Arc<ServiceKeys>,
+        approval: RootApproval,
+        lines: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Service {
+        /// A service whose account takes the owner check alone, so each su call asks it once.
+        fn new() -> Service {
+            let store = Arc::new(MemorySettings::default());
+            store
+                .set_machine(MachineSettings {
+                    root_elevation: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            store.set_root_app(USER, ASK_APP, "ask").unwrap();
+            store.set_root_approval(USER, ApprovalMode::Owner).unwrap();
+            let platform = Arc::new(KeyStore {
+                answer: Mutex::new(Box::new(|_| OwnerProof::Failed(PromptAnswer::Denied))),
+                challenges: Mutex::new(Vec::new()),
+            });
+            let keys = Arc::new(ServiceKeys::default());
+            let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+            let logged = Arc::clone(&lines);
+            let approval = RootApproval::new(
+                USER,
+                Arc::clone(&store) as Arc<dyn SettingsStore>,
+                Arc::clone(&platform) as Arc<dyn ApprovalPrompt>,
+                Arc::new(move |line: &str| logged.lock().unwrap().push(line.into())),
+            )
+            .with_owner_keys(
+                Arc::clone(&keys) as Arc<dyn OwnerKeys>,
+                Arc::clone(&store) as Arc<dyn SettingsStore>,
+            )
+            .with_timeout(Duration::from_secs(5));
+            Service {
+                store,
+                platform,
+                keys,
+                approval,
+                lines,
+            }
+        }
+
+        /// One su call, after a restart of Android, so no grace from an earlier one applies.
+        fn su(&self, request_id: u64) -> dsa_protocol::control::SuDecision {
+            self.approval.restart();
+            self.approval.decide(&su(request_id), Some(&backup_app()))
+        }
+
+        fn key(&self) -> Option<Vec<u8>> {
+            self.store.root_owner_key(USER).unwrap()
+        }
+
+        fn last_line(&self) -> String {
+            self.lines
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn fr35_the_owner_check_needs_a_signature_the_service_verifies() {
+        let service = Service::new();
+
+        // The account's first check makes its key, through Hello, and the service keeps the
+        // public key once the key's signature of the challenge verifies.
+        service.platform.answering(|c| OwnerProof::NewKey {
+            challenge: c.message.clone(),
+            public_key: ANN_KEY.to_vec(),
+            signature: sign(ANN_KEY, &c.message),
+            credentials: None,
+        });
+        let first = service.su(1);
+        assert!(first.approved, "{}", first.reason);
+        assert_eq!(service.platform.steps(), vec![KeyStep::Create]);
+        assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+
+        // The challenge is bound to the account, the app and the request, and is fresh.
+        let challenges = service.platform.challenges.lock().unwrap().clone();
+        let text = String::from_utf8(challenges[0].message.clone()).unwrap();
+        assert!(text.contains(&format!("account {USER}\n")), "{text}");
+        assert!(text.contains(&format!("app {ASK_APP}\n")), "{text}");
+        assert!(text.contains("request 1\n"), "{text}");
+        assert!(text.contains("issued "), "{text}");
+
+        // A correct signature by the account's key passes.
+        service.platform.answering(|c| OwnerProof::Signed {
+            challenge: c.message.clone(),
+            signature: sign(ANN_KEY, &c.message),
+        });
+        let signed = service.su(2);
+        assert!(signed.approved, "{}", signed.reason);
+        assert!(
+            service
+                .last_line()
+                .contains("a signature by the account's key"),
+            "{}",
+            service.last_line()
+        );
+        let challenges = service.platform.challenges.lock().unwrap().clone();
+        assert_ne!(challenges[0].message, challenges[1].message);
+        assert_eq!(challenges[1].step, KeyStep::Sign);
+
+        // A bare "passed", as a program in the session could send, is refused.
+        service.platform.answering(|_| OwnerProof::Passed);
+        let bare = service.su(3);
+        assert!(!bare.approved);
+        assert!(bare.reason.contains("owner"), "{}", bare.reason);
+        assert!(
+            service.last_line().contains("no proof"),
+            "{}",
+            service.last_line()
+        );
+
+        // A replayed challenge, with the signature that once passed, is refused at once.
+        let used = challenges[1].message.clone();
+        let used_signature = sign(ANN_KEY, &used);
+        let before = service.platform.steps().len();
+        service.platform.answering(move |_| OwnerProof::Signed {
+            challenge: used.clone(),
+            signature: used_signature.clone(),
+        });
+        assert!(!service.su(4).approved);
+        assert_eq!(service.platform.steps().len(), before + 1);
+        assert!(
+            service.last_line().contains("already used"),
+            "{}",
+            service.last_line()
+        );
+
+        // A signature over another challenge, or by another account's key, does not verify:
+        // the service asks for the account's credentials, which the forger does not have.
+        for forged in [
+            sign(ANN_KEY, b"another challenge"),
+            sign(BOB_KEY, b"the challenge, signed by bob"),
+        ] {
+            let before = service.platform.steps().len();
+            let wrong_key = forged.clone();
+            let mut round = 0;
+            service.platform.answering(move |c| {
+                round += 1;
+                match round {
+                    1 => OwnerProof::Signed {
+                        challenge: c.message.clone(),
+                        signature: wrong_key.clone(),
+                    },
+                    _ => OwnerProof::Credentials {
+                        challenge: c.message.clone(),
+                        credentials: ann("wrong"),
+                    },
+                }
+            });
+            let refused = service.su(5);
+            assert!(!refused.approved);
+            assert_eq!(
+                service.platform.steps()[before..],
+                [KeyStep::Sign, KeyStep::Replace]
+            );
+            assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+        }
+        // ... and bob's key itself, signing the real challenge, is not ann's.
+        let before = service.platform.steps().len();
+        service.platform.answering(|c| match c.step {
+            KeyStep::Sign => OwnerProof::Signed {
+                challenge: c.message.clone(),
+                signature: sign(BOB_KEY, &c.message),
+            },
+            // Offering bob's key as ann's new one, without her credentials.
+            _ => OwnerProof::NewKey {
+                challenge: c.message.clone(),
+                public_key: BOB_KEY.to_vec(),
+                signature: sign(BOB_KEY, &c.message),
+                credentials: None,
+            },
+        });
+        assert!(!service.su(6).approved);
+        assert_eq!(
+            service.platform.steps()[before..],
+            [KeyStep::Sign, KeyStep::Replace]
+        );
+        assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+
+        // Hello was set up again, so the key that signs is not the registered one: the account's
+        // credentials are checked, then the new key replaces the old.
+        let before = service.platform.steps().len();
+        service.platform.answering(|c| match c.step {
+            KeyStep::Sign => OwnerProof::Signed {
+                challenge: c.message.clone(),
+                signature: sign(ANN_NEW_KEY, &c.message),
+            },
+            _ => OwnerProof::NewKey {
+                challenge: c.message.clone(),
+                public_key: ANN_NEW_KEY.to_vec(),
+                signature: sign(ANN_NEW_KEY, &c.message),
+                credentials: Some(ann("right")),
+            },
+        });
+        let replaced = service.su(7);
+        assert!(replaced.approved, "{}", replaced.reason);
+        assert_eq!(
+            service.platform.steps()[before..],
+            [KeyStep::Sign, KeyStep::Replace]
+        );
+        assert_eq!(service.key().as_deref(), Some(ANN_NEW_KEY));
+        assert_eq!(service.keys.checked.lock().unwrap().last().unwrap(), USER);
+
+        // A key the store no longer has asks the same: credentials, then a new key.
+        service.platform.answering(|c| match c.step {
+            KeyStep::Sign => OwnerProof::KeyMissing {
+                challenge: c.message.clone(),
+            },
+            _ => OwnerProof::NewKey {
+                challenge: c.message.clone(),
+                public_key: ANN_KEY.to_vec(),
+                signature: sign(ANN_KEY, &c.message),
+                credentials: Some(ann("right")),
+            },
+        });
+        assert!(service.su(8).approved);
+        assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+
+        // The new key with wrong credentials replaces nothing.
+        service.platform.answering(|c| match c.step {
+            KeyStep::Sign => OwnerProof::KeyMissing {
+                challenge: c.message.clone(),
+            },
+            _ => OwnerProof::NewKey {
+                challenge: c.message.clone(),
+                public_key: BOB_KEY.to_vec(),
+                signature: sign(BOB_KEY, &c.message),
+                credentials: Some(ann("wrong")),
+            },
+        });
+        assert!(!service.su(9).approved);
+        assert_eq!(service.key().as_deref(), Some(ANN_KEY));
+
+        // An account without Hello answers with its credentials, which the service checks.
+        service.platform.answering(|c| OwnerProof::Credentials {
+            challenge: c.message.clone(),
+            credentials: ann("right"),
+        });
+        assert!(service.su(10).approved);
+        assert!(
+            service
+                .last_line()
+                .contains("the account's own credentials"),
+            "{}",
+            service.last_line()
+        );
+        service.platform.answering(|c| OwnerProof::Credentials {
+            challenge: c.message.clone(),
+            credentials: ann("wrong"),
+        });
+        assert!(!service.su(11).approved);
+
+        // A check the person refused stays refused.
+        service
+            .platform
+            .answering(|_| OwnerProof::Failed(PromptAnswer::Cancelled));
+        assert!(!service.su(12).approved);
+    }
+
+    #[test]
+    fn fr35_a_proof_crosses_a_process_boundary_intact() {
+        let challenge = OwnerChallenge {
+            step: KeyStep::Replace,
+            message: b"challenge".to_vec(),
+        };
+        assert_eq!(
+            OwnerChallenge::decode(&challenge.encode()),
+            Some(challenge.clone())
+        );
+        for proof in [
+            OwnerProof::Signed {
+                challenge: b"c".to_vec(),
+                signature: b"s".to_vec(),
+            },
+            OwnerProof::NewKey {
+                challenge: b"c".to_vec(),
+                public_key: b"k".to_vec(),
+                signature: b"s".to_vec(),
+                credentials: None,
+            },
+            OwnerProof::NewKey {
+                challenge: b"c".to_vec(),
+                public_key: b"k".to_vec(),
+                signature: b"s".to_vec(),
+                credentials: Some(ann("right")),
+            },
+            OwnerProof::Credentials {
+                challenge: b"c".to_vec(),
+                credentials: ann("right"),
+            },
+            OwnerProof::KeyMissing {
+                challenge: b"c".to_vec(),
+            },
+        ] {
+            let frame = proof.encode().unwrap();
+            assert_eq!(OwnerProof::decode(&frame), Some(proof));
+            // A frame cut short, or with bytes after it, is no proof.
+            assert_eq!(OwnerProof::decode(&frame[..frame.len() - 1]), None);
+            assert_eq!(OwnerProof::decode(&[frame.as_slice(), b"x"].concat()), None);
+        }
+        // "Passed" cannot be sent at all.
+        assert_eq!(OwnerProof::Passed.encode(), None);
+        // A password's Debug says nothing of it.
+        assert_eq!(
+            format!("{:?}", Password::new(b"right".to_vec())),
+            "Password(..)"
+        );
+    }
+}
