@@ -4,10 +4,20 @@
 //!
 //! What each frame shows, and when one is due, is `dsa_host_core::compositor::boot_animation`,
 //! which every host shares; the fade, the window's size and where its title bar band is are
-//! `dsa_host_core::compositor::boot_splash`. This only draws core's commands: one window of the
-//! app's name and icon (so the taskbar shows the app), whose client area is a child window
-//! named with what the window used to say ("Starting Android..."), so a screen reader still
-//! reads it although nothing of it is written on the screen. A frame timer runs only while the
+//! `dsa_host_core::compositor::boot_splash`. This only draws core's commands: one window
+//! titled that Android is starting, whose client area is a child window named with what the
+//! window used to say ("Starting Android..."), so a screen reader still reads it although
+//! nothing of it is written on the screen.
+//!
+//! The window closes when the app's own window opens, so it does not show the app: it carries
+//! core's green robot head (`dsa_host_core::compositor::robot_head`), in its band and as its
+//! small and big icon, drawn from the same geometry at the sizes Windows uses at the window's
+//! DPI when it opens and again on `WM_DPICHANGED`. It stands on a taskbar button of its own:
+//! the window's own AppUserModelID (core's `TaskbarItem::BootSplash`) sets it apart from the
+//! app's, which the process carries, so the robot shows on the taskbar, and the app's button
+//! appears beside it when the app's window opens. The button cannot be pinned, as nothing
+//! could be started from it, and the window's properties are cleared before it is destroyed,
+//! as the shell asks. A frame timer runs only while the
 //! animation moves and the window can be seen: it stops when the window is minimized, and
 //! never starts when the user turned animations off (the first frame then stands still). The
 //! fade out goes through DWM's window opacity, so no frame is drawn for it at all. Once the
@@ -18,7 +28,7 @@
 //! button, its shadow, its rounded corners, its system menu (Alt+Space) and Alt+F4, and only
 //! the caption is taken away: `WM_NCCALCSIZE` makes the client area reach the window's top
 //! edge, the animation fills it from there, and the band at the top is drawn over the
-//! animation with core's caption code: the app's icon and name at the left, minimize and
+//! animation with core's caption code: the robot head and the title at the left, minimize and
 //! close at the right, in the tone the animation's background calls for. `WM_NCHITTEST`
 //! answers the band as Windows' caption (`HTCAPTION`, so dragging it moves the window), the
 //! icon as `HTSYSMENU` and the buttons with their codes; the buttons are pressed here, on the
@@ -28,7 +38,8 @@
 //! ([`run_preview`], `dsa-app-window.exe --boot-animation`): titled and named as core's
 //! [`SplashPurpose::Preview`] says, it loops until the user closes it (the close button,
 //! Alt+F4 or Esc), goes at once without the fade, and the program ends with it. Its size, its
-//! frames, its frame timer and its theme are the waiting window's.
+//! frames, its frame timer, its theme, its band's robot head and its taskbar button are the
+//! waiting window's.
 //!
 //! Other threads reach the window only through its [`SplashControl`]: asking it to close, or
 //! to close after a while if nothing closes it sooner, posts one message to the window's
@@ -41,10 +52,10 @@ use std::time::{Duration, Instant};
 use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, FrameStats};
 use dsa_host_core::compositor::boot_splash::{self, SplashLayout, SplashPurpose};
 use dsa_host_core::compositor::caption::{
-    paint_title_bar, title_bar_hit, BandSample, CaptionButton, CaptionHit, CaptionLayout,
-    CaptionPalette, CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
+    paint_title_bar, title_bar_hit, CaptionButton, CaptionHit, CaptionLayout, CaptionPalette,
+    CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
 };
-use dsa_host_core::compositor::caption_icon::{self, IconLook};
+use dsa_host_core::compositor::robot_head;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -65,22 +76,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE,
-    HTCAPTION, HTCLIENT, HTCLOSE, HTMINBUTTON, HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING,
-    LWA_ALPHA, MSG, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED,
-    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETTITLEBARINFOEX, WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
-    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW, MoveWindow, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HTCAPTION,
+    HTCLIENT, HTCLOSE, HTMINBUTTON, HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING, LWA_ALPHA, MSG,
+    NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED, SPI_GETCLIENTAREAANIMATION,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, TITLEBARINFOEX,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETTITLEBARINFOEX,
+    WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
-use super::caption::{
-    palette, standard_frame, title_bar_height, title_bar_rects, title_icon, title_mask,
-};
+use super::caption::{palette, standard_frame, title_bar_height, title_bar_rects, title_mask};
+use super::live_icon::WindowIcons;
 use crate::compositor::log::{note, CompositorLogger};
 
 /// The class of the window shown while the app is being opened.
@@ -88,9 +98,6 @@ const STARTING_CLASS: &str = "DsaStartingApp";
 
 /// The class of its client area, which draws the animation and carries the accessible name.
 const SPLASH_CLASS: &str = "DsaStartingSplash";
-
-/// The program's own icon: the app's, in an app's copy of the window host.
-const ICON_ID: usize = 1;
 
 /// The timer that draws the animation's next frame.
 const FRAME_TIMER: usize = 1;
@@ -200,10 +207,10 @@ struct Band {
     generation: u64,
 }
 
-/// The app's logo and whole icon, with the side they were read at.
-type TitleIcon = (u32, Option<Vec<u8>>, Option<Vec<u8>>);
+/// The band's robot head, with the side and the eye colour it was drawn at.
+type BandIcon = ((u32, [u8; 3]), Vec<u8>);
 
-/// The app's name laid out as coverage, with the box and DPI it was laid out for.
+/// The title laid out as coverage, with the box and DPI it was laid out for.
 type TitleText = ((u32, u32), u32, Option<Vec<u8>>);
 
 /// What the window's thread keeps while it is open.
@@ -221,7 +228,8 @@ struct State {
     stats: FrameStats,
     child: HWND,
     logger: Option<Arc<CompositorLogger>>,
-    /// The app's name, which the band shows.
+    /// The window's title, which the band shows: that Android is starting, or the
+    /// animation's name for the preview.
     title: String,
     /// The caption button the pointer is over, and the one it presses.
     hovered: Option<CaptionButton>,
@@ -230,10 +238,11 @@ struct State {
     active: bool,
     /// Whether Windows will say when the pointer leaves the non-client area.
     tracking: bool,
-    /// The app's logo and whole icon at the side they were read at.
-    icon: Option<TitleIcon>,
-    /// How the icon was last drawn: bare, or on a plate over a band it would vanish into.
-    icon_look: Option<IconLook>,
+    /// The band's robot head as last drawn.
+    icon: Option<BandIcon>,
+    /// The window's small and big icons, the robot head at the window's DPI; kept while they
+    /// are the window's.
+    window_icons: Option<WindowIcons>,
     /// The name as last laid out, with the box and DPI it was laid out for.
     text: Option<TitleText>,
     band: Option<Band>,
@@ -399,20 +408,18 @@ unsafe fn style_frame(hwnd: HWND, dark: bool) {
 /// the waiting window, titled with the animation's name in the user's language, which starts
 /// nothing. What it showed goes to `logger`.
 pub fn run_preview(logger: Option<Arc<CompositorLogger>>) {
-    let purpose = SplashPurpose::Preview;
-    let title = purpose.title("", crate::ui_language::user_language());
-    run(&title, purpose, Arc::default(), logger);
+    run(SplashPurpose::Preview, Arc::default(), logger);
 }
 
-/// Runs the window, titled `title`, for `purpose` on the calling thread until it is closed;
-/// other threads close it through `control`. What it shows and how long its frames took is
-/// written to `logger`.
+/// Runs the window for `purpose` on the calling thread until it is closed, titled as core's
+/// [`SplashPurpose::title`] says in the user's language; other threads close it through
+/// `control`. What it shows and how long its frames took is written to `logger`.
 pub fn run(
-    title: &str,
     purpose: SplashPurpose,
     control: Arc<SplashControl>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
+    let title = purpose.title(crate::ui_language::user_language());
     let Some(window) = open(title, purpose, &control, logger) else {
         return;
     };
@@ -449,7 +456,7 @@ fn open(
     use_monitor_dpi();
     let class = wide(STARTING_CLASS);
     let splash_class = wide(SPLASH_CLASS);
-    let app_name = title.to_string();
+    let band_title = title.to_string();
     let title = wide(title);
     let name = wide(purpose.accessible_name(crate::ui_language::user_language()));
     let animation = match boot_animation::embedded() {
@@ -465,7 +472,9 @@ fn open(
     // SAFETY: plain Win32 calls on this thread's own windows; the strings outlive them.
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
-        let icon = LoadIconW(module, ICON_ID as *const u16);
+        // No class icon: the window's own icons, the robot head drawn at its DPI, are given
+        // once it is made, so the app's icon never stands on its button.
+        let icon = std::ptr::null_mut();
         let cursor = LoadCursorW(std::ptr::null_mut(), IDC_APPSTARTING);
         let frame_class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -511,13 +520,13 @@ fn open(
                 stats: FrameStats::default(),
                 child: std::ptr::null_mut(),
                 logger,
-                title: app_name,
+                title: band_title,
                 hovered: None,
                 pressed: None,
                 active: true,
                 tracking: false,
                 icon: None,
-                icon_look: None,
+                window_icons: None,
                 text: None,
                 band: None,
                 control: Arc::clone(control),
@@ -547,6 +556,16 @@ fn open(
         // changes it.
         let dpi = GetDpiForWindow(window).max(96);
         with_state(|state| state.dpi = dpi);
+        // Before it is shown: its own taskbar button, and the robot head as its icons.
+        if let Err(why) = taskbar_item(window, Some(purpose.taskbar_item().name())) {
+            with_state(|state| {
+                note(
+                    state.logger.as_deref(),
+                    &format!("the starting window shares the app's taskbar button: {why}"),
+                )
+            });
+        }
+        use_robot_icons(window, dpi);
         let outer = outer_size(dpi);
         // The frame is worked out again, so the client area reaches the window's top edge.
         SetWindowPos(
@@ -610,6 +629,103 @@ fn outer_size(dpi: u32) -> (i32, i32) {
         width as i32 + left.max(0) + right.max(0),
         height as i32 + bottom.max(0),
     )
+}
+
+/// Gives the window `hwnd` the robot head as its small and big icons, drawn from core's
+/// geometry at the sizes Windows uses at `dpi`; the icons it had before go once these replace
+/// them. Called when the window opens and when its DPI changes, the only times they change.
+fn use_robot_icons(hwnd: HWND, dpi: u32) {
+    // SAFETY: this thread's window.
+    let icons = unsafe { super::live_icon::apply_drawn(hwnd, dpi, robot_head::paint_straight) };
+    if icons.is_some() {
+        with_state(|state| state.window_icons = icons);
+    }
+}
+
+/// Puts the window `hwnd` on a taskbar button of its own, the one named `name` (through
+/// the AppUserModelID an app's would have, from [`crate::start_menu::app_user_model_id`]), and
+/// keeps that button from being pinned, as nothing could be started from it. `None` clears
+/// both, which the shell asks of a window before it is destroyed.
+fn taskbar_item(hwnd: HWND, name: Option<&str>) -> Result<(), String> {
+    use std::mem::ManuallyDrop;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{PROPERTYKEY, VARIANT_BOOL};
+    use windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Variant::{VARENUM, VT_BOOL, VT_LPWSTR};
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+    /// `System.AppUserModel.ID` and `System.AppUserModel.PreventPinning`.
+    const FORMAT: windows::core::GUID =
+        windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3);
+    const ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: FORMAT,
+        pid: 5,
+    };
+    const PREVENT_PINNING: PROPERTYKEY = PROPERTYKEY {
+        fmtid: FORMAT,
+        pid: 9,
+    };
+    // A value that borrows what it points at: never cleared, so nothing it borrows is freed.
+    fn value(vt: VARENUM, inner: PROPVARIANT_0_0_0) -> ManuallyDrop<PROPVARIANT> {
+        ManuallyDrop::new(PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: inner,
+                }),
+            },
+        })
+    }
+    let id = name.map(|name| wide(&crate::start_menu::app_user_model_id(name)));
+    let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
+    crate::compositor::widgets::png::with_com(|| {
+        // SAFETY: COM calls on this thread's window; each value borrows `id`, which outlives
+        // the calls, and the store keeps copies.
+        unsafe {
+            let store: IPropertyStore =
+                SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(hwnd))
+                    .map_err(|e| fail("the window's properties", e))?;
+            match &id {
+                // Pinning is ruled out before the ID is given, as the shell asks.
+                Some(id) => {
+                    let pinning = value(
+                        VT_BOOL,
+                        PROPVARIANT_0_0_0 {
+                            boolVal: VARIANT_BOOL(-1),
+                        },
+                    );
+                    store
+                        .SetValue(&PREVENT_PINNING, &*pinning)
+                        .map_err(|e| fail("the button's pinning", e))?;
+                    let id = value(
+                        VT_LPWSTR,
+                        PROPVARIANT_0_0_0 {
+                            pwszVal: PWSTR(id.as_ptr() as *mut u16),
+                        },
+                    );
+                    store
+                        .SetValue(&ID, &*id)
+                        .map_err(|e| fail("the window's app ID", e))?;
+                }
+                None => {
+                    let empty = PROPVARIANT::default();
+                    store
+                        .SetValue(&ID, &empty)
+                        .map_err(|e| fail("the window's app ID", e))?;
+                    store
+                        .SetValue(&PREVENT_PINNING, &empty)
+                        .map_err(|e| fail("the button's pinning", e))?;
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 /// The button a hit test code names; the band has no maximize button.
@@ -832,6 +948,8 @@ unsafe extern "system" fn window_proc(
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            // The window's icons, drawn again at the sizes of the new DPI.
+            use_robot_icons(hwnd, dpi);
             // Drawn again at the new DPI even when the size in pixels came out the same.
             invalidate(hwnd);
             0
@@ -945,6 +1063,15 @@ unsafe extern "system" fn window_proc(
         WM_DESTROY => {
             // No ask reaches the window from here on, so its handle is never posted to again.
             with_state(|state| state.control.gone());
+            // The shell asks for the window's own properties to be cleared before it goes.
+            if let Err(why) = taskbar_item(hwnd, None) {
+                with_state(|state| {
+                    note(
+                        state.logger.as_deref(),
+                        &format!("the starting window's taskbar button was not cleared: {why}"),
+                    )
+                });
+            }
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
             0
@@ -1005,7 +1132,7 @@ unsafe extern "system" fn splash_proc(
     }
 }
 
-/// Paints the band again when something it shows changed: the app's icon and name at the
+/// Paints the band again when something it shows changed: the robot head and the title at the
 /// left and minimize and close at the right, over the animation, in the tone its background
 /// calls for (the high contrast theme's colours under high contrast).
 ///
@@ -1030,37 +1157,19 @@ unsafe fn refresh_band(state: &mut State) {
     if state.band.as_ref().map(|band| band.key) == Some(key) {
         return;
     }
-    // The icon, read once for each side, and drawn bare unless it would vanish into the band.
+    // The robot head at the size a task window's app icon has at this DPI, its eyes in the
+    // band's background (the high contrast theme's under high contrast), drawn again only when
+    // either changes.
     let side = layout.icon;
-    if state.icon.as_ref().map(|(at, ..)| *at) != Some(side) {
-        let (logo, whole) = title_icon(ICON_ID, side);
-        state.icon = Some((side, logo, whole));
-    }
-    let [r, g, b] = boot_splash::background(state.dark);
-    // Under high contrast the band is the theme's colour.
-    let fill = if palette.rest >> 24 != 0 {
-        palette.rest
+    let eyes = if palette.rest >> 24 != 0 {
+        let rest = palette.rest;
+        [(rest >> 16) as u8, (rest >> 8) as u8, rest as u8]
     } else {
-        0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+        boot_splash::background(state.dark)
     };
-    let background = caption_icon::background_luminance(
-        BandSample {
-            fill: Some(fill),
-            ..BandSample::default()
-        },
-        false,
-        tone,
-    );
-    let icon = state.icon.as_ref().and_then(|(_, logo, whole)| {
-        caption_icon::choose(
-            logo.as_deref(),
-            whole.as_deref(),
-            side,
-            background,
-            state.icon_look,
-        )
-    });
-    state.icon_look = icon.as_ref().map(|(look, _)| *look);
+    if state.icon.as_ref().map(|(at, _)| *at) != Some((side, eyes)) {
+        state.icon = Some(((side, eyes), state.purpose.band_icon(side, eyes)));
+    }
     let title = match layout.title_rect() {
         Some((_, _, width, height)) => {
             let at = ((width, height), state.dpi);
@@ -1075,7 +1184,7 @@ unsafe fn refresh_band(state: &mut State) {
     };
     let content = TitleBarContent {
         fill: None,
-        icon: icon.as_ref().map(|(_, pixels)| pixels.as_slice()),
+        icon: state.icon.as_ref().map(|(_, pixels)| pixels.as_slice()),
         title: title.as_deref(),
         app_drawn: false,
         back: None,
@@ -1435,7 +1544,7 @@ mod tests {
     /// window program's own threads do.
     fn open_hidden() -> HWND {
         open(
-            "Clock",
+            SplashPurpose::Launch.title(crate::ui_language::user_language()),
             SplashPurpose::Launch,
             &Arc::new(SplashControl::default()),
             None,
@@ -1521,5 +1630,75 @@ mod tests {
         control.ask(|asked| asked.close = true, |window| posted.push(window));
         assert_eq!(posted, vec![42]);
         assert!(control.asked().close);
+    }
+
+    /// The window `window`'s own AppUserModelID, if it has one.
+    fn window_app_id(window: HWND) -> Option<String> {
+        use windows::Win32::Foundation::PROPERTYKEY;
+        use windows::Win32::UI::Shell::PropertiesSystem::{
+            IPropertyStore, SHGetPropertyStoreForWindow,
+        };
+        const ID: PROPERTYKEY = PROPERTYKEY {
+            fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+            pid: 5,
+        };
+        crate::compositor::widgets::png::with_com(|| {
+            // SAFETY: COM calls on this thread's window; the value is read, then dropped.
+            unsafe {
+                let store: IPropertyStore =
+                    SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(window)).ok()?;
+                let value = store.GetValue(&ID).ok()?;
+                let inner = &value.Anonymous.Anonymous;
+                if inner.vt != windows::Win32::System::Variant::VT_LPWSTR {
+                    return None;
+                }
+                inner.Anonymous.pwszVal.to_string().ok()
+            }
+        })
+    }
+
+    #[test]
+    fn fr7_waiting_window_stands_on_its_own_taskbar_button_with_the_robot_icon() {
+        use dsa_host_core::compositor::boot_splash::TaskbarItem;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, ICON_BIG, ICON_SMALL, WM_GETICON,
+        };
+        let window = open_hidden();
+        // Its own ID, never the app's.
+        let own = crate::start_menu::app_user_model_id(TaskbarItem::BootSplash.name());
+        assert_eq!(window_app_id(window).as_deref(), Some(own.as_str()));
+        assert_ne!(
+            own,
+            crate::start_menu::app_user_model_id("com.example.notes")
+        );
+        // Its small and big icons are the robot head's, drawn for its DPI.
+        for kind in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: this thread's window.
+            let icon = unsafe { SendMessageW(window, WM_GETICON, kind as WPARAM, 0) };
+            assert_ne!(icon, 0, "the window has no icon of kind {kind}");
+        }
+        assert!(with_state(|state| state
+            .window_icons
+            .as_ref()
+            .is_some_and(WindowIcons::is_complete))
+        .unwrap_or(false));
+        // The band shows the robot head at the size a task window's app icon has.
+        let side = with_state(|state| state.layout().title_bar.icon).expect("state");
+        let drawn = with_state(|state| {
+            // SAFETY: on the window's thread.
+            unsafe { refresh_band(state) };
+            state
+                .icon
+                .as_ref()
+                .map(|((at, eyes), pixels)| (*at, *eyes, pixels.clone()))
+        })
+        .flatten()
+        .expect("the band's icon");
+        assert_eq!(drawn.0, side);
+        assert_eq!(drawn.2, robot_head::paint(side, Some(drawn.1)));
+        // Its properties are cleared before it goes.
+        assert!(taskbar_item(window, None).is_ok());
+        assert_eq!(window_app_id(window), None);
+        close(window);
     }
 }

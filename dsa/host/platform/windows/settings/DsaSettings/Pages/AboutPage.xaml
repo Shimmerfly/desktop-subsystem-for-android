@@ -75,6 +75,7 @@
 
                 <TextBlock Text="{l:Text AboutIndependent.Text}" Style="{StaticResource Note}" Margin="1,16,0,0" />
                 <TextBlock Text="{l:Text AboutTrademark.Text}" Style="{StaticResource Note}" />
+                <TextBlock Text="{l:Text AboutRobotAttribution.Text}" Style="{StaticResource Note}" />
             </StackPanel>
         </ScrollViewer>
     </Grid>

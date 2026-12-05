@@ -1036,6 +1036,10 @@ Non è affiliato, approvato o sponsorizzato da Microsoft o Google.</value>
   <data name="AboutTrademark.Text" xml:space="preserve">
     <value>Android è un marchio di Google LLC.</value>
   </data>
+  <data name="AboutRobotAttribution.Text" xml:space="preserve">
+    <value>The Android robot is reproduced or modified from work created and shared by Google
+and used according to terms described in the Creative Commons 3.0 Attribution License.</value>
+  </data>
   <data name="FolderMissingTitle" xml:space="preserve">
     <value>Impossibile aprire la cartella</value>
   </data>

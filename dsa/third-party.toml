@@ -42,11 +42,12 @@ allow = [
 ]
 weak_copyleft = ["MS-RL"]
 separate_program = ["GPL-2.0-only", "GPL-2.0-only WITH Linux-syscall-note", "GPL-2.0-or-later"]
-# Map data the host reads, which no program links: allowed with distribution = "data" and the
-# attribution the licence asks for in `notice`, which the third-party notice carries.
-# LicenseRef-KOGL-Type-1 is the Korea Open Government License Type 1 (source indication);
-# LicenseRef-Public-Domain is data its makers put in the public domain.
-data = ["CC-BY-4.0", "LicenseRef-KOGL-Type-1", "LicenseRef-Public-Domain"]
+# Map data the host reads, and artwork the host draws, which no program links as code: allowed
+# with distribution = "data" and the attribution the licence asks for in `notice`, which the
+# third-party notice carries. LicenseRef-KOGL-Type-1 is the Korea Open Government License Type
+# 1 (source indication); LicenseRef-Public-Domain is data its makers put in the public domain;
+# CC-BY-3.0 is the licence Google shares the Android robot under.
+data = ["CC-BY-3.0", "CC-BY-4.0", "LicenseRef-KOGL-Type-1", "LicenseRef-Public-Domain"]
 
 # The setup program (setup.exe and DsaSetup.exe).
 
@@ -422,3 +423,15 @@ distribution = "data"
 modified = true
 source = "https://www.naturalearthdata.com/"
 notice = "Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Natural Earth is in the public domain (https://www.naturalearthdata.com/about/terms-of-use/)."
+
+# The artwork the window shown while Android starts carries: the green robot head in its title
+# bar and on its taskbar or Dock item, drawn from geometry in dsa/host/core (robot_head.rs).
+
+[[component]]
+name = "Android robot"
+license = "CC-BY-3.0"
+part = "art"
+distribution = "data"
+modified = true
+source = "https://developer.android.com/distribute/marketing-tools/brand-guidelines"
+notice = "The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License."

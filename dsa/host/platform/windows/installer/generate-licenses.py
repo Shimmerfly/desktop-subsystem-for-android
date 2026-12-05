@@ -689,6 +689,8 @@ PART_TITLES = {
     "linux": "Linux host's VM (/usr/lib/dsa/bin/crosvm and passt)",
     "data": "Address data (geodata\\address-boundaries.bin, /usr/lib/dsa/geodata, "
             "DSA.app/Contents/Resources/geodata)",
+    "art": "Artwork the window shown while Android starts carries (drawn by dsa-app-window and "
+           "dsa-compositor)",
 }
 DISTRIBUTIONS = {"linked", "build-only", "aggregate", "separate-program", "data"}
 
@@ -983,6 +985,8 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "Desktop Subsystem for Android is an independent open source project. It is not",
         "affiliated with, endorsed by or sponsored by Microsoft or Google.",
         "Android is a trademark of Google LLC.",
+        "The Android robot is reproduced or modified from work created and shared by Google",
+        "and used according to terms described in the Creative Commons 3.0 Attribution License.",
         "",
         "--------------------------------------------------------------------------------",
         "THIRD-PARTY COMPONENTS AND LICENSES",

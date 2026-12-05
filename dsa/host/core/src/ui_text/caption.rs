@@ -52,6 +52,29 @@ pub fn starting_android(language: UiLanguage) -> &'static str {
     }
 }
 
+/// The title of the window shown while an app waits for Android to start, in `language`: what
+/// its title bar band, its taskbar or Dock item and the window switcher show. The window closes
+/// when the app's own window opens, so it names neither the app nor its icon; it says that
+/// Android is starting.
+pub fn starting_android_title(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::English => "Starting Android",
+        UiLanguage::Korean => "Android 시작 중",
+        UiLanguage::Japanese => "Android を起動中",
+        UiLanguage::ChineseSimplified => "正在启动 Android",
+        UiLanguage::ChineseTraditional => "正在啟動 Android",
+        UiLanguage::Spanish => "Iniciando Android",
+        UiLanguage::French => "Démarrage d'Android",
+        UiLanguage::German => "Android wird gestartet",
+        UiLanguage::PortugueseBrazil => "Iniciando o Android",
+        UiLanguage::Russian => "Запуск Android",
+        UiLanguage::Italian => "Avvio di Android",
+        UiLanguage::Vietnamese => "Đang khởi động Android",
+        UiLanguage::Indonesian => "Memulai Android",
+        UiLanguage::Turkish => "Android başlatılıyor",
+    }
+}
+
 /// The name of the window that plays the boot animation on its own, opened from the settings
 /// app's About page, in `language`: its title and what it says to a screen reader. It starts
 /// nothing, so it does not say that Android is starting.
