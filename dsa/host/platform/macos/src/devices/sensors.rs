@@ -1,18 +1,36 @@
 //! The Mac's motion, light and environment sensors, as the guest's sensor HAL asks for them.
 //!
-//! A Mac has no sensor of the kinds the guest can have that macOS lets a program read:
+//! A Mac has no sensor of the kinds the guest can have that macOS lets a program read. Each
+//! is checked against the platforms Apple's documentation lists for the interface (the
+//! `platforms` of its page, which leaves out macOS where the interface is not there; "Mac
+//! Catalyst" is an iPad app on a Mac, which reports the sensor unavailable):
 //!
-//! - accelerometer, gyroscope, orientation: Core Motion's device motion
-//!   (`CMMotionManager`) is not available on macOS, only on iOS, iPadOS, watchOS, visionOS
-//!   and Mac Catalyst, where a Mac reports it unavailable;
-//! - magnetometer: the same `CMMotionManager`, and no Mac carries one;
-//! - barometer: Core Motion's `CMAltimeter` has the same availability, and no Mac carries
-//!   one;
-//! - proximity: only UIKit's `UIDevice.proximityMonitoringEnabled`, an iOS interface, and no
-//!   Mac carries one;
-//! - hinge angle: recent MacBooks measure the lid's angle with a sensor, but Apple documents
-//!   no interface for it; the one known way to read it is a vendor-specific HID report, asked
-//!   for over and over, which is neither public nor an event;
+//! - accelerometer, gyroscope, orientation: Core Motion's `CMMotionManager`, listed for iOS,
+//!   iPadOS, Mac Catalyst, visionOS and watchOS, not macOS
+//!   (<https://developer.apple.com/documentation/coremotion/cmmotionmanager>);
+//! - magnetometer: the same `CMMotionManager`, whose `isMagnetometerAvailable` and
+//!   `startMagnetometerUpdates(to:withHandler:)` are listed for iOS, iPadOS, Mac Catalyst and
+//!   watchOS only. `CMMagnetometerData` is listed for macOS 10.15, but no macOS interface
+//!   produces it (<https://developer.apple.com/documentation/coremotion/cmmotionmanager/ismagnetometeravailable>);
+//! - barometer: Core Motion's `CMAltimeter`, `isRelativeAltitudeAvailable()` and
+//!   `CMAltitudeData` are listed for iOS, iPadOS, Mac Catalyst and watchOS, and
+//!   `CMAbsoluteAltitudeData` for those and visionOS, never macOS
+//!   (<https://developer.apple.com/documentation/coremotion/cmaltimeter>);
+//! - proximity: UIKit's `UIDevice.isProximityMonitoringEnabled` and `proximityState`,
+//!   listed for iOS, iPadOS, Mac Catalyst, tvOS and visionOS, not macOS
+//!   (<https://developer.apple.com/documentation/uikit/uidevice/isproximitymonitoringenabled>).
+//!   `CMHeadphoneMotionManager` is on macOS 14, but it reports the motion of headphones, not
+//!   of the Mac;
+//! - hinge angle: MacBooks since the 2019 16-inch MacBook Pro measure the lid's angle, but
+//!   Apple documents no interface for it. The device answers on IOKit's HID interface
+//!   (Apple's vendor 0x05AC, product 0x8104, the sensor page's orientation usage), and the
+//!   one known reader (github.com/samhenrigold/LidAngleSensor) asks it for feature report 1
+//!   with `IOHIDDeviceGetReport` 30 times a second. Apple's page for that call says it
+//!   blocks until the device answers and is meant for feature reports; a change arrives only
+//!   as an input report (`IOHIDDeviceRegisterInputReportCallback`), and none is documented or
+//!   known for this device. Android reports a hinge only when its angle changes, so a reader
+//!   that asks over and over would wake the Mac for an angle that rarely moves; it is not
+//!   done (<https://developer.apple.com/documentation/iokit/1588659-iohiddevicegetreport>);
 //! - light: the ambient light sensor has no public interface.
 //!
 //! So the sensor port is served, and the guest is told the truth: this computer lends it no
