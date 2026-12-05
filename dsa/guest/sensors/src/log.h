@@ -15,8 +15,7 @@
 // Off Android (the tests), to standard error.
 #include <cstdio>
 
-#define SENSORS_LOGE(...) (std::fprintf(stderr, __VA_ARGS__), std::fputc('
-', stderr))
+#define SENSORS_LOGE(...) (std::fprintf(stderr, __VA_ARGS__), std::fputc('\n', stderr))
 #define SENSORS_LOGW(...) SENSORS_LOGE(__VA_ARGS__)
 #define SENSORS_LOGI(...) SENSORS_LOGE(__VA_ARGS__)
 #endif
