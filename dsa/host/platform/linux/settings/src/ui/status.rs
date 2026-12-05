@@ -316,10 +316,16 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     limit_group.add(&limit.row);
     page.add(&limit_group);
 
-    let refresh_now = {
+    // One read at a time: a tick that comes while the last read still runs is let pass.
+    let asking = Rc::new(std::cell::Cell::new(false));
+    let read_memory: Rc<dyn Fn()> = {
         let ctx = ctx.clone();
         let page = page.clone();
         Rc::new(move || {
+            if asking.replace(true) {
+                return;
+            }
+            let asking = asking.clone();
             let page = page.clone();
             let (host_rows, guest_rows) = (host_rows.clone(), guest_rows.clone());
             let (kernel_rows, process_rows) = (kernel_rows.clone(), process_rows.clone());
@@ -330,6 +336,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                 &ctx,
                 |c| c.memory(),
                 move |r| {
+                    asking.set(false);
                     page.show_failure(&tr("The memory could not be measured"), r.as_ref().err());
                     host_rows.clear();
                     guest_rows.clear();
@@ -395,6 +402,11 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                     process_rows.group.set_visible(memory.guest.is_some());
                 },
             );
+        })
+    };
+    let read_limit = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
             let limit = limit.clone();
             let current_limit = current_limit.clone();
             request(
@@ -416,10 +428,17 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
         })
     };
     {
-        let refresh_now = refresh_now.clone();
-        refresh.connect_clicked(move |_| refresh_now());
+        let (read_memory, read_limit) = (read_memory.clone(), read_limit.clone());
+        refresh.connect_clicked(move |_| {
+            read_memory();
+            read_limit();
+        });
     }
-    refresh_now();
+    // The numbers are live: read when the page is seen and then once a second while it stays
+    // seen, and not at all while it is left or its window is minimised or hidden. The memory
+    // limit is read once, when the page is made, and again with Refresh.
+    live(&page.root, read_memory);
+    read_limit();
     page.root.clone().upcast()
 }
 

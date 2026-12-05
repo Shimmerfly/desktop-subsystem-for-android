@@ -663,3 +663,83 @@ fn tell(line: &serde_json::Value) {
         told(&news);
     }
 }
+
+/// Keeps a page of live numbers current while it is seen ([`view::LiveRefresh`]): `tick` runs
+/// at once when `widget` is mapped in a window that is not suspended, then every
+/// [`view::LIVE_REFRESH`] while that holds, and the timer is removed the moment the widget is
+/// unmapped or its window is suspended (minimised, hidden or fully covered; GTK's
+/// `GtkWindow:suspended`). The widget's and its window's own signals drive it.
+pub fn live(widget: &impl IsA<gtk::Widget>, tick: Rc<dyn Fn()>) {
+    struct Live {
+        rule: view::LiveRefresh,
+        timer: Option<glib::SourceId>,
+        window: Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>,
+    }
+    let state = Rc::new(RefCell::new(Live {
+        rule: view::LiveRefresh::default(),
+        timer: None,
+        window: None,
+    }));
+    let widget = widget.upcast_ref::<gtk::Widget>().clone();
+
+    let update: Rc<dyn Fn(&gtk::Widget)> = {
+        let (state, tick) = (state.clone(), tick.clone());
+        Rc::new(move |widget: &gtk::Widget| {
+            let suspended = widget
+                .root()
+                .and_downcast::<gtk::Window>()
+                .is_none_or(|w| w.is_suspended());
+            let step = state.borrow_mut().rule.seen(widget.is_mapped(), suspended);
+            match step {
+                view::LiveStep::Start => {
+                    let tick = tick.clone();
+                    let timer = glib::timeout_add_local(view::LIVE_REFRESH, move || {
+                        tick();
+                        glib::ControlFlow::Continue
+                    });
+                    state.borrow_mut().timer = Some(timer);
+                    tick();
+                }
+                view::LiveStep::Stop => {
+                    if let Some(timer) = state.borrow_mut().timer.take() {
+                        timer.remove();
+                    }
+                }
+                view::LiveStep::Keep => {}
+            }
+        })
+    };
+
+    {
+        let (state, update) = (state.clone(), update.clone());
+        widget.connect_map(move |widget| {
+            if let Some(window) = widget.root().and_downcast::<gtk::Window>() {
+                let weak = widget.downgrade();
+                let update = update.clone();
+                let handler = window.connect_suspended_notify(move |_| {
+                    if let Some(widget) = weak.upgrade() {
+                        update(&widget);
+                    }
+                });
+                if let Some((old, handler)) = state
+                    .borrow_mut()
+                    .window
+                    .replace((window.downgrade(), handler))
+                {
+                    if let Some(old) = old.upgrade() {
+                        old.disconnect(handler);
+                    }
+                }
+            }
+            update(widget);
+        });
+    }
+    widget.connect_unmap(move |widget| {
+        if let Some((window, handler)) = state.borrow_mut().window.take() {
+            if let Some(window) = window.upgrade() {
+                window.disconnect(handler);
+            }
+        }
+        update(widget);
+    });
+}

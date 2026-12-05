@@ -1922,3 +1922,48 @@ pub fn last_reason_text(reason: &str, lang: dsa_host_core::ui_language::UiLangua
 pub fn session_language() -> dsa_host_core::ui_language::UiLanguage {
     dsa_host_core::ui_language::UiLanguage::from_posix_env(|name| std::env::var(name).ok())
 }
+
+/// How often a page of live numbers (the Memory page) is read again while it is seen: Task
+/// Manager's normal update speed. Nothing tells the app when a VM's memory changes, so a page
+/// that shows it reads it at that rate, and only while someone can see it.
+pub const LIVE_REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a live page's timer does after one of the page's own events: it is mapped or unmapped,
+/// or its window is suspended (minimised, hidden or fully covered) or comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveStep {
+    /// Read the page now and start the timer.
+    Start,
+    /// Stop the timer.
+    Stop,
+    /// Leave the timer as it is.
+    Keep,
+}
+
+/// Whether a live page's timer runs, and what each of its events does to it.
+#[derive(Debug, Default)]
+pub struct LiveRefresh {
+    running: bool,
+}
+
+impl LiveRefresh {
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The page is `mapped` (shown, with every parent shown) and its window `suspended` or not.
+    pub fn seen(&mut self, mapped: bool, window_suspended: bool) -> LiveStep {
+        let wanted = mapped && !window_suspended;
+        match (wanted, self.running) {
+            (true, false) => {
+                self.running = true;
+                LiveStep::Start
+            }
+            (false, true) => {
+                self.running = false;
+                LiveStep::Stop
+            }
+            _ => LiveStep::Keep,
+        }
+    }
+}
