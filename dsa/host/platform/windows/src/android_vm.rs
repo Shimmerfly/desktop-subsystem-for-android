@@ -353,13 +353,12 @@ impl AndroidVmLauncher {
     }
 
     /// Gets the user's disk ready for this boot (see `crate::disk_return`): sparse where this
-    /// Windows build's HCS attaches sparse disk files, grown to its volume and its partition
+    /// Windows build's HCS and virtdisk both open sparse disk files, grown to its volume and its partition
     /// table fitted. A disk that cannot be is started as it is; the reason goes to the log.
     fn prepare_data_disk(&mut self, disk: &Path) -> Result<(), String> {
         self.guest_disk = None;
         self.volume_error_logged = false;
-        let sparse = windows_build()
-            .is_some_and(|(build, _)| crate::vm::sparse_files_setting_supported(build));
+        let sparse = crate::disk_return::sparse_disk_files_supported_here();
         // A compaction from the last stop finishes first; it holds the disk's folders too.
         crate::disk_return::Compactions::global().wait(disk);
         let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
