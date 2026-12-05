@@ -92,11 +92,12 @@ use dsa_host_core::compositor::caption::{CaptionButton, CaptionLayout};
 pub use dsa_host_core::compositor::caption::{CaptionCells, CaptionKind, ClientRect};
 use dsa_host_core::compositor::window_sizing::{frame_placement, FramePlacement};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
+use dsa_host_core::follower::Reconnect;
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::{InputEvent, WindowGeometry};
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::ui_text::caption::{caption_name, loading_name, loading_status};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
 };
@@ -290,9 +291,8 @@ pub type ApiConnect = Arc<dyn Fn() -> Box<dyn Connector> + Send + Sync>;
 /// The build the window host names itself by when it watches a tree.
 const BUILD: &str = "dsa-app-window accessibility";
 
-/// How long the watch waits for the service, and between two tries after it failed.
+/// How long the watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
-const RETRY: Duration = Duration::from_secs(1);
 
 /// How long the watch thread waits for news before it looks at its actions again.
 const POLL: Duration = Duration::from_millis(20);
@@ -1344,7 +1344,7 @@ impl IScrollProvider_Impl for NodeProvider_Impl {
 
 /// The watch thread of a window, while it runs.
 struct Watch {
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     /// Whether the watch is for one read and ends by itself; cleared when an assistive
     /// technology comes while it runs, which keeps it.
     once: Arc<AtomicBool>,
@@ -1560,11 +1560,11 @@ impl AccessibilityWindow {
             return;
         };
         shared.lock().watching = true;
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new();
         let once = Arc::new(AtomicBool::new(demand == Demand::Snapshot));
         let tasks = self.tasks.clone();
         let thread_shared = Arc::clone(shared);
-        let thread_stop = Arc::clone(&stop);
+        let thread_stop = stop.clone();
         let thread_once = Arc::clone(&once);
         let logger = self.logger.clone();
         note(
@@ -1608,7 +1608,7 @@ impl AccessibilityWindow {
     fn stop_watch(&mut self, why: Option<DemandReason>) {
         let mut once = false;
         if let Some(watch) = self.watch.take() {
-            watch.stop.store(true, Ordering::Relaxed);
+            watch.stop.stop();
             once = watch.once.load(Ordering::Relaxed);
             let _ = watch.thread.join();
             if let Some(why) = why {
@@ -2127,7 +2127,7 @@ fn watch(
     tasks: WindowTasks,
     connect: ApiConnect,
     shared: Arc<Shared>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     once: Arc<AtomicBool>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
@@ -2160,7 +2160,9 @@ fn watch(
         post(shared);
     };
     let mut failures = 0u32;
-    while !stop.load(Ordering::Relaxed) {
+    let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
+    let mut reach = Reconnect::new(&mut starts);
+    while reach.next(&stop) {
         if done(got_tree, last_action) {
             return;
         }
@@ -2178,15 +2180,15 @@ fn watch(
                         &format!("task {task_id}: could not watch the accessibility tree: {why}"),
                     );
                 }
-                sleep_unless_stopped(&stop, RETRY);
                 continue;
             }
         };
         failures = 0;
         // A new watch starts as not listening.
         let mut told_fast = false;
+        reach.ended();
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if stop.is_stopped() {
                 return;
             }
             let shown = tasks.task_of(window);
@@ -2274,18 +2276,10 @@ fn watch(
                         &format!("task {task_id}: the accessibility watch ended: {why}"),
                     );
                     reset(&shared);
-                    sleep_unless_stopped(&stop, RETRY);
                     break;
                 }
             }
         }
-    }
-}
-
-fn sleep_unless_stopped(stop: &AtomicBool, wait: Duration) {
-    let until = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -2813,9 +2807,9 @@ mod tests {
         let (input, _) = mpsc::channel();
         let mut window = AccessibilityWindow::new(9, (400, 300), input, tasks.clone(), None, None);
         let shared = window.shared(0);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new();
         let thread = {
-            let (tasks, shared, stop) = (tasks.clone(), Arc::clone(&shared), Arc::clone(&stop));
+            let (tasks, shared, stop) = (tasks.clone(), Arc::clone(&shared), stop.clone());
             let once = Arc::new(AtomicBool::new(false));
             thread::spawn(move || watch(9, tasks, connect, shared, stop, once, None))
         };
@@ -2856,7 +2850,7 @@ mod tests {
             .collect();
         assert_eq!(done, vec![(14, 77)]);
 
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
         thread.join().unwrap();
     }
 

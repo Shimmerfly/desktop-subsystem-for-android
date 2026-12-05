@@ -27,7 +27,6 @@
 #![allow(non_upper_case_globals)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -37,9 +36,10 @@ use dsa_host_core::accessibility::{
     from_screen, to_screen, ActionRequest, Changes, ClientPresence, GuestAccessibility, Node,
     NodeAction, PresenceChange, Tree, TreeError,
 };
+use dsa_host_core::follower::Reconnect;
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::WindowGeometry;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
 };
@@ -71,9 +71,8 @@ pub type TreeConnect = Arc<Mutex<Box<dyn Connector>>>;
 /// The build a widget window names itself by when it watches a tree.
 const BUILD: &str = "dsa-wm widget accessibility";
 
-/// How long the watch waits for the service, and between two tries after it failed.
+/// How long the watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
-const RETRY: Duration = Duration::from_secs(1);
 
 /// How long the watch thread waits for news before it looks at its actions again.
 const POLL: Duration = Duration::from_millis(20);
@@ -678,7 +677,7 @@ impl IScrollProvider_Impl for NodeProvider_Impl {
 
 /// The watch thread of a widget window, while it runs.
 struct Watch {
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     thread: JoinHandle<()>,
 }
 
@@ -727,10 +726,10 @@ impl WidgetTree {
         }
         let (tx, actions) = mpsc::channel();
         lock(view).actions = Some(tx);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new();
         let widget_id = self.widget_id;
         let thread_view = Arc::clone(view);
-        let thread_stop = Arc::clone(&stop);
+        let thread_stop = stop.clone();
         let logger = self.logger.clone();
         note(
             self.logger.as_deref(),
@@ -765,7 +764,7 @@ impl WidgetTree {
 
     fn stop(&mut self, view: &Arc<Mutex<WidgetView>>) {
         if let Some(watch) = self.watch.take() {
-            watch.stop.store(true, Ordering::Relaxed);
+            watch.stop.stop();
             let _ = watch.thread.join();
             note(
                 self.logger.as_deref(),
@@ -966,7 +965,7 @@ fn watch(
     connect: TreeConnect,
     view: Arc<Mutex<WidgetView>>,
     actions: Receiver<ActionRequest>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let reset = |view: &Arc<Mutex<WidgetView>>| {
@@ -978,7 +977,9 @@ fn watch(
         let _ = post(view, WM_WIDGET_TREE);
     };
     let mut failures = 0u32;
-    while !stop.load(Ordering::Relaxed) {
+    let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
+    let mut reach = Reconnect::new(&mut starts);
+    while reach.next(&stop) {
         let client = {
             let mut connector = connect.lock().unwrap_or_else(|e| e.into_inner());
             HostApiClient::connect(&mut **connector, BUILD, CONNECT)
@@ -996,13 +997,13 @@ fn watch(
                         ),
                     );
                 }
-                sleep_unless_stopped(&stop, RETRY);
                 continue;
             }
         };
         failures = 0;
+        reach.ended();
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if stop.is_stopped() {
                 return;
             }
             loop {
@@ -1065,18 +1066,10 @@ fn watch(
                         &format!("widget {widget_id}: the accessibility watch ended: {why}"),
                     );
                     reset(&view);
-                    sleep_unless_stopped(&stop, RETRY);
                     break;
                 }
             }
         }
-    }
-}
-
-fn sleep_unless_stopped(stop: &AtomicBool, wait: Duration) {
-    let until = Instant::now() + wait;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(50));
     }
 }
 

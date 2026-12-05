@@ -11,6 +11,7 @@
 //! A tree that breaks the rules is dropped and logged, and the watch starts over; nothing a
 //! tree holds can end the compositor.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,8 +22,9 @@ use dsa_host_core::accessibility::{
     AccessibilityTarget, ActionRequest, GuestAccessibility, NodeAction, PresenceChange, TreeError,
     TreeUpdate,
 };
+use dsa_host_core::follower::{NoStarts, Reconnect, ServiceStarts};
 use dsa_host_core::host_api::HostApiClient;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::objects::{Access, Event, Object, TitleCommand, WindowFacts};
 
@@ -60,9 +62,8 @@ pub fn target_of(key: i32) -> AccessibilityTarget {
     }
 }
 
-/// How long a watch waits for the service, and between two tries after it failed.
+/// How long a watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
-const RETRY: Duration = Duration::from_secs(1);
 
 /// How long a watch waits for news before it looks at its actions and its clients again.
 const POLL: Duration = Duration::from_millis(20);
@@ -79,7 +80,17 @@ pub struct Shared {
     /// Whether a client on the accessibility bus has registered for events.
     listeners: AtomicBool,
     next_watch: AtomicU64,
+    /// What ends each running watch's wait for the service, by watch: the window closing, or
+    /// no client being able to read any longer.
+    watch_stops: Mutex<HashMap<u64, Stop>>,
+    /// Makes what tells a watch that the service listens again; until the compositor says, nothing
+    /// does, and a watch that cannot reach the service waits for its window to go.
+    starts: Mutex<StartsFactory>,
 }
+
+/// Makes what tells a watch that the service has begun listening
+/// ([`dsa_host_core::follower::ServiceStarts`]).
+pub type StartsFactory = Arc<dyn Fn() -> Box<dyn ServiceStarts> + Send + Sync>;
 
 impl Shared {
     /// The provider's state for `access`. Without `connect` no tree is ever watched; title
@@ -99,6 +110,8 @@ impl Shared {
             screen_reader: AtomicBool::new(false),
             listeners: AtomicBool::new(false),
             next_watch: AtomicU64::new(0),
+            watch_stops: Mutex::new(HashMap::new()),
+            starts: Mutex::new(Arc::new(|| Box::new(NoStarts) as Box<dyn ServiceStarts>)),
         })
     }
 
@@ -163,6 +176,10 @@ impl Shared {
 
     /// The window of `task_id` closed; its watch ends with it.
     pub fn close(&self, task_id: i32) {
+        let watch = self.lock().window(task_id).and_then(|window| window.watch);
+        if let Some(id) = watch {
+            self.end_wait(id);
+        }
         let events = self.lock().close(task_id);
         self.emit(&events);
     }
@@ -192,12 +209,18 @@ impl Shared {
             "task {task_id}: an accessibility client reads the window; watching its \
              accessibility tree"
         ));
+        let stop = Stop::new();
+        self.stops().insert(id, stop.clone());
         let shared = Arc::clone(self);
         let spawned = thread::Builder::new()
             .name("dsa-compositor-accessibility".into())
-            .spawn(move || watch(shared, task_id, id, connect, actions));
+            .spawn(move || {
+                watch(&shared, task_id, id, connect, actions, &stop);
+                shared.stops().remove(&id);
+            });
         if let Err(why) = spawned {
             self.log(&format!("could not watch the accessibility tree: {why}"));
+            self.stops().remove(&id);
             let mut access = self.lock();
             if let Some(window) = access.window_mut(task_id) {
                 window.watch = None;
@@ -214,6 +237,10 @@ impl Shared {
             if let Some(window) = access.window_mut(task_id) {
                 window.presence.end();
             }
+        }
+        drop(access);
+        for stop in self.stops().values() {
+            stop.stop();
         }
     }
 
@@ -287,30 +314,42 @@ impl Shared {
         self.emit(&events);
     }
 
-    /// Waits `wait`, unless watch `id` should end first. Whether it should.
-    fn wait(&self, task_id: i32, id: u64, wait: Duration) -> bool {
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            if self.should_stop(task_id, id) {
-                return true;
-            }
-            thread::sleep(Duration::from_millis(50));
+    /// Has each watch wait for the service with what `starts` makes: on Linux, the local API's
+    /// socket appearing.
+    pub fn wait_for_service_with(&self, starts: StartsFactory) {
+        *self.starts.lock().unwrap_or_else(|e| e.into_inner()) = starts;
+    }
+
+    fn stops(&self) -> MutexGuard<'_, HashMap<u64, Stop>> {
+        self.watch_stops.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends the wait of watch `id` for the service, and every later one.
+    fn end_wait(&self, id: u64) {
+        if let Some(stop) = self.stops().get(&id) {
+            stop.stop();
         }
-        self.should_stop(task_id, id)
     }
 }
 
 /// Watch `id` of the task's tree: watches it through the service until it should end, and
 /// starts over when the connection ends or a tree cannot be taken.
 fn watch(
-    shared: Arc<Shared>,
+    shared: &Shared,
     task_id: i32,
     id: u64,
     connect: ApiConnect,
     actions: Receiver<ActionRequest>,
+    stop: &Stop,
 ) {
     let mut failures = 0u32;
-    loop {
+    let mut starts = (shared
+        .starts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone())();
+    let mut reach = Reconnect::new(&mut *starts);
+    while reach.next(stop) {
         if shared.should_stop(task_id, id) {
             return;
         }
@@ -334,13 +373,11 @@ fn watch(
                         "{target}: could not watch the accessibility tree: {why}"
                     ));
                 }
-                if shared.wait(task_id, id, RETRY) {
-                    return;
-                }
                 continue;
             }
         };
         failures = 0;
+        reach.ended();
         // A new watch starts as not listening; the service hears when a screen reader is on.
         let mut told = false;
         loop {
@@ -406,9 +443,6 @@ fn watch(
                         "task {task_id}: the accessibility watch ended: {why}"
                     ));
                     shared.reset(task_id, id);
-                    if shared.wait(task_id, id, RETRY) {
-                        return;
-                    }
                     break;
                 }
             }
