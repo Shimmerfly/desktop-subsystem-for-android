@@ -340,6 +340,34 @@ pub fn sparse_files_setting_supported(build: u32) -> bool {
     build >= COBALT_BUILD
 }
 
+/// `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` (virtdisk.h): `OpenVirtualDisk` opens a
+/// disk file even when it is an NTFS sparse file. Without it the host's own virtual disk calls
+/// refuse a sparse file ("Virtual hard disk files must be uncompressed and unencrypted and must
+/// not be sparse"), although HCS attaches the same file to the VM.
+pub const OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS: i32 = 0x0000_0400;
+
+/// Whether the user's disk file may be an NTFS sparse file on Windows build `build` (`None`
+/// when the build could not be read). Both sides of the disk must accept a sparse file: HCS,
+/// which attaches it to the VM ([`sparse_files_setting_supported`]), and the host's own
+/// virtual disk calls, which grow, fit, update, reset and compact it and need
+/// [`OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`]. Both are the virtual disk driver's
+/// one permission to mount a sparse file, so the one build test decides both. On a build
+/// that does not pass the flag the disk is never made sparse, so the host can always open it.
+pub fn sparse_disk_files_supported(build: Option<u32>) -> bool {
+    build.is_some_and(sparse_files_setting_supported)
+}
+
+/// The flags every host-side `OpenVirtualDisk` of the user's disk passes on Windows build
+/// `build`: the sparse file support where the build knows it ([`sparse_disk_files_supported`]),
+/// none otherwise, since an older `virtdisk.dll` refuses a flag it does not know.
+pub fn user_disk_open_flags(build: Option<u32>) -> i32 {
+    if sparse_disk_files_supported(build) {
+        OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS
+    } else {
+        0
+    }
+}
+
 /// Whether the VM may be given shared memory regions (`Devices.SharedMemory`) on this Windows
 /// build. On Windows 10 (19044, 21H2) the VM worker process ends as the VM starts with them
 /// ("The process terminated unexpectedly"), so builds before Windows Server 2022 (20348) start
