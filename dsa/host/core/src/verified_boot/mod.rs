@@ -66,6 +66,33 @@ pub fn is_not_verified(reason: &str) -> bool {
         .is_some_and(|first| first.contains(NOT_VERIFIED_PREFIX))
 }
 
+/// What the account of a boot starts with when the host could not read the image's files to
+/// check them (a disk it could not open, a file it could not read). Nothing of the image was
+/// checked or run, so the session reports it as a problem with the computer, not with the
+/// image, and an image on trial is not given up for it.
+pub const NOT_CHECKED_PREFIX: &str =
+    "the host could not read Android's image to check it, so it was not started: ";
+
+/// The account of a boot whose image could not be read to be checked, for `why`.
+pub fn not_checked(why: &str) -> String {
+    format!("{NOT_CHECKED_PREFIX}{why}")
+}
+
+/// Whether `reason` (a start's error, or a status's last reason) is a check that could not
+/// read the image.
+pub fn is_not_checked(reason: &str) -> bool {
+    reason
+        .lines()
+        .next()
+        .is_some_and(|first| first.contains(NOT_CHECKED_PREFIX))
+}
+
+/// Whether the check failed because a file could not be opened or read, rather than because
+/// what it read is wrong. Every such account of the check starts so.
+fn unreadable(why: &str) -> bool {
+    why.starts_with("cannot open ") || why.starts_with("cannot read ")
+}
+
 /// The file beside `image.json` that holds its signature: PKCS #1 v1.5 with SHA-256, by the
 /// AVB key that signs the image's vbmeta images.
 pub const SIGNATURE_FILE: &str = "image.json.sig";
@@ -756,7 +783,8 @@ impl Verifier {
     }
 
     /// Checks `image` before it boots. `Ok` says how the boot is reported; `Err` is the account
-    /// of a boot that must not happen ([`not_verified`]).
+    /// of a boot that must not happen: [`not_verified`] when the image is not what DSA's key
+    /// vouches for, [`not_checked`] when the host could not read it to tell.
     pub fn verify(&self, image: &BootImage<'_>) -> Result<VerifiedBoot, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let result = self.check(image, &mut cache);
@@ -765,7 +793,13 @@ impl Verifier {
         } else {
             cache.used.clear();
         }
-        result.map_err(|why| not_verified(&why))
+        result.map_err(|why| {
+            if unreadable(&why) {
+                not_checked(&why)
+            } else {
+                not_verified(&why)
+            }
+        })
     }
 
     fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, String> {

@@ -763,3 +763,19 @@ fn fr36_keys_of_a_truly_unverified_boot_never_reach_a_verified_one() {
     assert!(record.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fr14_an_image_the_host_cannot_read_is_not_refused_as_unverified() {
+    // A disk the host could not open (sharing, a sparse file its virtual disk calls refuse)
+    // says nothing about the image: the start is a problem with the computer, and an image on
+    // trial is not given up for it. A file that reads but is wrong is still refused.
+    let good = fixture();
+    let dir = write("unreadable", good);
+    std::fs::remove_file(dir.join("system.img")).unwrap();
+    let why = verifier(key_a())
+        .verify(&boot(&dir))
+        .expect_err("an image whose disk cannot be read does not boot");
+    assert!(is_not_checked(&why), "{why}");
+    assert!(!is_not_verified(&why), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
