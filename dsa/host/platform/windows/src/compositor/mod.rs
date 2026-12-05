@@ -41,6 +41,7 @@ pub mod fluent;
 pub mod fluent_dialog;
 pub mod fluent_menu;
 pub mod frames;
+pub mod game_input;
 pub mod gamepads;
 pub mod geocode;
 pub mod gpu;

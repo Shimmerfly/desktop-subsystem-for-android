@@ -505,7 +505,7 @@ impl GamepadTable {
     }
 }
 
-/// Reads the host's controllers for [`follow`], and runs their motors.
+/// Reads the host's controllers for [`hear`], and runs their motors.
 pub trait GamepadSource {
     /// The controllers connected now, each with its state now.
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)>;
@@ -515,6 +515,14 @@ pub trait GamepadSource {
     /// interface, link and battery. A platform that knows none of them keys it by its pad ID.
     fn details(&mut self, info: &GamepadInfo) -> GamepadDetails {
         GamepadDetails::of(info)
+    }
+    /// A controller came or went: the next read looks for every controller, however recently
+    /// it last looked.
+    fn arrived(&mut self) {}
+    /// Whether the platform itself says a controller is connected, which a read may not see
+    /// yet (a controller whose slot is not given out yet); `None` when only a read can tell.
+    fn connected(&mut self) -> Option<bool> {
+        None
     }
 }
 
@@ -538,12 +546,11 @@ pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focu
     any_window_active || last_active_keeps_focus
 }
 
-/// How often [`follow`] reads the controllers: a little faster than a game's frames. Only a
-/// platform whose controllers can only be read, not heard, polls; one that hears them uses
-/// [`follow_events`].
+/// How often [`hear`] reads a connected controller where the platform cannot tell when one
+/// sends input: a little faster than a game's frames.
 pub const POLL: Duration = Duration::from_millis(8);
 
-/// How long [`follow`] waits for the service to answer.
+/// How long [`follow_events`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What reading the controllers changed, compared with the controllers `known`: the new
@@ -605,9 +612,8 @@ impl PadSink for GamepadSender {
     }
 }
 
-/// One connection's carrying of the controllers, whether the platform reads them on a timer
-/// ([`follow`]) or hears them ([`follow_events`]): which controllers Android has, the user's
-/// choices, the list the Games page sees, and the rumbles playing.
+/// One connection's carrying of the controllers ([`follow_events`]): which controllers Android
+/// has, the user's choices, the list the Games page sees, and the rumbles playing.
 pub struct Link {
     table: GamepadTable,
     rumbling: Vec<(u32, Instant)>,
@@ -794,70 +800,6 @@ impl Link {
     }
 }
 
-/// Carries the host's controllers to the user's Android until `stop` is set, reading them every
-/// [`POLL`]: every connection, disconnection and change of state, and each rumble effect an app
-/// plays back to the controller's motors, for as long as it lasts. `active` says whether a
-/// window of the user's Android is in front. For a platform that can only read its
-/// controllers; one that hears them uses [`follow_events`]. A lost connection is made again
-/// as [`crate::follower::Reconnect`] says, so a service that is away wakes nothing until
-/// `starts` says it listens.
-pub fn follow(
-    connector: &mut dyn Connector,
-    starts: &mut dyn crate::follower::ServiceStarts,
-    build: &str,
-    source: &mut dyn GamepadSource,
-    active: &dyn Fn() -> bool,
-    stop: &Stop,
-    log: &dyn Fn(&str),
-) {
-    let mut warned = false;
-    let mut reach = crate::follower::Reconnect::new(starts);
-    while reach.next(stop) {
-        let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
-            .and_then(|client| client.watch_gamepads());
-        let mut stream = match stream {
-            Ok(stream) => stream,
-            Err(why) => {
-                if !warned {
-                    log(&format!(
-                        "gamepads: cannot give Android the controllers yet: {why}"
-                    ));
-                    warned = true;
-                }
-                continue;
-            }
-        };
-        warned = false;
-        let mut link = Link::new();
-        while !stop.is_stopped() {
-            let read = source_read(source);
-            if let Err(why) = link.pads(read, active(), &mut stream, log) {
-                log(&format!("gamepads: the service connection ended: {why}"));
-                break;
-            }
-            match stream.receive(POLL) {
-                Ok(None) => {}
-                Ok(Some(message)) => {
-                    link.message(
-                        message,
-                        &mut |pad, strong, weak| source.rumble(pad, strong, weak),
-                        log,
-                    );
-                }
-                Err(why) => {
-                    log(&format!("gamepads: the service connection ended: {why}"));
-                    break;
-                }
-            }
-            link.expire(Instant::now(), &mut |pad, strong, weak| {
-                source.rumble(pad, strong, weak)
-            });
-        }
-        link.end(&mut |pad, strong, weak| source.rumble(pad, strong, weak));
-        reach.ended();
-    }
-}
-
 /// What `source` reads now, each controller with what the Games page shows of it.
 fn source_read(source: &mut dyn GamepadSource) -> Vec<(GamepadInfo, GamepadState, GamepadDetails)> {
     source
@@ -924,8 +866,11 @@ pub fn pad_signals() -> (PadSignals, PadWaits) {
     )
 }
 
-/// Carries the host's controllers to the user's Android until `stop` is set, as [`follow`]
-/// does, for a platform that hears its controllers come, go and change: it waits on
+/// Carries the host's controllers to the user's Android until `stop` is set: every connection,
+/// disconnection and change of state, and each rumble effect an app plays back to the
+/// controller's motors, for as long as it lasts. The platform tells it of its controllers as
+/// they come, go and change ([`pad_signals`], or [`hear`] for a platform that reads them): it
+/// waits on
 /// what the platform signals and on what the service sends, and wakes on its own only when a
 /// rumble ends or a held report to the Games page is due. No controller reaches Android until
 /// the platform signals that they do ([`PadSignals::active`]); `rumble` runs a controller's
@@ -1077,6 +1022,112 @@ fn take_signals(
         }
     }
     true
+}
+
+/// What a platform that reads its controllers hears about them.
+enum Heard {
+    Arrived,
+    Input,
+    Stopped,
+}
+
+/// Where a platform whose controllers are read ([`GamepadSource`]) tells [`hear`] what it hears
+/// about them, from any thread; made by [`pad_ear`].
+#[derive(Clone)]
+pub struct PadEar {
+    sender: Sender<Heard>,
+}
+
+impl PadEar {
+    /// A controller came or went, or the platform has just begun to listen: the controllers
+    /// are read, looking for every one.
+    pub fn arrived(&self) {
+        let _ = self.sender.send(Heard::Arrived);
+    }
+
+    /// A controller sent input that differs from what it sent before: the controllers are read.
+    pub fn input(&self) {
+        let _ = self.sender.send(Heard::Input);
+    }
+}
+
+/// What [`hear`] waits on.
+pub struct PadEarWaits {
+    receiver: Receiver<Heard>,
+    sender: Sender<Heard>,
+}
+
+/// A way for a platform to tell [`hear`] what it hears, and what it waits on.
+pub fn pad_ear() -> (PadEar, PadEarWaits) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    (
+        PadEar {
+            sender: sender.clone(),
+        },
+        PadEarWaits { receiver, sender },
+    )
+}
+
+/// Reads `source` only when the platform hears something of its controllers, until `stop`,
+/// and tells `signals` (for [`follow_events`]) each time what it read changed.
+///
+/// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
+/// Where the platform hears each change of a controller's input (`input_heard`), it is read
+/// on that word ([`PadEar::input`]) and on nothing else: with no controller connected, or one
+/// connected and left alone, nothing is read. Where it cannot, a connected controller is
+/// read every [`POLL`] while one is connected (by what was read, or by the platform's own
+/// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
+/// while a read runs make one read after it.
+pub fn hear(
+    source: &mut dyn GamepadSource,
+    waits: PadEarWaits,
+    input_heard: bool,
+    signals: &PadSignals,
+    stop: &Stop,
+) {
+    // A stop wakes the wait at once.
+    let _stopping = {
+        let wake = waits.sender.clone();
+        stop.close_on_stop(Closer::new(move || {
+            let _ = wake.send(Heard::Stopped);
+        }))
+    };
+    let mut told: Option<Vec<(GamepadInfo, GamepadState, GamepadDetails)>> = None;
+    let mut polling = false;
+    loop {
+        let first = if polling {
+            match waits.receiver.recv_timeout(POLL) {
+                Ok(heard) => Some(heard),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match waits.receiver.recv() {
+                Ok(heard) => Some(heard),
+                Err(_) => return,
+            }
+        };
+        let mut arrived = false;
+        for heard in first.into_iter().chain(waits.receiver.try_iter()) {
+            match heard {
+                Heard::Arrived => arrived = true,
+                Heard::Input => {}
+                Heard::Stopped => return,
+            }
+        }
+        if stop.is_stopped() {
+            return;
+        }
+        if arrived {
+            source.arrived();
+        }
+        let read = source_read(source);
+        polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));
+        if told.as_ref() != Some(&read) {
+            signals.pads(read.clone());
+            told = Some(read);
+        }
+    }
 }
 
 #[cfg(test)]
