@@ -5,6 +5,7 @@
 mod apps;
 mod backup;
 mod common;
+mod games;
 mod logs;
 mod status;
 mod system;
@@ -290,6 +291,7 @@ fn show_page(ctx: &Shared, split: &adw::NavigationSplitView, page: Page) {
         Page::Apps => apps::apps(ctx),
         Page::Background => apps::background(ctx),
         Page::Widgets => apps::widgets(ctx),
+        Page::Games => games::games(ctx),
         Page::Display => status::display(ctx),
         Page::Updates => status::updates(ctx),
         Page::Identity => system::identity(ctx),

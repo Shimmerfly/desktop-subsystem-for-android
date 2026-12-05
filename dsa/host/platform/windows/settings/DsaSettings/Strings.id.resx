@@ -239,7 +239,7 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
     <value>Digunakan di PC ini</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi.</value>
+    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android tidak berjalan, jadi tidak memakai memori di PC ini.</value>
@@ -274,8 +274,17 @@ Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa a
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Jendela aplikasi</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Layanan</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Proses lain</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Proses {0}, {1} privat</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna PC ini.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Dilaporkan {0} detik yang lalu</value>
@@ -1010,6 +1019,12 @@ Pelacakan berlaku untuk setiap pengguna PC ini, jadi hanya administrator yang da
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap komponen yang disertakannya.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Lihat animasi booting</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Kode sumber</value>
@@ -2774,17 +2789,45 @@ Dapatkan build x86_64 atau arm64-v8a dari aplikasi tersebut.</value>
     <value>Pertahankan fokus game</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
+    <value>Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.
+Aplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.
 Tombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan.</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>Pilih semua</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Belum ada aplikasi yang terpasang di Android.</value>
+    <value>Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar.</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>Game · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>Tambah aplikasi</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>Pilih aplikasi yang akan ditambahkan</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>Cari aplikasi</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>Tambah</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>Batal</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>Semua aplikasi yang terpasang sudah ada di daftar.</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>Tidak ada aplikasi yang cocok dengan pencarian.</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>Keluarkan</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>Ditambahkan · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>Pengontrol game</value>

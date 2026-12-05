@@ -239,7 +239,7 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
     <value>這部電腦上使用中</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虛擬機器、視窗管理員與應用程式視窗目前佔用的 RAM。</value>
+    <value>虛擬機器、視窗管理員、圖形轉譯器、應用程式視窗與服務目前佔用的 RAM。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未在執行，因此不會佔用這部電腦的記憶體。</value>
@@ -274,8 +274,17 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
   <data name="Role_AppWindow" xml:space="preserve">
     <value>應用程式視窗</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>服務</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>其他處理程序</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>處理程序 {0}，私人 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>處理程序 {0}，私人 {1}。這部電腦的所有使用者共用。</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} 秒前回報</value>
@@ -1010,6 +1019,12 @@ DSA 不保留任何已下載的套件：映像製作完成後立即刪除。</va
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA 依 Apache License 2.0 授權。開啟其隨附的每個元件的授權。</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>檢視開機動畫</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>播放 Android 啟動時顯示的動畫，直到你關閉為止。不會啟動 Android。</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>原始程式碼</value>
@@ -2774,17 +2789,45 @@ Android 會拒絕安裝。</value>
     <value>保持遊戲焦點</value>
   </data>
   <data name="GamesKeepFocusCard.Description" xml:space="preserve">
-    <value>下方開啟的應用程式在你點選其他視窗時仍會繼續執行，失去焦點就會暫停的遊戲也會繼續。
+    <value>清單會顯示遊戲和你用「新增應用程式」加入的應用程式。
+下方開啟的應用程式在你點選其他視窗時仍會繼續執行，失去焦點就會暫停的遊戲也會繼續。
 按鍵和文字輸入仍只會傳送到你正在使用的視窗。</value>
   </data>
   <data name="GamesSelectAllButton.Content" xml:space="preserve">
     <value>全選</value>
   </data>
   <data name="GamesNone.Text" xml:space="preserve">
-    <value>Android 中還沒有安裝任何應用程式。</value>
+    <value>Android 中沒有安裝遊戲。可以用「新增應用程式」把其他應用程式加入清單。</value>
   </data>
   <data name="Games_GameDetail" xml:space="preserve">
     <value>遊戲 · {0}</value>
+  </data>
+  <data name="GamesAddAppButton.Content" xml:space="preserve">
+    <value>新增應用程式</value>
+  </data>
+  <data name="GamesPickerHeader.Text" xml:space="preserve">
+    <value>選擇要新增的應用程式</value>
+  </data>
+  <data name="GamesPickerSearch.PlaceholderText" xml:space="preserve">
+    <value>搜尋應用程式</value>
+  </data>
+  <data name="GamesPickerAddButton.Content" xml:space="preserve">
+    <value>新增</value>
+  </data>
+  <data name="GamesPickerCancelButton.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="GamesPickerNone.Text" xml:space="preserve">
+    <value>所有已安裝的應用程式都已在清單中。</value>
+  </data>
+  <data name="GamesPickerNoMatch.Text" xml:space="preserve">
+    <value>沒有符合搜尋的應用程式。</value>
+  </data>
+  <data name="GamesRemoveButton.Content" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="Games_AddedDetail" xml:space="preserve">
+    <value>已新增 · {0}</value>
   </data>
   <data name="GamesControllersHeader.Text" xml:space="preserve">
     <value>遊戲控制器</value>

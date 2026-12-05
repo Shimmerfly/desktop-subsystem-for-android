@@ -282,12 +282,16 @@ public enum HostRole
     /// <summary>The graphics renderer (dsa-gfx.exe), which the window manager starts.</summary>
     Renderer,
     AppWindow,
+    /// <summary>The service that runs the VM (dsa-hostd.exe), shared by every user of the
+    /// PC.</summary>
+    Service,
 }
 
-/// <summary>One host process of the user's Android. <see cref="MappedKb"/> is the part of the
+/// <summary>One host process the Memory page shows. <see cref="MappedKb"/> is the part of the
 /// working set that is pages of the disk files the VM maps directly: clean file pages Windows
-/// drops without writing, so <see cref="OwnKb"/> is what the process holds for itself.</summary>
-public sealed record HostProcess(HostRole Role, uint Pid, ulong WorkingSetKb, ulong PrivateKb, ulong MappedKb = 0)
+/// drops without writing, so <see cref="OwnKb"/> is what the process holds for itself.
+/// <see cref="Role"/> is null for a role this app does not know.</summary>
+public sealed record HostProcess(HostRole? Role, uint Pid, ulong WorkingSetKb, ulong PrivateKb, ulong MappedKb = 0)
 {
     public ulong OwnKb => WorkingSetKb - Math.Min(MappedKb, WorkingSetKb);
 }
@@ -343,9 +347,11 @@ public sealed record GuestKernelInfo(
     ulong UnaccountedKb,
     ulong? ReservedAtBootKb);
 
-/// <summary>The memory of the user's Android. <see cref="VmBeyondGuestKb"/> is what the VM
-/// holds on the host beyond what Android uses, null until Android has reported.</summary>
-public sealed record MemoryReport(GuestMemoryInfo? Guest, IReadOnlyList<HostProcess> Host, ulong HostTotalKb,
+/// <summary>The memory of the user's Android. <see cref="Host"/> holds the processes the Memory
+/// page shows, as dsa decides them, and <see cref="PageTotalKb"/> is the page's total, which dsa
+/// works out from exactly those processes. <see cref="VmBeyondGuestKb"/> is what the VM holds on
+/// the host beyond what Android uses, null until Android has reported.</summary>
+public sealed record MemoryReport(GuestMemoryInfo? Guest, IReadOnlyList<HostProcess> Host, ulong PageTotalKb,
     ulong? VmBeyondGuestKb = null);
 
 public sealed record GpuInfo(string Name, string Luid, bool PrimaryDisplay);

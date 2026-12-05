@@ -280,13 +280,15 @@ pub mod uinput {
     /// Where uinput is.
     pub const DEVICE: &str = "/dev/uinput";
 
-    const UI_DEV_CREATE: c_ulong = 0x5501;
+    pub(crate) const UI_DEV_CREATE: c_ulong = 0x5501;
     const UI_DEV_DESTROY: c_ulong = 0x5502;
-    const UI_DEV_SETUP: c_ulong = 0x405c_5503;
-    const UI_ABS_SETUP: c_ulong = 0x401c_5504;
-    const UI_SET_EVBIT: c_ulong = 0x4004_5564;
-    const UI_SET_KEYBIT: c_ulong = 0x4004_5565;
-    const UI_SET_ABSBIT: c_ulong = 0x4004_5567;
+    pub(crate) const UI_DEV_SETUP: c_ulong = 0x405c_5503;
+    pub(crate) const UI_ABS_SETUP: c_ulong = 0x401c_5504;
+    pub(crate) const UI_SET_EVBIT: c_ulong = 0x4004_5564;
+    pub(crate) const UI_SET_KEYBIT: c_ulong = 0x4004_5565;
+    pub(crate) const UI_SET_ABSBIT: c_ulong = 0x4004_5567;
+    /// `UI_SET_PROPBIT`: `_IOW('U', 110, int)`.
+    pub(crate) const UI_SET_PROPBIT: c_ulong = 0x4004_556e;
     const UI_SET_FFBIT: c_ulong = 0x4004_556b;
     const UI_BEGIN_FF_UPLOAD: c_ulong = 0xc068_55c8;
     const UI_END_FF_UPLOAD: c_ulong = 0x4068_55c9;
@@ -305,37 +307,37 @@ pub mod uinput {
     const FF_EFFECTS_MAX: u32 = 16;
 
     /// `struct input_event` on a 64-bit kernel.
-    const EVENT_SIZE: usize = 24;
+    pub(crate) const EVENT_SIZE: usize = 24;
 
     #[repr(C)]
-    struct InputId {
-        bustype: u16,
-        vendor: u16,
-        product: u16,
-        version: u16,
+    pub(crate) struct InputId {
+        pub(crate) bustype: u16,
+        pub(crate) vendor: u16,
+        pub(crate) product: u16,
+        pub(crate) version: u16,
     }
 
     #[repr(C)]
-    struct UinputSetup {
-        id: InputId,
-        name: [u8; 80],
-        ff_effects_max: u32,
+    pub(crate) struct UinputSetup {
+        pub(crate) id: InputId,
+        pub(crate) name: [u8; 80],
+        pub(crate) ff_effects_max: u32,
     }
 
     #[repr(C)]
-    struct InputAbsinfo {
-        value: i32,
-        minimum: i32,
-        maximum: i32,
-        fuzz: i32,
-        flat: i32,
-        resolution: i32,
+    pub(crate) struct InputAbsinfo {
+        pub(crate) value: i32,
+        pub(crate) minimum: i32,
+        pub(crate) maximum: i32,
+        pub(crate) fuzz: i32,
+        pub(crate) flat: i32,
+        pub(crate) resolution: i32,
     }
 
     #[repr(C)]
-    struct UinputAbsSetup {
-        code: u16,
-        absinfo: InputAbsinfo,
+    pub(crate) struct UinputAbsSetup {
+        pub(crate) code: u16,
+        pub(crate) absinfo: InputAbsinfo,
     }
 
     /// `struct ff_effect` (48 bytes on a 64-bit kernel). Only the parts a rumble uses are
@@ -375,7 +377,7 @@ pub mod uinput {
     const _: () = assert!(std::mem::size_of::<UinputFfUpload>() == 104);
     const _: () = assert!(std::mem::size_of::<UinputFfErase>() == 12);
 
-    fn ioctl<T>(file: &File, request: c_ulong, argument: *mut T) -> Result<(), String> {
+    pub(crate) fn ioctl<T>(file: &File, request: c_ulong, argument: *mut T) -> Result<(), String> {
         // SAFETY: a uinput request with the structure its number names, which outlives the
         // call.
         let result = unsafe { libc::ioctl(file.as_raw_fd(), request as _, argument) };
@@ -388,7 +390,7 @@ pub mod uinput {
         Ok(())
     }
 
-    fn set_bit(file: &File, request: c_ulong, bit: u16) -> Result<(), String> {
+    pub(crate) fn set_bit(file: &File, request: c_ulong, bit: u16) -> Result<(), String> {
         // SAFETY: these requests take the bit as the argument itself.
         let result = unsafe { libc::ioctl(file.as_raw_fd(), request as _, libc::c_int::from(bit)) };
         if result < 0 {
@@ -401,7 +403,7 @@ pub mod uinput {
     }
 
     /// The bytes of one `struct input_event`, its time left to the kernel.
-    fn event_bytes(event: &InputEvent) -> [u8; EVENT_SIZE] {
+    pub(crate) fn event_bytes(event: &InputEvent) -> [u8; EVENT_SIZE] {
         let mut bytes = [0u8; EVENT_SIZE];
         bytes[16..18].copy_from_slice(&event.kind.to_ne_bytes());
         bytes[18..20].copy_from_slice(&event.code.to_ne_bytes());

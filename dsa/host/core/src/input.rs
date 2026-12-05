@@ -641,9 +641,152 @@ impl PointerMapper {
     }
 }
 
+/// The pointers one stream of input (one window program's connection) has down or hovering,
+/// as its events said, so that when the stream ends Android can be told to drop them.
+///
+/// A window program that ends or loses its connection mid-gesture never sends the lift, and
+/// its task may go on in Android: a finger, a mapped key's touch or a mouse press it left
+/// down would stay down there, and a hover would stay. [`StreamPointers::ended`] gives the
+/// events that end them: a cancel for each pointer down, a hover exit for each hover.
+#[derive(Debug, Clone, Default)]
+pub struct StreamPointers {
+    /// The last event of each pointer down, by task, kind and pointer ID.
+    down: Vec<PointerEvent>,
+    /// The last hover of each mouse or pen, by task and kind.
+    hovering: Vec<PointerEvent>,
+}
+
+/// The kinds of pointer that are one device each in the guest: a pen and its eraser are one.
+fn device_of(tool: PointerTool) -> u8 {
+    match tool {
+        PointerTool::Mouse => 0,
+        PointerTool::Touch => 1,
+        PointerTool::Pen | PointerTool::Eraser => 2,
+    }
+}
+
+impl StreamPointers {
+    /// Whether `a` and `b` are the same pointer of the same task.
+    fn same(a: &PointerEvent, b: &PointerEvent) -> bool {
+        a.task_id == b.task_id
+            && device_of(a.tool) == device_of(b.tool)
+            && a.pointer_id == b.pointer_id
+    }
+
+    /// Notes `event`, which the stream sent on to Android.
+    pub fn saw(&mut self, event: &PointerEvent) {
+        match event.action {
+            PointerAction::Down | PointerAction::Move => {
+                // A press ends the hover of its device, wherever it hovered.
+                self.hovering
+                    .retain(|hover| device_of(hover.tool) != device_of(event.tool));
+                match self.down.iter_mut().find(|known| Self::same(known, event)) {
+                    Some(known) => *known = *event,
+                    // A move of a pointer the stream never put down is Android's to drop.
+                    None if event.action == PointerAction::Down => self.down.push(*event),
+                    None => {}
+                }
+            }
+            PointerAction::Up | PointerAction::Cancel => {
+                self.down.retain(|known| !Self::same(known, event));
+            }
+            PointerAction::HoverMove => {
+                self.hovering.retain(|hover| {
+                    !(hover.task_id == event.task_id
+                        && device_of(hover.tool) == device_of(event.tool))
+                });
+                self.hovering.push(*event);
+            }
+            PointerAction::HoverExit => {
+                self.hovering.retain(|hover| {
+                    !(hover.task_id == event.task_id
+                        && device_of(hover.tool) == device_of(event.tool))
+                });
+            }
+            PointerAction::Scroll => {}
+        }
+    }
+
+    /// The stream ended: the events that drop what it left, each once. Afterwards it holds
+    /// nothing.
+    pub fn ended(&mut self) -> Vec<PointerEvent> {
+        let cancels = self.down.drain(..).map(|event| PointerEvent {
+            action: PointerAction::Cancel,
+            buttons: 0,
+            pressure: 0.0,
+            ..event
+        });
+        let exits = self.hovering.drain(..).map(|event| PointerEvent {
+            action: PointerAction::HoverExit,
+            buttons: 0,
+            pressure: 0.0,
+            ..event
+        });
+        cancels.chain(exits).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(task_id: i32, action: PointerAction, tool: PointerTool, pointer_id: u32) -> PointerEvent {
+        PointerEvent {
+            pointer_id,
+            ..PointerEvent::new(task_id, action, tool, (10.0, 20.0))
+        }
+    }
+
+    #[test]
+    fn fr44_a_stream_that_ends_drops_every_pointer_it_left_down_once() {
+        let mut pointers = StreamPointers::default();
+        let mapped = 0x4b4d_0000;
+        // Three of the key map's touches and a finger down, the mouse pressed in another task.
+        for id in [mapped, mapped + 2, mapped + 1, 3] {
+            pointers.saw(&at(7, PointerAction::Down, PointerTool::Touch, id));
+        }
+        pointers.saw(&at(7, PointerAction::Move, PointerTool::Touch, mapped + 1));
+        pointers.saw(&at(8, PointerAction::HoverMove, PointerTool::Mouse, 0));
+        pointers.saw(&at(8, PointerAction::Down, PointerTool::Mouse, 0));
+        // The finger lifted on its own; the mapped touch at +2 lifted too.
+        pointers.saw(&at(7, PointerAction::Up, PointerTool::Touch, 3));
+        pointers.saw(&at(7, PointerAction::Up, PointerTool::Touch, mapped + 2));
+        let ended = pointers.ended();
+        let mut cancelled: Vec<(i32, PointerTool, u32)> = ended
+            .iter()
+            .map(|event| {
+                assert_eq!(event.action, PointerAction::Cancel);
+                (event.task_id, event.tool, event.pointer_id)
+            })
+            .collect();
+        cancelled.sort_by_key(|(task, _, id)| (*task, *id));
+        assert_eq!(
+            cancelled,
+            vec![
+                (7, PointerTool::Touch, mapped),
+                (7, PointerTool::Touch, mapped + 1),
+                (8, PointerTool::Mouse, 0),
+            ]
+        );
+        // Each once: ending again drops nothing more.
+        assert!(pointers.ended().is_empty());
+    }
+
+    #[test]
+    fn fr44_a_stream_that_ends_ends_its_hovers_and_leaves_nothing_it_completed() {
+        let mut pointers = StreamPointers::default();
+        pointers.saw(&at(4, PointerAction::HoverMove, PointerTool::Pen, 0));
+        pointers.saw(&at(5, PointerAction::HoverMove, PointerTool::Mouse, 0));
+        pointers.saw(&at(5, PointerAction::HoverExit, PointerTool::Mouse, 0));
+        pointers.saw(&at(6, PointerAction::Down, PointerTool::Touch, 1));
+        pointers.saw(&at(6, PointerAction::Cancel, PointerTool::Touch, 1));
+        // A move of a pointer that never went down here is not one to drop.
+        pointers.saw(&at(6, PointerAction::Move, PointerTool::Touch, 2));
+        let ended = pointers.ended();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].action, PointerAction::HoverExit);
+        assert_eq!((ended[0].task_id, ended[0].tool), (4, PointerTool::Pen));
+    }
 
     #[test]
     fn nfr5_input_in_a_window_a_task_took_over_after_a_gpu_reset_reaches_that_task() {

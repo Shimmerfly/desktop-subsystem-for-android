@@ -55,6 +55,25 @@ enum Shell {
         NSWorkspace.shared.open(folder)
     }
 
+    /// Plays the boot animation in a window of its own through the app window program, without
+    /// starting Android. The program ends when the user closes the window; Foundation collects
+    /// its exit, and nothing here waits for it. Returns why it could not start, or nil.
+    static func playBootAnimation() -> String? {
+        let program = BootAnimationPreview.locate()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = BootAnimationPreview.arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            return nil
+        } catch {
+            return "\(program): \(error.localizedDescription)"
+        }
+    }
+
     /// Shows `message` under `title`, with an OK button.
     static func tell(_ title: String, _ message: String) {
         let alert = NSAlert()

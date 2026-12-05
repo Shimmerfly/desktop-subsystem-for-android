@@ -63,8 +63,17 @@ msgstr "图形渲染器"
 msgid "App window"
 msgstr "应用窗口"
 
+msgid "Service"
+msgstr "服务"
+
+msgid "Other process"
+msgstr "其他进程"
+
 msgid "Process {0}, {1} private"
 msgstr "进程 {0}，专用 {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "进程 {0}，专用 {1}。此计算机的所有用户共用。"
 
 msgid "Apps and system"
 msgstr "应用和系统"
@@ -666,8 +675,8 @@ msgstr "在此计算机上"
 msgid "In use on this computer"
 msgstr "在此计算机上使用中"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "虚拟机、窗口管理器和应用窗口当前占用的 RAM。"
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "虚拟机、窗口管理器、图形渲染器、应用窗口和服务当前占用的 RAM。"
 
 msgid "Android's VM now"
 msgstr "当前的 Android 虚拟机"
@@ -902,6 +911,12 @@ msgstr "DSA 采用 Apache License 2.0 许可。打开它附带的所有组件的
 
 msgid "Source code"
 msgstr "源代码"
+
+msgid "Show boot animation"
+msgstr "查看启动动画"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "播放 Android 启动时显示的动画，直到你关闭它。不会启动 Android。"
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android 是一个独立的开源项目。\n它与 Microsoft 或 Google 无关联，也未获得其认可或赞助。"
@@ -1892,3 +1907,45 @@ msgstr "内核及其驱动预留的大块缓冲区，用于图形等。不再需
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "内核为每个处理器核心各保留一份的数据。大小在 Android 启动时确定。"
+
+msgid "Games"
+msgstr "游戏"
+
+msgid "Game convenience"
+msgstr "游戏便利"
+
+msgid "Keep game focus"
+msgstr "保持游戏焦点"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "列表显示游戏和你用“添加应用”加入的应用。\n下方打开的应用在你点击其他窗口时仍会继续运行，失去焦点就会暂停的游戏也会继续。\n按键和文字输入仍只发送到你正在使用的窗口。"
+
+msgid "Add app"
+msgstr "添加应用"
+
+msgid "Select all"
+msgstr "全选"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Choose the apps to add"
+msgstr "选择要添加的应用"
+
+msgid "Every installed app is on the list already."
+msgstr "所有已安装的应用都已在列表中。"
+
+msgid "No app matches the search."
+msgstr "没有与搜索匹配的应用。"
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android 中没有安装游戏。可以用“添加应用”把其他应用放进列表。"
+
+msgid "Game · {0}"
+msgstr "游戏 · {0}"
+
+msgid "Added · {0}"
+msgstr "已添加 · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "无法读取或更改游戏设置"

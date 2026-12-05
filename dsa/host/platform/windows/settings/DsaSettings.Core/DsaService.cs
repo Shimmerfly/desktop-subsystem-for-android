@@ -448,6 +448,7 @@ public sealed partial class DsaService
         "window manager" => HostRole.WindowManager,
         "graphics renderer" => HostRole.Renderer,
         "app window" => HostRole.AppWindow,
+        "service" => HostRole.Service,
         _ => null,
     };
 
@@ -459,10 +460,13 @@ public sealed partial class DsaService
         {
             foreach (var p in list.EnumerateArray())
             {
-                if (ParseRole(OptionalString(p, "role")) is { } role)
+                // dsa decides which processes the page shows and adds exactly those into
+                // memory_page_total_kb, so every one of them gets a row, its role known here
+                // or not, and no other process does.
+                if (Bool(p, "on_memory_page", false))
                 {
-                    host.Add(new HostProcess(role, (uint)Number(p, "pid"), Number(p, "working_set_kb"), Number(p, "private_kb"),
-                        Number(p, "mapped_kb")));
+                    host.Add(new HostProcess(ParseRole(OptionalString(p, "role")), (uint)Number(p, "pid"),
+                        Number(p, "working_set_kb"), Number(p, "private_kb"), Number(p, "mapped_kb")));
                 }
             }
         }
@@ -491,7 +495,7 @@ public sealed partial class DsaService
                     ? new GooglePlayMemory((uint)Number(play, "processes"), ReadShare(play))
                     : null);
         }
-        return new MemoryReport(guest, host, Number(json, "host_total_kb"), OptionalNumber(json, "vm_beyond_guest_kb"));
+        return new MemoryReport(guest, host, Number(json, "memory_page_total_kb"), OptionalNumber(json, "vm_beyond_guest_kb"));
     }
 
     private static ulong? OptionalNumber(JsonElement element, string name) =>

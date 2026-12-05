@@ -63,8 +63,17 @@ msgstr "Графический отрисовщик"
 msgid "App window"
 msgstr "Окно приложения"
 
+msgid "Service"
+msgstr "Служба"
+
+msgid "Other process"
+msgstr "Другой процесс"
+
 msgid "Process {0}, {1} private"
 msgstr "Процесс {0}, личная память {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Процесс {0}, личная память {1}. Общий для всех пользователей этого компьютера."
 
 msgid "Apps and system"
 msgstr "Приложения и система"
@@ -666,8 +675,8 @@ msgstr "На этом компьютере"
 msgid "In use on this computer"
 msgstr "Используется на этом компьютере"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "ОЗУ, которую сейчас занимают виртуальная машина, диспетчер окон и окна приложений."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "ОЗУ, которую сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба."
 
 msgid "Android's VM now"
 msgstr "ВМ Android сейчас"
@@ -902,6 +911,12 @@ msgstr "DSA распространяется по лицензии Apache Licens
 
 msgid "Source code"
 msgstr "Исходный код"
+
+msgid "Show boot animation"
+msgstr "Показать анимацию загрузки"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Воспроизводит анимацию, которая показывается при запуске Android, пока вы её не закроете. Android не запускается."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android является независимым проектом с открытым исходным кодом.\nОн не связан с Microsoft или Google, не одобрен и не спонсируется ими."
@@ -1892,3 +1907,45 @@ msgstr "Большие буферы, которые выделяют ядро и
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Данные, которые ядро держит по одной копии на каждое ядро процессора. Их размер задаётся при запуске Android."
+
+msgid "Games"
+msgstr "Игры"
+
+msgid "Game convenience"
+msgstr "Удобство в играх"
+
+msgid "Keep game focus"
+msgstr "Сохранять фокус игры"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "В списке показаны игры и приложения, добавленные кнопкой «Добавить приложение».\nВключённые ниже приложения продолжают работать, когда вы щёлкаете другое окно, даже игры, которые без фокуса встают на паузу.\nНажатия клавиш и ввод текста по-прежнему идут только в окно, с которым вы работаете."
+
+msgid "Add app"
+msgstr "Добавить приложение"
+
+msgid "Select all"
+msgstr "Выбрать все"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Choose the apps to add"
+msgstr "Выберите приложения для добавления"
+
+msgid "Every installed app is on the list already."
+msgstr "Все установленные приложения уже в списке."
+
+msgid "No app matches the search."
+msgstr "Нет приложений, подходящих под поиск."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "В Android не установлено ни одной игры. Другие приложения можно внести в список кнопкой «Добавить приложение»."
+
+msgid "Game · {0}"
+msgstr "Игра · {0}"
+
+msgid "Added · {0}"
+msgstr "Добавлено · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Не удалось прочитать или изменить настройки игр"

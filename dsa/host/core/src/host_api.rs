@@ -97,7 +97,7 @@ use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{InputEvent, PointerEvent};
+use crate::input::{InputEvent, PointerEvent, StreamPointers};
 use crate::keys::KeyEvent;
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
@@ -3857,11 +3857,9 @@ impl HostApiService {
         }
         // Said once per run of failures, not once per event.
         let mut failing = false;
-        loop {
-            let frame = match connection.recv(None) {
-                Ok(frame) => frame,
-                Err(_) => return,
-            };
+        // What this stream has left down, which Android drops when the stream ends.
+        let mut pointers = StreamPointers::default();
+        while let Ok(frame) = connection.recv(None) {
             let event = match decode(&frame) {
                 Ok(Envelope {
                     body: Some(Body::PointerEvent(event)),
@@ -3905,7 +3903,7 @@ impl HostApiService {
                         peer.user
                     );
                     connection.close();
-                    return;
+                    break;
                 }
                 Err(error) => {
                     eprintln!(
@@ -3914,9 +3912,12 @@ impl HostApiService {
                         peer.user
                     );
                     connection.close();
-                    return;
+                    break;
                 }
             };
+            if let Ok(InputEvent::Pointer(event)) = &event {
+                pointers.saw(event);
+            }
             let outcome = event.and_then(|event| match event {
                 InputEvent::Pointer(event) => android
                     .pointer(&event)
@@ -3936,6 +3937,26 @@ impl HostApiService {
                     }
                     failing = true;
                 }
+            }
+        }
+        // The window that streamed this input is gone or lost its connection: a finger, a
+        // mapped key's touch, a mouse press or a hover it left would otherwise stay in Android
+        // and keep every later press of the same kind from starting.
+        let ended = pointers.ended();
+        if !ended.is_empty() {
+            eprintln!(
+                "local API: a client of {} stopped streaming input with {} pointer(s) down or \
+                 hovering; Android drops them",
+                peer.user,
+                ended.len()
+            );
+        }
+        for event in ended {
+            if let Err(why) = android.pointer(&event) {
+                eprintln!(
+                    "local API: {}: could not tell Android to drop a pointer: {why}",
+                    peer.user
+                );
             }
         }
     }

@@ -448,19 +448,15 @@ impl Settings {
     }
 }
 
-/// What a host process does for the user's Android.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostRole {
-    Vm,
-    WindowManager,
-    /// The graphics renderer (`dsa-gfx`), which the window manager starts.
-    Renderer,
-    AppWindow,
-}
+/// What a host process does for the user's Android, as the service names it.
+pub use dsa_host_core::memory::HostRole;
 
+/// One host process the Memory page shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProcess {
-    pub role: HostRole,
+    /// `None` for a role this app does not know: the page still shows the process, under a
+    /// general label, because the page's total counts it.
+    pub role: Option<HostRole>,
     pub pid: u64,
     pub working_set_kb: u64,
     pub private_kb: u64,
@@ -554,8 +550,10 @@ pub struct GuestMemory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memory {
     pub guest: Option<GuestMemory>,
+    /// The processes the Memory page shows, as the service decides them.
     pub host: Vec<HostProcess>,
-    pub host_total_kb: u64,
+    /// The page's total, which the service adds up from exactly those processes.
+    pub page_total_kb: u64,
     pub vm_beyond_guest_kb: Option<u64>,
 }
 
@@ -563,21 +561,15 @@ impl Memory {
     pub fn read(json: &Value) -> Memory {
         let host = items(json, "host")
             .iter()
-            .filter_map(|p| {
-                let role = match p["role"].as_str()? {
-                    "vm" => HostRole::Vm,
-                    "window manager" => HostRole::WindowManager,
-                    "graphics renderer" => HostRole::Renderer,
-                    "app window" => HostRole::AppWindow,
-                    _ => return None,
-                };
-                Some(HostProcess {
-                    role,
-                    pid: number(p, "pid"),
-                    working_set_kb: number(p, "working_set_kb"),
-                    private_kb: number(p, "private_kb"),
-                    mapped_kb: number(p, "mapped_kb"),
-                })
+            // The service says which processes the page shows and adds exactly those into
+            // memory_page_total_kb, so every one gets a row and no other does.
+            .filter(|p| p["on_memory_page"].as_bool() == Some(true))
+            .map(|p| HostProcess {
+                role: p["role"].as_str().and_then(HostRole::from_name),
+                pid: number(p, "pid"),
+                working_set_kb: number(p, "working_set_kb"),
+                private_kb: number(p, "private_kb"),
+                mapped_kb: number(p, "mapped_kb"),
             })
             .collect();
         let guest = json.get("guest").filter(|g| g.is_object()).map(|g| {
@@ -633,7 +625,7 @@ impl Memory {
         Memory {
             guest,
             host,
-            host_total_kb: number(json, "host_total_kb"),
+            page_total_kb: number(json, "memory_page_total_kb"),
             vm_beyond_guest_kb: json["vm_beyond_guest_kb"].as_u64(),
         }
     }
@@ -1008,6 +1000,53 @@ pub fn app_icon_name(package: &str) -> String {
 
 /// The arguments of the watch of the placed widgets.
 pub const WIDGETS_WATCH: [&str; 3] = ["widgets", "watch", "--json"];
+
+/// The arguments of the watch of the Games page's list, which prints the list again each time
+/// an app installed or uninstalled changes it.
+pub const GAMES_WATCH: [&str; 3] = ["games", "watch", "--json"];
+
+/// One app of the Games page's keep game focus list, or of what Add app offers, as
+/// `dsa games` prints it. What the list holds (the installed games and the apps the user
+/// added) is the service's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameApp {
+    pub package: String,
+    pub label: String,
+    /// Whether Android calls the app a game; a game is always listed.
+    pub game: bool,
+    /// Whether the user added the app.
+    pub added: bool,
+    /// Whether the user may take the app off the list: every app but a game.
+    pub removable: bool,
+    pub keep_focus: bool,
+    pub icon_png: Vec<u8>,
+}
+
+impl GameApp {
+    /// The apps of what `dsa games ... --json` printed.
+    pub fn read_list(json: &Value) -> Vec<GameApp> {
+        items(json, "apps")
+            .iter()
+            .map(|a| GameApp {
+                package: text(a, "package"),
+                label: text(a, "label"),
+                game: flag(a, "game", false),
+                added: flag(a, "added", false),
+                removable: flag(a, "removable", false),
+                keep_focus: flag(a, "keep_focus", false),
+                icon_png: base64_decode(a["icon_png"].as_str().unwrap_or_default()),
+            })
+            .filter(|a| !a.package.is_empty())
+            .collect()
+    }
+
+    /// The list a line of `dsa games watch --json` carries; `None` for a line that is not one.
+    pub fn read_watch_line(line: &str) -> Option<Vec<GameApp>> {
+        let json: Value = serde_json::from_str(line).ok()?;
+        json.get("apps")?;
+        Some(GameApp::read_list(&json))
+    }
+}
 
 /// An app that keeps running in the background, with the notification it keeps shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2589,5 +2628,48 @@ impl Client {
     /// Saves the diagnostics of Android and of DSA to `path`, as one zip archive.
     pub fn collect_diagnostics(&self, path: &str) -> Result<String, Failure> {
         self.raw(&["logs", "collect", "-o", path])
+    }
+}
+
+/// The Games page's requests: `dsa games`, which never starts Android.
+impl Client {
+    /// The installed games and the apps the user added, games first.
+    pub fn games(&self) -> Result<Vec<GameApp>, Failure> {
+        Ok(GameApp::read_list(&self.json(&["games", "list"])?))
+    }
+
+    /// Turns keep game focus on or off for `package`, and gives the list then.
+    pub fn games_keep_focus(&self, package: &str, on: bool) -> Result<Vec<GameApp>, Failure> {
+        let value = if on { "on" } else { "off" };
+        Ok(GameApp::read_list(&self.json(&[
+            "games",
+            "keep-focus",
+            value,
+            package,
+        ])?))
+    }
+
+    /// Select all: every app of the list on, or every one off when every one is on already.
+    pub fn games_select_all(&self) -> Result<Vec<GameApp>, Failure> {
+        Ok(GameApp::read_list(&self.json(&["games", "select-all"])?))
+    }
+
+    /// The installed apps that are not on the list, which Add app offers.
+    pub fn games_addable(&self) -> Result<Vec<GameApp>, Failure> {
+        Ok(GameApp::read_list(&self.json(&["games", "addable"])?))
+    }
+
+    /// Puts `packages` on the list, and gives the list then.
+    pub fn games_add(&self, packages: &[String]) -> Result<Vec<GameApp>, Failure> {
+        let mut args = vec!["games", "add"];
+        args.extend(packages.iter().map(String::as_str));
+        Ok(GameApp::read_list(&self.json(&args)?))
+    }
+
+    /// Takes `package` off the list, and gives the list then. A game cannot be taken off.
+    pub fn games_remove(&self, package: &str) -> Result<Vec<GameApp>, Failure> {
+        Ok(GameApp::read_list(
+            &self.json(&["games", "remove", package])?,
+        ))
     }
 }

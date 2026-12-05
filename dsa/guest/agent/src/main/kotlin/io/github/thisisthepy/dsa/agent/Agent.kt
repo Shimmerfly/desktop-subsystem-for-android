@@ -311,7 +311,21 @@ class Agent(
     /** Whether Back in each task lands on a screen the user saw, for the title bar's back arrow. */
     private val backStacks = BackStacks()
     private val backClock = clock
-    private val pointer = PointerInput(injector, { taskId -> taskBounds[taskId] }, log) { taskId, keyCode, down ->
+    /**
+     * The control daemon's key map touchscreen, a device of its own for the host's key map:
+     * its contacts go as fractions of the display, which the device spans.
+     */
+    private val keyMapTouchscreen = io.github.thisisthepy.dsa.agent.input.KeyMapTouchscreen { pointerId, action, x, y ->
+        val display = windowing.displaySize()
+        display.width > 0 && display.height > 0 &&
+            channel.touch(pointerId, action, x / display.width, y / display.height)
+    }
+    private val pointer = PointerInput(
+        injector,
+        { taskId -> taskBounds[taskId] },
+        log,
+        keyMapTouchscreen,
+    ) { taskId, keyCode, down ->
         // Keys belong to the scheduler's thread.
         scheduler.post {
             try {

@@ -763,24 +763,14 @@ public sealed partial class MemoryViewModel : ObservableObject
     public MemoryReport? Report => _report;
     public string Error => _error ?? "";
     public bool HasError => _error is not null;
-    /// <summary>What the user's Android holds on the host for itself: the processes' working sets
-    /// without the pages of the disk files the VM maps directly, which Windows drops without
-    /// writing anything.</summary>
-    public string HostTotal => Format.Size(HostOwnKb);
+    /// <summary>The page's total: the processes it shows as rows, each as its row shows it
+    /// (its working set without the pages of the disk files the VM maps directly, which Windows
+    /// drops without writing anything). dsa adds it up from the same processes.</summary>
+    public string HostTotal => Format.Size(_report?.PageTotalKb ?? 0);
 
-    private ulong HostOwnKb
-    {
-        get
-        {
-            if (_report is not { } report)
-            {
-                return 0;
-            }
-            var mapped = report.Host.Aggregate(0UL, (sum, p) => sum + Math.Min(p.MappedKb, p.WorkingSetKb));
-            return report.HostTotalKb - Math.Min(mapped, report.HostTotalKb);
-        }
-    }
-    public bool HostRunning => _report is { Host.Count: > 0 };
+    /// <summary>Whether a process of the user's Android runs: the service, which runs for the
+    /// whole PC, does not count.</summary>
+    public bool HostRunning => _report is { } report && report.Host.Any(p => p.Role != HostRole.Service);
     /// <summary>Whether the report says no host process of the user's Android runs.</summary>
     public bool HostNotRunning => _report is not null && !HostRunning;
     public bool GuestReported => _report?.Guest is not null;
@@ -797,10 +787,15 @@ public sealed partial class MemoryViewModel : ObservableObject
         ? string.Format(CultureInfo.CurrentCulture, _text.Get("Memory_ReportAge"), guest.AgeSeconds)
         : "";
 
+    /// <summary>A row for every process the report puts on the page, so the rows add up to
+    /// <see cref="HostTotal"/>. A role this app does not know still gets its row, under a general
+    /// label.</summary>
     private IReadOnlyList<MemoryRow> BuildHostRows() => (_report?.Host ?? Array.Empty<HostProcess>())
         .Select(p => new MemoryRow(
-            _text.Get($"Role_{p.Role}"),
-            string.Format(CultureInfo.CurrentCulture, _text.Get("Memory_ProcessDetail"), p.Pid, Format.Size(p.PrivateKb)),
+            p.Role is { } role ? _text.Get($"Role_{role}") : _text.Get("Role_Other"),
+            string.Format(CultureInfo.CurrentCulture,
+                _text.Get(p.Role == HostRole.Service ? "Memory_ServiceDetail" : "Memory_ProcessDetail"),
+                p.Pid, Format.Size(p.PrivateKb)),
             Format.Size(p.OwnKb)))
         .ToList();
 

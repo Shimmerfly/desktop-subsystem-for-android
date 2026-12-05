@@ -5,10 +5,11 @@ using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
 
-/// <summary>The Games page: game convenience, with "Keep game focus" for each installed app
-/// (games first) and a Select all that turns every app on, then every app off; the game
-/// controllers, each given to Android or kept away, with a live input test; and the apps'
-/// keyboard to touch maps, which are made on the game's window.</summary>
+/// <summary>The Games page, top to bottom: the game controllers, each given to Android or kept
+/// away, with a live input test; the apps' keyboard to touch maps, which are made on the game's
+/// window; and last game convenience, with "Keep game focus" for the installed games and the
+/// apps the user added (games first), an Add app picker, a Remove for each added app, and a
+/// Select all that turns every app of the list on, then every one off.</summary>
 public partial class GamesPage : Page
 {
     private static GamesViewModel ViewModel => App.Games;
@@ -27,12 +28,14 @@ public partial class GamesPage : Page
             _watch?.Cancel();
             _watch = new CancellationTokenSource();
             var watch = ViewModel.WatchControllersAsync(WatchRetry, _watch.Token);
+            // The list follows the apps as they are installed and uninstalled.
+            var apps = ViewModel.WatchAppsAsync(WatchRetry, _watch.Token);
             await ViewModel.RefreshAsync();
             await ViewModel.RefreshControlsAsync();
-            await watch;
+            await Task.WhenAll(watch, apps);
         };
-        // The list and its icons go when the page is left, and the controllers are no longer
-        // watched; they are read afresh when it is shown.
+        // The list, the picker and their icons go when the page is left, and neither the
+        // controllers nor the apps are watched; they are read afresh when it is shown.
         Unloaded += (_, _) =>
         {
             _watch?.Cancel();
@@ -48,6 +51,28 @@ public partial class GamesPage : Page
     }
 
     private async void OnSelectAll(object sender, RoutedEventArgs e) => await ViewModel.SelectAllAsync();
+
+    private async void OnAddApp(object sender, RoutedEventArgs e) => await ViewModel.OpenPickerAsync();
+
+    private void OnPickChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton { Tag: string package } box)
+        {
+            ViewModel.SetPicked(package, box.IsChecked == true);
+        }
+    }
+
+    private async void OnPickerAdd(object sender, RoutedEventArgs e) => await ViewModel.AddPickedAsync();
+
+    private void OnPickerCancel(object sender, RoutedEventArgs e) => ViewModel.ClosePicker();
+
+    private async void OnRemove(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string package })
+        {
+            await ViewModel.RemoveAsync(package);
+        }
+    }
 
     private async void OnKeepFocusChanged(object sender, RoutedEventArgs e)
     {
