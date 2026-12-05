@@ -220,7 +220,7 @@ pub fn window_size(dpi: u32) -> (u32, u32) {
 
 /// How long the starting window waits for the app's window after Android is ready before it
 /// fades out anyway: an app that never opens a window must not leave the logo on the screen.
-pub const APP_WINDOW_WAIT: Duration = Duration::from_secs(20);
+pub const APP_WINDOW_WAIT: Duration = Duration::from_secs(60);
 
 /// Watches the tasks for the app's first frame, for a host whose starting window lives in
 /// another process than the app's window: it fades out once a task of `package` has frames,
