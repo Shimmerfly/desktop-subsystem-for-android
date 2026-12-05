@@ -1274,10 +1274,22 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
             &[&problem_text(failure).replace('\n', " ")],
         );
     }
+    if store.blocked_by_google_play() {
+        return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.");
+    }
     match (store.installed, store.version.is_empty()) {
         (true, false) => trf("Installed, version {0}", &[&store.version]),
         (true, true) => tr("Installed"),
         (false, _) => tr("Not installed"),
+    }
+}
+
+/// Why Google Play cannot be installed now, or nothing when it can.
+pub fn gapps_blocked_text(gapps: &Gapps) -> String {
+    if gapps.blocked() {
+        tr("Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.")
+    } else {
+        String::new()
     }
 }
 

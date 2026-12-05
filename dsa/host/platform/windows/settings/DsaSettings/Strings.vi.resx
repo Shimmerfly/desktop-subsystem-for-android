@@ -2794,6 +2794,12 @@ Hãy lấy bản dựng x86_64 hoặc arm64-v8a của ứng dụng.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Mở</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Trò chơi</value>
   </data>

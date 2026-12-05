@@ -684,11 +684,11 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
         request(ctx, |c| c.arm_translation(), move |r| show_arm(r));
     }
 
-    // Google Play.
-    google_play(ctx, &page);
-
-    // Alternative stores.
-    alt_stores(ctx, &page);
+    // Google Play and the alternative stores. microG and Google Play take the same package
+    // names, so each item reads where it stands again after the other changes.
+    let reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let reload_gapps = google_play(ctx, &page, reload_stores.clone());
+    *reload_stores.borrow_mut() = Some(alt_stores(ctx, &page, reload_gapps));
 
     // Protected content.
     widevine(ctx, &page);
@@ -1087,8 +1087,14 @@ impl GoogleArm {
 }
 
 /// The Google Play item: whether Google's apps are installed, installing and removing them,
-/// Google's terms and how to register this device with Google.
-fn google_play(ctx: &Shared, page: &Rc<Page>) {
+/// Google's terms and how to register this device with Google. Install is off, with the
+/// reason, while microG is installed. Returns what reads where Google Play stands again; after
+/// an install or removal it runs `reload_stores`, so the microG row follows.
+fn google_play(
+    ctx: &Shared,
+    page: &Rc<Page>,
+    reload_stores: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+) -> Rc<dyn Fn()> {
     let gapps_group = group(
         &tr("Google Play"),
         Some(&tr("Google Play services and the Play Store are not part of DSA.\nWhen you ask, DSA downloads LiteGapps Core, a public package of Google's apps, and installs it in your Android.\nWithout it, the rest of DSA works as before.")),
@@ -1104,6 +1110,9 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
     );
     restart.set_visible(false);
     gapps_group.add(&restart);
+    let blocked = action_row("", "");
+    blocked.set_visible(false);
+    gapps_group.add(&blocked);
     let (install_row, install) = button_row(
         &tr("Install Google Play"),
         &tr("Downloads LiteGapps Core for your Android version (about 120 to 260 MB) from the LiteGapps project, checks it and installs it.\nAndroid starts if it is not running. Google Play is there from the next start of Android."),
@@ -1152,6 +1161,8 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
                     status.set_label(&view::gapps_status(&gapps));
                     status_row.set_subtitle(&view::gapps_source(&gapps));
                     restart.set_visible(gapps.restart_needed);
+                    blocked.set_title(&view::gapps_blocked_text(&gapps));
+                    blocked.set_visible(gapps.blocked());
                     id.set_label(gapps.device_id.as_deref().unwrap_or_default());
                     id_row.set_subtitle(&view::gapps_device_id(&gapps));
                     *now.borrow_mut() = Some(gapps);
@@ -1161,12 +1172,23 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
         )
     };
     {
-        let (ctx, show, busy, buttons) = (ctx.clone(), show.clone(), busy.clone(), buttons.clone());
+        let (ctx, show, busy, buttons, reload_stores) = (
+            ctx.clone(),
+            show.clone(),
+            busy.clone(),
+            buttons.clone(),
+            reload_stores.clone(),
+        );
         install.connect_clicked(move |_| {
             busy.set(true);
             busy_row.set_visible(true);
             buttons();
-            let (show, busy, busy_row) = (show.clone(), busy.clone(), busy_row.clone());
+            let (show, busy, busy_row, reload_stores) = (
+                show.clone(),
+                busy.clone(),
+                busy_row.clone(),
+                reload_stores.clone(),
+            );
             request(
                 &ctx,
                 |c| c.install_gapps(),
@@ -1174,22 +1196,34 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
                     busy.set(false);
                     busy_row.set_visible(false);
                     show(tr("Google Play was not installed"), r);
+                    if let Some(reload) = reload_stores.borrow().as_ref() {
+                        reload();
+                    }
                 },
             );
         });
     }
     {
-        let (ctx, show, busy, buttons) = (ctx.clone(), show.clone(), busy.clone(), buttons.clone());
+        let (ctx, show, busy, buttons, reload_stores) = (
+            ctx.clone(),
+            show.clone(),
+            busy.clone(),
+            buttons.clone(),
+            reload_stores.clone(),
+        );
         remove.connect_clicked(move |_| {
             busy.set(true);
             buttons();
-            let (show, busy) = (show.clone(), busy.clone());
+            let (show, busy, reload_stores) = (show.clone(), busy.clone(), reload_stores.clone());
             request(
                 &ctx,
                 |c| c.remove_gapps(),
                 move |r| {
                     busy.set(false);
                     show(tr("Google Play was not removed"), r);
+                    if let Some(reload) = reload_stores.borrow().as_ref() {
+                        reload();
+                    }
                 },
             );
         });
@@ -1214,17 +1248,27 @@ fn google_play(ctx: &Shared, page: &Rc<Page>) {
             );
         });
     }
-    request(
-        ctx,
-        |c| c.gapps(),
-        move |r| show(tr("Where Google Play stands could not be read"), r),
-    );
+    let reload: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
+            let show = show.clone();
+            request(
+                &ctx,
+                |c| c.gapps(),
+                move |r| show(tr("Where Google Play stands could not be read"), r),
+            );
+        })
+    };
+    reload();
+    reload
 }
 
 /// The alternative stores item, under Google Play: a row for each store with its plain name
 /// (no logo, as each name is its owner's trademark), where it stands, and Install or Open.
-/// A store is removed from the app list like any other app.
-fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
+/// A store is removed from the app list like any other app. microG's Install is off, with the
+/// reason, while Google Play is installed. Returns what reads where the stores stand again;
+/// after microG is installed it runs `reload_gapps`, so the Google Play item follows.
+fn alt_stores(ctx: &Shared, page: &Rc<Page>, reload_gapps: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     let stores_group = group(
         &tr("Alternative stores"),
         Some(&tr("DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there.")),
@@ -1277,12 +1321,13 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
     };
     for (index, (_, install, open)) in rows.iter().enumerate() {
         {
-            let (ctx, now, installing, failures, show) = (
+            let (ctx, now, installing, failures, show, reload_gapps) = (
                 ctx.clone(),
                 now.clone(),
                 installing.clone(),
                 failures.clone(),
                 show.clone(),
+                reload_gapps.clone(),
             );
             install.connect_clicked(move |_| {
                 let Some(id) = now.borrow().get(index).map(|s| s.id.clone()) else {
@@ -1291,11 +1336,12 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                 *installing.borrow_mut() = Some(id.clone());
                 failures.borrow_mut().retain(|(f, _)| f != &id);
                 show();
-                let (now, installing, failures, show) = (
+                let (now, installing, failures, show, reload_gapps) = (
                     now.clone(),
                     installing.clone(),
                     failures.clone(),
                     show.clone(),
+                    reload_gapps.clone(),
                 );
                 let asked = id.clone();
                 request(
@@ -1303,12 +1349,16 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
                     move |c| c.install_store(&asked),
                     move |r| {
                         *installing.borrow_mut() = None;
+                        let microg = id == "microg";
                         match r {
                             Ok(stores) if !stores.is_empty() => *now.borrow_mut() = stores,
                             Ok(_) => {}
                             Err(failure) => failures.borrow_mut().push((id, failure)),
                         }
                         show();
+                        if microg {
+                            reload_gapps();
+                        }
                     },
                 );
             });
@@ -1337,18 +1387,26 @@ fn alt_stores(ctx: &Shared, page: &Rc<Page>) {
         }
     }
     show();
-    request(
-        ctx,
-        |c| c.stores(),
-        move |r| {
-            if let Ok(stores) = r {
-                if stores.len() == now.borrow().len() {
-                    *now.borrow_mut() = stores;
-                }
-            }
-            show();
-        },
-    );
+    let reload: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
+            let (now, show) = (now.clone(), show.clone());
+            request(
+                &ctx,
+                |c| c.stores(),
+                move |r| {
+                    if let Ok(stores) = r {
+                        if stores.len() == now.borrow().len() {
+                            *now.borrow_mut() = stores;
+                        }
+                    }
+                    show();
+                },
+            );
+        })
+    };
+    reload();
+    reload
 }
 
 /// The protected content item: whether Widevine is installed, taking it from Google's image

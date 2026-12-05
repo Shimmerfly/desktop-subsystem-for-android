@@ -1881,6 +1881,12 @@ msgstr "Toko alternatif"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA mengunduh toko dari situs resminya, memeriksa siapa yang menandatanganinya, lalu memasangnya seperti aplikasi lain.\nDSA tidak menyertakan toko-toko ini, dan setiap nama adalah merek dagang pemiliknya.\nToko yang terpasang muncul di daftar aplikasi seperti aplikasi lain, dan Anda mencopotnya dari sana."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu."
+
 msgid "Installed, version {0}"
 msgstr "Terpasang, versi {0}"
 

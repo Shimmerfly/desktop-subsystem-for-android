@@ -2794,6 +2794,12 @@ Android его отклонит.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Открыть</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Игры</value>
   </data>

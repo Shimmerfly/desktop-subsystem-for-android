@@ -1389,7 +1389,7 @@ pub const GOOGLE_ARM_SOURCE: &str = "https://dl.google.com/android/repository/sy
 /// One alternative store, as `dsa stores` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AltStore {
-    /// The name `dsa stores install` takes: `onestore`, `aurora` or `fdroid`.
+    /// The name `dsa stores install` takes: `onestore`, `aurora`, `fdroid` or `microg`.
     pub id: String,
     /// The store's plain name, a trademark of its owner.
     pub name: String,
@@ -1398,6 +1398,9 @@ pub struct AltStore {
     pub installed: bool,
     /// The installed version; empty when it is not installed or Android does not say.
     pub version: String,
+    /// What stands in the way of installing it: `google_play` for microG while Google Play is
+    /// installed, since both take the same package names; empty when nothing does.
+    pub blocked_by: String,
 }
 
 impl AltStore {
@@ -1423,6 +1426,12 @@ impl AltStore {
                 "org.fdroid.fdroid",
                 "https://f-droid.org/",
             ),
+            (
+                "microg",
+                "microG",
+                "com.google.android.gms",
+                "https://microg.org/",
+            ),
         ]
         .into_iter()
         .map(|(id, name, package, homepage)| AltStore {
@@ -1432,6 +1441,7 @@ impl AltStore {
             homepage: homepage.into(),
             installed: false,
             version: String::new(),
+            blocked_by: String::new(),
         })
         .collect()
     }
@@ -1456,14 +1466,21 @@ impl AltStore {
                 homepage: text(s, "homepage"),
                 installed: s.get("installed").and_then(Value::as_bool).unwrap_or(false),
                 version: text(s, "version"),
+                blocked_by: text(s, "blocked_by"),
             })
             .filter(|s| !s.id.is_empty())
             .collect()
     }
 
-    /// Install is offered while the store is not installed and nothing is being installed.
+    /// Install is offered while the store is not installed, nothing stands in its way and
+    /// nothing is being installed.
     pub fn can_install(&self, busy: bool) -> bool {
-        !busy && !self.installed
+        !busy && !self.installed && self.blocked_by.is_empty()
+    }
+
+    /// Whether Google Play stands in the way: microG takes its package names.
+    pub fn blocked_by_google_play(&self) -> bool {
+        self.blocked_by == "google_play" && !self.installed
     }
 
     pub fn can_open(&self, busy: bool) -> bool {
@@ -1544,6 +1561,9 @@ pub struct Gapps {
     /// work, so Google sign-in fails until the image is made again: by an install, or by the
     /// service at Android's next start, which downloads the packages again since none is kept.
     pub services_update_needed: bool,
+    /// What stands in the way of installing Google Play: `microg` while microG is installed,
+    /// since both take the same package names; empty when nothing does.
+    pub blocked_by: String,
     pub terms_url: String,
     pub registration_url: String,
 }
@@ -1581,6 +1601,7 @@ impl Gapps {
             restart_needed: flag(json, "restart_needed", false),
             reinstall_needed: flag(json, "reinstall_needed", false),
             services_update_needed: flag(json, "services_update_needed", false),
+            blocked_by: optional_text(json, "blocked_by").unwrap_or_default(),
             terms_url: optional_text(json, "terms_url")
                 .unwrap_or_else(|| GAPPS_TERMS_URL.to_string()),
             registration_url: optional_text(json, "registration_url")
@@ -1605,9 +1626,16 @@ impl Gapps {
     /// and not while a request is under way.
     pub fn can_install(&self, busy: bool) -> bool {
         !busy
+            && !self.blocked()
             && (self.package.is_none()
                 || self.state() == GappsState::ReinstallNeeded
                 || self.services_update_needed())
+    }
+
+    /// Whether microG is installed, which takes the same package names as Google Play, so
+    /// Google Play cannot be installed until microG is removed.
+    pub fn blocked(&self) -> bool {
+        self.blocked_by == "microg"
     }
 
     /// Whether the installed package's own Google Play services do not work on this Android.

@@ -1881,6 +1881,12 @@ msgstr "Альтернативные магазины"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA скачивает магазин с его официального сайта, проверяет, кем он подписан, и устанавливает его как любое другое приложение.\nDSA не поставляет эти магазины, и каждое название является товарным знаком своего владельца.\nУстановленные магазины видны в списке приложений, как любые другие приложения, и удаляются там же."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Недоступно, пока установлен Google Play: microG использует те же имена пакетов. Сначала удалите Google Play."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG."
+
 msgid "Installed, version {0}"
 msgstr "Установлен, версия {0}"
 

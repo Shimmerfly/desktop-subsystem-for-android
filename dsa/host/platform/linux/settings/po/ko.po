@@ -1885,6 +1885,12 @@ msgstr "대체 스토어"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app.\nDSA does not ship these stores, and each name is a trademark of its owner.\nInstalled stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다.\nDSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다.\n설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
 
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+msgstr "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+msgstr "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요."
+
 msgid "Installed, version {0}"
 msgstr "설치됨, 버전 {0}"
 

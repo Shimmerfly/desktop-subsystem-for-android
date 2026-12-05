@@ -2794,6 +2794,12 @@ Obtenez la version x86_64 ou arm64-v8a de l'application.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Ouvrir</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Indisponible tant que Google Play est installé : microG utilise les mêmes noms de paquets. Supprimez d'abord Google Play.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Jeux</value>
   </data>

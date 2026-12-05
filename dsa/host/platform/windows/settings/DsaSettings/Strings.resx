@@ -2795,6 +2795,12 @@ Get the app's x86_64 or arm64-v8a build.</value>
   <data name="AltStoreOpenButton.Content" xml:space="preserve">
     <value>Open</value>
   </data>
+  <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
+    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.</value>
+  </data>
+  <data name="Gapps_BlockedByMicrog" xml:space="preserve">
+    <value>Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Games</value>
   </data>
