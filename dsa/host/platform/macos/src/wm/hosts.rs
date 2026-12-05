@@ -23,7 +23,7 @@ use dsa_protocol::window_host::types::envelope::Body;
 use dsa_protocol::window_host::HandshakeError;
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Closer, Connection, FrameSender, Stop, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, Stop, StopRegistration, TransportError};
 
 use super::log;
 use super::manager::ManagerEvent;
@@ -210,25 +210,13 @@ fn serve(
         log("an app window's connection cannot be shared");
         return;
     };
-    // The read below waits as long as it takes: closing the link or the window manager's stop
-    // ends it at once, so nothing wakes while the window host says nothing.
-    let closer = match connection.closer() {
-        Ok(closer) => closer,
-        Err(error) => {
-            log(&format!(
-                "an app window's connection cannot be ended: {error}"
-            ));
+    let (link, _closing) = match link_to(&*connection, id, attach.process_id, sender, &stop) {
+        Ok(linked) => linked,
+        Err(why) => {
+            log(&why);
             return;
         }
     };
-    let _closing = stop.close_on_stop(closer.clone());
-    let link = Arc::new(HostLink {
-        id,
-        process_id: attach.process_id,
-        sender: Mutex::new(Some(sender)),
-        closed: AtomicBool::new(false),
-        closer: Some(closer),
-    });
     links
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -249,6 +237,37 @@ fn serve(
     let _ = events.send(ManagerEvent::Gone { host: id });
 }
 
+/// The link to window host `id` (process `process_id`) over `connection`, which `sender` writes
+/// to. Closing the link or the window manager's `stop` ends the connection's read at once,
+/// through the connection's closer, so the read waits with no timeout and nothing wakes while
+/// the window host says nothing. The stop holds the closer as long as the registration lives.
+fn link_to(
+    connection: &dyn Connection,
+    id: HostId,
+    process_id: u32,
+    sender: Box<dyn FrameSender>,
+    stop: &Stop,
+) -> Result<(Arc<HostLink>, StopRegistration), String> {
+    let closer = connection
+        .closer()
+        .map_err(|error| format!("an app window's connection cannot be ended: {error}"))?;
+    let closing = stop.close_on_stop(closer.clone());
+    let link = Arc::new(HostLink {
+        id,
+        process_id,
+        sender: Mutex::new(Some(sender)),
+        closed: AtomicBool::new(false),
+        closer: Some(closer),
+    });
+    Ok((link, closing))
+}
+
+/// The window host's next message, waited for as long as it takes: only a message, the window
+/// host going, [`HostLink::close`] or the window manager's stop ends the wait.
+fn next_frame(connection: &mut dyn Connection) -> Result<Vec<u8>, TransportError> {
+    connection.recv(None)
+}
+
 /// Reads the window host's messages until it goes or the window manager stops.
 fn read(
     connection: &mut dyn Connection,
@@ -260,9 +279,8 @@ fn read(
     let id = link.id();
     let mut malformed_logged = false;
     while !stop.load(Ordering::Relaxed) && !link.is_closed() {
-        let frame = match connection.recv(None) {
-            Ok(frame) => frame,
-            Err(_) => return,
+        let Ok(frame) = next_frame(connection) else {
+            return;
         };
         let Ok(envelope) = decode(&frame) else {
             if !malformed_logged {
@@ -299,6 +317,50 @@ mod tests {
         assert!(!refusal_is_worth_logging(
             &HandshakeError::Transport(TransportError::Closed).to_string()
         ));
+    }
+
+    /// Waits on `connection` as [`read`] does, on a thread of its own, and says through the
+    /// returned channel how the wait ended.
+    fn waiting(
+        mut connection: dsa_transport::memory::MemoryConnection,
+    ) -> std::sync::mpsc::Receiver<Result<Vec<u8>, TransportError>> {
+        let (ended, end) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = ended.send(next_frame(&mut connection));
+        });
+        end
+    }
+
+    #[test]
+    fn fr26_closing_a_window_hosts_link_ends_its_read_at_once_with_no_timer() {
+        let (ours, _host) = dsa_transport::memory::connection_pair();
+        let wakeups = ours.wakeups();
+        let sender = ours.try_clone_sender().unwrap();
+        let stop = Stop::new();
+        let (link, _closing) = link_to(&ours, HostId(1), 7, sender, &stop).unwrap();
+        let end = waiting(ours);
+        // A window host that says nothing never wakes the read.
+        assert!(end.recv_timeout(Duration::from_millis(500)).is_err());
+        assert_eq!(wakeups.count(), 0);
+        link.close();
+        let ended = end.recv_timeout(Duration::from_secs(5));
+        assert_eq!(ended, Ok(Err(TransportError::Closed)));
+    }
+
+    #[test]
+    fn nfr3_the_window_managers_stop_ends_a_silent_window_hosts_read_at_once() {
+        let (ours, _host) = dsa_transport::memory::connection_pair();
+        let wakeups = ours.wakeups();
+        let sender = ours.try_clone_sender().unwrap();
+        let stop = Stop::new();
+        let (link, _closing) = link_to(&ours, HostId(2), 7, sender, &stop).unwrap();
+        let end = waiting(ours);
+        assert!(end.recv_timeout(Duration::from_millis(500)).is_err());
+        assert_eq!(wakeups.count(), 0);
+        stop.stop();
+        let ended = end.recv_timeout(Duration::from_secs(5));
+        assert_eq!(ended, Ok(Err(TransportError::Closed)));
+        assert!(!link.is_closed());
     }
 
     #[test]
