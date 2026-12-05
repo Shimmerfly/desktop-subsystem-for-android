@@ -7445,6 +7445,8 @@ def keymint_key_problems(names, read):
     for line, why in [
         (KEYMINT_KEY_SERVICE, "nothing fetches KeyMint's root key from the host"),
         ("    user nobody", "the key file is not KeyMint's user's"),
+        ("    group nobody system", "the helper cannot read the boot's secret in /proc/bootconfig, "
+         "which init gives to the system group alone, so it never reaches the host"),
         ("    seclabel u:r:dsa_keymint_key:s0", "the key is fetched outside its own domain"),
         ("    oneshot", "init would ask the host for the key again, which it refuses"),
     ]:
