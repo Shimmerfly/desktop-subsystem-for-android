@@ -30,8 +30,8 @@
 //! [`HostSensors`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ use dsa_protocol::control::{
 };
 use dsa_protocol::handshake::{host_accept_open, local_hello};
 use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, Listener, Stop, TransportError};
+use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's sensors HAL connects to.
 pub const SENSOR_PORT: u32 = 5580;
@@ -61,9 +61,6 @@ pub const MIN_INTERVAL: Duration = Duration::from_millis(5);
 /// The longest time between readings the host asks a sensor for. A slower sensor is of no
 /// use to an app.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(1);
-
-/// How often the host sends the readings it has while a sensor runs.
-pub const SEND_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The most readings kept waiting to be sent. A guest that does not read cannot make the
 /// host keep more: later readings are dropped until it does.
@@ -418,42 +415,78 @@ pub fn interval_for(interval_us: u32, sensor: &HostSensorInfo) -> Duration {
 /// A reading as a sensor gave it, and when, in microseconds since the connection began.
 type Taken = (HostReading, u64);
 
-/// Readings on their way from the sensors' threads to the connection.
-struct Queue {
-    rx: Receiver<Taken>,
-    sink: ReadingSink,
+/// What goes from the sensors' threads to the thread that sends readings: a reading, or
+/// `None` once the connection is over.
+type Queued = Option<Taken>;
+
+/// The sink the sensors of one connection hand their readings to. Each reading is turned to
+/// the screen as `screen` holds it when it arrives and queued for the sending thread, which
+/// wakes for it. A full queue means the guest is behind, and the reading is dropped.
+fn queue_sink(tx: SyncSender<Queued>, screen: ScreenOrientationCell) -> ReadingSink {
+    let started = Instant::now();
+    Arc::new(move |reading: HostReading| {
+        let elapsed = started.elapsed().as_micros();
+        let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
+        let reading = to_screen(reading, screen.get());
+        let _ = tx.try_send(Some((reading, timestamp_us)));
+    })
 }
 
-impl Queue {
-    /// A queue whose readings are turned to the screen as `screen` holds it when each one
-    /// arrives.
-    fn new(screen: ScreenOrientationCell) -> Queue {
-        let (tx, rx) = mpsc::sync_channel::<Taken>(MAX_QUEUED);
-        let started = Instant::now();
-        let sink: ReadingSink = Arc::new(move |reading: HostReading| {
-            let elapsed = started.elapsed().as_micros();
-            let timestamp_us = u64::try_from(elapsed).unwrap_or(u64::MAX);
-            let reading = to_screen(reading, screen.get());
-            // Full: the guest is behind, and this reading is dropped.
-            let _ = tx.try_send((reading, timestamp_us));
-        });
-        Queue { rx, sink }
+/// The kinds running now on one connection, a bit each: set by the thread that turns sensors
+/// on and off, read by the thread that sends readings, so a reading still queued when its
+/// sensor stopped is not sent.
+#[derive(Debug, Clone, Default)]
+struct Active(Arc<AtomicU32>);
+
+impl Active {
+    fn bit(kind: SensorKind) -> u32 {
+        1 << (kind as u32)
     }
 
-    /// The readings waiting, of the sensors that still run.
-    fn take(&self, running: &Running) -> Vec<Taken> {
-        let mut taken = Vec::new();
-        while let Ok((reading, timestamp_us)) = self.rx.try_recv() {
-            if running.contains_key(&reading.kind()) {
-                taken.push((reading, timestamp_us));
+    fn set(&self, kind: SensorKind, on: bool) {
+        if on {
+            self.0.fetch_or(Self::bit(kind), Ordering::AcqRel);
+        } else {
+            self.0.fetch_and(!Self::bit(kind), Ordering::AcqRel);
+        }
+    }
+
+    fn has(&self, kind: SensorKind) -> bool {
+        self.0.load(Ordering::Acquire) & Self::bit(kind) != 0
+    }
+}
+
+/// Sends one connection's readings as they arrive: it sleeps until a reading is queued, takes
+/// every other one queued with it, and sends them in one message. Nothing wakes it while no
+/// sensor gives a reading. It returns at `None`, when every sink is gone, or when the guest
+/// can no longer be sent to.
+fn send_readings(rx: Receiver<Queued>, mut sender: Box<dyn FrameSender>, active: Active) {
+    while let Ok(Some(first)) = rx.recv() {
+        let mut taken = vec![first];
+        let mut over = false;
+        while let Ok(queued) = rx.try_recv() {
+            match queued {
+                Some(more) => taken.push(more),
+                None => {
+                    over = true;
+                    break;
+                }
             }
         }
-        taken
-    }
-
-    /// Drops every reading waiting.
-    fn clear(&self) {
-        while self.rx.try_recv().is_ok() {}
+        taken.retain(|(reading, _)| active.has(reading.kind()));
+        let readings = for_guest(taken);
+        if !readings.is_empty() {
+            let body = Body::SensorReadings(SensorReadings { readings });
+            if sender
+                .send(&encode(&Envelope { body: Some(body) }))
+                .is_err()
+            {
+                return;
+            }
+        }
+        if over {
+            return;
+        }
     }
 }
 
@@ -518,69 +551,84 @@ pub fn serve_connection(
         return SensorEnd::Failed(format!("the sensor list did not go out: {error}"));
     }
 
-    let queue = Queue::new(screen.clone());
-    // Dropped on every way out of the loop, which stops each sensor still running.
-    let mut running: Running = BTreeMap::new();
-    loop {
-        let wait = if running.is_empty() {
-            None
-        } else {
-            Some(SEND_INTERVAL)
-        };
-        match connection.recv(wait) {
-            Ok(frame) => match decode(&frame).ok().and_then(|e| e.body) {
-                Some(Body::SensorActivate(activate)) => {
-                    let Some(kind) = SensorKind::from_control(activate.kind) else {
-                        continue;
-                    };
-                    let name = kind.name();
-                    if !activate.enabled {
-                        running.remove(&kind);
-                        if running.is_empty() {
-                            // Nothing runs: what is left would be stale by the next start.
-                            queue.clear();
-                        }
-                        continue;
-                    }
-                    let Some(sensor) = available.iter().find(|s| s.kind == kind) else {
-                        // Not in the list this connection had, so the guest cannot have it.
-                        continue;
-                    };
-                    let interval = interval_for(activate.interval_us, sensor);
-                    if let Some(current) = running.get_mut(&kind) {
-                        if let Err(why) = current.set_interval(interval) {
-                            log(&format!("sensors: the {name} kept its rate: {why}"));
-                        }
-                        continue;
-                    }
-                    match sensors.start(kind, interval, Arc::clone(&queue.sink)) {
-                        Ok(started) => {
-                            running.insert(kind, started);
-                        }
-                        Err(why) => log(&format!("sensors: the {name} did not start: {why}")),
-                    }
-                }
-                _ => {
-                    let why = "the guest sent a message the sensor port does not take";
-                    return SensorEnd::Failed(why.into());
-                }
-            },
-            Err(TransportError::Timeout) => {}
-            Err(TransportError::Closed) => return SensorEnd::Closed,
-            Err(error) => return SensorEnd::Failed(format!("the connection failed: {error}")),
+    // Readings go out from a thread of their own, as they arrive, while this one waits for
+    // the guest's requests: neither wakes for nothing.
+    let Some(sender) = connection.try_clone_sender() else {
+        return SensorEnd::Failed("the connection cannot send from a second thread".into());
+    };
+    let (tx, rx) = mpsc::sync_channel::<Queued>(MAX_QUEUED);
+    let active = Active::default();
+    let sending = {
+        let active = active.clone();
+        thread::Builder::new()
+            .name("dsa-sensors-send".into())
+            .spawn(move || send_readings(rx, sender, active))
+    };
+    let sending = match sending {
+        Ok(sending) => sending,
+        Err(error) => {
+            return SensorEnd::Failed(format!("cannot start the thread that sends: {error}"));
         }
-        let taken = queue.take(&running);
-        if taken.is_empty() {
+    };
+    let sink = queue_sink(tx.clone(), screen.clone());
+
+    let mut running: Running = BTreeMap::new();
+    let end = loop {
+        let frame = match connection.recv(None) {
+            Ok(frame) => frame,
+            Err(TransportError::Closed) => break SensorEnd::Closed,
+            Err(error) => break SensorEnd::Failed(format!("the connection failed: {error}")),
+        };
+        let Some(Body::SensorActivate(activate)) = decode(&frame).ok().and_then(|e| e.body) else {
+            let why = "the guest sent a message the sensor port does not take";
+            break SensorEnd::Failed(why.into());
+        };
+        let Some(kind) = SensorKind::from_control(activate.kind) else {
+            continue;
+        };
+        let name = kind.name();
+        if !activate.enabled {
+            active.set(kind, false);
+            running.remove(&kind);
             continue;
         }
-        let readings = for_guest(taken);
-        if !readings.is_empty() {
-            let body = Body::SensorReadings(SensorReadings { readings });
-            if let Err(error) = send(connection.as_mut(), body) {
-                return SensorEnd::Failed(format!("readings did not go out: {error}"));
+        let Some(sensor) = available.iter().find(|s| s.kind == kind) else {
+            // Not in the list this connection had, so the guest cannot have it.
+            continue;
+        };
+        let interval = interval_for(activate.interval_us, sensor);
+        if let Some(current) = running.get_mut(&kind) {
+            if let Err(why) = current.set_interval(interval) {
+                log(&format!("sensors: the {name} kept its rate: {why}"));
+            }
+            continue;
+        }
+        // On before it starts, so its first reading, which some sensors give at once, goes out.
+        active.set(kind, true);
+        match sensors.start(kind, interval, Arc::clone(&sink)) {
+            Ok(started) => {
+                running.insert(kind, started);
+            }
+            Err(why) => {
+                active.set(kind, false);
+                log(&format!("sensors: the {name} did not start: {why}"));
             }
         }
+    };
+
+    // Every sensor stops, and no reading reaches the sink after.
+    for kind in SensorKind::ALL {
+        active.set(kind, false);
     }
+    drop(running);
+    drop(sink);
+    // A send the guest no longer reads returns, and the sending thread is told the connection
+    // is over; it may have ended already, and then the message has nowhere to go.
+    connection.close();
+    let _ = tx.send(None);
+    drop(tx);
+    let _ = sending.join();
+    end
 }
 
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its

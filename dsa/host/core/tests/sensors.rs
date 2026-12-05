@@ -791,3 +791,28 @@ fn fr26_screen_orientations_are_whole_quarter_turns_clockwise() {
     assert_eq!(ScreenOrientation::from_degrees(45), None);
     assert_eq!(ScreenOrientation::default(), ScreenOrientation::Deg0);
 }
+
+#[test]
+fn fr26_readings_go_out_as_they_arrive_and_nothing_goes_out_without_one() {
+    let (mut connected, _) = connect(every_sensor());
+    let guest = connected.guest.as_mut();
+    turn(guest, ControlKind::Light, true, 100_000);
+    let sink = sink_of(&connected.sinks, SensorKind::Light);
+    // A sensor that is on but gives nothing sends nothing: no empty message on a timer.
+    match guest.recv(Some(Duration::from_millis(100))) {
+        Err(dsa_transport::TransportError::Timeout) => {}
+        other => panic!("the host sent without a reading: {other:?}"),
+    }
+    sink(HostReading::Illuminance { lux: 42.0 });
+    let got = readings(guest);
+    assert_eq!(got[0].values, [42.0]);
+    // A reading still queued after its sensor stopped does not go out.
+    turn(guest, ControlKind::Light, false, 0);
+    wait_for(&connected.log, "stop light sensor");
+    sink(HostReading::Illuminance { lux: 7.0 });
+    match guest.recv(Some(Duration::from_millis(100))) {
+        Err(dsa_transport::TransportError::Timeout) => {}
+        other => panic!("a stopped sensor's reading went out: {other:?}"),
+    }
+    assert_eq!(close(connected).0, SensorEnd::Closed);
+}

@@ -24,8 +24,10 @@ apps see the computer as it is.
    the connection ends.
 3. The host converts each reading to Android's units and to the axes of the host's screen
    as the user holds it (the guest's display never turns; the host turns each window with
-   its desktop), and sends what it has every 10 ms (`SensorReadings`). The HAL stamps the readings on the guest's boot clock, keeping
-   their spacing on the host's, and writes them into the framework's event queue.
+   its desktop), and sends each reading as it arrives, together with any that arrived with it
+   (`SensorReadings`); nothing is sent while no sensor gives a reading. The HAL stamps the
+   readings on the guest's boot clock, keeping their spacing on the host's, and writes them
+   into the framework's event queue.
 
 The event queue is a fast message queue the framework makes and hands over in `initialize`.
 libfmq is not in the NDK, so `src/event_queue.cpp` writes it directly: the read and write
