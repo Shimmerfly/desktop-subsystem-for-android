@@ -839,19 +839,67 @@ std::map<std::string, v1::Envelope> Cases() {
     job->set_package_name("com.example.docs");
     job->set_app_label("Docs");
     job->set_document_name("Report");
-    job->set_size(1000);
-    job->set_page_count(3);
-    job->set_copies(2);
-    job->set_color(true);
-    job->set_duplex(true);
-    job->set_media_width_mils(8268);
-    job->set_media_height_mils(11693);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    v1::PrintPageRange* written = document->add_written();
+    written->set_first(3);
+    written->set_last(3);
   }
   {
     v1::PrintJobChunk* chunk = cases["print_job_chunk"].mutable_print_job_chunk();
     chunk->set_job_id(5);
     chunk->set_offset(262144);
     chunk->set_data(std::string("\x01\x02\x03", 3));
+    chunk->set_layout_id(2);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_landscape(true);
+    layout->set_color(true);
+    layout->set_duplex(v1::PRINT_DUPLEX_LONG_EDGE);
+    layout->set_dpi(300);
+    layout->set_preview(true);
+    v1::PrintPageRange* first = layout->add_pages();
+    first->set_first(0);
+    first->set_last(1);
+    v1::PrintPageRange* second = layout->add_pages();
+    second->set_first(3);
+    second->set_last(3);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document_in_slot"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    document->set_in_slot(true);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout_slot"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_color(true);
+    layout->set_dpi(300);
+    layout->set_region_id(0x1122334455667788ULL);
+    layout->set_slot_offset(65536);
+    layout->set_slot_length(4194304);
+  }
+  {
+    v1::PrintLayoutFailed* failed = cases["print_layout_failed"].mutable_print_layout_failed();
+    failed->set_job_id(5);
+    failed->set_layout_id(2);
+    failed->set_message("the app failed");
   }
   cases["print_job_cancel"].mutable_print_job_cancel()->set_job_id(5);
   {

@@ -5,9 +5,10 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * Guest to host: the job was canceled in Android, by the app or the user, before the host
- * answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
- * sends no result for it.
+ * Guest to host: the job was canceled in Android, by the app or the user, or the app went
+ * away. The host closes its print dialog, or stops printing, and sends no result for it. The
+ * agent also sends it once a job the host answered has ended with the app. Either way it says
+ * the agent writes no slot of the job any more.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.PrintJobCancel}
@@ -128,9 +129,10 @@ public  final class PrintJobCancel extends
 
   /**
    * <pre>
-   * Guest to host: the job was canceled in Android, by the app or the user, before the host
-   * answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
-   * sends no result for it.
+   * Guest to host: the job was canceled in Android, by the app or the user, or the app went
+   * away. The host closes its print dialog, or stops printing, and sends no result for it. The
+   * agent also sends it once a job the host answered has ended with the app. Either way it says
+   * the agent writes no slot of the job any more.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.PrintJobCancel}

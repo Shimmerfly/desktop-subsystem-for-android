@@ -10,6 +10,11 @@
 //! daemon may set the property and only init may write the driver's parameter, so no app can
 //! point the driver at other memory; the driver takes the first value of a boot and no other.
 //!
+//! The host also shares memory for the PDFs apps print, which the agent writes and the host
+//! reads: the daemon sets [`PRINT_PROPERTY`] to it, and init hands it to
+//! `/sys/module/dsa_print_documents/parameters/print_documents`. Only the agent's domain may open
+//! `/dev/dsa_print_documents`.
+//!
 //! The host also shares graphics memory, as two regions (a grants table and the memory apps map
 //! their grants of): the daemon sets [`GRAPHICS_PROPERTY`] once it knows both
 //! ([`GraphicsRegions`]), and init hands it to `/sys/module/dsa_graphics_memory/parameters/
@@ -28,6 +33,25 @@ pub const PROPERTY: &str = "vendor.dsa.video_pictures";
 /// takes; `None` for a region this guest has no use for (another name, or empty).
 pub fn property_value(region: &GuestSharedMemory) -> Option<String> {
     if region.name != VIDEO_PICTURES || region.length == 0 || region.guest_physical_address == 0 {
+        return None;
+    }
+    Some(format!(
+        "{:#x},{}",
+        region.guest_physical_address, region.length
+    ))
+}
+
+/// The name of the region the agent writes the PDFs apps print into, for the host to read.
+pub const PRINT_DOCUMENTS: &str = "print_documents";
+
+/// The property the daemon sets to where the print documents' region is, for init to hand the
+/// kernel (`/sys/module/dsa_print_documents/parameters/print_documents`).
+pub const PRINT_PROPERTY: &str = "vendor.dsa.print_documents";
+
+/// The print documents' property's value for `region`, `0x<address>,<length>`; `None` for
+/// another region, or an empty one.
+pub fn print_property_value(region: &GuestSharedMemory) -> Option<String> {
+    if region.name != PRINT_DOCUMENTS || region.length == 0 || region.guest_physical_address == 0 {
         return None;
     }
     Some(format!(

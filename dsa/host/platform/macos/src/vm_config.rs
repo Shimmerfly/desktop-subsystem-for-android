@@ -57,6 +57,9 @@ pub struct MacVmConfig {
     pub mac_address: Option<String>,
     /// The vsock ports the guest connects to on the host.
     pub listen_ports: Vec<u32>,
+    /// The memory the VM shares with the host for print documents, as the service maps it; the
+    /// VM gets a virtio device that carries it (`crate::print_region`). `None` gives none.
+    pub print_memory: Option<crate::print_region::PrintMemory>,
 }
 
 /// The least memory Android runs in.
