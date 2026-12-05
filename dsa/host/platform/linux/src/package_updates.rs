@@ -298,6 +298,19 @@ impl SettingsStore for ChannelFollowingSettings {
     fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
         self.inner.set_root_app(user, package, level)
     }
+    fn root_approval(
+        &self,
+        user: &str,
+    ) -> Result<dsa_host_core::root_approval::ApprovalMode, String> {
+        self.inner.root_approval(user)
+    }
+    fn set_root_approval(
+        &self,
+        user: &str,
+        mode: dsa_host_core::root_approval::ApprovalMode,
+    ) -> Result<(), String> {
+        self.inner.set_root_approval(user, mode)
+    }
 }
 
 #[cfg(test)]
