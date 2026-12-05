@@ -5643,6 +5643,20 @@ fn play_packages(client: &mut HostApiClient) -> alt_stores::PlayPackages {
     }
 }
 
+/// What the running Android has of the two packages Google Play and microG both take, or why
+/// it could not say: an install must not take a failed question for an absent package.
+fn asked_play_packages(client: &mut HostApiClient) -> Result<alt_stores::PlayPackages, String> {
+    let mut ask = |package: &str| {
+        client
+            .package_state(package)
+            .map_err(|e| format!("Android could not say whether {package} is installed: {e}"))
+    };
+    Ok(alt_stores::PlayPackages {
+        services: ask(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: ask(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
+}
+
 /// What stands in the way of installing Google Play: microG, when the running Android has it.
 fn gapps_blocked(client: &mut HostApiClient) -> Option<alt_stores::Exclusion> {
     alt_stores::google_play_blocked(&play_packages(client))
@@ -5755,8 +5769,8 @@ fn install_store(
     if id == alt_stores::StoreId::MicroG {
         start_for_gapps(invocation, &mut client, connector)?;
         let google_play = client.gapps().map_err(|e| e.to_string())?.package.is_some();
-        if let Some(blocked) = alt_stores::microg_blocked(google_play, &play_packages(&mut client))
-        {
+        let play = asked_play_packages(&mut client)?;
+        if let Some(blocked) = alt_stores::microg_blocked(google_play, &play) {
             return Err(blocked.reason().to_string());
         }
     }
