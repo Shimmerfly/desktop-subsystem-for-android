@@ -19,9 +19,7 @@
 //! (older than Windows 10 version 1903) still runs the window manager, and its ceremonies
 //! are unavailable with that reason.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 pub use dsa_host_core::passkeys::follower::Cancel;
@@ -38,7 +36,6 @@ const FOLLOWING: PasskeyFollowing = PasskeyFollowing {
     build: "dsa-wm passkeys",
     answer: Duration::from_secs(5),
     retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-wm-passkey",
 };
 
@@ -56,20 +53,13 @@ pub trait Authenticator: Send + Sync {
 pub fn serve(
     mut connector: Box<dyn Connector>,
     authenticator: Arc<dyn Authenticator>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let run: PasskeyRun =
         Arc::new(move |_, ceremony, cancel| authenticator.perform(ceremony, cancel));
     let log: PasskeyLog = Arc::new(move |line| note(logger.as_deref(), line));
-    follow_passkeys(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        &stop,
-        &thread::sleep,
-        &log,
-    );
+    follow_passkeys(&mut *connector, &FOLLOWING, &run, &stop, &log);
 }
 
 /// Performs `ceremony`, unless it was withdrawn first; a panic in the authenticator's code is a
@@ -724,6 +714,7 @@ mod hello {
 mod tests {
     use super::*;
     use std::sync::{mpsc, Mutex};
+    use std::thread;
 
     fn ceremony(create: bool) -> Ceremony {
         Ceremony {

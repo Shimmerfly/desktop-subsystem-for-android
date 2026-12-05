@@ -6,8 +6,6 @@
 #include <aidl/android/hardware/camera/common/CameraDeviceStatus.h>
 #include <aidl/android/hardware/camera/common/Status.h>
 
-#include <chrono>
-
 #include "device.h"
 #include "host_link.h"
 #include "log.h"
@@ -17,9 +15,6 @@ namespace dsa::camera {
 namespace common = ::aidl::android::hardware::camera::common;
 
 namespace {
-
-// How often the provider asks the host for its cameras again.
-constexpr std::chrono::seconds kFollowEvery{3};
 
 const std::string kNamePrefix = std::string("device@1.1/") + kProviderType + "/";
 
@@ -51,36 +46,22 @@ std::string idOfDeviceName(const std::string& name) {
 Provider::Provider() = default;
 
 Provider::~Provider() {
-    {
-        std::lock_guard<std::mutex> lock(mLock);
-        mStopped = true;
-    }
-    mStopping.notify_all();
-    if (mFollower.joinable()) {
-        mFollower.join();
+    if (mFollower) {
+        mFollower->stop();
     }
 }
 
 void Provider::start() {
-    refresh();
-    mFollower = std::thread([this] { follow(); });
+    mFollower = std::make_unique<CameraListFollower>(
+        connectCameraPort, [this](std::vector<HostCamera> listed) { apply(std::move(listed)); },
+        // The host not answering means no camera: its window manager is not running, so
+        // nobody is there to lend one.
+        [](const std::string& why) { CAMERA_LOGI("no host cameras for now: %s", why.c_str()); },
+        device_ports::systemPortNews());
+    mFollower->start();
 }
 
-void Provider::follow() {
-    std::unique_lock<std::mutex> lock(mLock);
-    while (!mStopping.wait_for(lock, kFollowEvery, [this] { return mStopped; })) {
-        lock.unlock();
-        refresh();
-        lock.lock();
-    }
-}
-
-void Provider::refresh() {
-    std::string error;
-    // The host not answering means no camera: its window manager is not running, so nobody
-    // is there to lend one.
-    std::vector<HostCamera> listed = listHostCameras(&error).value_or(std::vector<HostCamera>());
-
+void Provider::apply(std::vector<HostCamera> listed) {
     std::vector<std::pair<std::string, common::CameraDeviceStatus>> changes;
     std::shared_ptr<provider::ICameraProviderCallback> callback;
     {

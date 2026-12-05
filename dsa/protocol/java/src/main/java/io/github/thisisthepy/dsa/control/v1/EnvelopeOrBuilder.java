@@ -2713,5 +2713,16 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.GuestDiskReserve getGuestDiskReserve();
 
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   * @return Whether the devicePortListening field is set.
+   */
+  boolean hasDevicePortListening();
+  /**
+   * <code>.dsa.control.v1.DevicePortListening device_port_listening = 833;</code>
+   * @return The devicePortListening.
+   */
+  io.github.thisisthepy.dsa.control.v1.DevicePortListening getDevicePortListening();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

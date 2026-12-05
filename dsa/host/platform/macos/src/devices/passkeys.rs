@@ -16,18 +16,17 @@
 //! Which ceremonies the Mac can perform, and what its outcome means, are the plain rules of
 //! [`super::passkey_ceremonies`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
+use dsa_host_core::passkeys::follower::Cancel;
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
 use objc2::msg_send;
 use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, Sel};
 use objc2::sel;
 
-use super::passkey_ceremonies::{mac_client_data, result_of, MacClientData, MacOutcome};
+use super::passkey_ceremonies::{await_prompt, mac_client_data, MacClientData, MacOutcome};
 use crate::objc::{
     bytes_of, class, ns_data, ns_string, on_main, string_of, CGPoint, CGRect, CGSize,
 };
@@ -45,12 +44,6 @@ const SAME_ORIGIN_WITH_ANCESTORS: isize = 2;
 /// `NSWindowStyleMaskTitled | NSWindowStyleMaskClosable`, `NSBackingStoreBuffered`.
 const STYLE: usize = 1 | 2;
 const BACKING_BUFFERED: usize = 2;
-
-/// How long a canceled prompt may take to say it ended.
-const CANCEL_WAIT: Duration = Duration::from_secs(5);
-
-/// How often the waiting thread looks whether the ceremony was withdrawn.
-const LOOK: Duration = Duration::from_millis(200);
 
 /// A ceremony under way: its controller and window (owned, as raw pointers, so the list can
 /// be shared), and where its outcome goes.
@@ -440,8 +433,8 @@ fn finish(id: u64) {
 }
 
 /// Performs ceremony `id` with the Mac's passkeys and waits for the person, at most as long
-/// as the relying party allows, or until `withdrawn` is set. Call it off the main thread.
-pub fn perform(id: u64, ceremony: Ceremony, withdrawn: Arc<AtomicBool>) -> CeremonyResult {
+/// as the relying party allows, or until `withdrawal` is withdrawn. Call it off the main thread.
+pub fn perform(id: u64, ceremony: Ceremony, withdrawal: &Cancel) -> CeremonyResult {
     let client = match mac_client_data(&ceremony) {
         Ok(client) => client,
         Err(refused) => return refused,
@@ -468,38 +461,12 @@ pub fn perform(id: u64, ceremony: Ceremony, withdrawn: Arc<AtomicBool>) -> Cerem
         Ok(Err(refused)) => return refused,
         Err(_) => return CeremonyResult::Failed("the passkey prompt could not start".into()),
     }
-    let deadline = Instant::now() + ceremony.wait();
-    let mut canceled_at: Option<Instant> = None;
-    let result = loop {
-        match outcome.recv_timeout(LOOK) {
-            Ok(outcome) => {
-                break match (canceled_at, &outcome) {
-                    // The prompt ended because it was canceled here.
-                    (Some(_), MacOutcome::Error { .. }) => CeremonyResult::Canceled(
-                        "the request was withdrawn or its time ran out".into(),
-                    ),
-                    _ => result_of(&ceremony, outcome),
-                };
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                break CeremonyResult::Failed("the passkey prompt went away".into())
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        let now = Instant::now();
-        match canceled_at {
-            None if withdrawn.load(Ordering::Relaxed) || now >= deadline => {
-                cancel(id);
-                canceled_at = Some(now);
-            }
-            Some(at) if now.saturating_duration_since(at) >= CANCEL_WAIT => {
-                break CeremonyResult::Canceled(
-                    "the request was withdrawn or its time ran out".into(),
-                );
-            }
-            _ => {}
-        }
-    };
+    let result = await_prompt(
+        &ceremony,
+        withdrawal,
+        move || cancel(id),
+        |wait| outcome.recv_timeout(wait),
+    );
     finish(id);
     result
 }

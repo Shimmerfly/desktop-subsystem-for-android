@@ -65,7 +65,7 @@ std::shared_ptr<StreamOut> StreamOut::create(int32_t portConfigId, int64_t buffe
         return open != nullptr && open->close();
     });
     stream->mHost = std::make_unique<HostLink>(std::move(name), static_cast<uint32_t>(bufferFrames),
-                                               connectToHost);
+                                               connectToHost, device_ports::systemPortNews());
     stream->mWorker = std::thread([raw = stream.get()] { raw->work(); });
     return stream;
 }

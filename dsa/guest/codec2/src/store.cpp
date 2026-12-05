@@ -12,6 +12,7 @@
 
 #include "component.h"
 #include "decoder_interface.h"
+#include "ask_until_answered.h"
 #include "host_link.h"
 #include "log.h"
 
@@ -29,8 +30,6 @@ namespace {
 constexpr auto kFirstAnswerWait = std::chrono::seconds(20);
 // How long a component waits, when the host has not said yet.
 constexpr auto kComponentWait = std::chrono::seconds(2);
-// How often the store asks a host that has not answered.
-constexpr auto kAskEvery = std::chrono::seconds(2);
 // The rank of the host's decoders: ahead of the guest's software decoders (0x200), so the
 // framework picks them first and keeps the software ones to fall back on.
 constexpr int32_t kRank = 0x80;
@@ -140,6 +139,7 @@ Store::~Store() {
         mStopping = true;
     }
     mAnswered.notify_all();
+    device_ports::systemPortNews().wake();
     if (mAsker.joinable()) {
         mAsker.join();
     }
@@ -148,30 +148,24 @@ Store::~Store() {
 void Store::start() { mAsker = std::thread([this] { ask(); }); }
 
 void Store::ask() {
-    bool warned = false;
-    while (true) {
-        auto caps = queryCapabilities();
-        std::unique_lock<std::mutex> lock(mLock);
-        if (caps) {
-            mCaps = std::move(caps);
-            for (const CodecSupport& support : *mCaps) {
-                CODEC_LOGI("the host decodes format %d up to %ux%u on its GPU", static_cast<int>(support.codec),
-                           support.maxWidth, support.maxHeight);
-            }
-            if (mCaps->empty()) {
-                CODEC_LOGI("the host's GPU decodes none of the formats; the guest's own decoders are used");
-            }
-            mAnswered.notify_all();
-            return;
-        }
-        if (!warned) {
-            CODEC_LOGI("waiting for the host's video port");
-            warned = true;
-        }
-        if (mAnswered.wait_for(lock, kAskEvery, [this] { return mStopping; })) {
-            return;
-        }
+    // A host that is not there yet says when it listens on its device ports, and only then is
+    // it asked again: nothing here wakes on a timer, for as long as no host decoder comes.
+    auto caps = device_ports::askUntilAnswered<std::vector<CodecSupport>>(
+        device_ports::systemPortNews(), [this] { return mStopping.load(); }, queryCapabilities,
+        [] { CODEC_LOGI("waiting for the host's video port"); });
+    if (!caps) {
+        return;
     }
+    std::lock_guard<std::mutex> lock(mLock);
+    mCaps = std::move(caps);
+    for (const CodecSupport& support : *mCaps) {
+        CODEC_LOGI("the host decodes format %d up to %ux%u on its GPU", static_cast<int>(support.codec),
+                   support.maxWidth, support.maxHeight);
+    }
+    if (mCaps->empty()) {
+        CODEC_LOGI("the host's GPU decodes none of the formats; the guest's own decoders are used");
+    }
+    mAnswered.notify_all();
 }
 
 std::optional<std::vector<CodecSupport>> Store::capabilities(std::chrono::milliseconds wait) {

@@ -306,6 +306,22 @@
 ; than an empty value for a refused read.
 (allow shell dsa_dns_prop (file (read open getattr map)))
 
+; vendor.dsa.device_ports (vendor_property_contexts): the daemon counts in it each device port
+; the host starts listening on. The HALs that reach the host's device ports (sound, cameras,
+; sensors, video decoding) read it and wait for it to change after a failed connection, so
+; they never try their port on a timer. Only the daemon may set it.
+(type dsa_device_ports_prop)
+(roletype object_r dsa_device_ports_prop)
+(typeattributeset property_type (dsa_device_ports_prop))
+(typeattributeset vendor_property_type (dsa_device_ports_prop))
+(allow dsa_channeld dsa_device_ports_prop (property_service (set)))
+(allow dsa_channeld dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_audio_server dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_camera_server dsa_device_ports_prop (file (read open getattr map)))
+(allow hal_sensors_server dsa_device_ports_prop (file (read open getattr map)))
+(allow mediacodec dsa_device_ports_prop (file (read open getattr map)))
+(allow shell dsa_device_ports_prop (file (read open getattr map)))
+
 ; The DNS redirect: init runs dsa-channeld --dns-redirect as root in this domain when
 ; vendor.dsa.dns changes (dsa-channeld.rc). It reads the property and runs iptables and
 ; ip6tables (system files) to fill or empty its own nat chain, dsa_dns. Those programs change

@@ -9,16 +9,19 @@
 //! pipe. The camera runs only while the child does: from the guest's open to its stop.
 //!
 //! [`HostCameras`] lists the cameras Video4Linux2 can open directly, and the portal's camera
-//! when there are none.
+//! when there are none. It hears of a change to either from their own reports: the kernel's
+//! for the camera nodes, and the portal's `PropertiesChanged` for `IsCameraPresent`.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
-use dsa_host_core::camera::{Camera, CameraStream, Cameras, Facing, Frame, Mode};
+use dsa_host_core::camera::{Camera, CameraStream, CameraWatch, Cameras, Facing, Frame, Mode};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -49,7 +52,86 @@ impl HostCameras {
     }
 }
 
+/// The portal's reports that a camera came or went (`IsCameraPresent` changed), read by a
+/// thread that waits on the session bus. Dropping it closes its connection, which ends the
+/// thread.
+struct PortalCameraWatch {
+    connection: Connection,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PortalCameraWatch {
+    fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<PortalCameraWatch, String> {
+        let connection = Connection::session().map_err(|e| e.to_string())?;
+        let properties = super::dbus::proxy(
+            &connection,
+            super::dbus::PORTAL,
+            super::dbus::PORTAL_PATH.into(),
+            "org.freedesktop.DBus.Properties",
+        )?;
+        let changes = properties
+            .receive_signal("PropertiesChanged")
+            .map_err(|e| e.to_string())?;
+        let thread = std::thread::Builder::new()
+            .name("dsa-camera-portal".into())
+            .spawn(move || {
+                for message in changes {
+                    type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+                    let Ok((interface, changed_now, invalidated)) =
+                        message.body().deserialize::<Change>()
+                    else {
+                        continue;
+                    };
+                    let named = |name: &str| {
+                        changed_now.contains_key(name) || invalidated.iter().any(|n| n == name)
+                    };
+                    if interface == CAMERA && named("IsCameraPresent") {
+                        changed();
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot start the camera portal's watch: {e}"))?;
+        Ok(PortalCameraWatch {
+            connection,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for PortalCameraWatch {
+    fn drop(&mut self) {
+        // Closing the connection ends its signal stream, and with it the thread.
+        let _ = self.connection.clone().close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Cameras for HostCameras {
+    fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+        let changed: Arc<dyn Fn() + Send + Sync> = Arc::from(changed);
+        let nodes = super::camera::VideoNodeWatch::start(Arc::clone(&changed));
+        let portal = PortalCameraWatch::start(changed);
+        match (nodes, portal) {
+            (Err(nodes), Err(portal)) => Err(format!("{nodes}; the camera portal: {portal}")),
+            (nodes, portal) => {
+                if let Err(why) = &portal {
+                    (self.log)(&format!(
+                        "the camera portal's changes are not followed (the cameras of /dev \
+                         are): {why}"
+                    ));
+                }
+                if let Err(why) = &nodes {
+                    (self.log)(&format!(
+                        "the camera nodes are not followed (the camera portal is): {why}"
+                    ));
+                }
+                Ok(Box::new((nodes.ok(), portal.ok())))
+            }
+        }
+    }
+
     fn list(&self) -> Vec<Camera> {
         let direct = self.direct.list();
         if direct.iter().any(|camera| !camera.blocked) {

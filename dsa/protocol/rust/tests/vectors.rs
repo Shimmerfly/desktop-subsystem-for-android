@@ -46,7 +46,9 @@ use dsa_protocol::control::{
     VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush, VideoFrame,
     VideoPacket,
 };
-use dsa_protocol::control::{GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery};
+use dsa_protocol::control::{
+    DevicePortListening, GuestDiskReserve, GuestDiskSpace, GuestDiskSpaceQuery,
+};
 use dsa_protocol::control::{GuestSharedMemory, VideoSlotReturned};
 use dsa_protocol::control::{NotificationButton, NotificationButtonClicked};
 use dsa_protocol::control::{
@@ -886,6 +888,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "device_idle",
             wrap(Body::DeviceIdle(DeviceIdle { idle: true })),
+        ),
+        (
+            "device_port_listening",
+            wrap(Body::DevicePortListening(DevicePortListening {
+                port: 5572,
+            })),
         ),
         (
             "clipboard_text",
