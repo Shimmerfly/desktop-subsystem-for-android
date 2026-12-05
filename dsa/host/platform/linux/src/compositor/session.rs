@@ -241,6 +241,7 @@ fn show_widgets(to_main: ToMain, reports: dsa_host_core::queue::Receiver<WindowR
         let stop = dsa_transport::Stop::new();
         dsa_host_core::widget_windows::sync(
             Box::new(connector()),
+            &mut SocketStarts::new(socket_path()),
             &mut windows,
             &stop,
             WIDGETS_BUILD,
@@ -782,6 +783,7 @@ fn follow_gamepads(active: Arc<AtomicBool>) {
         let mut connector: Box<dyn Connector> = Box::new(connector());
         dsa_host_core::gamepads::follow(
             &mut *connector,
+            &mut SocketStarts::new(socket_path()),
             BUILD,
             &mut source,
             &|| active.load(Ordering::Relaxed),

@@ -219,9 +219,9 @@ struct MediaWindows {
     /// The manager's events, once the task windows have started.
     events: Arc<Mutex<Option<mpsc::Sender<ManagerEvent>>>>,
     /// Where the manager sends a press.
-    pressed_tx: mpsc::Sender<MediaPress>,
+    pressed_tx: dsa_host_core::queue::Sender<MediaPress>,
     /// Where the tray's thread reads the presses; taken when it starts.
-    pressed_rx: Mutex<Option<mpsc::Receiver<MediaPress>>>,
+    pressed_rx: Mutex<Option<dsa_host_core::queue::Receiver<MediaPress>>>,
 }
 
 /// A media button pressed in a task window's taskbar preview: the app's package and what the
@@ -230,7 +230,7 @@ type MediaPress = (String, dsa_host_core::background::MediaCommand);
 
 impl MediaWindows {
     fn new() -> MediaWindows {
-        let (pressed_tx, pressed_rx) = mpsc::channel();
+        let (pressed_tx, pressed_rx) = dsa_host_core::queue::channel();
         MediaWindows {
             events: Arc::new(Mutex::new(None)),
             pressed_tx,
@@ -527,9 +527,6 @@ impl Compositor {
 
     /// Runs the compositor until `stop` is set.
     pub fn run(mut self, stop: Stop) {
-        // The flag the threads that look at it between pieces of work read; the ports and
-        // the app windows' listener are ended by `stop` itself, at once.
-        let flag = stop.shared_flag();
         if let Some(logger) = &self.logger {
             logger.log("dsa-wm starting");
         }
@@ -553,12 +550,12 @@ impl Compositor {
         let location_thread = self.start_location(&stop);
         let language_thread = self.start_language(&stop);
         let bluetooth_thread = self.start_bluetooth(&stop);
-        let notifications_thread = self.start_notifications(&flag);
+        let notifications_thread = self.start_notifications(&stop);
         let widgets_thread = self.start_widgets(&stop);
-        let background_thread = self.start_background(&flag);
+        let background_thread = self.start_background(&stop);
         let video_thread = self.start_video(&stop);
-        let print_thread = self.start_print(&flag);
-        let passkeys_thread = self.start_passkeys(&flag);
+        let print_thread = self.start_print(&stop);
+        let passkeys_thread = self.start_passkeys(&stop);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
@@ -946,6 +943,7 @@ impl Compositor {
                         .spawn(move || {
                             app_audio::follow(
                                 &mut *connector,
+                                &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                                 &build,
                                 &volumes,
                                 &stop,
@@ -1235,12 +1233,12 @@ impl Compositor {
     /// Starts showing the apps that run in the background in the user's Android in the
     /// notification area, on a thread of its own that ends with `stop`. A tray that cannot
     /// open is logged; the rest of the window manager goes on.
-    fn start_background(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_background(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.show_background {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         let events = Arc::clone(&self.media_windows.events);
@@ -1264,7 +1262,13 @@ impl Compositor {
                     }
                 };
                 let Some(pressed) = pressed else {
-                    background::sync(connector, &mut tray, stop, logger);
+                    background::sync(
+                        connector,
+                        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+                        &mut tray,
+                        stop,
+                        logger,
+                    );
                     return;
                 };
                 // Each media session also reaches its app's windows, for the media buttons in
@@ -1282,7 +1286,13 @@ impl Compositor {
                     }),
                     pressed,
                 };
-                background::sync(connector, &mut linked, stop, logger);
+                background::sync(
+                    connector,
+                    &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+                    &mut linked,
+                    stop,
+                    logger,
+                );
             })
             .map_err(|e| {
                 note(
@@ -1339,7 +1349,7 @@ impl Compositor {
 
     /// Starts printing the documents the user's Android prints, on a thread of its own that
     /// ends with `stop`. Each job's dialog runs on a thread of its own besides.
-    fn start_print(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_print(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.print_jobs {
             return None;
         }
@@ -1366,12 +1376,12 @@ impl Compositor {
     /// Starts performing the passkey ceremonies of the user's Android with Windows Hello, on
     /// a thread of its own that ends with `stop`. Each ceremony runs on a thread of its own
     /// besides.
-    fn start_passkeys(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_passkeys(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.passkeys {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1393,7 +1403,7 @@ impl Compositor {
     /// own that ends with `stop`. The protocol a click on a toast launches is registered for
     /// this program first; a problem with either is logged, and the rest of the window manager
     /// goes on.
-    fn start_notifications(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_notifications(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         for why in crate::user_registry::remove_old_names_for_current_user() {
             note(
                 self.logger.as_deref(),
@@ -1425,10 +1435,10 @@ impl Compositor {
             ),
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
-        let news = Arc::clone(&self.dsa_news);
+        let news = self.dsa_news.clone();
         thread::Builder::new()
             .name("dsa-wm-notifications".into())
             .spawn(move || {
@@ -1437,6 +1447,7 @@ impl Compositor {
                 let mut toasts = notifications::WindowsToasts::new();
                 notifications::sync(
                     connector,
+                    &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                     &mut toasts,
                     notifications::default_icon_dir(),
                     news,
@@ -1458,12 +1469,10 @@ impl Compositor {
     /// thread of its own, opening the apps that had windows again.
     fn recovery(&self) -> hosts::Recovery {
         let connector = Arc::new(Mutex::new((self.local_api_connector)()));
-        let news = Arc::clone(&self.dsa_news);
+        let news = self.dsa_news.clone();
         let logger = self.logger.clone();
         Box::new(move |stall: &Stall, packages: Vec<String>| {
-            news.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back(stall.notice().notification(notifications::user_language()));
+            news.push(stall.notice().notification(notifications::user_language()));
             if !stall.restart {
                 return;
             }

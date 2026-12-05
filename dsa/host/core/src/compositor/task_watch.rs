@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use dsa_transport::Stop;
 
 use crate::compositor::resize_queue::PACE_TICK;
-use crate::follower::ServiceStarts;
+use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, TaskStream, UNTIL_CLOSED};
 use crate::tasks::{TaskEvent, TaskRequest};
 
@@ -46,16 +46,8 @@ pub fn follow_tasks(
 ) {
     let mut watching = false;
     let mut last_error = String::new();
-    // A watch that just ended is tried again at once: the service may still be there.
-    let mut try_now = true;
-    while !stop.is_stopped() {
-        if !try_now {
-            starts.wait(stop);
-            if stop.is_stopped() {
-                return;
-            }
-        }
-        starts.arm();
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let mut stream = match connect() {
             Ok(stream) => stream,
             Err(error) => {
@@ -69,7 +61,6 @@ pub fn follow_tasks(
                         return;
                     }
                 }
-                try_now = false;
                 continue;
             }
         };
@@ -103,7 +94,7 @@ pub fn follow_tasks(
                 }
             }
         }
-        try_now = true;
+        reach.ended();
     }
 }
 

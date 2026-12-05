@@ -956,7 +956,7 @@ pub struct ManagerSetup {
     /// Where a media button clicked in a window's taskbar preview goes: to the media
     /// controls' connection to the service, which sends it to the app's media session, as a
     /// media key's press goes. None when the media sessions are not followed.
-    pub media_pressed: Option<Sender<(String, MediaCommand)>>,
+    pub media_pressed: Option<dsa_host_core::queue::Sender<(String, MediaCommand)>>,
     /// Told when the guest's compositor did not recover from a GPU reset, with the apps that
     /// had windows: it tells the user, and restarts Android when the stall says to. None when
     /// nothing is done about it.

@@ -64,16 +64,16 @@ fn printing(
     dir: PathBuf,
 ) -> (
     Arc<FakeAndroid>,
-    Arc<AtomicBool>,
+    dsa_transport::Stop,
     thread::JoinHandle<()>,
     RunningService,
 ) {
     let (listener, connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
     let service = RunningService::start(Box::new(listener), androids.clone());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let serving = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         thread::spawn(move || serve(Box::new(connector), printer, Some(dir), stop, None))
     };
     let deadline = Instant::now() + WAIT;
@@ -123,7 +123,7 @@ fn fr26_a_job_is_printed_from_a_spool_file_that_is_removed_after() {
     assert_eq!(documents[0].1, *job.pdf, "the whole document");
     assert!(documents[0].2.starts_with(&dir), "in the spool folder");
     assert!(!documents[0].2.exists(), "removed once printed");
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     serving.join().unwrap();
 }
 
@@ -133,7 +133,7 @@ fn fr26_canceling_the_dialog_cancels_the_job_in_android() {
     let (android, stop, serving, _service) = printing(printer, spool("canceled"));
     hand(&android, sample_print_job(2, 100));
     assert_eq!(wait_for_result(&android), (2, PrintOutcome::Canceled));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     serving.join().unwrap();
 }
 
@@ -144,7 +144,7 @@ fn fr26_a_printer_failure_reaches_android_with_its_reason() {
     let (android, stop, serving, _service) = printing(printer, spool("failed"));
     hand(&android, sample_print_job(3, 100));
     assert_eq!(wait_for_result(&android), (3, why));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     serving.join().unwrap();
 }
 
@@ -163,7 +163,7 @@ fn fr26_a_job_withdrawn_while_its_dialog_is_open_is_not_printed() {
     }
     android.print(PrintEvent::Withdrawn { job_id: 6 });
     assert_eq!(wait_for_result(&android), (6, PrintOutcome::Canceled));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     serving.join().unwrap();
 }
 

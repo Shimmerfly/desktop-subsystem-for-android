@@ -224,7 +224,7 @@ fn main() {
     // is no Vulkan to draw on, and to the user where they must act.
     let news = DsaNews::default();
     let on_graphics = {
-        let news = Arc::clone(&news);
+        let news = news.clone();
         let pipe = config.pipe_name.clone();
         let logger = logger.clone();
         let notices = std::sync::Mutex::new(GraphicsNotices::new(
@@ -241,9 +241,7 @@ fn main() {
                 .should_tell(state)
             {
                 if let Some(notice) = graphics_notice::notification(state, user_language()) {
-                    news.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_back(notice);
+                    news.push(notice);
                 }
             }
             // The service is told on a thread of its own: the renderer's connection waits
@@ -282,12 +280,10 @@ fn main() {
     );
     // Android that crashes is said in a toast, as DSA's own news.
     {
-        let news = Arc::clone(&news);
+        let news = news.clone();
         let tell: Arc<dyn Fn(dsa_host_core::notifications::Notification) + Send + Sync> =
             Arc::new(move |notice| {
-                news.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_back(notice);
+                news.push(notice);
             });
         let logger = logger.clone();
         let told: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {

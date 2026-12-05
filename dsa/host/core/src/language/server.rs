@@ -29,7 +29,7 @@ use super::{
     MAX_PCM_PIECE, MAX_SPEAK_CHARS, MAX_SPELLING_CHARS, MAX_SPELLING_TEXTS, MAX_SUGGESTIONS,
     MAX_VOICES, PITCH_RANGE, RATE_RANGE,
 };
-use crate::follower::{both_ways, wait};
+use crate::follower::{both_ways, Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::Bell;
 
@@ -621,8 +621,6 @@ impl LanguageServer {
 
 /// How long the client waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the client waits before it connects again.
-const RETRY: Duration = Duration::from_secs(2);
 
 impl LanguageServer {
     /// Where the services' answers wait to go out, for the thread that sends them.
@@ -633,10 +631,12 @@ impl LanguageServer {
 
 /// Serves the speech and spelling of the caller's Android through the local API until `stop`
 /// is set, with the platform's services in `backends`. A lost connection stops what was under
-/// way and is made again. The requests are read and the answers sent on two threads, each of
-/// which waits for its own with no time limit.
+/// way and is made again as [`Reconnect`] says, so a service that is away wakes nothing until
+/// `starts` says it listens. The requests are read and the answers sent on two threads, each
+/// of which waits for its own with no time limit.
 pub fn serve(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     build: &str,
     backends: Backends,
     stop: &Stop,
@@ -644,7 +644,8 @@ pub fn serve(
 ) {
     let server = LanguageServer::start(backends, Arc::clone(&log));
     let mut warned = false;
-    while !stop.is_stopped() {
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.serve_language_services())
             .and_then(|stream| {
@@ -661,7 +662,6 @@ pub fn serve(
                     ));
                     warned = true;
                 }
-                wait(stop, RETRY);
                 continue;
             }
         };
@@ -705,7 +705,7 @@ pub fn serve(
             },
         );
         server.reset();
-        wait(stop, RETRY);
+        reach.ended();
     }
     server.reset();
 }

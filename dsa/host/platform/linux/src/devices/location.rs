@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::location::{self, Access, Fix, LocationEvent, LocationProvider};
 use dsa_transport::Connector;
 use zbus::blocking::Connection;
@@ -36,10 +37,22 @@ const ACCURACY_EXACT: u32 = 8;
 const BUILD: &str = "dsa-devices location";
 
 /// Gives the user's Android the computer's location until `stop` is set.
-pub fn follow(mut connector: Box<dyn Connector>, stop: dsa_transport::Stop, log: Log) {
+pub fn follow(
+    mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let mut provider = GeoClue::default();
     let log = move |line: &str| log(line);
-    location::follow(&mut *connector, BUILD, &mut provider, &stop, &log);
+    location::follow(
+        &mut *connector,
+        &mut *starts,
+        BUILD,
+        &mut provider,
+        &stop,
+        &log,
+    );
 }
 
 /// GeoClue2's client, running while Android wants a location.

@@ -2237,6 +2237,9 @@ stream_handles!(
     LinkStream,
     WidgetStream,
     StatusStream,
+    PrintStream,
+    PasskeyCeremonyWatch,
+    BackgroundStream,
     crate::app_audio::AppAudioStream
 );
 

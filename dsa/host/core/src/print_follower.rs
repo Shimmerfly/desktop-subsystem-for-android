@@ -9,15 +9,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
-use crate::host_api::HostApiClient;
+use crate::follower::{both_ways, Reconnect, ServiceStarts};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintEvent, PrintJob, PrintOutcome};
+use crate::queue::{Bell, Receiver, Sender};
 
 /// Prints one job and says what became of it. `withdrawn` turns true when Android no longer
 /// wants the job. It may block until the user answers.
@@ -32,50 +33,64 @@ pub struct PrintFollowing {
     pub build: &'static str,
     /// How long a request to the service is waited for.
     pub answer: Duration,
-    /// How long to wait before connecting again after the service could not be reached.
-    pub retry: Duration,
-    /// How long the watch waits for the service before it looks for finished jobs again.
-    pub poll: Duration,
     /// The name of each job's thread.
     pub thread_name: &'static str,
 }
 
-/// Prints the documents of the user's Android until `stop`. `wait` is how the host waits out
-/// the retry time (it may end early when `stop` is set).
+/// The jobs printing now, each with the flag that tells it Android no longer wants it.
+type Printing = Mutex<HashMap<u32, Arc<AtomicBool>>>;
+
+/// Prints the documents of the user's Android until `stop`.
+///
+/// The watch waits for the next job with no time limit, and a thread of the connection's own
+/// sends what became of each job as the job ends, woken by it. A lost connection is made again
+/// as [`Reconnect`] says, so a service that is away wakes nothing until `starts` says it
+/// listens; what finished meanwhile is sent once a connection is made. Nothing wakes on a
+/// timer.
 pub fn follow_print_jobs(
     connector: &mut dyn Connector,
+    starts: &mut dyn ServiceStarts,
     following: &PrintFollowing,
     run: &PrintRun,
-    stop: &AtomicBool,
-    wait: &dyn Fn(Duration),
+    stop: &Stop,
     log: &PrintLog,
 ) {
-    let (done_tx, done) = mpsc::channel();
-    let mut printing: HashMap<u32, Arc<AtomicBool>> = HashMap::new();
+    let (done_tx, done) = crate::queue::channel();
+    let printing: Printing = Mutex::new(HashMap::new());
     let mut last_error = String::new();
-    while !stop.load(Ordering::Relaxed) {
-        let stream = HostApiClient::connect(&mut *connector, following.build, following.answer)
-            .and_then(|client| client.watch_print_jobs());
-        let mut stream = match stream {
-            Ok(stream) => stream,
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
+        let watched = HostApiClient::connect(&mut *connector, following.build, following.answer)
+            .and_then(|client| client.watch_print_jobs())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match watched {
+            Ok(watched) => watched,
             Err(error) => {
                 let error = error.to_string();
                 if error != last_error {
                     log(&format!("printing cannot reach the service: {error}"));
                     last_error = error;
                 }
-                report(connector, following, &done, &mut printing, log);
-                wait(following.retry);
                 continue;
             }
         };
         last_error.clear();
-        while !stop.load(Ordering::Relaxed) {
-            report(connector, following, &done, &mut printing, log);
-            match stream.next(following.poll) {
+        let bell = Bell::new();
+        done.ring(&bell);
+        let (done, printing, done_tx) = (&done, &printing, &done_tx);
+        let sending = &mut *connector;
+        both_ways(
+            stop,
+            closer,
+            bell,
+            move || {
+                report(sending, following, done, printing, log);
+                true
+            },
+            || match stream.next(UNTIL_CLOSED) {
                 Ok(Some(PrintEvent::Job(job))) => {
                     let withdrawn = Arc::new(AtomicBool::new(false));
-                    printing.insert(job.job_id, Arc::clone(&withdrawn));
+                    lock(printing).insert(job.job_id, Arc::clone(&withdrawn));
                     start_job(
                         following.thread_name,
                         job,
@@ -84,27 +99,36 @@ pub fn follow_print_jobs(
                         done_tx.clone(),
                         Arc::clone(log),
                     );
+                    true
                 }
                 Ok(Some(PrintEvent::Withdrawn { job_id })) => {
-                    if let Some(withdrawn) = printing.get(&job_id) {
+                    if let Some(withdrawn) = lock(printing).get(&job_id) {
                         withdrawn.store(true, Ordering::Relaxed);
                     }
+                    true
                 }
-                Ok(None) => {}
+                Ok(None) => true,
                 Err(error) => {
-                    log(&format!(
-                        "the print jobs' connection to the service ended: {error}"
-                    ));
-                    break;
+                    if !stop.is_stopped() {
+                        log(&format!(
+                            "the print jobs' connection to the service ended: {error}"
+                        ));
+                    }
+                    false
                 }
-            }
-        }
+            },
+        );
+        reach.ended();
     }
     // Jobs still printing are told they are not wanted; their dialogs stay until the user
     // closes them.
-    for withdrawn in printing.values() {
+    for withdrawn in lock(&printing).values() {
         withdrawn.store(true, Ordering::Relaxed);
     }
+}
+
+fn lock(printing: &Printing) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+    printing.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Passes what became of each finished job to the service.
@@ -112,11 +136,11 @@ fn report(
     connector: &mut dyn Connector,
     following: &PrintFollowing,
     done: &Receiver<(u32, PrintOutcome)>,
-    printing: &mut HashMap<u32, Arc<AtomicBool>>,
+    printing: &Printing,
     log: &PrintLog,
 ) {
     while let Ok((job_id, outcome)) = done.try_recv() {
-        printing.remove(&job_id);
+        lock(printing).remove(&job_id);
         let result = HostApiClient::connect(connector, following.build, following.answer)
             .and_then(|mut client| client.report_print_job(job_id, &outcome));
         if let Err(error) = result {

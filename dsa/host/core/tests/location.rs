@@ -403,7 +403,14 @@ fn fr26_the_session_watcher_runs_the_location_service_while_android_wants_it() {
         let (mut provider, stop) = (fake.clone(), stop.clone());
         thread::spawn(move || {
             let log = |_: &str| {};
-            location::follow(&mut connector, "test", &mut provider, &stop, &log);
+            location::follow(
+                &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
+                "test",
+                &mut provider,
+                &stop,
+                &log,
+            );
         })
     };
 

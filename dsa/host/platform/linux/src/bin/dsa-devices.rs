@@ -65,7 +65,12 @@ fn main() {
     });
     let mut threads = Vec::new();
     if ports {
-        threads.extend(devices::start_guest_ports(&connect, &stop, &log));
+        threads.extend(devices::start_guest_ports(
+            &connect,
+            &api_socket,
+            &stop,
+            &log,
+        ));
     }
     let flag = stop.shared_flag();
     threads.extend(devices::start_followers(

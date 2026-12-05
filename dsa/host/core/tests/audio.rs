@@ -724,6 +724,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
         thread::spawn(move || {
             app_audio::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "dsa-wm test",
                 &volumes,
                 &stop,

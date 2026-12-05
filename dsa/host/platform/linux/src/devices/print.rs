@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::host_paths::unique_name;
 use dsa_host_core::print::{print_spooled, PrintJob, PrintOutcome, PrintSettings};
 use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintRun};
@@ -36,8 +36,6 @@ use super::Log;
 const FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-devices print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-print-job",
 };
 
@@ -66,21 +64,15 @@ pub fn default_spool_dir() -> Option<PathBuf> {
 /// whenever the connection ends. Each job prints on a thread of its own.
 pub fn serve(
     mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
     printer: Arc<dyn Printer>,
     spool: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     log: Log,
 ) {
     let run: PrintRun =
         Arc::new(move |job, withdrawn| print_one(&job, &*printer, spool.as_deref(), withdrawn));
-    follow_print_jobs(
-        &mut *connector,
-        &FOLLOWING,
-        &run,
-        &stop,
-        &thread::sleep,
-        &log,
-    );
+    follow_print_jobs(&mut *connector, &mut *starts, &FOLLOWING, &run, &stop, &log);
 }
 
 /// Writes the job's document to the spool folder, prints it, and removes it.

@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::language::server::{self, Backends};
 use dsa_host_core::language::text::{normalize_tag, pick_voice, primary_language, words};
 use dsa_host_core::language::{
@@ -36,7 +37,12 @@ const BUILD: &str = "dsa-devices speech and spelling";
 const NO_RECOGNITION: &str = "this desktop has no speech recognition service that programs share";
 
 /// Serves the user's Android with the desktop's speech and spelling until `stop` is set.
-pub fn serve(mut connector: Box<dyn Connector>, stop: dsa_transport::Stop, log: Log) {
+pub fn serve(
+    mut connector: Box<dyn Connector>,
+    mut starts: Box<dyn ServiceStarts>,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let backends = Backends {
         speech: Box::new(|| Box::new(SpeechDispatcher::default()) as Box<dyn SpeechSynthesizer>),
         recognition: Box::new(|| {
@@ -44,7 +50,7 @@ pub fn serve(mut connector: Box<dyn Connector>, stop: dsa_transport::Stop, log: 
         }),
         spelling: Box::new(|| Box::new(Enchant::default()) as Box<dyn SpellChecker>),
     };
-    server::serve(&mut *connector, BUILD, backends, &stop, log);
+    server::serve(&mut *connector, &mut *starts, BUILD, backends, &stop, log);
 }
 
 /// The SSIP rate (-100 to 100, 0 the voice's own) for `rate`, where 1 is the voice's own.

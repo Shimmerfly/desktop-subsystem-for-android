@@ -24,5 +24,11 @@ pub fn serve(
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log = |line: &str| note(logger.as_deref(), line);
-    geocode::serve_boundaries(&mut *connector, BUILD, &stop, &log);
+    geocode::serve_boundaries(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        &stop,
+        &log,
+    );
 }

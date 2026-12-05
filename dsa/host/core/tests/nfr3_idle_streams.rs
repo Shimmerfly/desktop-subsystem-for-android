@@ -142,7 +142,14 @@ fn nfr3_a_follower_waiting_on_its_stream_ends_at_once_on_stop() {
     let (done, finished) = std::sync::mpsc::channel();
     let follower = thread::spawn(move || {
         let mut connector = As(connector, "dave");
-        dsa_host_core::links::follow(&mut connector, "test", &mut NoBrowser, &following, &|_| {});
+        dsa_host_core::links::follow(
+            &mut connector,
+            &mut dsa_host_core::follower::NoStarts,
+            "test",
+            &mut NoBrowser,
+            &following,
+            &|_| {},
+        );
         let _ = done.send(());
     });
     // The watch is up and waits for a link with no time limit.
@@ -162,4 +169,87 @@ fn nfr3_a_follower_waiting_on_its_stream_ends_at_once_on_stop() {
         stopped.elapsed()
     );
     follower.join().unwrap();
+}
+
+#[test]
+fn nfr3_the_print_follower_waits_on_its_watch_and_reports_a_job_as_it_ends() {
+    use dsa_host_core::print::{PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+    use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintRun};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{mpsc, Mutex};
+
+    const FOLLOWING: PrintFollowing = PrintFollowing {
+        build: "test print",
+        answer: WAIT,
+        thread_name: "test-print-job",
+    };
+    let (_service, androids, connector) = service();
+    let stop = dsa_transport::Stop::new();
+    // Each job prints until the test lets it finish.
+    let (finish, finishing) = mpsc::channel::<()>();
+    let finishing = Arc::new(Mutex::new(finishing));
+    let run: PrintRun = Arc::new(move |_job, _withdrawn: &AtomicBool| {
+        let _ = finishing.lock().unwrap().recv();
+        PrintOutcome::Printed
+    });
+    let follower = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            let mut connector = As(connector, "frank");
+            let log: dsa_host_core::print_follower::PrintLog = Arc::new(|_: &str| {});
+            follow_print_jobs(
+                &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
+                &FOLLOWING,
+                &run,
+                &stop,
+                &log,
+            );
+        })
+    };
+    let deadline = Instant::now() + WAIT;
+    let android = loop {
+        if let Some(android) = androids.of("frank") {
+            let job = PrintJob {
+                job_id: 4,
+                package_name: "com.example.notes".into(),
+                app_label: "Notes".into(),
+                document_name: "List".into(),
+                settings: PrintSettings::default(),
+                pdf: Arc::new(b"%PDF-1.7\n".to_vec()),
+            };
+            if android.print(PrintEvent::Job(job)) {
+                break android;
+            }
+        }
+        assert!(Instant::now() < deadline, "the follower never watched");
+        thread::sleep(Duration::from_millis(10));
+    };
+    // While the job prints, nothing is reported.
+    thread::sleep(QUIET);
+    assert!(android.print_results.lock().unwrap().is_empty());
+
+    // The job ending wakes the follower, which reports it with no new frame on the watch.
+    finish.send(()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while android.print_results.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the finished job was not reported"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *android.print_results.lock().unwrap(),
+        vec![(4, PrintOutcome::Printed)]
+    );
+
+    let stopped = Instant::now();
+    stop.stop();
+    follower.join().unwrap();
+    assert!(
+        stopped.elapsed() < Duration::from_secs(1),
+        "the follower took {:?} to end after the stop",
+        stopped.elapsed()
+    );
 }

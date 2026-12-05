@@ -516,6 +516,7 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
             let active = move || front.load(std::sync::atomic::Ordering::SeqCst);
             dsa_host_core::gamepads::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test",
                 &mut source,
                 &active,
@@ -582,6 +583,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
         thread::spawn(move || {
             dsa_host_core::gamepads::follow(
                 &mut connector,
+                &mut dsa_host_core::follower::NoStarts,
                 "test",
                 &mut source,
                 &|| true,

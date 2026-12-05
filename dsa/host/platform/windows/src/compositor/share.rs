@@ -41,7 +41,15 @@ pub fn serve(
     };
     let log = |line: &str| note(logger.as_deref(), line);
     let mut ui = WindowsShareUi;
-    share::serve(&mut *connector, BUILD, &mut ui, &spool, &stop, &log);
+    share::serve(
+        &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
+        BUILD,
+        &mut ui,
+        &spool,
+        &stop,
+        &log,
+    );
 }
 
 /// Windows' share window, which includes Nearby sharing.

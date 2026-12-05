@@ -20,13 +20,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::host_paths::unique_name;
 use dsa_host_core::print::{print_spooled, PrintJob, PrintOutcome};
 use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintLog, PrintRun};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::compositor::log::{note, CompositorLogger};
 
@@ -34,8 +33,6 @@ use crate::compositor::log::{note, CompositorLogger};
 const FOLLOWING: PrintFollowing = PrintFollowing {
     build: "dsa-wm print",
     answer: Duration::from_secs(5),
-    retry: Duration::from_secs(1),
-    poll: Duration::from_millis(100),
     thread_name: "dsa-wm-print",
 };
 
@@ -64,7 +61,7 @@ pub fn serve(
     mut connector: Box<dyn Connector>,
     printer: Arc<dyn Printer>,
     spool: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     if let Some(dir) = &spool {
@@ -78,10 +75,10 @@ pub fn serve(
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
     follow_print_jobs(
         &mut *connector,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         &FOLLOWING,
         &run,
         &stop,
-        &thread::sleep,
         &log,
     );
 }

@@ -1,10 +1,9 @@
-//! What the programs that follow the user's Android for a host share: the log line, the wait
-//! before trying again that the stop ends at once, the connection that runs both ways with
-//! no timer, and the thread that reports when it cannot start.
+//! What the programs that follow the user's Android for a host share: the log line, the one
+//! wait for the service to be reachable again, the connection that runs both ways with no
+//! timer, and the thread that reports when it cannot start.
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use dsa_transport::{Closer, Stop};
 
@@ -14,11 +13,49 @@ use crate::queue::Bell;
 /// Where a follower writes the lines it reports.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Waits `time` before a follower tries the service again, or less when `stop` comes: the
-/// stop ends it at once. There is no event for a port that opens, so a follower that lost the
-/// service tries again after a pause.
-pub fn wait(stop: &Stop, time: Duration) {
-    stop.wait_timeout(time);
+/// The one wait of every follower for the service to be reachable again. A follower's loop
+/// asks [`next`](Self::next) before each try to reach the service, and says
+/// [`ended`](Self::ended) after a connection that was made and has ended.
+///
+/// The first try comes at once, and so does the try after a connection that ended: the
+/// service may still be listening. After a try that could not reach the service, the next one
+/// comes only once `starts` says the service has begun listening, so a service that is away
+/// wakes no follower. The stop ends the wait at once. Nothing in it waits on a timer.
+pub struct Reconnect<'a> {
+    starts: &'a mut dyn ServiceStarts,
+    try_now: bool,
+}
+
+impl<'a> Reconnect<'a> {
+    pub fn new(starts: &'a mut dyn ServiceStarts) -> Reconnect<'a> {
+        Reconnect {
+            starts,
+            try_now: true,
+        }
+    }
+
+    /// Waits until the next try may reach the service, and arms `starts` for it. False once
+    /// `stop` has come: the follower ends then.
+    pub fn next(&mut self, stop: &Stop) -> bool {
+        if stop.is_stopped() {
+            return false;
+        }
+        if !self.try_now {
+            self.starts.wait(stop);
+            if stop.is_stopped() {
+                return false;
+            }
+        }
+        // Until the follower says a connection ended, the try fails.
+        self.try_now = false;
+        self.starts.arm();
+        true
+    }
+
+    /// A connection was made and has ended: the next try comes at once.
+    pub fn ended(&mut self) {
+        self.try_now = true;
+    }
 }
 
 /// What tells a follower that the service has begun listening on its local API, so that a
@@ -96,10 +133,11 @@ pub fn both_ways(
 /// `connect` opens a connection to the service. `news` gets everything the watch says: the
 /// state as it is when each watch begins, then each change, and each save of settings.
 /// `lost` gets why the service could not be reached, or why a watch ended; until the next
-/// watch begins nothing is known of the state. Between watches the follower waits until
-/// `starts` says the service has begun listening, which the stop ends at once. Otherwise it
-/// waits on the watch with no time limit: nothing wakes it but what the service says, and the
-/// stop ends that wait too. No wait in it has a time limit.
+/// watch begins nothing is known of the state. Between watches the follower waits as
+/// [`Reconnect`] says: a watch that ended is tried again at once, and one that could not be
+/// made only once `starts` says the service has begun listening. Otherwise it waits on the
+/// watch with no time limit: nothing wakes it but what the service says, and the stop ends
+/// that wait too. No wait in it has a time limit.
 pub fn follow_status(
     stop: &Stop,
     starts: &mut dyn ServiceStarts,
@@ -107,8 +145,8 @@ pub fn follow_status(
     mut news: impl FnMut(StatusNews),
     mut lost: impl FnMut(&str),
 ) {
-    while !stop.is_stopped() {
-        starts.arm();
+    let mut reach = Reconnect::new(starts);
+    while reach.next(stop) {
         let watched = connect().and_then(|client| {
             client
                 .watch_status()
@@ -118,7 +156,6 @@ pub fn follow_status(
             Ok(stream) => stream,
             Err(why) => {
                 lost(&why);
-                starts.wait(stop);
                 continue;
             }
         };
@@ -145,7 +182,7 @@ pub fn follow_status(
                 }
             }
         }
-        starts.wait(stop);
+        reach.ended();
     }
 }
 
