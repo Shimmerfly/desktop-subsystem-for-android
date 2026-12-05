@@ -3998,9 +3998,9 @@ CODEC2_SERVICE_CONTEXT = f"{CODEC2_INSTANCE} u:object_r:hal_codec2_service:s0"
 # allocator. The guest's software decoders take handles as well.
 CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
 # DSA's sensors HAL (dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
-# orientation and light sensors to Android, and the Cuttlefish APEXes whose sensors HAL it
-# replaces. It runs in the vendor sensors domain; sensors.cil lets it reach the host's sensor
-# port over vsock.
+# orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
+# and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
+# domain; sensors.cil lets it reach the host's sensor port over vsock.
 SENSORS_DIR = REPO / "dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
@@ -5231,6 +5231,16 @@ WIDEVINE_SERVICE_CONTEXT = f"{WIDEVINE_INSTANCE} u:object_r:hal_drm_service:s0"
 def declares_type(policy, name):
     """Whether the CIL text `policy` declares the type `name`."""
     return re.search(rf"\(type {re.escape(name)}\)", policy) is not None
+
+
+def sensors_wake_lock_policy(plat_policy):
+    """The rules that let the sensors HAL hold a wake lock (SENSORS_WAKE_LOCK_POLICY), to add to
+    the platform policy `plat_policy`, or nothing when it does not declare sysfs_wake_lock: a
+    rule on a type the policy lacks would stop the policy compiling at boot, and the HAL then
+    only goes without its wake lock."""
+    if not declares_type(plat_policy, "sysfs_wake_lock"):
+        return ""
+    return "\n" + SENSORS_WAKE_LOCK_POLICY.read_text()
 
 
 def needs_widevine_hal_policy(vendor_policy):
@@ -7248,6 +7258,9 @@ GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
+# The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform
+# policy declares the type of /sys/power/wake_lock (sensors_wake_lock_policy).
+SENSORS_WAKE_LOCK_POLICY = HERE / "sepolicy/sensors-wake-lock.cil"
 CAMERA_POLICY = HERE / "sepolicy/camera.cil"
 AGENT_POLICY = HERE / "sepolicy/agent.cil"
 MEMORY_POLICY = HERE / "sepolicy/memory.cil"
@@ -7994,8 +8007,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The Bluetooth HAL reaches the daemon.
                 plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
             if has_sensors:
-                # The sensors HAL reaches the host's sensor port.
+                # The sensors HAL reaches the host's sensor port, and holds a wake lock for
+                # its wake-up sensors' events.
                 plat_patched += "\n" + SENSORS_POLICY.read_text()
+                plat_patched += sensors_wake_lock_policy(plat_patched)
             if has_camera:
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
@@ -10421,7 +10436,7 @@ def main():
                              "guest's sound on the host's default output device")
     parser.add_argument("--sensors", type=Path,
                         help="DSA's sensors HAL (dsa-sensors) built for the guest; it replaces "
-                             "Cuttlefish's, and shows the host's motion and light sensors")
+                             "Cuttlefish's, and shows the host's motion, light and environment sensors")
     parser.add_argument("--camera", type=Path,
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")

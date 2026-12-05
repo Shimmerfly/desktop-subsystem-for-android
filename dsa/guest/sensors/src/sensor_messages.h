@@ -20,6 +20,14 @@ enum class Kind : int32_t {
     Gyroscope = 2,
     RotationVector = 3,
     Light = 4,
+    // Microtesla, then the calibration as Android's sensor status.
+    MagneticField = 5,
+    // Hectopascals.
+    Pressure = 6,
+    // Centimetres; the sensor's range when nothing is near.
+    Proximity = 7,
+    // Degrees.
+    HingeAngle = 8,
 };
 
 // One sensor the host has, as its SensorList describes it.

@@ -2982,6 +2982,43 @@ class GuestMemoryTests(unittest.TestCase):
         policy = self.PLATFORM_MEMFD_RULES + make_image.SENSORS_POLICY.read_text()
         self.assertEqual(make_image.memfd_sharing_problems(policy, sharing=sensors, to_apps=[]), [])
 
+    # What the Android 16 and 17 platform policies say of /sys/power/wake_lock: the type, which
+    # AOSP's public file.te declares, and its label, from its genfs_contexts. Both releases
+    # carry the same lines.
+    WAKE_LOCK_POLICY_BY_ANDROID = {
+        release: "(type init)\n(type sysfs_wake_lock)\n"
+                 '(genfscon sysfs "/power/wake_lock" (u object_r sysfs_wake_lock ((s0) (s0))))\n'
+        for release in ("16", "17")
+    }
+
+    def test_fr26_the_sensors_hal_may_hold_a_wake_lock_for_its_wake_up_sensors(self):
+        # The proximity and hinge angle sensors are wake-up sensors: the HAL holds a wake lock
+        # until the framework has handled their events, which needs the wakelock group,
+        # CAP_BLOCK_SUSPEND and write access to /sys/power/wake_lock.
+        rc = (Path(make_image.__file__).parents[1] / "sensors" / "dsa-sensors.rc").read_text()
+        self.assertIn("    group system wakelock\n", rc)
+        self.assertIn("    capabilities BLOCK_SUSPEND\n", rc)
+        for release, platform in self.WAKE_LOCK_POLICY_BY_ANDROID.items():
+            with self.subTest(android=release), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "target-files.zip"
+                sensors = root / "dsa-sensors"
+                sensors.write_bytes(b"\x7fELF sensors")
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", platform)
+                    archive.writestr("META/vendor_filesystem_config.txt",
+                                     "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                    archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                     "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                modified = root / "modified.zip"
+                make_image.modify(source, modified, sensors=sensors)
+                with zipfile.ZipFile(modified) as archive:
+                    policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                self.assertIn("(allow hal_sensors_server sysfs_wake_lock (file (open read write getattr)))", policy)
+                self.assertIn("(allow hal_sensors_server self (capability2 (block_suspend)))", policy)
+        # A policy without the type gets no rule that names it, so it still compiles at boot.
+        self.assertEqual(make_image.sensors_wake_lock_policy("(type init)\n"), "")
+
     def test_fr4_the_boot_density_reaches_surfaceflinger_through_a_vendor_script(self):
         rc = (Path(make_image.__file__).with_name("dsa-display.rc")).read_text()
         self.assertIn("on early-init\n    setprop ro.sf.lcd_density ${ro.boot.lcd_density:-130}\n", rc)

@@ -30,7 +30,7 @@ std::string schemaHash() {
 }
 
 bool knownKind(int32_t kind) {
-    return kind >= static_cast<int32_t>(Kind::Accelerometer) && kind <= static_cast<int32_t>(Kind::Light);
+    return kind >= static_cast<int32_t>(Kind::Accelerometer) && kind <= static_cast<int32_t>(Kind::HingeAngle);
 }
 
 }  // namespace
