@@ -73,6 +73,7 @@ use dsa_host_core::compositor::window_sizing::{
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
+use dsa_host_core::key_map::MapEnd;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -111,8 +112,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCMOUSEMOVE, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN,
 };
 
 use crate::compositor::log::{
@@ -732,9 +733,19 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
-        // The key map's touches lift when the window loses the keyboard.
-        if message == WM_KILLFOCUS {
-            super::key_mapping::focus_lost(hwnd as isize);
+        // The key map's touches lift when the window can no longer hear the releases of the
+        // keys and buttons that hold them: it loses the keyboard, a loop of the system's own
+        // (moving or sizing the window, its menu) takes the keys before the map sees them, or
+        // another window takes the mouse from it.
+        match message {
+            WM_KILLFOCUS => super::key_mapping::ended(hwnd as isize, MapEnd::FocusLost),
+            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::SystemLoop)
+            }
+            WM_CAPTURECHANGED if lparam as HWND != hwnd => {
+                super::key_mapping::ended(hwnd as isize, MapEnd::MouseLost)
+            }
+            _ => {}
         }
         // The Android items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
