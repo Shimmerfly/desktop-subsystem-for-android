@@ -234,7 +234,10 @@ impl ID2D1CommandSink_Impl for FakePrinterInput_Impl {
 fn print_to_fake_printer(pdf: &[u8]) -> Arc<Drawn> {
     let drawn = Arc::new(Drawn::default());
     let renderer = Renderer::new().expect("Direct2D and the PDF renderer");
-    let document = load_pdf(pdf).expect("the PDF opens");
+    let document = load_pdf(dsa_host_core::print::PrintPdf::Bytes(Arc::new(
+        pdf.to_vec(),
+    )))
+    .expect("the PDF opens");
     let input: ID2D1CommandSink = FakePrinterInput(Arc::clone(&drawn)).into();
     for page in 0..document.PageCount().unwrap() {
         let (commands, size) = renderer
@@ -382,7 +385,7 @@ fn answer(android: &FakeAndroid, layouts: &Receiver<u32>, job_id: u32, pdf: &[u8
         layout_id,
         page_count: 1,
         written: Vec::new(),
-        pdf: Arc::new(pdf.to_vec()),
+        pdf: Arc::new(pdf.to_vec()).into(),
     }));
 }
 

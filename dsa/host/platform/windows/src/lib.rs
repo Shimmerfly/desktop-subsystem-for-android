@@ -134,11 +134,11 @@ pub mod monitors;
 pub mod network;
 pub mod paths;
 pub mod picture_region;
-pub mod print_section;
 #[cfg(windows)]
 pub mod pipe;
 pub mod pmem_disk;
 pub mod power;
+pub mod print_section;
 #[cfg(windows)]
 pub mod profile;
 pub mod render_gpu;

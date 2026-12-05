@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use dsa_host_core::print::{Duplex, PageRange, PrintLayout, PrintOutcome};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintLog, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintLog, PrintRegions, PrintRun,
 };
 use dsa_transport::{Connector, Stop};
 
@@ -47,7 +47,9 @@ pub trait Printer: Send + Sync {
 }
 
 /// Shows the print dialog for the jobs of the user's Android until `stop`, reconnecting to the
-/// service whenever the connection ends. Each dialog runs on a thread of its own.
+/// service whenever the connection ends. Each dialog runs on a thread of its own. A document
+/// that lies in the memory the VM shares for print documents is read in this process's view of
+/// the service's section (`crate::print_section`), where the agent wrote it.
 pub fn serve(
     connector: Box<dyn Connector>,
     printer: Arc<dyn Printer>,
@@ -57,7 +59,25 @@ pub fn serve(
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log);
+    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+}
+
+/// This user's view of the section the service made for print documents, opened by its name.
+#[cfg(windows)]
+fn print_regions() -> PrintRegions {
+    PrintRegions::new(Arc::new(|| {
+        let sid = crate::account::current_user_sid()
+            .map_err(|e| format!("this user's SID is unknown ({e})"))?;
+        let view =
+            crate::picture_region::SectionView::open(&crate::print_section::section_name(&sid))
+                .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
+        Ok(view as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }))
+}
+
+#[cfg(not(windows))]
+fn print_regions() -> PrintRegions {
+    PrintRegions::none()
 }
 
 /// The layout the app is asked for when the dialog's page is `width` by `height`
@@ -120,6 +140,7 @@ impl Printer for WindowsPrinter {
 /// or as a picture, for the preview.
 #[cfg(windows)]
 pub mod vector {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use windows::core::{IUnknown, Interface, Result};
     use windows::Data::Pdf::PdfDocument;
     use windows::Storage::Streams::IRandomAccessStream;
@@ -145,8 +166,17 @@ pub mod vector {
     use windows::Win32::System::WinRT::Pdf::{
         IPdfRendererNative, PdfCreateRenderer, PDF_RENDER_PARAMS,
     };
+
+    use dsa_host_core::print::PrintPdf;
+    use windows::core::{implement, Ref, HRESULT};
+    use windows::Win32::Foundation::{
+        E_INVALIDARG, E_NOTIMPL, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION, S_FALSE, S_OK,
+    };
+    use windows::Win32::System::Com::{
+        ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC,
+        STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET,
+    };
     use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, BSOS_DEFAULT};
-    use windows::Win32::UI::Shell::SHCreateMemStream;
 
     /// White, for the page under what the PDF draws.
     const WHITE: D2D_COLOR_F = D2D_COLOR_F {
@@ -162,15 +192,130 @@ pub mod vector {
         a: 1.0,
     };
 
-    /// Opens a PDF held in memory with Windows' PDF renderer. The bytes are copied once, into
-    /// the memory stream the renderer reads; no file is written.
-    pub fn load_pdf(bytes: &[u8]) -> Result<PdfDocument> {
-        // SAFETY: the stream copies the bytes; the calls take interfaces made here.
-        let stream: IRandomAccessStream = unsafe {
-            let memory = SHCreateMemStream(Some(bytes)).ok_or_else(windows::core::Error::empty)?;
-            CreateRandomAccessStreamOverStream(&memory, BSOS_DEFAULT)?
-        };
+    /// Opens a PDF with Windows' PDF renderer, which reads it where it lies: in the memory the VM
+    /// shares for print documents, where the agent wrote it, or in this process's memory when it
+    /// came in pieces. No copy of it is made and no file is written. The stream holds the
+    /// document, so it stays readable for as long as the renderer reads it.
+    pub fn load_pdf(pdf: PrintPdf) -> Result<PdfDocument> {
+        let stream: IStream = PdfStream {
+            pdf,
+            position: AtomicU64::new(0),
+        }
+        .into();
+        // SAFETY: a stream made here; the call takes a reference of its own.
+        let stream: IRandomAccessStream =
+            unsafe { CreateRandomAccessStreamOverStream(&stream, BSOS_DEFAULT)? };
         PdfDocument::LoadFromStreamAsync(&stream)?.join()
+    }
+
+    /// A PDF as a stream the renderer reads, over the document's own bytes.
+    #[implement(IStream)]
+    struct PdfStream {
+        pdf: PrintPdf,
+        position: AtomicU64,
+    }
+
+    impl ISequentialStream_Impl for PdfStream_Impl {
+        fn Read(&self, out: *mut core::ffi::c_void, wanted: u32, read: *mut u32) -> HRESULT {
+            if out.is_null() {
+                return STG_E_INVALIDFUNCTION;
+            }
+            let bytes: &[u8] = &self.pdf;
+            let at = (self.position.load(Ordering::Acquire) as usize).min(bytes.len());
+            let n = (wanted as usize).min(bytes.len() - at);
+            // SAFETY: `out` holds `wanted` bytes, and `n` is at most that; the source is the
+            // document's `n` bytes from `at`.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(at), out as *mut u8, n) };
+            self.position.store((at + n) as u64, Ordering::Release);
+            if !read.is_null() {
+                // SAFETY: the caller's count to write.
+                unsafe { *read = n as u32 };
+            }
+            if n < wanted as usize {
+                S_FALSE
+            } else {
+                S_OK
+            }
+        }
+
+        fn Write(&self, _data: *const core::ffi::c_void, _len: u32, _written: *mut u32) -> HRESULT {
+            STG_E_ACCESSDENIED
+        }
+    }
+
+    impl IStream_Impl for PdfStream_Impl {
+        fn Seek(&self, moved: i64, origin: STREAM_SEEK, new_position: *mut u64) -> Result<()> {
+            let base = if origin == STREAM_SEEK_SET {
+                0i128
+            } else if origin == STREAM_SEEK_CUR {
+                i128::from(self.position.load(Ordering::Acquire))
+            } else if origin == STREAM_SEEK_END {
+                self.pdf.len() as i128
+            } else {
+                return Err(STG_E_INVALIDFUNCTION.into());
+            };
+            let target = base + i128::from(moved);
+            if target < 0 {
+                return Err(STG_E_INVALIDFUNCTION.into());
+            }
+            self.position.store(target as u64, Ordering::Release);
+            if !new_position.is_null() {
+                // SAFETY: the caller's position to write.
+                unsafe { *new_position = target as u64 };
+            }
+            Ok(())
+        }
+
+        fn SetSize(&self, _size: u64) -> Result<()> {
+            Err(STG_E_ACCESSDENIED.into())
+        }
+
+        fn CopyTo(
+            &self,
+            _to: Ref<'_, IStream>,
+            _len: u64,
+            _read: *mut u64,
+            _written: *mut u64,
+        ) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn Commit(&self, _flags: &STGC) -> Result<()> {
+            Ok(())
+        }
+
+        fn Revert(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn LockRegion(&self, _offset: u64, _len: u64, _kind: &LOCKTYPE) -> Result<()> {
+            Err(STG_E_INVALIDFUNCTION.into())
+        }
+
+        fn UnlockRegion(&self, _offset: u64, _len: u64, _kind: u32) -> Result<()> {
+            Err(STG_E_INVALIDFUNCTION.into())
+        }
+
+        fn Stat(&self, stat: *mut STATSTG, _flags: &STATFLAG) -> Result<()> {
+            if stat.is_null() {
+                return Err(E_INVALIDARG.into());
+            }
+            // SAFETY: the caller's STATSTG to fill; zeroed is a valid STATSTG with no name.
+            unsafe {
+                *stat = std::mem::zeroed();
+                (*stat).r#type = STGTY_STREAM.0 as u32;
+                (*stat).cbSize = self.pdf.len() as u64;
+            }
+            Ok(())
+        }
+
+        fn Clone(&self) -> Result<IStream> {
+            Ok(PdfStream {
+                pdf: self.pdf.clone(),
+                position: AtomicU64::new(self.position.load(Ordering::Acquire)),
+            }
+            .into())
+        }
     }
 
     /// A Direct3D device (the GPU, else WARP), Direct2D on it, and Windows' PDF renderer.
@@ -587,8 +732,8 @@ mod dialog {
                 }
             };
             let result = (|| -> std::result::Result<(), String> {
-                let pdf =
-                    load_pdf(&document.pdf).map_err(|e| format!("reading the app's PDF: {e}"))?;
+                let pdf = load_pdf(document.pdf.clone())
+                    .map_err(|e| format!("reading the app's PDF: {e}"))?;
                 let count = pdf
                     .PageCount()
                     .map_err(|e| format!("reading the app's PDF: {e}"))?;
@@ -657,7 +802,7 @@ mod dialog {
                 // The app lays its document out again for the dialog's new settings.
                 match self.link.lay_out_and_wait(&layout) {
                     Ok(document) => {
-                        let pdf = load_pdf(&document.pdf)?;
+                        let pdf = load_pdf(document.pdf.clone())?;
                         self.state().shown = Some((layout, document, pdf));
                     }
                     Err(LinkError::Failed(why)) => {
