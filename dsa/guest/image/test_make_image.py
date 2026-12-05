@@ -6193,6 +6193,48 @@ class ListBottomRoomTests(unittest.TestCase):
             found = layout_attributes(apk.read(PREFERENCE_LIST))
         self.assertIn(("paddingBottom", TYPE_DIMENSION, dp(make_image.SETTINGS_LIST_END_DP)), found[0][2])
 
+    @staticmethod
+    def bluetooth_apex(app):
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as image:
+            image.writestr("apex_manifest.pb", b"manifest")
+            image.writestr("app/Bluetooth/Bluetooth.apk", app)
+            image.writestr("lib64/libbluetooth_jni.so", b"stack")
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", b"build info")
+            outer.writestr("apex_payload.img", payload.getvalue())
+        return apex.getvalue()
+
+    def test_fr26_an_app_can_advertise_and_serve_gatt_the_patched_bluetooth_app_goes_into_its_apex(self):
+        app, = make_image.module_apps()
+        self.assertEqual(app["name"], "bluetooth")
+        self.assertTrue(make_image.in_apex(app))
+        self.assertEqual(make_image.apex_members(app),
+                         ["SYSTEM/apex/com.android.bt.apex", "SYSTEM/apex/com.android.bt.capex"])
+        # Not a default app: it keeps the build's configuration and replaces nothing.
+        self.assertNotIn(app, make_image.default_apps())
+        self.assertEqual(app["replaces"], [])
+        name = "SYSTEM/apex/com.android.bt.apex"
+        payloads = {app["image"]: (app, b"patched")}
+        self.assertEqual(make_image.apex_app_for(name, payloads), (app, b"patched"))
+        self.assertIsNone(make_image.apex_app_for("SYSTEM/apex/com.android.permission.apex", payloads))
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", self.fake_apex_tools(calls)):
+            edited = make_image.edit_apex_app(self.bluetooth_apex(b"published"), name, app,
+                                              Path(tmp) / "otatools", Path(tmp), b"patched")
+        with zipfile.ZipFile(io.BytesIO(edited)) as outer,                 zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
+            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), b"patched")
+            # The stack's native half is the published build's own.
+            self.assertEqual(payload.read("lib64/libbluetooth_jni.so"), b"stack")
+        self.assertTrue(any(Path(c[0]).name == "apexer" for c in calls))
+        # Without otatools nothing can pack it again: it is left as it is.
+        published = self.bluetooth_apex(b"published")
+        with patch.object(make_image, "run") as run:
+            self.assertEqual(make_image.edit_apex_app(published, name, app, None, Path("."), b"patched"), published)
+        run.assert_not_called()
+
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
         with patch.object(make_image, "run") as run:
@@ -11625,8 +11667,10 @@ class SystemScreensTests(unittest.TestCase):
         self.apps = make_image.system_screen_apps()
         self.files = {app["image"]: fake_apk(app["package"]) for app in self.apps if not make_image.in_apex(app)}
         self.files["SYSTEM/apex/com.android.permission.apex"] = b"apex"
+        # The module apps are checked the same way: the Bluetooth app is in the Bluetooth APEX.
+        self.files["SYSTEM/apex/com.android.bt.capex"] = b"apex"
         self.records = [{**make_image.default_app_provenance(app, self.ANDROID), "image": app["image"]}
-                        for app in self.apps]
+                        for app in self.apps + make_image.module_apps()]
 
     def problems(self, files=None, records="same"):
         files = self.files if files is None else files
@@ -11670,6 +11714,19 @@ class SystemScreensTests(unittest.TestCase):
         self.assertTrue(any("is com.example, not com.android.packageinstaller" in p for p in self.problems(renamed)))
         no_apex = {k: v for k, v in self.files.items() if "apex" not in k}
         self.assertTrue(any("no permission APEX" in p for p in self.problems(no_apex)))
+
+    def test_fr26_the_image_check_refuses_the_published_bluetooth_app(self):
+        # The published app hands the controller no GATT database: the image needs DSA's.
+        records = [r for r in self.records if r["name"] != "bluetooth"]
+        self.assertTrue(any("does not say what the Bluetooth app was built from" in p
+                            for p in self.problems(records=records)))
+        stale = [dict(r) for r in self.records]
+        for record in stale:
+            if record["name"] == "bluetooth":
+                record["patches"] = {"android17/0001-hand-the-gatt-servers-database-to-the-controller.patch": "0" * 64}
+        self.assertTrue(any("the Bluetooth app was built from another source" in p for p in self.problems(records=stale)))
+        no_apex = {k: v for k, v in self.files.items() if "com.android.bt" not in k}
+        self.assertTrue(any("no Bluetooth APEX, so it has no Bluetooth app" in p for p in self.problems(no_apex)))
 
     def test_fr34_system_screens_are_signed_on_their_own_partition_and_keep_their_configuration(self):
         by_name = {app["name"]: app for app in self.apps}

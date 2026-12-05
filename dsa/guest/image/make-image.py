@@ -5947,9 +5947,16 @@ def image_apps():
     return json.loads(DEFAULT_APPS_SOURCE.read_text(encoding="utf-8"))["apps"]
 
 
+# The roles of the apps that stand in place of a published app of the same name and keep the
+# build's own configuration: the system screens, and the apps of the platform's modules that DSA
+# patches (the Bluetooth module's app).
+IN_PLACE_ROLES = ("system", "module")
+
+
 def default_apps():
-    """The default apps apps.json lists (a clock, a gallery and the rest), not the system screens."""
-    return [app for app in image_apps() if app.get("role") != "system"]
+    """The default apps apps.json lists (a clock, a gallery and the rest), not the system screens
+    or the module apps."""
+    return [app for app in image_apps() if app.get("role") not in IN_PLACE_ROLES]
 
 
 # The system screens apps.json lists (role "system"): Settings, PermissionController,
@@ -5966,6 +5973,33 @@ def system_screen_apps():
 def in_apex(app):
     """Whether `app` is inside an APEX (PermissionController) rather than an APK of its own."""
     return "apex" in app["build"]
+
+
+# The apps of the platform's modules apps.json lists (role "module"): the Bluetooth module's
+# app, built in the Framework build's tree from the image's own pin with DSA's patches, which
+# hand the stack's GATT server database to the guest's Bluetooth HAL and show the host's
+# connected audio devices to apps as connected. It is inside the Bluetooth APEX, so its "image"
+# path is the APEX's followed by the APK's name, and make-image.py puts it into the APEX's
+# payload in place of the published APK (edit_apex_app).
+def module_apps():
+    """The module apps apps.json lists."""
+    return [app for app in image_apps() if app.get("role") == "module"]
+
+
+def apex_members(app):
+    """The target_files names the APEX of `app`, an app inside an APEX, may have: compressed
+    or not."""
+    apex = app["build"]["apex"]
+    return [f"SYSTEM/apex/{apex}.apex", f"SYSTEM/apex/{apex}.capex"]
+
+
+def apex_app_for(name, apps):
+    """The (app, APK) of `apps`, a map from an app's image path to the app and its APK built from
+    dsa/apps, whose APEX the target_files member `name` is, or None."""
+    for app, apk in apps.values():
+        if name in apex_members(app):
+            return app, apk
+    return None
 
 
 # Where the permission APEX's PermissionController goes in the default apps' payloads.
@@ -6171,22 +6205,26 @@ def system_screen_override_problems():
 
 
 def system_screens_problems(names, read, records, android):
-    """What is wrong with the system screens of a signed target_files whose members are `names`
-    and read with `read`: one missing or under another package, or built from another pin or
-    other patches than dsa/apps has now (`records`, image.json's "default_apps"), so the image
-    would show the published AOSP screen and not DSA's design. PermissionController is inside
-    the permission APEX, which takes otatools to open, so for it the APEX must be there and the
-    record must match."""
+    """What is wrong with the system screens and the module apps of a signed target_files whose
+    members are `names` and read with `read`: one missing or under another package, or built from
+    another pin or other patches than dsa/apps has now (`records`, image.json's "default_apps"),
+    so the image would show the published AOSP screen and not DSA's design, or carry the
+    published Bluetooth app, which hands the controller no GATT database. PermissionController
+    and the Bluetooth app are inside APEXes, which take otatools to open, so for them the APEX
+    must be there and the record must match."""
     problems = []
     names = set(names)
     recorded = {r.get("name"): r for r in records or []}
-    for app in system_screen_apps():
-        label = app["label"]
+    for app in system_screen_apps() + module_apps():
+        screens = app.get("role") == "system"
+        label = f"{app['label']} screens" if screens else f"{app['label']} app"
+        were = "were" if screens else "was"
         if in_apex(app):
-            if not any(apex in names for apex in PERMISSION_APEXES):
-                problems.append(f"the image has no permission APEX, so it has no {label} screens")
+            if not any(apex in names for apex in apex_members(app)):
+                apex = "permission" if app["build"]["apex"] == "com.android.permission" else app["label"]
+                problems.append(f"the image has no {apex} APEX, so it has no {label}")
         elif app["image"] not in names:
-            problems.append(f"{app['image']} is missing, so the image has no {label} screens")
+            problems.append(f"{app['image']} is missing, so the image has no {label}")
             continue
         else:
             try:
@@ -6199,10 +6237,10 @@ def system_screens_problems(names, read, records, android):
         wanted = default_app_provenance(app, android)
         record = recorded.get(app["name"])
         if record is None:
-            problems.append(f"image.json does not say what the {label} screens were built from, so the "
-                            "image may carry the published AOSP app without DSA's design")
+            problems.append(f"image.json does not say what the {label} {were} built from, so the "
+                            "image may carry the published AOSP app without DSA's changes")
         elif {key: record.get(key) for key in wanted} != wanted:
-            problems.append(f"the {label} screens were built from another source or other patches than "
+            problems.append(f"the {label} {were} built from another source or other patches than "
                             "dsa/apps has now")
     return problems
 
@@ -7726,12 +7764,18 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     apps they replace."""
     apps_in_image = [app for app in image_apps() if app["image"] in (default_apps_payloads or {})]
     # The default apps get their own configuration; the system screens keep the build's.
-    default_apps_in_image = [app for app in apps_in_image if app.get("role") != "system"]
+    default_apps_in_image = [app for app in apps_in_image if app.get("role") not in IN_PLACE_ROLES]
     permission_controller_payload = None
+    # The module apps inside an APEX, by image path: each with the APK built from dsa/apps.
+    apex_app_payloads = {}
     if default_apps_payloads is not None:
         default_apps_payloads = dict(default_apps_payloads)
         # PermissionController goes into the permission APEX, not to a path of its own.
         permission_controller_payload = default_apps_payloads.pop(PERMISSION_CONTROLLER_IMAGE, None)
+        # So does the Bluetooth app into the Bluetooth APEX.
+        for app in module_apps():
+            if in_apex(app) and app["image"] in default_apps_payloads:
+                apex_app_payloads[app["image"]] = (app, default_apps_payloads.pop(app["image"]))
         unknown = sorted(set(default_apps_payloads) - {app["image"] for app in image_apps()})
         if unknown:
             raise ValueError(f"{', '.join(unknown)} is not where apps.json puts a default app")
@@ -8086,6 +8130,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in PERMISSION_APEXES:
                     data = edit_permission_apex(data, name, otatools, Path(dest).parent,
                                                 replacement=permission_controller_payload)
+                elif apex_app_for(name, apex_app_payloads) is not None:
+                    app, apk = apex_app_for(name, apex_app_payloads)
+                    data = edit_apex_app(data, name, app, otatools, Path(dest).parent, apk)
                 elif name.endswith("lib/modules/modules.load") or name.endswith("lib/modules/modules.dep"):
                     data = b""
                 elif name == "META/apexkeys.txt":
@@ -9642,6 +9689,26 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
             print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
             apk = replacement
         return edit_permission_controller_apk(apk, apk_name)
+
+    return edit_apex_apks(data, name, edit, otatools, work)
+
+
+def edit_apex_app(data, name, app, otatools, work, replacement):
+    """The APEX `data` (`name` in target_files) with `replacement`, the module app `app` built
+    from dsa/apps (the Bluetooth app), in place of the published APK of the same file name in its
+    payload, packed again as edit_apex_apks packs one; signing then signs it with the image's
+    keys. Without otatools nothing can pack it again, and it is left as it is."""
+    if otatools is None:
+        print(f"not replacing the {app['label']} app in {name}: there is no otatools to pack it again",
+              flush=True)
+        return data
+    apk_file = Path(app["image"]).name
+
+    def edit(apk, apk_name):
+        if not apk_name.endswith("/" + apk_file):
+            return apk
+        print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
+        return replacement
 
     return edit_apex_apks(data, name, edit, otatools, work)
 
