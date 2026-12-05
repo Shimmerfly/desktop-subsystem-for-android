@@ -369,3 +369,71 @@ fn fr14_a_used_data_disk_without_a_partition_the_template_has_is_left_as_it_is()
     assert!(read_partition(&user, "userdata").iter().all(|&b| b == 0x77));
     assert_eq!(disk_image_version(&user).as_deref(), Some("v1"));
 }
+
+/// Whether NTFS records `path` as a sparse file.
+fn is_sparse(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_SPARSE_FILE
+    std::fs::metadata(path).unwrap().file_attributes() & 0x200 != 0
+}
+
+#[test]
+fn fr36_an_image_change_on_a_sparse_disk_does_not_fail_the_start() {
+    use dsa_host_windows::disk_return::{
+        compact, make_sparse, resize, sparse_disk_files_supported_here, virtual_size,
+    };
+    if std::env::var_os("DSA_SERVICE_TESTS").is_none() {
+        eprintln!("skipped: set DSA_SERVICE_TESTS=1 to attach disks");
+        return;
+    }
+    if !sparse_disk_files_supported_here() {
+        // The disk is never made sparse on this build; the plain disk is covered above.
+        eprintln!("skipped: this Windows build does not open sparse disk files");
+        return;
+    }
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("sparse-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let template_v1 = dir.join("v1").join("disk.vhdx");
+    let template_v2 = dir.join("v2").join("disk.vhdx");
+    make_disk(&template_v1, 0x11);
+    make_disk(&template_v2, 0x22);
+    let user = dir.join("S-1-5-21-1-2-3-1001").join("data.vhdx");
+    bring_disk_to(&user, &template_v1, "v1").unwrap();
+    {
+        let attached = AttachedDisk::attach(&user, false).unwrap();
+        let mut disk = attached.open(true).unwrap();
+        let p = partitions(&mut disk)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "userdata")
+            .unwrap();
+        disk.seek(SeekFrom::Start(p.start)).unwrap();
+        disk.write_all(&vec![0x77; p.len as usize]).unwrap();
+    }
+
+    // As every boot leaves it on this build.
+    make_sparse(&user).unwrap();
+    assert!(is_sparse(&user));
+
+    // The host's own calls on the sparse file: the size, growing it before a boot, the new
+    // image's Android, and the compaction after a stop.
+    let size = virtual_size(&user).unwrap();
+    resize(&user, size + (64 << 20)).unwrap();
+    assert_eq!(virtual_size(&user).unwrap(), size + (64 << 20));
+    bring_disk_to(&user, &template_v2, "v2").unwrap();
+    assert_eq!(disk_image_version(&user).as_deref(), Some("v2"));
+    assert!(
+        read_partition(&user, "super").iter().all(|&b| b == 0x22),
+        "Android is the new image's"
+    );
+    assert!(
+        read_partition(&user, "userdata").iter().all(|&b| b == 0x77),
+        "the user's data stays"
+    );
+    compact(&user).unwrap();
+    assert!(
+        is_sparse(&user),
+        "the disk stays sparse: clearing it would allocate every hole"
+    );
+}
