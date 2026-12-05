@@ -64,7 +64,7 @@ pub mod follower;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -551,7 +551,7 @@ pub const NO_AUTHENTICATOR: &str = "this computer's passkeys cannot be reached: 
 /// The passkey requests of one user's Android: checked, handed to one watcher, and answered.
 pub struct PasskeyService {
     gate: PasskeyGate,
-    watchers: Mutex<Vec<Sender<PasskeyEvent>>>,
+    watchers: Mutex<Vec<crate::queue::Sender<PasskeyEvent>>>,
     pending: Mutex<HashMap<u64, Sender<CeremonyResult>>>,
     next: AtomicU64,
     reply: Mutex<Option<GuestReply>>,
@@ -583,8 +583,8 @@ impl PasskeyService {
     }
 
     /// The ceremonies from now on. The watch lasts across restarts of the guest.
-    pub fn watch(&self) -> Receiver<PasskeyEvent> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch(&self) -> crate::queue::Receiver<PasskeyEvent> {
+        let (tx, rx) = crate::queue::channel();
         self.watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -13,8 +13,8 @@
 //! amount per app. [`BackgroundHub`] keeps the current apps and sessions and who watches them
 //! under one lock, so a watcher's starting point and the changes after it never overlap.
 
+use crate::queue::Sender;
 use std::collections::BTreeMap;
-use std::sync::mpsc::Sender;
 
 use dsa_protocol::control;
 
@@ -231,7 +231,7 @@ pub fn checked_media(message: control::MediaSession) -> Result<MediaSession, Str
 pub struct BackgroundWatch {
     pub apps: Vec<BackgroundApp>,
     pub media: Vec<MediaSession>,
-    pub events: std::sync::mpsc::Receiver<BackgroundEvent>,
+    pub events: crate::queue::Receiver<BackgroundEvent>,
 }
 
 /// The apps that run in the background and the active media sessions, by package, with who
@@ -315,7 +315,7 @@ impl BackgroundHub {
 
     /// The apps and sessions now, and a receiver of every change after them.
     pub fn watch(&mut self) -> BackgroundWatch {
-        let (tx, events) = std::sync::mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         self.watchers.push(tx);
         BackgroundWatch {
             apps: self.apps(),

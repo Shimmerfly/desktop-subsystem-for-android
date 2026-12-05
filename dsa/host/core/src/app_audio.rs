@@ -277,14 +277,14 @@ impl VolumeChange {
 /// The outputs now, and every list after them.
 pub struct AppAudioWatch {
     pub streams: Vec<AppStream>,
-    pub events: Receiver<Vec<AppStream>>,
+    pub events: crate::queue::Receiver<Vec<AppStream>>,
 }
 
 /// The session's copy of the agent's list, with who watches it.
 #[derive(Default)]
 pub struct AppAudioHub {
     streams: Vec<AppStream>,
-    watchers: Vec<Sender<Vec<AppStream>>>,
+    watchers: Vec<crate::queue::Sender<Vec<AppStream>>>,
 }
 
 impl AppAudioHub {
@@ -311,7 +311,7 @@ impl AppAudioHub {
 
     /// The outputs now, and a receiver of every list after them.
     pub fn watch(&mut self) -> AppAudioWatch {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         self.watchers.push(tx);
         AppAudioWatch {
             streams: self.streams(),

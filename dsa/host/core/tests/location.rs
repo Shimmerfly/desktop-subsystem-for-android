@@ -3,7 +3,7 @@
 //! service and the user's session, over the in-memory transport.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -348,10 +348,10 @@ impl UserAndroid for Locating {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
-    fn watch_location(&self) -> Option<Receiver<Wanted>> {
+    fn watch_location(&self) -> Option<dsa_host_core::queue::Receiver<Wanted>> {
         Some(self.hub.lock().unwrap().watch())
     }
     fn host_location(&self, event: LocationEvent) {

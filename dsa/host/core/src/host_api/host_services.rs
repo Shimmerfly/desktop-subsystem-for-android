@@ -6,7 +6,6 @@
 //! window manager in the user's desktop session, where the host's passkey prompt can show; the
 //! service hands it only ceremonies it has checked ([`crate::passkeys`]).
 
-use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +17,13 @@ use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Connection, TransportError};
 
-use super::{error, ClientError, HostApiClient, HostApiService, UserAndroid, CLIPBOARD_POLL};
+use super::{
+    carry_stream, error, pass_on, ClientError, HostApiClient, HostApiService, UserAndroid,
+};
 use crate::backup::{BackupReport, BackupService, BACKUP_RUN_WAIT, RESTORE_WAIT};
 use crate::host_keys::KeyProtection;
 use crate::passkeys::{Ceremony, CeremonyResult, PasskeyEvent};
+use crate::queue::Bell;
 use crate::session::KeyMintKeyState;
 use crate::tasks::TaskRequestError;
 
@@ -396,52 +398,45 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(PasskeyEvent::Ceremony { id, ceremony }) => {
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches passkey ceremonies",
+            bell,
+            |out| {
+                pass_on(&watch, |event| match event {
+                    PasskeyEvent::Ceremony { id, ceremony } => {
                         let frame = Body::PasskeyCeremony(ceremony_to_wire(id, &ceremony));
-                        if send(&mut *connection, frame).is_err() {
-                            let _ = android.passkey_result(
-                                id,
-                                CeremonyResult::Unavailable(
-                                    "the desktop session that was to ask went away".into(),
-                                ),
-                            );
-                            return;
+                        if out.send(frame) {
+                            return true;
                         }
+                        let _ = android.passkey_result(
+                            id,
+                            CeremonyResult::Unavailable(
+                                "the desktop session that was to ask went away".into(),
+                            ),
+                        );
+                        false
                     }
-                    Ok(PasskeyEvent::Withdrawn { id }) => {
-                        let frame =
-                            Body::PasskeyCeremonyWithdrawn(types::PasskeyCeremonyWithdrawn {
-                                ceremony_id: id,
-                            });
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
+                    PasskeyEvent::Withdrawn { id } => out.send(Body::PasskeyCeremonyWithdrawn(
+                        types::PasskeyCeremonyWithdrawn { ceremony_id: id },
+                    )),
+                })
+            },
+            |frame, _| {
+                if decode(&frame).is_err() {
+                    return true;
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            if decode(&frame).is_ok() {
                 eprintln!(
                     "local API: a client of {} sent something on a connection that watches \
                      passkey ceremonies; closing its connection",
                     peer.user
                 );
-                connection.close();
-                return;
-            }
-        }
+                false
+            },
+        );
     }
 
     pub(super) fn report_passkey_ceremony(

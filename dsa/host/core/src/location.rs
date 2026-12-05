@@ -397,7 +397,7 @@ impl Drop for LocationBridge<'_> {
 #[derive(Debug)]
 pub struct LocationHub {
     wanted: Wanted,
-    watchers: Vec<Sender<Wanted>>,
+    watchers: Vec<crate::queue::Sender<Wanted>>,
 }
 
 impl Default for LocationHub {
@@ -415,8 +415,8 @@ impl LocationHub {
     }
 
     /// A watch of what the guest wants, from the current word on.
-    pub fn watch(&mut self) -> Receiver<Wanted> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch(&mut self) -> crate::queue::Receiver<Wanted> {
+        let (tx, rx) = crate::queue::channel();
         if tx.send(self.wanted).is_ok() {
             self.watchers.push(tx);
         }

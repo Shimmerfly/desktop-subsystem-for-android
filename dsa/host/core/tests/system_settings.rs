@@ -1,7 +1,6 @@
 //! The host's system settings, game controllers and window settings for apps, through the
 //! local API over the in-memory transport.
 
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Following {
     settings: Mutex<Vec<SystemSettings>>,
     gamepads: Mutex<Vec<GamepadEvent>>,
-    rumble: Mutex<Vec<Sender<GamepadRumble>>>,
+    rumble: Mutex<Vec<dsa_host_core::queue::Sender<GamepadRumble>>>,
 }
 
 impl Following {
@@ -79,7 +78,7 @@ impl UserAndroid for Following {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
     fn set_system_settings(&self, settings: SystemSettings) {
@@ -88,8 +87,8 @@ impl UserAndroid for Following {
     fn gamepad(&self, event: GamepadEvent) {
         self.gamepads.lock().unwrap().push(event);
     }
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_gamepad_rumble(&self) -> Option<dsa_host_core::queue::Receiver<GamepadRumble>> {
+        let (tx, rx) = dsa_host_core::queue::channel();
         self.rumble.lock().unwrap().push(tx);
         Some(rx)
     }

@@ -840,6 +840,8 @@ struct Shared {
     vm_id: Mutex<Option<String>>,
     changed: Condvar,
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
+    /// Rung at every change of state ([`Session::ring_on_change`]).
+    state_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
     /// A second handle that sends on the active connection, when the transport has one.
     /// Every frame to the guest goes through it while it is set, so a caller's frame goes out
@@ -858,7 +860,7 @@ struct Shared {
     /// How many times the session's thread woke while the guest ran ([`Session::turns`]).
     turns: AtomicUsize,
     /// Who opens the web links the guest sends.
-    link_watchers: Mutex<Vec<Sender<String>>>,
+    link_watchers: Mutex<Vec<crate::queue::Sender<String>>>,
     /// The file transfers under way, by ID, each with who waits for the agent's progress.
     transfers: Mutex<HashMap<u32, Sender<control::FileProgress>>>,
     /// The ID of the last file transfer.
@@ -869,21 +871,21 @@ struct Shared {
     /// they end. The caller that sends a resize marks it, and the worker reads it for the rate.
     live_resizes: Mutex<crate::guest_refresh::LiveResizes>,
     /// Who hears of the text the guest copies.
-    clipboard_watchers: Mutex<Vec<Sender<String>>>,
+    clipboard_watchers: Mutex<Vec<crate::queue::Sender<String>>>,
     /// Who hears of the text and the images the guest copies.
-    clip_watchers: Mutex<Vec<Sender<clipboard::Clip>>>,
+    clip_watchers: Mutex<Vec<crate::queue::Sender<clipboard::Clip>>>,
     /// Who plays the rumble effects the guest's apps play on the host's controllers.
-    rumble_watchers: Mutex<Vec<Sender<GamepadRumble>>>,
+    rumble_watchers: Mutex<Vec<crate::queue::Sender<GamepadRumble>>>,
     /// Who hears of the guest's notifications.
-    notification_watchers: Mutex<Vec<Sender<NotificationEvent>>>,
+    notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
-    print_watchers: Mutex<Vec<Sender<PrintEvent>>>,
+    print_watchers: Mutex<Vec<crate::queue::Sender<PrintEvent>>>,
     /// The guest's print jobs on their way, and those a watcher has.
     prints: Mutex<print::Assembler>,
     /// Who answers the address lookups of the guest's apps.
-    geocode_watchers: Mutex<Vec<Sender<GeocodeQuery>>>,
+    geocode_watchers: Mutex<Vec<crate::queue::Sender<GeocodeQuery>>>,
     /// Who shows what the guest's apps share with the host.
-    share_watchers: Mutex<Vec<Sender<ShareRequest>>>,
+    share_watchers: Mutex<Vec<crate::queue::Sender<ShareRequest>>>,
     /// The shares a watcher has and has not answered yet, by their ID.
     open_shares: Mutex<HashSet<u32>>,
     /// The apps that run in the background, their media sessions, and who watches them.
@@ -1081,7 +1083,7 @@ enum WidgetAnswer {
 #[derive(Default)]
 struct WidgetHub {
     widgets: std::collections::BTreeMap<i32, (WidgetProvider, Option<WidgetFrame>)>,
-    watchers: Vec<Sender<WidgetEvent>>,
+    watchers: Vec<crate::queue::Sender<WidgetEvent>>,
 }
 
 impl WidgetHub {
@@ -1110,7 +1112,7 @@ impl WidgetHub {
 /// widget's placement is left at its default: the service keeps where its window is.
 pub struct WidgetWatch {
     pub current: Vec<WidgetEvent>,
-    pub events: Receiver<WidgetEvent>,
+    pub events: crate::queue::Receiver<WidgetEvent>,
 }
 
 /// What the agent says about an install under way.
@@ -1124,7 +1126,7 @@ enum InstallEvent {
 #[derive(Default)]
 struct AccessibilityHub {
     next_watch: u64,
-    watchers: HashMap<AccessibilityTarget, Vec<(u64, Sender<GuestAccessibility>)>>,
+    watchers: HashMap<AccessibilityTarget, Vec<(u64, crate::queue::Sender<GuestAccessibility>)>>,
     /// The trees whose first update since their newest watch began the service's log has
     /// named, so a watch that never gets one shows by the missing line.
     announced: HashSet<AccessibilityTarget>,
@@ -1162,7 +1164,7 @@ impl AccessibilityHub {
 #[derive(Default)]
 struct TaskHub {
     table: TaskTable,
-    watchers: Vec<Sender<TaskEvent>>,
+    watchers: Vec<crate::queue::Sender<TaskEvent>>,
 }
 
 impl Shared {
@@ -1244,6 +1246,8 @@ impl Shared {
         self.changed.notify_all();
         let event = SessionEvent { state, reason };
         subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        drop(subscribers);
+        self.state_bells.ring();
     }
 
     fn set_vm_id(&self, vm_id: Option<String>) {
@@ -1713,6 +1717,7 @@ impl Session {
             vm_id: Mutex::new(None),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
+            state_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             sender: Mutex::new(None),
             guest_memory: Mutex::new(None),
@@ -2358,6 +2363,12 @@ impl Session {
         status.0 == state
     }
 
+    /// Rings `bell` at every change of state from now on, for a thread that waits for this
+    /// and other things at once. A closed bell is let go.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.shared.state_bells.add(bell.clone());
+    }
+
     /// Subscribes to state changes from now on.
     pub fn events(&self) -> Receiver<SessionEvent> {
         let (tx, rx) = mpsc::channel();
@@ -2818,7 +2829,7 @@ impl Session {
     /// restarts of the guest: when it stops, its tasks are removed, and the next boot's
     /// tasks arrive as they appear.
     pub fn watch_tasks(&self) -> TaskWatch {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut hub = self.shared.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let current = hub.table.snapshot();
         hub.watchers.push(tx);
@@ -2986,8 +2997,8 @@ impl Session {
 
     /// The rumble effects the guest's apps play on the host's controllers, from now on. The
     /// watch lasts across restarts of the guest.
-    pub fn watch_gamepad_rumble(&self) -> Receiver<GamepadRumble> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_gamepad_rumble(&self) -> crate::queue::Receiver<GamepadRumble> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .rumble_watchers
             .lock()
@@ -3039,8 +3050,8 @@ impl Session {
 
     /// The text and the images the guest copies from now on, while sharing is on. The watch
     /// lasts across restarts of the guest.
-    pub fn watch_clips(&self) -> Receiver<clipboard::Clip> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_clips(&self) -> crate::queue::Receiver<clipboard::Clip> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .clip_watchers
             .lock()
@@ -3057,8 +3068,8 @@ impl Session {
 
     /// The text the guest copies from now on, while sharing is on. The watch lasts across
     /// restarts of the guest.
-    pub fn watch_clipboard(&self) -> Receiver<String> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_clipboard(&self) -> crate::queue::Receiver<String> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .clipboard_watchers
             .lock()
@@ -3081,8 +3092,8 @@ impl Session {
 
     /// The documents the guest prints from now on, each whole job to one watcher only, and
     /// each job withdrawn from the guest. The watch lasts across restarts of the guest.
-    pub fn watch_print_jobs(&self) -> Receiver<PrintEvent> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_print_jobs(&self) -> crate::queue::Receiver<PrintEvent> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .print_watchers
             .lock()
@@ -3173,8 +3184,8 @@ impl Session {
     /// The address lookups of the guest's apps from now on, each to one watcher only, which
     /// answers it with [`Session::geocode_result`]. The watch lasts across restarts of the
     /// guest.
-    pub fn watch_geocoding(&self) -> Receiver<GeocodeQuery> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_geocoding(&self) -> crate::queue::Receiver<GeocodeQuery> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .geocode_watchers
             .lock()
@@ -3200,8 +3211,8 @@ impl Session {
     /// What the guest's apps share with the host from now on, each share to one watcher only,
     /// which reads its files, shows the host's share UI and answers with
     /// [`Session::share_result`]. The watch lasts across restarts of the guest.
-    pub fn watch_shares(&self) -> Receiver<ShareRequest> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_shares(&self) -> crate::queue::Receiver<ShareRequest> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .share_watchers
             .lock()
@@ -3230,7 +3241,7 @@ impl Session {
 
     /// Whether the guest wants the host's location, from what it wants now on. The watch
     /// lasts across restarts of the guest, which wants no location while it is stopped.
-    pub fn watch_location(&self) -> Receiver<Wanted> {
+    pub fn watch_location(&self) -> crate::queue::Receiver<Wanted> {
         self.shared
             .location
             .lock()
@@ -3254,8 +3265,8 @@ impl Session {
 
     /// The guest's notifications from now on: each one posted or changed, and each one gone.
     /// The watch lasts across restarts of the guest.
-    pub fn watch_notifications(&self) -> Receiver<NotificationEvent> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_notifications(&self) -> crate::queue::Receiver<NotificationEvent> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .notification_watchers
             .lock()
@@ -3354,8 +3365,8 @@ impl Session {
 
     /// The web links the guest opens from now on, while they go to the host. Each is an http
     /// or https link ([`links::web_url`]). The watch lasts across restarts of the guest.
-    pub fn watch_links(&self) -> Receiver<String> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_links(&self) -> crate::queue::Receiver<String> {
+        let (tx, rx) = crate::queue::channel();
         self.shared
             .link_watchers
             .lock()
@@ -3383,7 +3394,7 @@ impl Session {
 
     /// Watches `target`'s tree, as [`Session::watch_accessibility`] says.
     fn watch_tree(&self, target: AccessibilityTarget) -> AccessibilityWatch {
-        let (tx, updates) = mpsc::channel();
+        let (tx, updates) = crate::queue::channel();
         let id = {
             let mut hub = self
                 .shared
@@ -3773,7 +3784,7 @@ impl Session {
     /// The widgets the agent hosts now, and every change to them from now on. The watch lasts
     /// across restarts of the guest.
     pub fn watch_widgets(&self) -> WidgetWatch {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut hub = self
             .shared
             .widgets
@@ -4781,7 +4792,7 @@ fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: Body) {
 
 /// Hands `item` to the first of `watchers` still listening, and only to it, dropping those
 /// that have gone. False when nobody listens.
-fn hand_to_first<T: Clone>(watchers: &Mutex<Vec<Sender<T>>>, item: T) -> bool {
+fn hand_to_first<T: Clone>(watchers: &Mutex<Vec<crate::queue::Sender<T>>>, item: T) -> bool {
     let mut delivered = false;
     watchers
         .lock()

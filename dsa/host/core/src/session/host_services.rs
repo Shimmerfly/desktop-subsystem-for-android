@@ -9,7 +9,7 @@
 //! changes.
 
 use std::io::Read;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -324,7 +324,7 @@ impl Session {
 
     /// The passkey ceremonies from now on, for the user's desktop session to perform. `None`
     /// when the session serves no passkeys.
-    pub fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
+    pub fn watch_passkeys(&self) -> Option<crate::queue::Receiver<PasskeyEvent>> {
         let passkeys = self.shared.services().passkeys.clone()?;
         Some(passkeys.watch())
     }

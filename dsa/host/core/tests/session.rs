@@ -3791,7 +3791,7 @@ fn nothing_for_the_guest(agent: &mut Box<dyn Connection>) {
 }
 
 /// Asserts that no watcher hears of anything for a while.
-fn nothing_for_the_host(watch: &Receiver<String>) {
+fn nothing_for_the_host(watch: &dsa_host_core::queue::Receiver<String>) {
     if let Ok(text) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {text:?}");
     }
@@ -3961,7 +3961,9 @@ fn send_image(agent: &mut Box<dyn Connection>, clip_id: u32, png: &[u8]) {
     }
 }
 
-fn nothing_for_the_host_clips(watch: &Receiver<dsa_host_core::clipboard::Clip>) {
+fn nothing_for_the_host_clips(
+    watch: &dsa_host_core::queue::Receiver<dsa_host_core::clipboard::Clip>,
+) {
     if let Ok(clip) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the host was given {clip:?}");
     }
@@ -4130,7 +4132,7 @@ fn clicked(key: &str) -> Body {
     Body::NotificationClicked(dsa_protocol::control::NotificationClicked { key: key.into() })
 }
 
-fn nothing_for_the_watcher(watch: &Receiver<NotificationEvent>) {
+fn nothing_for_the_watcher(watch: &dsa_host_core::queue::Receiver<NotificationEvent>) {
     if let Ok(event) = watch.recv_timeout(Duration::from_millis(300)) {
         panic!("the watcher heard of {event:?}");
     }
@@ -6662,7 +6664,7 @@ fn next_print_result(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::
 /// Sends a whole print job from the agent, and returns what the watcher was given.
 fn print_from_guest(
     agent: &mut Box<dyn Connection>,
-    watch: &Receiver<PrintEvent>,
+    watch: &dsa_host_core::queue::Receiver<PrintEvent>,
     guest_id: u32,
 ) -> PrintJob {
     send_body(agent, print_job(guest_id, REPORT.len() as u64));

@@ -64,7 +64,6 @@ use crate::session::BackgroundRequest;
 use crate::session::SessionState;
 use crate::tasks::{AppSettingsPage, TaskRequest, TaskRequestError, TaskWatch};
 use crate::widgets::{WidgetError, WidgetGallery, WidgetPreview, WidgetProvider, WidgetSize};
-use std::sync::mpsc::Receiver;
 
 /// Runs a setup file, and knows what the platform's setup and service do around it.
 pub trait ProgramInstaller: Send + Sync {
@@ -1224,6 +1223,10 @@ impl UserAndroid for WithProgramStatus {
         self.android.update_alert_told(user, alert);
         self.status.notices.alerts().told(user, alert);
     }
+    fn ring_on_update_alerts(&self, bell: &crate::queue::Bell) {
+        self.android.ring_on_update_alerts(bell);
+        self.status.notices.alerts().ring_on(bell);
+    }
     fn image_auto_restart(&self, on: bool) {
         self.android.image_auto_restart(on)
     }
@@ -1314,7 +1317,7 @@ impl UserAndroid for WithProgramStatus {
     fn dns_answered_by_host(&self) -> Option<bool> {
         self.android.dns_answered_by_host()
     }
-    fn watch_links(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         self.android.watch_links()
     }
     fn open_file(&self, file: &crate::files::FileTransfer) -> Result<(), TaskRequestError> {
@@ -1362,21 +1365,21 @@ impl UserAndroid for WithProgramStatus {
     fn host_clipboard(&self, text: String) {
         self.android.host_clipboard(text)
     }
-    fn watch_clipboard(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
         self.android.watch_clipboard()
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         self.android.host_clipboard_image(png)
     }
-    fn watch_clips(&self) -> Option<std::sync::mpsc::Receiver<crate::clipboard::Clip>> {
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
         self.android.watch_clips()
     }
     fn watch_notifications(
         &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::notifications::NotificationEvent>> {
+    ) -> Option<crate::queue::Receiver<crate::notifications::NotificationEvent>> {
         self.android.watch_notifications()
     }
-    fn watch_location(&self) -> Option<std::sync::mpsc::Receiver<crate::location::Wanted>> {
+    fn watch_location(&self) -> Option<crate::queue::Receiver<crate::location::Wanted>> {
         self.android.watch_location()
     }
     fn host_location(&self, event: crate::location::LocationEvent) {
@@ -1390,7 +1393,7 @@ impl UserAndroid for WithProgramStatus {
     }
     fn watch_gamepad_rumble(
         &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::gamepads::GamepadRumble>> {
+    ) -> Option<crate::queue::Receiver<crate::gamepads::GamepadRumble>> {
         self.android.watch_gamepad_rumble()
     }
     fn notification_action(
@@ -1399,7 +1402,7 @@ impl UserAndroid for WithProgramStatus {
     ) -> Result<(), TaskRequestError> {
         self.android.notification_action(action)
     }
-    fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
+    fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
         UserAndroid::watch_print_jobs(&*self.android)
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -1414,7 +1417,7 @@ impl UserAndroid for WithProgramStatus {
     fn restore_backup(&self) -> Result<crate::session::RestoreOutcome, TaskRequestError> {
         UserAndroid::restore_backup(&*self.android)
     }
-    fn watch_passkeys(&self) -> Option<Receiver<crate::passkeys::PasskeyEvent>> {
+    fn watch_passkeys(&self) -> Option<crate::queue::Receiver<crate::passkeys::PasskeyEvent>> {
         UserAndroid::watch_passkeys(&*self.android)
     }
     fn passkey_result(
@@ -1424,7 +1427,7 @@ impl UserAndroid for WithProgramStatus {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::passkey_result(&*self.android, id, result)
     }
-    fn watch_geocoding(&self) -> Option<Receiver<crate::geocode::GeocodeQuery>> {
+    fn watch_geocoding(&self) -> Option<crate::queue::Receiver<crate::geocode::GeocodeQuery>> {
         UserAndroid::watch_geocoding(&*self.android)
     }
     fn geocode_result(
@@ -1434,7 +1437,7 @@ impl UserAndroid for WithProgramStatus {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::geocode_result(&*self.android, query_id, outcome)
     }
-    fn watch_shares(&self) -> Option<Receiver<crate::share::ShareRequest>> {
+    fn watch_shares(&self) -> Option<crate::queue::Receiver<crate::share::ShareRequest>> {
         UserAndroid::watch_shares(&*self.android)
     }
     fn share_result(

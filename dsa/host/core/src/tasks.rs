@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::mpsc::Receiver;
 
 use crate::native_abi::NativeLibraries;
 
@@ -421,7 +420,7 @@ pub struct TaskWatch {
     /// The events that bring an empty list of tasks to the current one.
     pub current: Vec<TaskEvent>,
     /// The changes after `current`, in order.
-    pub events: Receiver<TaskEvent>,
+    pub events: crate::queue::Receiver<TaskEvent>,
 }
 
 /// What the host asks of the guest about its tasks.

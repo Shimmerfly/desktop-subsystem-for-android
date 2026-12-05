@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -312,7 +312,7 @@ pub enum HubCommand {
 #[derive(Default)]
 struct HubUser {
     inventory: Vec<GamepadReport>,
-    watchers: Vec<(u64, Sender<HubCommand>)>,
+    watchers: Vec<(u64, crate::queue::Sender<HubCommand>)>,
 }
 
 /// The service's view of each user's controllers: the latest list the user's window manager
@@ -327,9 +327,9 @@ pub struct GamepadHub {
 impl GamepadHub {
     /// A window manager of `user` carries the controllers from now on: its ID, and what the
     /// service sends it.
-    pub fn join(&self, user: &str) -> (u64, Receiver<HubCommand>) {
+    pub fn join(&self, user: &str) -> (u64, crate::queue::Receiver<HubCommand>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) = crate::queue::channel();
         self.lock()
             .entry(user.to_string())
             .or_default()

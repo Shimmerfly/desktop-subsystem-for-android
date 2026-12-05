@@ -5,9 +5,9 @@
 //! a fresh listener, a connector that reaches it, and the user the transport will report
 //! for this process. The in-memory transport runs the same suite.
 
+use crate::queue::Sender;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -73,6 +73,9 @@ type FakeWidgets = (
 pub struct FakeAndroid {
     state: Mutex<SessionState>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
+    /// How many times it was asked for the update alerts a desktop has not shown: the watch of
+    /// its notifications asks each time it wakes.
+    pub update_alert_looks: Mutex<usize>,
     /// The requests about tasks it was asked to carry out, in order.
     pub requests: Mutex<Vec<TaskRequest>>,
     /// The pointer events it was given, in order.
@@ -261,6 +264,7 @@ impl FakeAndroid {
         FakeAndroid {
             state: Mutex::new(SessionState::Stopped),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
+            update_alert_looks: Mutex::new(0),
             requests: Mutex::new(Vec::new()),
             pointers: Mutex::new(Vec::new()),
             pointers_refused: Mutex::new(0),
@@ -421,6 +425,16 @@ impl FakeAndroid {
             .retain(|watcher| watcher.send(clip.clone()).is_ok());
     }
 
+    /// How many watches of its tasks are still there, once a change has gone to them all.
+    pub fn task_watchers(&self) -> usize {
+        let mut tasks = self.tasks.lock().unwrap();
+        let event = TaskEvent::Removed { task_id: i32::MAX };
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        tasks.1.len()
+    }
+
     /// Ends every watch of its tasks, as a service that goes away does.
     pub fn end_watches(&self) {
         self.tasks.lock().unwrap().1.clear();
@@ -460,7 +474,7 @@ impl UserAndroid for FakeAndroid {
         (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.1.push(tx);
         Some(TaskWatch {
@@ -503,8 +517,8 @@ impl UserAndroid for FakeAndroid {
     fn dns_answered_by_host(&self) -> Option<bool> {
         *self.dns_answered_by_host.lock().unwrap()
     }
-    fn watch_links(&self) -> Option<mpsc::Receiver<String>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
+        let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
@@ -571,7 +585,7 @@ impl UserAndroid for FakeAndroid {
         Ok(())
     }
     fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::queue::channel();
         self.accessibility_watchers
             .lock()
             .unwrap()
@@ -612,26 +626,30 @@ impl UserAndroid for FakeAndroid {
     fn host_clipboard(&self, text: String) {
         self.host_clipboard.lock().unwrap().push(text);
     }
-    fn watch_clipboard(&self) -> Option<mpsc::Receiver<String>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
+        let (tx, rx) = crate::queue::channel();
         self.clipboard_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         self.host_clipboard_images.lock().unwrap().push(png);
     }
-    fn watch_clips(&self) -> Option<mpsc::Receiver<crate::clipboard::Clip>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
+        let (tx, rx) = crate::queue::channel();
         self.clip_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
-    fn watch_notifications(&self) -> Option<mpsc::Receiver<NotificationEvent>> {
-        let (tx, rx) = mpsc::channel();
+    fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
+        *self.update_alert_looks.lock().unwrap() += 1;
+        Vec::new()
+    }
+    fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
+        let (tx, rx) = crate::queue::channel();
         self.notification_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
-    fn watch_print_jobs(&self) -> Option<mpsc::Receiver<PrintEvent>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
+        let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
         Some(rx)
     }
@@ -678,7 +696,7 @@ impl UserAndroid for FakeAndroid {
         Ok(())
     }
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         let mut widgets = self.widgets.lock().unwrap();
         let current = widgets
             .0
