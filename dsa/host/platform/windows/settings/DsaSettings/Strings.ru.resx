@@ -239,7 +239,7 @@ DSA скачает другой образ, если он есть. Чтобы �
     <value>Используется на этом компьютере</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон и окна приложений.</value>
+    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android не запущен, поэтому не занимает память на этом компьютере.</value>
@@ -274,8 +274,17 @@ DSA скачает другой образ, если он есть. Чтобы �
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Окно приложения</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Служба</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Другой процесс</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Процесс {0}, личная память {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Процесс {0}, личная память {1}. Общий для всех пользователей этого компьютера.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Отчёт получен {0} с назад</value>

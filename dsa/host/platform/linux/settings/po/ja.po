@@ -63,8 +63,17 @@ msgstr "グラフィックスレンダラー"
 msgid "App window"
 msgstr "アプリウィンドウ"
 
+msgid "Service"
+msgstr "サービス"
+
+msgid "Other process"
+msgstr "その他のプロセス"
+
 msgid "Process {0}, {1} private"
 msgstr "プロセス {0}、プライベート {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "プロセス {0}、プライベート {1}。このコンピューターのすべてのユーザーが共有します。"
 
 msgid "Apps and system"
 msgstr "アプリとシステム"
@@ -666,8 +675,8 @@ msgstr "このコンピューター上"
 msgid "In use on this computer"
 msgstr "このコンピューターで使用中"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "仮想マシン、ウィンドウマネージャー、アプリウィンドウが現在使用している RAM です。"
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "仮想マシン、ウィンドウマネージャー、グラフィックスレンダラー、アプリウィンドウ、サービスが現在使用している RAM です。"
 
 msgid "Android's VM now"
 msgstr "現在の Android の VM"

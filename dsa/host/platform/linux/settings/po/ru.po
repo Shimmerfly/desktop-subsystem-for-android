@@ -63,8 +63,17 @@ msgstr "Графический отрисовщик"
 msgid "App window"
 msgstr "Окно приложения"
 
+msgid "Service"
+msgstr "Служба"
+
+msgid "Other process"
+msgstr "Другой процесс"
+
 msgid "Process {0}, {1} private"
 msgstr "Процесс {0}, личная память {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Процесс {0}, личная память {1}. Общий для всех пользователей этого компьютера."
 
 msgid "Apps and system"
 msgstr "Приложения и система"
@@ -666,8 +675,8 @@ msgstr "На этом компьютере"
 msgid "In use on this computer"
 msgstr "Используется на этом компьютере"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "ОЗУ, которую сейчас занимают виртуальная машина, диспетчер окон и окна приложений."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "ОЗУ, которую сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба."
 
 msgid "Android's VM now"
 msgstr "ВМ Android сейчас"

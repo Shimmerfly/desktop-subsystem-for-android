@@ -208,17 +208,36 @@ impl HostRole {
         }
     }
 
-    fn from_name(name: &str) -> Option<HostRole> {
-        [
-            HostRole::Vm,
-            HostRole::WindowManager,
-            HostRole::Renderer,
-            HostRole::AppWindow,
-            HostRole::Settings,
-            HostRole::Service,
-        ]
-        .into_iter()
-        .find(|role| role.name() == name)
+    /// Every role, in the order [`rank`](Self::rank) gives.
+    pub const ALL: [HostRole; 6] = [
+        HostRole::Vm,
+        HostRole::WindowManager,
+        HostRole::Renderer,
+        HostRole::AppWindow,
+        HostRole::Settings,
+        HostRole::Service,
+    ];
+
+    /// The role [`name`](Self::name) gives, or `None` for a name no role has.
+    pub fn from_name(name: &str) -> Option<HostRole> {
+        HostRole::ALL.into_iter().find(|role| role.name() == name)
+    }
+
+    /// Whether the settings apps' Memory page shows the role's processes, each as a row of
+    /// its own, and counts them in the page's total. The page leaves out the settings app that
+    /// shows it: the page reports the memory DSA holds, not what looking at it costs.
+    ///
+    /// The match names every role, so a new role does not build until it is placed here, and
+    /// no process lands in the page's total without a row.
+    pub fn on_memory_page(self) -> bool {
+        match self {
+            HostRole::Vm
+            | HostRole::WindowManager
+            | HostRole::Renderer
+            | HostRole::AppWindow
+            | HostRole::Service => true,
+            HostRole::Settings => false,
+        }
     }
 
     /// Where the role's processes go in a list: the VM, the window manager, the renderer,
@@ -261,6 +280,12 @@ pub struct HostProcessMemory {
 }
 
 impl HostProcessMemory {
+    /// Its working set without `mapped_kb`: what the settings apps' Memory page shows on the
+    /// process's row.
+    pub fn without_mapped_kb(&self) -> u64 {
+        self.working_set_kb.saturating_sub(self.mapped_kb)
+    }
+
     /// What the process holds for itself: its working set without `mapped_kb` and without
     /// `section_kb`, which another process of the same Android counts.
     pub fn own_kb(&self) -> u64 {
@@ -520,6 +545,18 @@ impl MemorySnapshot {
     /// The host's memory for the user's Android: every process's working set together.
     pub fn host_total_kb(&self) -> u64 {
         self.host.iter().map(|p| p.working_set_kb).sum()
+    }
+
+    /// What the settings apps' Memory page shows as its total: the processes it shows as rows
+    /// ([`HostRole::on_memory_page`]), each as its row shows it
+    /// ([`HostProcessMemory::without_mapped_kb`]). Unlike [`host_total_kb`](Self::host_total_kb)
+    /// it leaves out the settings app.
+    pub fn memory_page_total_kb(&self) -> u64 {
+        self.host
+            .iter()
+            .filter(|p| p.role.on_memory_page())
+            .map(HostProcessMemory::without_mapped_kb)
+            .sum()
     }
 
     /// Of [`host_total_kb`](Self::host_total_kb), the VM's pages of the disk files it maps
@@ -1002,8 +1039,10 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "mapped_kb": p.mapped_kb,
             "private_working_set_kb": p.private_working_set_kb,
             "section_kb": p.section_kb,
+            "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
         "host_total_kb": memory.host_total_kb(),
+        "memory_page_total_kb": memory.memory_page_total_kb(),
         "host_private_working_set_kb": memory.host_private_working_set_kb(),
         "host_section_kb": memory.host_section_kb(),
         "host_mapped_kb": memory.host_mapped_kb(),
