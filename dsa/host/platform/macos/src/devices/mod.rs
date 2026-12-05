@@ -320,24 +320,39 @@ mod lender {
             }));
         }
         if which.gamepads {
-            let in_front = Arc::new(AtomicBool::new(false));
-            {
-                let (in_front, stop) = (Arc::clone(&in_front), Arc::clone(stop));
-                threads.extend(spawn("dsa-front", log, move || {
-                    super::front::watch(in_front, stop)
-                }));
-            }
-            let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            // The controllers and the app in front are heard as they change: GameController
+            // and NSWorkspace call back on the main queue, and the carrier waits on what they
+            // say and on the service.
+            let (signals, waits) = dsa_host_core::gamepads::pad_signals();
+            super::gamepads::start(signals.clone());
+            let keeps_focus: super::front::KeepsFocus = {
+                let connect = Arc::clone(&connect);
+                Arc::new(move || {
+                    let mut connector = connect();
+                    dsa_host_core::host_api::HostApiClient::connect(
+                        &mut *connector,
+                        &build("gamepads"),
+                        std::time::Duration::from_secs(5),
+                    )
+                    .and_then(|mut client| client.app_window_settings())
+                    .map(|apps| dsa_host_core::app_windows::keep_focus_packages(&apps))
+                    .unwrap_or_default()
+                })
+            };
+            super::front::follow(signals, keeps_focus);
+            let (connect, log) = (Arc::clone(&connect), Arc::clone(log));
             threads.extend(spawn("dsa-gamepads", &Arc::clone(&log), move || {
-                let mut source = super::gamepads::GameControllers::new();
                 let line = move |line: &str| log(line);
-                let active = move || in_front.load(std::sync::atomic::Ordering::Relaxed);
-                dsa_host_core::gamepads::follow(
-                    &mut *connector,
+                let mut connector = move || connect();
+                let motors = super::gamepads::Motors;
+                let mut rumble =
+                    |pad_id: u32, strong: u16, weak: u16| motors.rumble(pad_id, strong, weak);
+                dsa_host_core::gamepads::follow_events(
+                    &mut connector,
                     &build("gamepads"),
-                    &mut source,
-                    &active,
-                    &stop,
+                    waits,
+                    false,
+                    &mut rumble,
                     &line,
                 )
             }));
