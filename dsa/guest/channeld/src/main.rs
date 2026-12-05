@@ -1392,12 +1392,50 @@ mod daemon {
         }
     }
 
+    /// This process's user, groups and SELinux context, as the kernel reports them, for a
+    /// message about a file it could not read.
+    fn who_am_i() -> String {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_else(|| "unknown".into())
+        };
+        let context = std::fs::read_to_string("/proc/self/attr/current")
+            .map(|text| text.trim_end_matches(['\0', '\n']).to_string())
+            .unwrap_or_else(|_| "unknown".into());
+        format!(
+            "uid {}, gid {}, groups {}, context {context}",
+            field("Uid:"),
+            field("Gid:"),
+            field("Groups:")
+        )
+    }
+
     /// `--keymint-key`: KeyMint's root key from the host, into the tmpfs file only KeyMint
     /// reads. init runs it once, early in boot, as KeyMint's user (`dsa-channeld.rc`).
     fn keymint_key() -> i32 {
         use dsa_guest_channeld::keymint_key::{self, Retry};
-        let bootconfig = std::fs::read_to_string(DEFAULT_BOOTCONFIG).ok();
+        let bootconfig = match std::fs::read_to_string(DEFAULT_BOOTCONFIG) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                say!(
+                    "KeyMint's key helper cannot read {DEFAULT_BOOTCONFIG}: {error} ({})",
+                    who_am_i()
+                );
+                None
+            }
+        };
         let secret = bootconfig.as_deref().and_then(secret_from_bootconfig);
+        if let (Some(text), None) = (bootconfig.as_deref(), secret.as_ref()) {
+            say!(
+                "KeyMint's key helper read {} bytes of {DEFAULT_BOOTCONFIG}, without {BOOTCONFIG_KEY} ({})",
+                text.len(),
+                who_am_i()
+            );
+        }
         // Before the key file, which KeyMint waits for, so KeyMint finds it when it applies.
         let upgrade = bootconfig
             .as_deref()
