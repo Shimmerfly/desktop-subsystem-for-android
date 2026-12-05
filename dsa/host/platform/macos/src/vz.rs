@@ -146,9 +146,14 @@ impl ListenerDelegate {
     }
 }
 
-/// What the VM's delegate holds: why the VM stopped, once the framework has said.
+/// Told when the VM stops by itself ([`VirtualMachine::on_end`]).
+type EndNotice = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+/// What the VM's delegate holds: why the VM stopped, once the framework has said, and whom to
+/// tell then.
 pub struct VmDelegateIvars {
     stopped: Arc<Mutex<Option<String>>>,
+    on_end: EndNotice,
 }
 
 define_class!(
@@ -179,20 +184,29 @@ define_class!(
 );
 
 impl VmDelegate {
-    fn new(stopped: Arc<Mutex<Option<String>>>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(VmDelegateIvars { stopped });
+    fn new(stopped: Arc<Mutex<Option<String>>>, on_end: EndNotice) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(VmDelegateIvars { stopped, on_end });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
 
     fn record(&self, why: String) {
-        // Said here as well, the moment it happens: the session asks for it only every so often.
+        // Said here as well, the moment it happens.
         eprintln!("vm: {why}");
         *self
             .ivars()
             .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(why);
+        let tell = self
+            .ivars()
+            .on_end
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(tell) = tell {
+            tell();
+        }
     }
 }
 
@@ -204,6 +218,8 @@ pub struct VirtualMachine {
     _delegate: Retained<VmDelegate>,
     /// Why the VM stopped by itself, as its delegate heard it.
     stopped: Arc<Mutex<Option<String>>>,
+    /// Whom the delegate tells when the VM stops by itself.
+    on_end: EndNotice,
     // The listeners and their delegates: the framework holds the delegate weakly.
     _listeners: Vec<(Retained<VZVirtioSocketListener>, Retained<ListenerDelegate>)>,
 }
@@ -332,7 +348,8 @@ impl VirtualMachine {
             .map(|&port| (port, channels.receiver(port)))
             .collect();
         let stopped: Arc<Mutex<Option<String>>> = Arc::default();
-        let delegate = VmDelegate::new(Arc::clone(&stopped));
+        let on_end: EndNotice = Arc::default();
+        let delegate = VmDelegate::new(Arc::clone(&stopped), Arc::clone(&on_end));
         let mut made = None;
         {
             let made = &mut made;
@@ -378,8 +395,22 @@ impl VirtualMachine {
             vm,
             _delegate: delegate,
             stopped,
+            on_end,
             _listeners: listeners,
         })
+    }
+
+    /// Calls `tell` when the VM stops by itself (the guest turned it off, or the framework
+    /// stopped it with an error), from the VM's queue, and at once when it has stopped
+    /// already. A shutdown this process asked the guest for is told too, and so may a stop be
+    /// told twice: `tell` must do no harm then.
+    pub fn on_end(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(tell);
+        *self.on_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&tell));
+        // A stop heard before the notice was set told no one.
+        if self.ended().is_some() {
+            tell();
+        }
     }
 
     /// Runs `work` on the VM's queue with the VM, and returns what it returns.
