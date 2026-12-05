@@ -12,6 +12,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use dsa_host_core::follower::ServiceStarts;
 use dsa_transport::stream::Readiness;
@@ -240,23 +241,48 @@ impl ServiceStarts for SocketStarts {
     }
 
     fn wait(&mut self, stop: &Stop) {
+        self.wait_for(stop, None);
+    }
+
+    fn wait_until(&mut self, stop: &Stop, deadline: Instant) -> bool {
+        self.wait_for(stop, Some(deadline))
+    }
+}
+
+impl SocketStarts {
+    /// Waits for the socket's name to be made in its folder, the stop, or `deadline` (never,
+    /// when `None`). True when the name was made.
+    fn wait_for(&mut self, stop: &Stop, deadline: Option<Instant>) -> bool {
+        let wait_out = |stop: &Stop| match deadline {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if !left.is_zero() {
+                    stop.wait_timeout(left);
+                }
+            }
+            None => stop.wait(),
+        };
         let (Some(events), Some(wake), Some(watched)) = (&self.events, &self.wake, &self.watched)
         else {
-            stop.wait();
-            return;
+            wait_out(stop);
+            return false;
         };
         let _waking = stop.close_on_stop(wake.closer());
         loop {
-            match wake.wait(events.as_raw_fd(), None) {
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return false;
+            }
+            match wake.wait(events.as_raw_fd(), left) {
                 Ok(Readiness::Ready) => {
                     if drain(events, Some(&watched.name)) {
-                        return;
+                        return true;
                     }
                 }
-                Ok(_) => return,
+                Ok(_) => return false,
                 Err(_) => {
-                    stop.wait();
-                    return;
+                    wait_out(stop);
+                    return false;
                 }
             }
         }

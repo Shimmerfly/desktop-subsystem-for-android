@@ -430,6 +430,8 @@ struct Booting {
     reads_left: std::sync::Mutex<u32>,
     fails: bool,
     starts: std::sync::atomic::AtomicU32,
+    /// Rung at each step of a start or a stop, as a session rings its watchers.
+    bells: dsa_host_core::queue::Bells,
 }
 
 impl Booting {
@@ -439,6 +441,7 @@ impl Booting {
             reads_left: std::sync::Mutex::new(reads),
             fails,
             starts: std::sync::atomic::AtomicU32::new(0),
+            bells: dsa_host_core::queue::Bells::default(),
         }
     }
 
@@ -451,7 +454,8 @@ impl UserAndroid for Booting {
     fn state(&self) -> SessionState {
         let mut state = self.state.lock().unwrap();
         let mut left = self.reads_left.lock().unwrap();
-        if matches!(*state, SessionState::Starting | SessionState::Stopping) {
+        let moving = matches!(*state, SessionState::Starting | SessionState::Stopping);
+        if moving {
             if *left == 0 {
                 *state = match *state {
                     SessionState::Starting if self.fails => SessionState::Stopped,
@@ -462,7 +466,16 @@ impl UserAndroid for Booting {
                 *left -= 1;
             }
         }
-        *state
+        let now = *state;
+        drop((state, left));
+        // Each read is a step of the boot: the watch hears of it, as of a session's change.
+        if moving {
+            self.bells.ring();
+        }
+        now
+    }
+    fn ring_on_status_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.bells.add(bell.clone());
     }
     fn last_reason(&self) -> Option<String> {
         self.fails
@@ -476,6 +489,8 @@ impl UserAndroid for Booting {
             *state = SessionState::Starting;
             *self.reads_left.lock().unwrap() = 3;
         }
+        drop(state);
+        self.bells.ring();
     }
     fn stop(&self) {}
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
@@ -494,23 +509,30 @@ impl UserAndroid for Booting {
     }
 }
 
-fn booting_client(android: Arc<Booting>) -> (HostApiClient, RunningService) {
+fn booting_client(android: Arc<Booting>) -> (HostApiClient, MemoryLocalConnector, RunningService) {
     let (listener, mut connector) = local::pair();
     let androids = Arc::new(PerUser::new(move |_: &str| {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = RunningService::start(Box::new(listener), androids);
     let client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
-    (client, service)
+    (client, connector, service)
+}
+
+/// A watch of the status on a connection of its own, which `ensure_running` waits on.
+fn watch(
+    connector: &mut MemoryLocalConnector,
+) -> Result<dsa_host_core::host_api::StatusStream, dsa_host_core::host_api::ClientError> {
+    HostApiClient::connect(connector, "test", WAIT)?.watch_status()
 }
 
 #[test]
 fn fr7_opening_an_app_starts_a_stopped_android_and_waits_until_it_runs() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, false));
-    let (mut client, _service) = booting_client(Arc::clone(&android));
+    let (mut client, mut connector, _service) = booting_client(Arc::clone(&android));
     let mut seen = Vec::new();
     client
-        .ensure_running(WAIT, Duration::from_millis(1), |state| seen.push(state))
+        .ensure_running(WAIT, || watch(&mut connector), |state| seen.push(state))
         .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
@@ -520,9 +542,9 @@ fn fr7_opening_an_app_starts_a_stopped_android_and_waits_until_it_runs() {
 #[test]
 fn fr7_opening_an_app_while_android_runs_starts_nothing() {
     let android = Arc::new(Booting::new(SessionState::Active, 0, false));
-    let (mut client, _service) = booting_client(Arc::clone(&android));
+    let (mut client, mut connector, _service) = booting_client(Arc::clone(&android));
     client
-        .ensure_running(WAIT, Duration::from_millis(1), |_| {})
+        .ensure_running(WAIT, || watch(&mut connector), |_| {})
         .expect("Android runs");
     assert_eq!(android.starts(), 0);
 }
@@ -530,9 +552,9 @@ fn fr7_opening_an_app_while_android_runs_starts_nothing() {
 #[test]
 fn fr7_opening_an_app_while_android_stops_starts_it_again_once_stopped() {
     let android = Arc::new(Booting::new(SessionState::Stopping, 2, false));
-    let (mut client, _service) = booting_client(Arc::clone(&android));
+    let (mut client, mut connector, _service) = booting_client(Arc::clone(&android));
     client
-        .ensure_running(WAIT, Duration::from_millis(1), |_| {})
+        .ensure_running(WAIT, || watch(&mut connector), |_| {})
         .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
@@ -554,14 +576,8 @@ fn fr7_opening_an_app_from_its_window_program_starts_a_stopped_android_once() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(
-        &mut connector,
-        "test",
-        WAIT,
-        Duration::from_millis(1),
-        || told += 1,
-    )
-    .expect("Android runs");
+    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || told += 1)
+        .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
     assert_eq!(told, 1, "the wait is shown once");
@@ -572,14 +588,8 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
     let android = Arc::new(Booting::new(SessionState::Active, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(
-        &mut connector,
-        "test",
-        WAIT,
-        Duration::from_millis(1),
-        || told += 1,
-    )
-    .expect("Android runs");
+    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || told += 1)
+        .expect("Android runs");
     assert_eq!(android.starts(), 0);
     assert_eq!(told, 0);
 }
@@ -588,14 +598,8 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
 fn fr7_opening_an_app_from_its_window_program_says_why_android_did_not_start() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, true));
     let (mut connector, _service) = booting_service(android);
-    let why = dsa_host_core::host_api::ensure_android_for_app(
-        &mut connector,
-        "test",
-        WAIT,
-        Duration::from_millis(1),
-        || {},
-    )
-    .expect_err("Android does not start");
+    let why = dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || {})
+        .expect_err("Android does not start");
     assert!(why.starts_with("Android did not start"), "{why}");
     assert!(why.contains("no disk"), "{why}");
 }
@@ -631,19 +635,19 @@ impl UserAndroid for Stalled {
     }
 }
 
-fn stalled_client() -> (HostApiClient, RunningService) {
+fn stalled_client() -> (HostApiClient, MemoryLocalConnector, RunningService) {
     let (listener, mut connector) = local::pair();
     let androids = Arc::new(PerUser::new(move |_: &str| {
         Ok(Arc::new(Stalled) as Arc<dyn UserAndroid>)
     }));
     let service = RunningService::start(Box::new(listener), androids);
     let client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
-    (client, service)
+    (client, connector, service)
 }
 
 #[test]
 fn fr2_the_status_carries_the_stalled_state_and_the_problem() {
-    let (mut client, _service) = stalled_client();
+    let (mut client, _connector, _service) = stalled_client();
     let status = client.status().unwrap();
     assert_eq!(status.state, SessionState::Stalled);
     assert_eq!(
@@ -654,8 +658,8 @@ fn fr2_the_status_carries_the_stalled_state_and_the_problem() {
 
 #[test]
 fn fr7_opening_an_app_on_a_stalled_android_says_why_at_once() {
-    let (mut client, _service) = stalled_client();
-    match client.ensure_running(WAIT, Duration::from_millis(1), |_| {}) {
+    let (mut client, mut connector, _service) = stalled_client();
+    match client.ensure_running(WAIT, || watch(&mut connector), |_| {}) {
         Err(dsa_host_core::host_api::ClientError::Service { detail, .. }) => {
             assert!(detail.contains("window manager"), "{detail}")
         }
@@ -666,8 +670,8 @@ fn fr7_opening_an_app_on_a_stalled_android_says_why_at_once() {
 #[test]
 fn fr7_an_android_that_does_not_start_says_why() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, true));
-    let (mut client, _service) = booting_client(android);
-    match client.ensure_running(WAIT, Duration::from_millis(1), |_| {}) {
+    let (mut client, mut connector, _service) = booting_client(android);
+    match client.ensure_running(WAIT, || watch(&mut connector), |_| {}) {
         Err(dsa_host_core::host_api::ClientError::Service { detail, .. }) => {
             assert!(detail.contains("no disk"), "{detail}")
         }
@@ -1061,4 +1065,71 @@ fn fr35_the_running_android_is_given_each_change_to_root_elevation() {
     admin.set_settings(&Settings::default()).unwrap();
     assert_eq!(android_of("alice").last(), Some((false, ask)));
     assert_eq!(android_of("bob").last(), Some((false, Vec::new())));
+}
+
+/// An Android that stays starting, and counts how often its state is read.
+#[derive(Default)]
+struct StaysStarting {
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl UserAndroid for StaysStarting {
+    fn state(&self) -> SessionState {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        SessionState::Starting
+    }
+    fn last_reason(&self) -> Option<String> {
+        None
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+    fn share_clipboard(&self, _: bool) {}
+    fn host_clipboard(&self, _: String) {}
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
+    }
+}
+
+#[test]
+fn nfr3_opening_an_app_waits_on_the_watch_and_asks_nothing_while_android_starts() {
+    let android = Arc::new(StaysStarting::default());
+    let (listener, mut connector) = local::pair();
+    let androids = {
+        let android = Arc::clone(&android);
+        Arc::new(PerUser::new(move |_: &str| {
+            Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
+        }))
+    };
+    let _service = RunningService::start(Box::new(listener), androids);
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    let limit = Duration::from_millis(600);
+    let started = std::time::Instant::now();
+    let waited = client.ensure_running(limit, || watch(&mut connector), |_| {});
+    assert!(
+        matches!(
+            waited,
+            Err(dsa_host_core::host_api::ClientError::Transport(
+                TransportError::Timeout
+            ))
+        ),
+        "{waited:?}"
+    );
+    // The command's time limit is the wait's only one.
+    assert!(started.elapsed() >= limit);
+    // One read for the status, one for the watch as it begins: while nothing changes, nothing
+    // asks again.
+    let reads = android.reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        reads <= 2,
+        "the state was read {reads} times while it did not change"
+    );
 }

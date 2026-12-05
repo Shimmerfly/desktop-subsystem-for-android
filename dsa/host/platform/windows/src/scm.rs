@@ -369,30 +369,29 @@ impl WindowsServiceStarter {
                 }
             }
         }
+        // The SCM says when the service runs or stops; the time limit bounds that one wait.
         let deadline = Instant::now() + self.timeout;
-        while Instant::now() < deadline {
-            // SAFETY: valid service handle and status pointer.
-            if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
-                return Err(format!(
-                    "querying service {:?} status failed: {}",
-                    self.name,
-                    std::io::Error::last_os_error()
-                ));
-            }
-            if status.dwCurrentState == SERVICE_RUNNING {
-                return Ok(());
-            }
-            if status.dwCurrentState == SERVICE_STOPPED {
-                return Err(format!(
-                    "service {:?} stopped (exit code {})",
-                    self.name, status.dwWin32ExitCode
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let settled = SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED;
+        if !wait_for_state(&self.name, settled, &Stop::new(), Some(deadline)) {
+            return Err(format!(
+                "timed out waiting for service {:?} to start",
+                self.name
+            ));
+        }
+        // SAFETY: valid service handle and status pointer.
+        if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
+            return Err(format!(
+                "querying service {:?} status failed: {}",
+                self.name,
+                std::io::Error::last_os_error()
+            ));
+        }
+        if status.dwCurrentState == SERVICE_RUNNING {
+            return Ok(());
         }
         Err(format!(
-            "timed out waiting for service {:?} to start",
-            self.name
+            "service {:?} stopped (exit code {})",
+            self.name, status.dwWin32ExitCode
         ))
     }
 }
@@ -428,16 +427,28 @@ impl dsa_host_core::follower::ServiceStarts for ServiceStartWatch {
     }
 
     fn wait(&mut self, stop: &Stop) {
+        self.wait_for(stop, None);
+    }
+
+    fn wait_until(&mut self, stop: &Stop, deadline: Instant) -> bool {
+        self.wait_for(stop, Some(deadline))
+    }
+}
+
+impl ServiceStartWatch {
+    /// Waits for the service to run again since the arm, the stop, or `deadline` (never, when
+    /// `None`). True when it runs.
+    fn wait_for(&mut self, stop: &Stop, deadline: Option<Instant>) -> bool {
         const NOT_RUNNING: u32 = SERVICE_NOTIFY_STOPPED
             | SERVICE_NOTIFY_START_PENDING
             | SERVICE_NOTIFY_STOP_PENDING
             | SERVICE_NOTIFY_CONTINUE_PENDING
             | SERVICE_NOTIFY_PAUSE_PENDING
             | SERVICE_NOTIFY_PAUSED;
-        if self.running_at_arm && !wait_for_state(&self.name, NOT_RUNNING, stop) {
-            return;
+        if self.running_at_arm && !wait_for_state(&self.name, NOT_RUNNING, stop, deadline) {
+            return false;
         }
-        wait_for_state(&self.name, SERVICE_NOTIFY_RUNNING, stop);
+        wait_for_state(&self.name, SERVICE_NOTIFY_RUNNING, stop, deadline)
     }
 }
 
@@ -445,20 +456,34 @@ unsafe extern "system" fn state_notified(_context: *const c_void) {
     // The wait that queued the call reads the result from the buffer.
 }
 
+/// Waits for `stop`, or until `deadline` when there is one.
+fn wait_out(stop: &Stop, deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                stop.wait_timeout(left);
+            }
+        }
+        None => stop.wait(),
+    }
+}
+
 /// Waits until the service `name` is in one of the states of `mask` (at once when it is now),
-/// or until `stop` comes. True when the state came. The SCM delivers its notification as an
-/// asynchronous procedure call to this thread, which waits alertably on the stop's event.
-fn wait_for_state(name: &str, mask: u32, stop: &Stop) -> bool {
-    use windows_sys::Win32::Foundation::{WAIT_IO_COMPLETION, WAIT_OBJECT_0};
+/// until `stop` comes, or until `deadline` (never, when `None`). True when the state came.
+/// The SCM delivers its notification as an asynchronous procedure call to this thread, which
+/// waits alertably on the stop's event.
+fn wait_for_state(name: &str, mask: u32, stop: &Stop, deadline: Option<Instant>) -> bool {
+    use windows_sys::Win32::Foundation::{WAIT_IO_COMPLETION, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{SleepEx, WaitForSingleObjectEx, INFINITE};
     let Ok(stopped) = crate::stop_event::StopEvent::new() else {
-        stop.wait();
+        wait_out(stop, deadline);
         return false;
     };
     let _closing = stop.close_on_stop(stopped.closer());
     let Ok(service) = open_service(name, SERVICE_QUERY_STATUS) else {
         // Not installed: nothing tells a start of it.
-        stop.wait();
+        wait_out(stop, deadline);
         return false;
     };
     // Boxed so it stays where the SCM writes it until the call came or the handle is closed.
@@ -472,11 +497,19 @@ fn wait_for_state(name: &str, mask: u32, stop: &Stop) -> bool {
         if asked != NO_ERROR {
             // A service marked for deletion, or an SCM that refuses: nothing will tell a
             // start of this service any more.
-            stop.wait();
+            wait_out(stop, deadline);
             return false;
         }
+        let limit = match deadline {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                // Rounded up, so the wait never ends before the deadline.
+                u32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(INFINITE - 1)
+            }
+            None => INFINITE,
+        };
         // SAFETY: an event this function owns; alertable, so the SCM's call runs here.
-        let woke = unsafe { WaitForSingleObjectEx(stopped.handle(), INFINITE, 1) };
+        let woke = unsafe { WaitForSingleObjectEx(stopped.handle(), limit, 1) };
         if woke == WAIT_IO_COMPLETION {
             if notify.dwNotificationStatus == NO_ERROR
                 && state_bit(notify.ServiceStatus.dwCurrentState) & mask != 0
@@ -491,8 +524,8 @@ fn wait_for_state(name: &str, mask: u32, stop: &Stop) -> bool {
         drop(service);
         // SAFETY: an alertable zero wait only runs calls already queued to this thread.
         unsafe { SleepEx(0, 1) };
-        if woke != WAIT_OBJECT_0 {
-            stop.wait();
+        if woke != WAIT_OBJECT_0 && woke != WAIT_TIMEOUT {
+            wait_out(stop, deadline);
         }
         return false;
     }
@@ -607,22 +640,21 @@ pub fn is_running(name: &str) -> Result<bool, String> {
     Ok(query_state(&service, name)? != SERVICE_STOPPED)
 }
 
-/// Waits up to `timeout` for the service `name` to be stopped.
+/// Waits up to `timeout` for the service `name` to be stopped, on the SCM's notification of
+/// its state; the time limit bounds that one wait.
 pub fn wait_until_stopped(name: &str, timeout: Duration) -> Result<(), String> {
     let service = open_service(name, SERVICE_QUERY_STATUS)?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if query_state(&service, name)? == SERVICE_STOPPED {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "service {name:?} did not stop within {} seconds",
-                timeout.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(250));
+    if query_state(&service, name)? == SERVICE_STOPPED {
+        return Ok(());
     }
+    let deadline = Instant::now() + timeout;
+    if wait_for_state(name, SERVICE_NOTIFY_STOPPED, &Stop::new(), Some(deadline)) {
+        return Ok(());
+    }
+    Err(format!(
+        "service {name:?} did not stop within {} seconds",
+        timeout.as_secs()
+    ))
 }
 
 /// Asks the service `name` to stop, if it runs, and waits up to `timeout` for it. Returns

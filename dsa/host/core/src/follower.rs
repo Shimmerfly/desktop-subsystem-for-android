@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use dsa_transport::{Closer, Stop};
 
@@ -73,6 +74,15 @@ pub trait ServiceStarts: Send {
     /// already listening at the arm, and refused or ended the watch, is waited for until it
     /// starts again.
     fn wait(&mut self, stop: &Stop);
+    /// As [`wait`](Self::wait), but returns at `deadline` too: a command that waits for the
+    /// service to start keeps its time limit on this one wait. True when the service may
+    /// have begun listening; false at the deadline or the stop. A source that cannot bound
+    /// its wait waits as `wait` does, which only a test's source does.
+    fn wait_until(&mut self, stop: &Stop, deadline: Instant) -> bool {
+        let _ = deadline;
+        self.wait(stop);
+        !stop.is_stopped()
+    }
 }
 
 /// A [`ServiceStarts`] for a service nothing announces: it waits for the stop. For a test,
@@ -83,6 +93,36 @@ impl ServiceStarts for NoStarts {
     fn arm(&mut self) {}
     fn wait(&mut self, stop: &Stop) {
         stop.wait();
+    }
+    fn wait_until(&mut self, stop: &Stop, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            stop.wait_timeout(left);
+        }
+        false
+    }
+}
+
+/// Waits until the service the caller reaches through `connect` answers, or until `deadline`:
+/// tries at once, and after each try that could not reach it, again only once `starts` says
+/// the service has begun listening. `connect` returns `None` while the service cannot be
+/// reached, and anything else ends the wait. A command that started the service, or waits
+/// for it to come back after an update, keeps its time limit as `deadline`; nothing in it
+/// runs on a timer. `None` at the deadline.
+pub fn reach_until<T>(
+    starts: &mut dyn ServiceStarts,
+    deadline: Instant,
+    mut connect: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let never = Stop::new();
+    loop {
+        starts.arm();
+        if let Some(reached) = connect() {
+            return Some(reached);
+        }
+        if Instant::now() >= deadline || !starts.wait_until(&never, deadline) {
+            return None;
+        }
     }
 }
 

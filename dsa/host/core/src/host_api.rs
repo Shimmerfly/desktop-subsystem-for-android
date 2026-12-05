@@ -8800,19 +8800,19 @@ pub const APP_START_ANDROID: Duration = Duration::from_secs(360);
 /// for. `api` reaches the service, `build` names the caller, and `waiting` is called once when
 /// it has to wait, so the caller can show that something is happening. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once Android is
-/// ready.
+/// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    poll: Duration,
     mut waiting: impl FnMut(),
 ) -> Result<(), String> {
-    let mut client = HostApiClient::connect(api, build, Duration::from_secs(5))
+    let mut client = HostApiClient::connect(&mut *api, build, Duration::from_secs(5))
         .map_err(|e| format!("Android cannot be started: {e}"))?;
     let mut told = false;
+    let watch = || HostApiClient::connect(api, build, Duration::from_secs(5))?.watch_status();
     client
-        .ensure_running(timeout, poll, |_| {
+        .ensure_running(timeout, watch, |_| {
             if !told {
                 told = true;
                 waiting();
@@ -9425,20 +9425,26 @@ impl HostApiClient {
     }
 
     /// Makes sure the caller's Android is ready: starts it when it is stopped, and waits at
-    /// most `timeout` for it to have finished booting with its agent connected, asking every
-    /// `poll`. `waiting` is called once whenever the state it waits through changes, so the
-    /// caller can show progress. A start that fails, or an Android that has stalled, is an error
-    /// carrying the reason the service gives.
+    /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
+    /// called once whenever the state it waits through changes, so the caller can show
+    /// progress. A start that fails, or an Android that has stalled, is an error carrying the
+    /// reason the service gives.
+    ///
+    /// It waits on a watch of the status ([`HostApiClient::watch_status`]) that `watch` opens
+    /// on a connection of its own the first time it has to wait, which tells each change as it
+    /// happens; the time limit bounds that one wait, and nothing asks on a timer.
     pub fn ensure_running(
         &mut self,
         timeout: Duration,
-        poll: Duration,
+        watch: impl FnOnce() -> Result<StatusStream, ClientError>,
         mut waiting: impl FnMut(SessionState),
     ) -> Result<(), ClientError> {
         let deadline = Instant::now() + timeout;
         let mut status = self.status()?;
         let mut started = false;
         let mut last = None;
+        let mut watch = Some(watch);
+        let mut stream: Option<StatusStream> = None;
         loop {
             match status.state {
                 SessionState::Active | SessionState::Dozing | SessionState::Frozen => return Ok(()),
@@ -9469,12 +9475,8 @@ impl HostApiClient {
                 last = Some(status.state);
                 waiting(status.state);
             }
-            if Instant::now() >= deadline {
-                return Err(ClientError::Transport(TransportError::Timeout));
-            }
-            thread::sleep(poll);
             // A start asked for while it was stopping goes in once it has stopped.
-            status = self.status()?;
+            status = next_status(&mut stream, &mut watch, deadline)?;
         }
     }
 
@@ -11309,6 +11311,43 @@ impl StatusStream {
             Ok(_) => Err(ClientError::Malformed("expected a status".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
+    }
+
+    /// The next status the watch tells (the one it was at when the watch began, then one for
+    /// each change), passing over its other news, or a timeout at `deadline`. A command that
+    /// waits for its Android to start or stop waits here, with its time limit as `deadline`.
+    pub fn next_status(&mut self, deadline: Instant) -> Result<Status, ClientError> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Transport(TransportError::Timeout));
+            }
+            match self.next(left)? {
+                Some(StatusNews::Status(now)) => return Ok(now.status()),
+                Some(_) => {}
+                None => return Err(ClientError::Transport(TransportError::Timeout)),
+            }
+        }
+    }
+}
+
+/// The next status from `stream`, which `open` opens the first time it is needed.
+fn next_status(
+    stream: &mut Option<StatusStream>,
+    open: &mut Option<impl FnOnce() -> Result<StatusStream, ClientError>>,
+    deadline: Instant,
+) -> Result<Status, ClientError> {
+    if stream.is_none() {
+        let open = open
+            .take()
+            .ok_or_else(|| ClientError::Malformed("the watch of the status ended".into()))?;
+        *stream = Some(open()?);
+    }
+    match stream.as_mut() {
+        Some(stream) => stream.next_status(deadline),
+        None => Err(ClientError::Malformed(
+            "the watch of the status ended".into(),
+        )),
     }
 }
 

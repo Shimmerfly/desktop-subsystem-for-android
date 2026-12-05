@@ -535,7 +535,7 @@ use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
     ArmTranslationStatus, ClientError, GappsStatus, HostApiClient, NetworkStatus, SettingsReport,
-    Status, StatusNews, TaskList,
+    Status, StatusNews, StatusStream, TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -548,7 +548,7 @@ use dsa_host_core::widevine::{self, WidevineStatus};
 use dsa_host_core::widgets::{
     group_by_app, Widget, WidgetApp, WidgetEvent, WidgetPreview, WidgetProvider,
 };
-use dsa_transport::Connector;
+use dsa_transport::{Connector, TransportError};
 use serde_json::{json, Value};
 
 pub const USAGE: &str =
@@ -1062,6 +1062,9 @@ impl ServiceStarter for LaunchAgentStarter {
             return Ok(());
         }
         let uid = dsa_host_unix::socket::current_uid();
+        // Armed before the start, so a socket made at once is not missed.
+        let mut starts = dsa_host_unix::socket_starts::SocketStarts::new(socket.clone());
+        dsa_host_core::follower::ServiceStarts::arm(&mut starts);
         dsa_host_macos::launchd::launchctl(&dsa_host_macos::launchd::start_command(uid)).map_err(
             |why| {
                 format!(
@@ -1070,12 +1073,14 @@ impl ServiceStarter for LaunchAgentStarter {
                 )
             },
         )?;
+        // Tried at once, then each time the socket is made in its folder; the time limit
+        // bounds that wait.
         let deadline = Instant::now() + self.wait;
-        while Instant::now() < deadline {
-            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(200));
+        let reached = dsa_host_core::follower::reach_until(&mut starts, deadline, || {
+            std::os::unix::net::UnixStream::connect(&socket).ok()
+        });
+        if reached.is_some() {
+            return Ok(());
         }
         Err(format!(
             "the DSA agent did not open {} within {} seconds",
@@ -2296,7 +2301,7 @@ fn widgets(
         ensure_window_manager()?;
     }
     client
-        .ensure_running(OPEN_START_TIMEOUT, Duration::from_millis(250), |_| {})
+        .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     drop(client);
     let mut client = connect(connector, None, false, Duration::from_secs(10))?;
@@ -2684,7 +2689,7 @@ fn apps(
         ensure_window_manager()?;
     }
     client
-        .ensure_running(OPEN_START_TIMEOUT, Duration::from_millis(250), |_| {})
+        .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     drop(client);
     let mut client = connect(connector, None, false, Duration::from_secs(10))?;
@@ -3537,7 +3542,11 @@ fn reset_data(invocation: &Invocation, client: &mut HostApiClient) -> Result<Str
 }
 
 /// `dsa backup`: where the backup stands, backing up and restoring, and its recovery key.
-fn backup(invocation: &Invocation, client: &mut HostApiClient) -> Result<String, String> {
+fn backup(
+    invocation: &Invocation,
+    client: &mut HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
     let report = match invocation.command {
         Command::BackupKeyShow => {
             let key = client.backup_recovery_key().map_err(|e| e.to_string())?;
@@ -3557,7 +3566,7 @@ fn backup(invocation: &Invocation, client: &mut HostApiClient) -> Result<String,
                 .map_err(|e| e.to_string())?
         }
         Command::BackupNow | Command::BackupRestore => {
-            start_for_gapps(invocation, client)?;
+            start_for_gapps(invocation, client, connector)?;
             if invocation.command == Command::BackupNow {
                 client.backup_now()
             } else {
@@ -3827,24 +3836,38 @@ pub fn android_versions_text(report: &VersionReport) -> String {
 /// and starting it again (a start boots the newest image anyway). It returns once Android runs
 /// again, and its JSON is the status, as `dsa start --wait --json` prints, with `restarting`
 /// and `detail` added. A stopped Android is started.
-fn android_restart(invocation: &Invocation, client: &mut HostApiClient) -> Result<String, String> {
+fn android_restart(
+    invocation: &Invocation,
+    client: &mut HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    // Opened before the restart is asked for, so the watch sees it go down, however fast.
+    let mut watch = if invocation.wait {
+        Some(status_watch(&mut *connector).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let (version, detail) = client.restart_for_update().map_err(|e| e.to_string())?;
-    if !invocation.wait {
+    let Some(watch) = watch.as_mut() else {
         return Ok(if invocation.json {
             json!({ "restarting": version, "detail": detail }).to_string()
         } else {
             detail
         });
-    }
-    let deadline = Instant::now() + invocation.timeout;
-    let running = [SessionState::Active, SessionState::Dozing];
-    let late = |status: &Status, goal: &str| {
-        format!(
-            "Android has not {goal} after {} seconds: {}",
-            invocation.timeout.as_secs(),
-            describe(status)
-        )
     };
+    let deadline = Instant::now() + invocation.timeout;
+    // The next status the watch tells, or what the command says when its time is up.
+    let mut next = |status: &Status, goal: &str| {
+        watch.next_status(deadline).map_err(|error| match error {
+            ClientError::Transport(TransportError::Timeout) => format!(
+                "Android has not {goal} after {} seconds: {}",
+                invocation.timeout.as_secs(),
+                describe(status)
+            ),
+            other => other.to_string(),
+        })
+    };
+    let running = [SessionState::Active, SessionState::Dozing];
     let mut status = client.status().map_err(|e| e.to_string())?;
     let detail = if version.is_some() {
         // The service restarts it within a moment: wait for it to go down and come back.
@@ -3857,22 +3880,14 @@ fn android_restart(invocation: &Invocation, client: &mut HostApiClient) -> Resul
             if went_down && status.state == SessionState::Stalled {
                 return Err(format!("Android did not start: {}", describe(&status)));
             }
-            if Instant::now() >= deadline {
-                return Err(late(&status, "restarted"));
-            }
-            thread::sleep(Duration::from_millis(250));
-            status = client.status().map_err(|e| e.to_string())?;
+            status = next(&status, "restarted")?;
         }
         detail
     } else {
         if status.state != SessionState::Stopped {
             status = client.stop().map_err(|e| e.to_string())?;
             while status.state != SessionState::Stopped {
-                if Instant::now() >= deadline {
-                    return Err(late(&status, "stopped"));
-                }
-                thread::sleep(Duration::from_millis(250));
-                status = client.status().map_err(|e| e.to_string())?;
+                status = next(&status, "stopped")?;
             }
         }
         status = client.start().map_err(|e| e.to_string())?;
@@ -3885,11 +3900,7 @@ fn android_restart(invocation: &Invocation, client: &mut HostApiClient) -> Resul
             if matches!(status.state, SessionState::Stopped | SessionState::Stalled) {
                 return Err(format!("Android did not start: {}", describe(&status)));
             }
-            if Instant::now() >= deadline {
-                return Err(late(&status, "started"));
-            }
-            thread::sleep(Duration::from_millis(250));
-            status = client.status().map_err(|e| e.to_string())?;
+            status = next(&status, "started")?;
         }
         "Android restarted. Its app windows closed; open the apps again".to_string()
     };
@@ -4737,6 +4748,16 @@ fn build() -> String {
     format!("dsa {version}")
 }
 
+/// A watch of the status of the caller's Android, on a connection of its own through
+/// `connector`: what each `--wait` waits on. It says the state at once and again at each
+/// change, so a command hears of each change as it happens and asks nothing on a timer.
+fn status_watch(connector: &mut dyn Connector) -> Result<StatusStream, ClientError> {
+    HostApiClient::connect(connector, &build(), Duration::from_secs(10))?.watch_status()
+}
+
+/// How long a service that was just started may take to listen on its local API.
+const SERVICE_READY: Duration = Duration::from_secs(10);
+
 fn connect(
     connector: &mut dyn Connector,
     starter: Option<&dyn ServiceStarter>,
@@ -4747,17 +4768,34 @@ fn connect(
         Ok(client) => Ok(client),
         Err(ClientError::Connect(why)) if can_start && starter.is_some() => {
             let starter = starter.unwrap();
+            // Armed before the start, so a start that comes at once is not missed.
+            let mut starts = service_starts(None);
+            starts.arm();
             match starter.start_service() {
                 Ok(()) => {
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    while Instant::now() < deadline {
-                        match HostApiClient::connect(connector, &build(), Duration::from_secs(1)) {
-                            Ok(client) => return Ok(client),
-                            Err(ClientError::Connect(_)) => {
-                                thread::sleep(Duration::from_millis(100));
+                    // Tried at once, then again only when the service says it listens; the
+                    // time limit bounds that wait.
+                    let deadline = Instant::now() + SERVICE_READY;
+                    let mut failed = None;
+                    let reached =
+                        dsa_host_core::follower::reach_until(&mut *starts, deadline, || {
+                            match HostApiClient::connect(
+                                &mut *connector,
+                                &build(),
+                                Duration::from_secs(1),
+                            ) {
+                                Ok(client) => Some(Ok(client)),
+                                Err(ClientError::Connect(_)) => None,
+                                Err(other) => {
+                                    failed = Some(other.to_string());
+                                    Some(Err(()))
+                                }
                             }
-                            Err(other) => return Err(other.to_string()),
-                        }
+                        });
+                    match reached {
+                        Some(Ok(client)) => return Ok(client),
+                        Some(Err(())) => return Err(failed.unwrap_or_default()),
+                        None => {}
                     }
                     Err(format!(
                         "cannot reach the DSA service ({why}): the service started, but its transport did not become ready"
@@ -4805,30 +4843,42 @@ fn update(
         return Ok(answer(None));
     }
     let deadline = Instant::now() + invocation.timeout;
-    let mut went_away = false;
+    let late = |last: Option<Status>| {
+        // A setup that failed before it stopped the service leaves it running, and the
+        // service says so in its status.
+        let now = last
+            .as_ref()
+            .map(|status| format!("\n{}", describe(status)))
+            .unwrap_or_default();
+        format!(
+            "{}\nthe service has not restarted after {} seconds{now}",
+            update.detail,
+            invocation.timeout.as_secs()
+        )
+    };
+    // The service goes away while setup replaces it: its watch of the status ends then. Until
+    // it does, the watch tells each status, the setup's progress among them.
     let mut last = None;
-    loop {
-        match connect(connector, None, false, Duration::from_secs(2))
+    let mut starts = service_starts(invocation.endpoint.as_deref());
+    starts.arm();
+    if let Ok(mut watch) = status_watch(&mut *connector) {
+        loop {
+            match watch.next_status(deadline) {
+                Ok(status) => last = Some(status),
+                Err(ClientError::Transport(TransportError::Timeout)) => return Err(late(last)),
+                Err(_) => break,
+            }
+        }
+    }
+    // Then it comes back: tried at once, and again each time the service says it listens.
+    let back = dsa_host_core::follower::reach_until(&mut *starts, deadline, || {
+        connect(&mut *connector, None, false, Duration::from_secs(2))
             .and_then(|mut client| client.status().map_err(|e| e.to_string()))
-        {
-            Ok(status) if went_away => return Ok(answer(Some(&status))),
-            Ok(status) => last = Some(status),
-            Err(_) => went_away = true,
-        }
-        if Instant::now() >= deadline {
-            // A setup that failed before it stopped the service leaves it running, and the
-            // service says so in its status.
-            let now = last
-                .as_ref()
-                .map(|status| format!("\n{}", describe(status)))
-                .unwrap_or_default();
-            return Err(format!(
-                "{}\nthe service has not restarted after {} seconds{now}",
-                update.detail,
-                invocation.timeout.as_secs()
-            ));
-        }
-        thread::sleep(Duration::from_millis(250));
+            .ok()
+    });
+    match back {
+        Some(status) => Ok(answer(Some(&status))),
+        None => Err(late(last)),
     }
 }
 
@@ -4947,7 +4997,7 @@ fn install(
         step("stage starting");
     }
     client
-        .ensure_running(invocation.timeout, Duration::from_millis(250), |_| {})
+        .ensure_running(invocation.timeout, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     // An app whose 64-bit code is for arm64-v8a only needs the running Android to translate
     // ARM code. While it does not, the app is refused with that reason before anything is
@@ -5037,7 +5087,7 @@ fn install_package(
         ensure_window_manager()?;
     }
     client
-        .ensure_running(invocation.timeout, Duration::from_millis(250), |_| {})
+        .ensure_running(invocation.timeout, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     drop(client);
     let mut image = std::fs::File::open(&opened.image)
@@ -5225,13 +5275,17 @@ fn show_widevine(invocation: &Invocation, status: &WidevineStatus, done: Option<
 }
 
 /// Starts Android when it is not running, as `dsa gapps install` needs it.
-fn start_for_gapps(invocation: &Invocation, client: &mut HostApiClient) -> Result<(), String> {
+fn start_for_gapps(
+    invocation: &Invocation,
+    client: &mut HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<(), String> {
     #[cfg(windows)]
     if invocation.endpoint.is_none() {
         ensure_window_manager()?;
     }
     client
-        .ensure_running(invocation.timeout, Duration::from_millis(250), |_| {})
+        .ensure_running(invocation.timeout, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
@@ -5242,7 +5296,7 @@ fn install_gapps(
     mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
-    start_for_gapps(invocation, &mut client)?;
+    start_for_gapps(invocation, &mut client, connector)?;
     drop(client);
     let mut shown: Option<(gapps::Stage, u64)> = None;
     let mut step = |news: gapps::Progress| {
@@ -6215,7 +6269,7 @@ fn open_file(
         ensure_window_manager()?;
     }
     client
-        .ensure_running(OPEN_START_TIMEOUT, Duration::from_millis(250), |_| {})
+        .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
         .map_err(|e| format!("Android did not start: {e}"))?;
     drop(client);
     connect(connector, None, false, Duration::from_secs(10))?
@@ -6636,11 +6690,11 @@ pub fn run_with_starter(
         | Command::BackupNow
         | Command::BackupRestore
         | Command::BackupKeyShow
-        | Command::BackupKeyImport => return backup(invocation, &mut client),
+        | Command::BackupKeyImport => return backup(invocation, &mut client, connector),
         Command::AndroidVersion | Command::AndroidUse => {
             return android_version(invocation, &mut client)
         }
-        Command::AndroidRestart => return android_restart(invocation, &mut client),
+        Command::AndroidRestart => return android_restart(invocation, &mut client, connector),
         Command::Memory => {
             let memory = client.memory().map_err(|e| e.to_string())?;
             return Ok(if invocation.json {
@@ -6703,6 +6757,7 @@ pub fn run_with_starter(
         "stopped"
     };
     let mut status = status;
+    let mut watch = None;
     loop {
         if done.contains(&status.state) {
             return Ok(show(&status));
@@ -6710,15 +6765,24 @@ pub fn run_with_starter(
         if failed.contains(&status.state) {
             return Err(format!("Android did not start: {}", describe(&status)));
         }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "Android has not {goal} after {} seconds: {}",
-                invocation.timeout.as_secs(),
-                describe(&status)
-            ));
+        // The watch tells the state at once, then each change; the time limit bounds the wait.
+        if watch.is_none() {
+            watch = Some(status_watch(&mut *connector).map_err(|e| e.to_string())?);
         }
-        thread::sleep(Duration::from_millis(250));
-        status = client.status().map_err(|e| e.to_string())?;
+        let Some(watching) = watch.as_mut() else {
+            unreachable!("the watch was just opened");
+        };
+        status = match watching.next_status(deadline) {
+            Ok(status) => status,
+            Err(ClientError::Transport(TransportError::Timeout)) => {
+                return Err(format!(
+                    "Android has not {goal} after {} seconds: {}",
+                    invocation.timeout.as_secs(),
+                    describe(&status)
+                ))
+            }
+            Err(other) => return Err(other.to_string()),
+        };
     }
 }
 
@@ -6863,10 +6927,17 @@ pub fn follow_memory_json(
 pub fn service_starts(endpoint: Option<&str>) -> Box<dyn dsa_host_core::follower::ServiceStarts> {
     #[cfg(windows)]
     {
-        let _ = endpoint;
-        Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
-            dsa_host_windows::scm::SERVICE_NAME,
-        ))
+        // The installed service's start is told by the Service Control Manager; a pipe of
+        // another name (a service run in a console, a test's) by its listener's event.
+        match endpoint
+            .map(str::to_string)
+            .or_else(|| std::env::var("DSA_PIPE").ok())
+        {
+            Some(name) => Box::new(dsa_host_windows::pipe::PipeStarts::new(&name)),
+            None => Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
+                dsa_host_windows::scm::SERVICE_NAME,
+            )),
+        }
     }
     #[cfg(unix)]
     {

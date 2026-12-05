@@ -817,9 +817,13 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
     let boot = deadline
         .saturating_duration_since(Instant::now())
         .saturating_sub(CLOCK_SETUP + FIRST_FRAME + NEXT_FRAME + SETUPS);
-    let ready = first.ensure_running(boot, Duration::from_secs(2), |state| {
-        eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-    });
+    let ready = first.ensure_running(
+        boot,
+        || client(&socket, Duration::from_secs(10)).watch_status(),
+        |state| {
+            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
+        },
+    );
     if let Err(why) = ready {
         fail(
             format!("Android did not become ready: {why}"),

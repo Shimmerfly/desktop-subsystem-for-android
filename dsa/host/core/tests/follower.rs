@@ -5,7 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::follower::{spawn, Log, NoStarts, Reconnect, ServiceStarts};
+use dsa_host_core::follower::{reach_until, spawn, Log, NoStarts, Reconnect, ServiceStarts};
 use dsa_transport::Stop;
 
 /// Records what a follower asks of its starts; each `wait` returns when the test sends, or
@@ -112,4 +112,74 @@ fn d9_a_spawned_thread_runs_its_work() {
     handle.join().unwrap();
     assert!(ran.load(std::sync::atomic::Ordering::Relaxed));
     assert!(lines.lock().unwrap().is_empty());
+}
+
+/// A service that starts when the test says, told the way a platform tells it: each
+/// `wait_until` returns once the test sends, or at its deadline.
+struct StartsByHand {
+    waits: Arc<Mutex<Vec<Instant>>>,
+    started: mpsc::Receiver<()>,
+}
+
+impl ServiceStarts for StartsByHand {
+    fn arm(&mut self) {}
+    fn wait(&mut self, _stop: &Stop) {
+        let _ = self.started.recv();
+    }
+    fn wait_until(&mut self, _stop: &Stop, deadline: Instant) -> bool {
+        self.waits.lock().unwrap().push(deadline);
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.started.recv_timeout(left).is_ok()
+    }
+}
+
+#[test]
+fn nfr3_a_command_tries_the_service_at_once_and_again_only_when_it_starts() {
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let (start, started) = mpsc::channel();
+    let mut starts = StartsByHand {
+        waits: Arc::clone(&waits),
+        started,
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut tries = 0;
+    start.send(()).unwrap();
+    let reached = reach_until(&mut starts, deadline, || {
+        tries += 1;
+        // The service listens from the second try on.
+        (tries == 2).then_some("reached")
+    });
+    assert_eq!(reached, Some("reached"));
+    // One try at once, one after the start: nothing in between, and each wait has the
+    // command's deadline and no other.
+    assert_eq!(tries, 2);
+    assert_eq!(*waits.lock().unwrap(), vec![deadline]);
+}
+
+#[test]
+fn nfr3_a_command_gives_up_at_its_deadline_and_tries_nothing_meanwhile() {
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let (_start, started) = mpsc::channel();
+    let mut starts = StartsByHand {
+        waits: Arc::clone(&waits),
+        started,
+    };
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut tries = 0;
+    let reached: Option<()> = reach_until(&mut starts, deadline, || {
+        tries += 1;
+        None
+    });
+    assert_eq!(reached, None);
+    assert!(Instant::now() >= deadline);
+    // No start came: the one try at once was the only one.
+    assert_eq!(tries, 1);
+    assert_eq!(waits.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn nfr3_a_service_nothing_announces_is_waited_for_until_the_deadline_only() {
+    let deadline = Instant::now() + Duration::from_millis(200);
+    assert!(!NoStarts.wait_until(&Stop::new(), deadline));
+    assert!(Instant::now() >= deadline);
 }

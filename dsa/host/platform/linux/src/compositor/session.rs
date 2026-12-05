@@ -158,6 +158,12 @@ fn connect() -> Result<HostApiClient, String> {
     HostApiClient::connect(&mut connector(), BUILD, TIMEOUT).map_err(|error| error.to_string())
 }
 
+/// A watch of the status on a connection of its own, which waits for Android to start.
+fn watch_status(
+) -> Result<dsa_host_core::host_api::StatusStream, dsa_host_core::host_api::ClientError> {
+    HostApiClient::connect(&mut connector(), BUILD, TIMEOUT)?.watch_status()
+}
+
 /// What the service's threads have for the main thread.
 enum Message {
     /// The tasks as a new watch starts: the windows sync to them.
@@ -1527,7 +1533,7 @@ pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut client = connect()?;
     let mut starting = None;
     client
-        .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {
+        .ensure_running(Duration::from_secs(120), watch_status, |_| {
             show_starting(&mut starting, package)
         })
         .map_err(|error| error.to_string())?;
@@ -1599,7 +1605,7 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
         "--launch" => {
             let mut starting = None;
             client
-                .ensure_running(Duration::from_secs(120), Duration::from_millis(500), |_| {
+                .ensure_running(Duration::from_secs(120), watch_status, |_| {
                     show_starting(&mut starting, package)
                 })
                 .map_err(|error| error.to_string())?;
