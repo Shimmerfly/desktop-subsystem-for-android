@@ -1892,3 +1892,45 @@ msgstr "Buffer besar yang disisihkan kernel dan drivernya, antara lain untuk gra
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Data yang disimpan kernel satu untuk setiap inti prosesor. Ukurannya ditetapkan saat Android mulai."
+
+msgid "Games"
+msgstr "Game"
+
+msgid "Game convenience"
+msgstr "Kenyamanan game"
+
+msgid "Keep game focus"
+msgstr "Pertahankan fokus game"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Daftar ini menampilkan game Anda dan aplikasi yang Anda tambahkan dengan Tambah aplikasi.\nAplikasi yang diaktifkan di bawah tetap berjalan saat Anda mengeklik jendela lain, termasuk game yang berhenti tanpa fokus.\nTombol dan ketikan tetap hanya dikirim ke jendela yang sedang Anda gunakan."
+
+msgid "Add app"
+msgstr "Tambah aplikasi"
+
+msgid "Select all"
+msgstr "Pilih semua"
+
+msgid "Add"
+msgstr "Tambah"
+
+msgid "Choose the apps to add"
+msgstr "Pilih aplikasi yang akan ditambahkan"
+
+msgid "Every installed app is on the list already."
+msgstr "Semua aplikasi yang terpasang sudah ada di daftar."
+
+msgid "No app matches the search."
+msgstr "Tidak ada aplikasi yang cocok dengan pencarian."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Belum ada game yang terpasang di Android. Gunakan Tambah aplikasi untuk memasukkan aplikasi lain ke daftar."
+
+msgid "Game · {0}"
+msgstr "Game · {0}"
+
+msgid "Added · {0}"
+msgstr "Ditambahkan · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Pengaturan game tidak dapat dibaca atau diubah"

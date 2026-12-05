@@ -7,8 +7,8 @@ use crate::api::{Failure, Problem};
 use crate::i18n::{tr, trf};
 use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
-    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, Gapps, GappsState, GuestMemory, HostRole,
-    ImportedCertificate, KeyProtection, KeyProtectionShown, Memory, MemoryShare, Network,
+    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gapps, GappsState, GuestMemory,
+    HostRole, ImportedCertificate, KeyProtection, KeyProtectionShown, Memory, MemoryShare, Network,
     NetworkMode, Outcome, ProgramUpdateAnswer, ProgramUpdatePhase, State, Status, ALL_FOLDERS,
 };
 
@@ -522,6 +522,38 @@ pub fn filter_apps<'a>(apps: &'a [App], query: &str) -> Vec<&'a App> {
         (first, a.shared_user_id.clone(), a.label.to_lowercase())
     });
     shown
+}
+
+/// What the Games page calls an app: its name, or its package when it has none.
+pub fn game_label(app: &GameApp) -> String {
+    if app.label.is_empty() {
+        app.package.clone()
+    } else {
+        app.label.clone()
+    }
+}
+
+/// The line under an app of the Games page's list: a game, or an app the user added, then its
+/// package.
+pub fn game_detail(app: &GameApp) -> String {
+    if app.game {
+        trf("Game · {0}", &[&app.package])
+    } else {
+        trf("Added · {0}", &[&app.package])
+    }
+}
+
+/// The apps of the Games page's Add app picker that match `query` by name or package, in the
+/// order the service gave them.
+pub fn filter_games<'a>(apps: &'a [GameApp], query: &str) -> Vec<&'a GameApp> {
+    let query = query.trim().to_lowercase();
+    apps.iter()
+        .filter(|a| {
+            query.is_empty()
+                || a.label.to_lowercase().contains(&query)
+                || a.package.to_lowercase().contains(&query)
+        })
+        .collect()
 }
 
 /// The other apps that share `app`'s user ID among `apps`, by name.

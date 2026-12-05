@@ -1892,3 +1892,45 @@ msgstr "カーネルとドライバーが確保する大きなバッファです
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "カーネルがプロセッサーのコアごとに 1 つずつ持つデータです。サイズは Android の起動時に決まります。"
+
+msgid "Games"
+msgstr "ゲーム"
+
+msgid "Game convenience"
+msgstr "ゲームの快適さ"
+
+msgid "Keep game focus"
+msgstr "ゲームのフォーカスを維持"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "リストにはゲームと「アプリを追加」で入れたアプリが表示されます。\n下でオンにしたアプリは、別のウィンドウをクリックしても動き続けます。フォーカスを失うと止まるゲームも止まりません。\nキー入力と文字入力は、今までどおり使っているウィンドウにだけ送られます。"
+
+msgid "Add app"
+msgstr "アプリを追加"
+
+msgid "Select all"
+msgstr "すべて選択"
+
+msgid "Add"
+msgstr "追加"
+
+msgid "Choose the apps to add"
+msgstr "追加するアプリを選択"
+
+msgid "Every installed app is on the list already."
+msgstr "インストール済みのアプリはすべてリストにあります。"
+
+msgid "No app matches the search."
+msgstr "検索に一致するアプリはありません。"
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android にゲームがインストールされていません。ほかのアプリは「アプリを追加」でリストに入れられます。"
+
+msgid "Game · {0}"
+msgstr "ゲーム · {0}"
+
+msgid "Added · {0}"
+msgstr "追加済み · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "ゲームの設定を読み取れないか、変更できませんでした"

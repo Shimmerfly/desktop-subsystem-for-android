@@ -1892,3 +1892,45 @@ msgstr "Çekirdeğin ve sürücülerinin ayırdığı büyük arabellekler; graf
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Çekirdeğin her işlemci çekirdeği için birer tane tuttuğu veriler. Boyutu Android başlarken belirlenir."
+
+msgid "Games"
+msgstr "Oyunlar"
+
+msgid "Game convenience"
+msgstr "Oyun kolaylığı"
+
+msgid "Keep game focus"
+msgstr "Oyun odağını koru"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Liste oyunlarınızı ve Uygulama ekle ile eklediğiniz uygulamaları gösterir.\nAşağıda açılan uygulamalar başka bir pencereye tıkladığınızda da çalışmaya devam eder, odak kaybında duran oyunlar bile.\nTuşlar ve yazılanlar yine yalnızca kullandığınız pencereye gider."
+
+msgid "Add app"
+msgstr "Uygulama ekle"
+
+msgid "Select all"
+msgstr "Tümünü seç"
+
+msgid "Add"
+msgstr "Ekle"
+
+msgid "Choose the apps to add"
+msgstr "Eklenecek uygulamaları seçin"
+
+msgid "Every installed app is on the list already."
+msgstr "Yüklü uygulamaların hepsi zaten listede."
+
+msgid "No app matches the search."
+msgstr "Aramayla eşleşen uygulama yok."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Android'de yüklü oyun yok. Başka uygulamaları listeye koymak için Uygulama ekle'yi kullanın."
+
+msgid "Game · {0}"
+msgstr "Oyun · {0}"
+
+msgid "Added · {0}"
+msgstr "Eklendi · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Oyun ayarları okunamadı veya değiştirilemedi"

@@ -1892,3 +1892,45 @@ msgstr "Buffers grandes que o kernel e seus drivers reservam, entre outros para 
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Dados que o kernel mantém uma vez para cada núcleo do processador. O tamanho é fixado quando o Android inicia."
+
+msgid "Games"
+msgstr "Jogos"
+
+msgid "Game convenience"
+msgstr "Conforto nos jogos"
+
+msgid "Keep game focus"
+msgstr "Manter o foco do jogo"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "A lista mostra seus jogos e os apps que você adiciona com Adicionar app.\nOs apps ativados abaixo continuam rodando quando você clica em outra janela, até jogos que pausam sem foco.\nTeclas e digitação continuam indo só para a janela que você está usando."
+
+msgid "Add app"
+msgstr "Adicionar app"
+
+msgid "Select all"
+msgstr "Selecionar tudo"
+
+msgid "Add"
+msgstr "Adicionar"
+
+msgid "Choose the apps to add"
+msgstr "Escolha os apps para adicionar"
+
+msgid "Every installed app is on the list already."
+msgstr "Todos os apps instalados já estão na lista."
+
+msgid "No app matches the search."
+msgstr "Nenhum app corresponde à pesquisa."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Nenhum jogo está instalado no Android. Use Adicionar app para colocar outros apps na lista."
+
+msgid "Game · {0}"
+msgstr "Jogo · {0}"
+
+msgid "Added · {0}"
+msgstr "Adicionado · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Não foi possível ler ou alterar as configurações de jogos"

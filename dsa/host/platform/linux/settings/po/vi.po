@@ -1892,3 +1892,45 @@ msgstr "Các bộ đệm lớn kernel và trình điều khiển dành riêng, t
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Dữ liệu kernel giữ một bản cho mỗi lõi bộ xử lý. Kích thước được cố định khi Android khởi động."
+
+msgid "Games"
+msgstr "Trò chơi"
+
+msgid "Game convenience"
+msgstr "Tiện ích trò chơi"
+
+msgid "Keep game focus"
+msgstr "Giữ tiêu điểm trò chơi"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "Danh sách hiện trò chơi của bạn và các ứng dụng bạn thêm bằng Thêm ứng dụng.\nỨng dụng được bật bên dưới vẫn chạy khi bạn nhấp vào cửa sổ khác, kể cả trò chơi tự dừng khi mất tiêu điểm.\nPhím và văn bản vẫn chỉ được gửi tới cửa sổ bạn đang dùng."
+
+msgid "Add app"
+msgstr "Thêm ứng dụng"
+
+msgid "Select all"
+msgstr "Chọn tất cả"
+
+msgid "Add"
+msgstr "Thêm"
+
+msgid "Choose the apps to add"
+msgstr "Chọn ứng dụng cần thêm"
+
+msgid "Every installed app is on the list already."
+msgstr "Mọi ứng dụng đã cài đều đã có trong danh sách."
+
+msgid "No app matches the search."
+msgstr "Không có ứng dụng nào khớp với tìm kiếm."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "Chưa có trò chơi nào được cài trong Android. Dùng Thêm ứng dụng để đưa ứng dụng khác vào danh sách."
+
+msgid "Game · {0}"
+msgstr "Trò chơi · {0}"
+
+msgid "Added · {0}"
+msgstr "Đã thêm · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Không thể đọc hoặc thay đổi cài đặt trò chơi"
