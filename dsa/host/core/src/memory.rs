@@ -2426,11 +2426,14 @@ impl IdleTrim {
 
     /// The earliest moment one of [`due`](Self::due), [`settled_due`](Self::settled_due),
     /// [`spare_due`](Self::spare_due) or [`quiet_due`](Self::quiet_due) can next say true, when
-    /// the last frame came `quiet_for` before `now` and no frame comes meanwhile: the trim sleeps
+    /// the last frame came `quiet_for` before `now` and no frame comes meanwhile. With
+    /// `quiet_for` `None`, the platform rings the trim itself once no frame has come for
+    /// [`QUIET_TRIM_DELAY`] (an alarm each frame pushes back), so the still screen is left out
+    /// and frames that keep coming wake nothing. The trim sleeps
     /// until then, or until something it follows changes. `None` when none of them can come
     /// without a change (a task, the windows shown, a let-go, or a frame after a quiet trim,
     /// [`waits_for_a_frame`](Self::waits_for_a_frame)).
-    pub fn next_due(&self, now: Instant, quiet_for: Duration) -> Option<Instant> {
+    pub fn next_due(&self, now: Instant, quiet_for: Option<Duration>) -> Option<Instant> {
         let shown = !self.open.is_empty() && !self.all_hidden;
         let mut next: Option<Instant> = None;
         let mut take = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
@@ -2445,7 +2448,7 @@ impl IdleTrim {
             }
             // The round starts with the first look while windows are shown.
             take(self.shown_trim_at.map_or(now, |at| at + self.repeat));
-            if !self.quiet_trimmed {
+            if let Some(quiet_for) = quiet_for.filter(|_| !self.quiet_trimmed) {
                 take(now + QUIET_TRIM_DELAY.saturating_sub(quiet_for));
             }
         } else if let Some(since) = self.idle_since {

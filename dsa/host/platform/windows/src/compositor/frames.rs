@@ -7,10 +7,83 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::queue::Bell;
+use windows_sys::Win32::System::Threading::{
+    CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer,
+    WaitForThreadpoolTimerCallbacks, PTP_CALLBACK_INSTANCE, PTP_TIMER,
+};
+
 use super::adapter::DisplaySink;
+
+/// Rings a bell once no frame has come for a while: a thread pool timer that each frame
+/// pushes back, so it fires once at the end of a stream of frames and never while frames
+/// keep coming. No thread of this process waits for it.
+struct QuietAlarm {
+    timer: PTP_TIMER,
+    after: Duration,
+    /// The bell the timer's callback rings, freed after the timer.
+    bell: *mut Bell,
+}
+
+// SAFETY: a thread pool timer may be set and closed from any thread; the bell is Send + Sync
+// and only read by the callback.
+unsafe impl Send for QuietAlarm {}
+unsafe impl Sync for QuietAlarm {}
+
+unsafe extern "system" fn quiet_heard(
+    _instance: PTP_CALLBACK_INSTANCE,
+    context: *mut std::ffi::c_void,
+    _timer: PTP_TIMER,
+) {
+    // SAFETY: the bell `QuietAlarm::new` boxed, which lives until every callback is done.
+    let bell = unsafe { &*(context as *const Bell) };
+    bell.ring();
+}
+
+impl QuietAlarm {
+    fn new(bell: &Bell, after: Duration) -> Option<QuietAlarm> {
+        let bell = Box::into_raw(Box::new(bell.clone()));
+        // SAFETY: a callback with the right signature and a context freed only after the
+        // timer is closed and its callbacks are done; the process's default pool.
+        let timer =
+            unsafe { CreateThreadpoolTimer(Some(quiet_heard), bell.cast(), std::ptr::null()) };
+        if timer == 0 {
+            // SAFETY: nothing else holds the bell when the timer was not made.
+            drop(unsafe { Box::from_raw(bell) });
+            return None;
+        }
+        Some(QuietAlarm { timer, after, bell })
+    }
+
+    /// Sets the timer to fire `after` from now, in place of whatever it was set to.
+    fn push(&self) {
+        // Relative due times are negative, in units of 100 ns.
+        let due = -((self.after.as_nanos() / 100) as i64);
+        let due = windows_sys::Win32::Foundation::FILETIME {
+            dwLowDateTime: due as u32,
+            dwHighDateTime: (due >> 32) as u32,
+        };
+        // SAFETY: the timer this value made; a one-shot timer (no period), which may fire up
+        // to a tenth of a second late so the system can group it with other timers.
+        unsafe { SetThreadpoolTimer(self.timer, &due, 0, 100) };
+    }
+}
+
+impl Drop for QuietAlarm {
+    fn drop(&mut self) {
+        // SAFETY: the timer this value made: cancelled, its callbacks waited for, closed; the
+        // bell is then no one's.
+        unsafe {
+            SetThreadpoolTimer(self.timer, std::ptr::null(), 0, 0);
+            WaitForThreadpoolTimerCallbacks(self.timer, 1);
+            CloseThreadpoolTimer(self.timer);
+            drop(Box::from_raw(self.bell));
+        }
+    }
+}
 
 /// A window that frames can be copied into.
 pub trait FrameTarget: Send + Sync {
@@ -54,6 +127,8 @@ pub struct FrameRouter<T: FrameTarget> {
     next_frame: Mutex<Option<dsa_host_core::queue::Bell>>,
     /// Whether `next_frame` waits for a frame, so the frames in between cost one load.
     next_frame_wanted: AtomicBool,
+    /// Rings the trim once the frames have stopped for a while ([`FrameRouter::ring_when_still`]).
+    still: OnceLock<QuietAlarm>,
 }
 
 impl<T: FrameTarget> Default for FrameRouter<T> {
@@ -67,6 +142,7 @@ impl<T: FrameTarget> Default for FrameRouter<T> {
             frames_shown: AtomicU64::new(0),
             next_frame: Mutex::new(None),
             next_frame_wanted: AtomicBool::new(false),
+            still: OnceLock::new(),
         }
     }
 }
@@ -87,6 +163,22 @@ impl<T: FrameTarget> FrameRouter<T> {
     pub fn wake_on_next_frame(&self, bell: &dsa_host_core::queue::Bell) {
         *self.next_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell.clone());
         self.next_frame_wanted.store(true, Ordering::SeqCst);
+    }
+
+    /// Rings `bell` once no frame has come for `after`: each frame sets the alarm again, so it
+    /// rings once when the frames stop, and once now `after` from here if none comes. The trim
+    /// learns that the shown windows are still this way, and is not woken while they draw.
+    /// The first bell given stays.
+    pub fn ring_when_still(&self, bell: &Bell, after: Duration) {
+        if let Some(alarm) = QuietAlarm::new(bell, after) {
+            alarm.push();
+            let _ = self.still.set(alarm);
+        }
+    }
+
+    /// Whether a bell rings when the frames stop ([`FrameRouter::ring_when_still`]).
+    pub fn rings_when_still(&self) -> bool {
+        self.still.get().is_some()
     }
 
     /// How many frames have been shown in a window so far.
@@ -177,6 +269,9 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     fn frame(&self, display_id: u32, content: (u32, u32)) {
         self.last_frame_ms
             .store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        if let Some(still) = self.still.get() {
+            still.push();
+        }
         if self.next_frame_wanted.load(Ordering::Relaxed)
             && self.next_frame_wanted.swap(false, Ordering::SeqCst)
         {

@@ -1696,6 +1696,13 @@ impl Compositor {
                 let router = Arc::clone(&quiet_router);
                 Box::new(move || router.quiet_for())
             },
+            ring_when_still: {
+                let router = Arc::clone(&quiet_router);
+                Box::new(move |bell| {
+                    router.ring_when_still(bell, dsa_host_core::memory::QUIET_TRIM_DELAY);
+                    router.rings_when_still()
+                })
+            },
             wake_on_next_frame: Box::new(move |bell| quiet_router.wake_on_next_frame(bell)),
             let_go: Arc::clone(&self.video_let_go),
         };

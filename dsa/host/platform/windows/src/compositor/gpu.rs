@@ -40,7 +40,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SHARED_RESOURCE_WRITE,
 };
 
-use super::device_recovery::{MakeDevices, Recovering, Removable};
+use super::device_recovery::{Held, MakeDevices, Recovering, Removable};
 
 thread_local! {
     /// Set on a thread that makes the devices ahead of a window's first frame
@@ -135,6 +135,19 @@ impl Gpu {
         self.made.add(bell.clone());
     }
 
+    /// Rings `bell` when the last thing made on the devices goes after a
+    /// [`park`](Self::park) or [`release_idle`](Self::release_idle) found them held, so the
+    /// release is tried again then.
+    pub fn ring_on_free(&self, bell: &Bell) {
+        self.devices.ring_on_free(bell);
+    }
+
+    /// Whether the last thing made on the devices went since the last call, after a release
+    /// found them held.
+    pub fn take_freed(&self) -> bool {
+        self.devices.take_freed()
+    }
+
     /// Makes no devices until a window or a frame needs them, and then on the GPU `luid` names
     /// at that moment (the renderer's, which it says once it has started). While Android is
     /// stopped the window manager then holds no Direct3D device at all; [`Gpu::park`] lets go
@@ -179,7 +192,7 @@ impl Gpu {
     }
 
     /// The current devices and their generation, made now when there are none.
-    pub fn devices(&self) -> Result<(Arc<Devices>, u64), String> {
+    pub fn devices(&self) -> Result<(Arc<Held<Devices>>, u64), String> {
         self.devices.current()
     }
 
@@ -434,7 +447,7 @@ pub struct SharedTexture {
     generation: u64,
     /// The devices it was made on, held so they are not let go of while no window exists
     /// but this texture does; dropped after the texture.
-    _devices: Option<Arc<Devices>>,
+    _devices: Option<Arc<Held<Devices>>>,
 }
 
 // SAFETY: a Direct3D 11 resource may be used from any thread; the handle is a kernel handle.

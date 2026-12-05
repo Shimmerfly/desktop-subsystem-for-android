@@ -82,10 +82,6 @@ use super::gpu_counters;
 use super::log::{note, CompositorLogger};
 use super::present::Gpu;
 
-/// How long after a release of the device, while Android is stopped, found it still held the
-/// release is tried again: nothing announces that the last thing made on it went.
-const PARK_RETRY: Duration = dsa_host_core::compositor::idle_device::DEVICE_RELEASE_RETRY;
-
 /// This process's working set and private commit, in KiB.
 fn process_kb() -> Option<(u64, u64)> {
     // SAFETY: plain counters, zero until filled.
@@ -277,21 +273,18 @@ fn give_back_spare(
 /// Lets go of what the window manager holds only for a running Android, once `presence` says
 /// it has stopped: the Direct3D device (when no window holds it), then the heap's free memory
 /// and the working set. Done once for each stop, and again whenever a device made meanwhile
-/// could be let go of.
-///
-/// Returns true when a device made meanwhile is still held, so the release is tried again
-/// after [`PARK_RETRY`].
+/// could be let go of: a device something still holds is let go of when the last holder goes,
+/// which rings the trim ([`Gpu::ring_on_free`]).
 fn release_while_stopped(
     presence: &SharedPresence,
     gpu: Option<&Gpu>,
     renderer: Option<&dyn DisplayPresenter>,
     logger: Option<&CompositorLogger>,
-) -> bool {
+) {
     if !presence.settled_stopped() {
-        return false;
+        return;
     }
     let parked = gpu.is_some_and(Gpu::park);
-    let held = !parked && gpu.is_some_and(Gpu::is_made);
     if presence.release_due() || parked {
         let why = if parked {
             "Android is stopped; let go of the task windows' Direct3D device"
@@ -300,7 +293,6 @@ fn release_while_stopped(
         };
         give_back_because(gpu, renderer, logger, why);
     }
-    held
 }
 
 /// Lets go of the task windows' Direct3D device once `device` says no window has existed for
@@ -316,11 +308,11 @@ fn release_idle_device(device: &Mutex<IdleDevice>, gpu: &Gpu, logger: Option<&Co
     }
     let before = held(Some(gpu));
     let released = gpu.release_idle();
-    if device.release_tried(released, now) {
+    if device.release_tried(released) {
         note(
             logger,
             "no task window exists, but something made on the task windows' Direct3D device is \
-             still alive, so the device stays; trying again in a few seconds",
+             still alive, so the device stays; it goes when that does",
         );
     }
     if !released {
@@ -354,13 +346,18 @@ pub struct Holdings {
 
 /// What wakes the trim besides its own deadlines: `wake` is rung where what it follows changes
 /// (a task, the windows shown or the windows that exist, a video decoder let go of, which also
-/// sets `let_go`), `presence` and `gpu` ring it themselves, and `wake_on_next_frame` asks for
-/// the next frame once the quiet trim was taken. `quiet_for` says how long ago the last frame
-/// arrived.
+/// sets `let_go`), `presence` and `gpu` ring it themselves (a change of Android's state, a
+/// device made, the last holder of a device let go of), `wake_on_next_frame` asks for the next
+/// frame once the quiet trim was taken, and `ring_when_still` asks to be rung once no frame
+/// has come for [`QUIET_TRIM_DELAY`]; it says whether that alarm is in place. `quiet_for` says
+/// how long ago the last frame arrived.
+///
+/// [`QUIET_TRIM_DELAY`]: dsa_host_core::memory::QUIET_TRIM_DELAY
 pub struct Wakes {
     pub wake: Arc<Bells>,
     pub quiet_for: Box<dyn Fn() -> Duration + Send>,
     pub wake_on_next_frame: Box<dyn Fn(&Bell) + Send>,
+    pub ring_when_still: Box<dyn Fn(&Bell) -> bool + Send>,
     pub let_go: Arc<AtomicBool>,
 }
 
@@ -388,6 +385,7 @@ pub fn run(
         wake,
         quiet_for,
         wake_on_next_frame,
+        ring_when_still,
         let_go,
     } = wakes;
     let bell = Bell::new();
@@ -397,21 +395,29 @@ pub fn run(
     }
     if let Some(gpu) = &gpu {
         gpu.ring_on_make(&bell);
+        gpu.ring_on_free(&bell);
     }
+    // Frames that keep coming wake nothing: the alarm rings once they have stopped.
+    let alarm = ring_when_still(&bell);
     // The stop closes the bell, which ends the wait; a closed bell is let go by whoever rings.
     let _closing = stop.close_on_stop(bell.closer());
     let mut seen = 0;
     loop {
-        let mut park_retry = None;
+        if let (Some(gpu), Some(device)) = (&gpu, &device) {
+            if gpu.take_freed() {
+                device
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .holders_gone();
+            }
+        }
         if let Some(presence) = &presence {
-            if release_while_stopped(
+            release_while_stopped(
                 presence,
                 gpu.as_deref(),
                 renderer.as_deref(),
                 logger.as_deref(),
-            ) {
-                park_retry = Some(Instant::now() + PARK_RETRY);
-            }
+            );
         }
         if let (Some(gpu), Some(device)) = (&gpu, &device) {
             release_idle_device(device, gpu, logger.as_deref());
@@ -464,7 +470,8 @@ pub fn run(
         let now = Instant::now();
         let (next_idle, waits_for_a_frame) = {
             let idle = idle.lock().unwrap_or_else(|e| e.into_inner());
-            (idle.next_due(now, quiet_for()), idle.waits_for_a_frame())
+            let quiet = (!alarm).then(&quiet_for);
+            (idle.next_due(now, quiet), idle.waits_for_a_frame())
         };
         let next_device = match (&gpu, &device) {
             (Some(gpu), Some(device)) => device
@@ -474,7 +481,7 @@ pub fn run(
             _ => None,
         };
         let next_release = presence.as_ref().and_then(|p| p.release_at());
-        let deadline = [next_idle, next_device, next_release, park_retry]
+        let deadline = [next_idle, next_device, next_release]
             .into_iter()
             .flatten()
             .min();

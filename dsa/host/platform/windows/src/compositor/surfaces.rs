@@ -265,7 +265,7 @@ unsafe fn upload(
 pub struct WindowSurfaces {
     task_id: i32,
     gpu: Arc<Gpu>,
-    devices: Arc<Devices>,
+    devices: Arc<super::device_recovery::Held<Devices>>,
     generation: u64,
     frame: Option<Chain>,
     /// The source size the frame swapchain was last presented with.

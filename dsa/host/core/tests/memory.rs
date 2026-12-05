@@ -2024,39 +2024,45 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
     let at = |s: u64| start + Duration::from_secs(s);
     let mut trim = IdleTrim::new(Duration::ZERO, start);
     // Idle from the start: due at once, then once every repeat.
-    assert_eq!(trim.next_due(start, Duration::ZERO), Some(start));
+    assert_eq!(trim.next_due(start, Some(Duration::ZERO)), Some(start));
     assert!(trim.due(start));
     assert_eq!(
-        trim.next_due(at(1), Duration::ZERO),
+        trim.next_due(at(1), Some(Duration::ZERO)),
         Some(start + IDLE_TRIM_REPEAT)
     );
 
     // A window opens: the round of spare give-backs starts at the first look.
     trim.sync(&[opened(1)], at(10));
-    assert_eq!(trim.next_due(at(10), Duration::ZERO), Some(at(10)));
+    assert_eq!(trim.next_due(at(10), Some(Duration::ZERO)), Some(at(10)));
     assert!(!trim.spare_due(at(10)));
     // Then the earliest is a still screen, if no frame comes.
     assert_eq!(
-        trim.next_due(at(10), Duration::ZERO),
+        trim.next_due(at(10), Some(Duration::ZERO)),
         Some(at(10) + QUIET_TRIM_DELAY)
+    );
+    // Where an alarm rings once the screen has been still long enough, the still screen is
+    // not a moment the trim wakes for: the settled trim is the earliest.
+    assert_eq!(
+        trim.next_due(at(10), None),
+        Some(at(10) + SETTLED_TRIM_DELAY)
     );
     assert!(trim.quiet_due(QUIET_TRIM_DELAY));
     // The quiet stretch had its trim: only a frame starts the next, so no moment is known.
     assert!(trim.waits_for_a_frame());
     assert_eq!(
-        trim.next_due(at(15), QUIET_TRIM_DELAY),
+        trim.next_due(at(15), Some(QUIET_TRIM_DELAY)),
         Some(at(10) + SETTLED_TRIM_DELAY)
     );
     assert!(trim.settled_due(at(10) + SETTLED_TRIM_DELAY));
     assert_eq!(
-        trim.next_due(at(30), Duration::from_secs(20)),
+        trim.next_due(at(30), Some(Duration::from_secs(20))),
         Some(at(10) + IDLE_TRIM_REPEAT)
     );
 
     // A video decoder let go: its memory goes a few seconds later.
     trim.let_go(at(40));
     assert_eq!(
-        trim.next_due(at(40), Duration::from_secs(30)),
+        trim.next_due(at(40), Some(Duration::from_secs(30))),
         Some(at(40) + LET_GO_TRIM_DELAY)
     );
     assert!(trim.spare_due(at(40) + LET_GO_TRIM_DELAY));
@@ -2065,7 +2071,7 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
     assert!(!trim.quiet_due(Duration::ZERO));
     assert!(!trim.waits_for_a_frame());
     assert_eq!(
-        trim.next_due(at(46), Duration::ZERO),
+        trim.next_due(at(46), Some(Duration::ZERO)),
         Some(at(46) + QUIET_TRIM_DELAY)
     );
 }
