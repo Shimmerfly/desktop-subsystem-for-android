@@ -309,7 +309,7 @@ fn fr29_a_connection_is_served_only_after_the_guest_proves_the_boot_secret() {
 
     // A guest that does not know the secret is turned away.
     let mut stranger = connector.connect(Duration::from_secs(5)).unwrap();
-    let accepted = listener.accept(Duration::from_secs(5)).unwrap();
+    let accepted = listener.accept(Some(Duration::from_secs(5))).unwrap();
     std::thread::scope(|scope| {
         let served =
             scope.spawn(|| serve_connection(accepted, &host, &sharing, &secret, &|| false));
@@ -321,7 +321,7 @@ fn fr29_a_connection_is_served_only_after_the_guest_proves_the_boot_secret() {
 
     // The guest's daemon gets the files.
     let mut daemon = connector.connect(Duration::from_secs(5)).unwrap();
-    let accepted = listener.accept(Duration::from_secs(5)).unwrap();
+    let accepted = listener.accept(Some(Duration::from_secs(5))).unwrap();
     std::thread::scope(|scope| {
         let served =
             scope.spawn(|| serve_connection(accepted, &host, &sharing, &secret, &|| false));

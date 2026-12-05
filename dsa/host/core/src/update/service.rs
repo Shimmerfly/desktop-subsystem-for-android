@@ -39,7 +39,6 @@ use crate::session::{BootProblem, Session, SessionState, StopReason};
 use crate::settings::SettingsStore;
 use crate::tasks::{AppSettingsPage, TaskRequest, TaskRequestError, TaskWatch};
 use crate::widgets::{WidgetError, WidgetGallery, WidgetPreview, WidgetProvider, WidgetSize};
-use std::sync::mpsc::Receiver;
 
 /// The latest news about the image, shared by every user's Android: in words for `dsa status`
 /// and the settings app, and as the alerts each user's desktop shows.
@@ -524,7 +523,7 @@ impl Boot for SessionBoot {
 /// previous image's boot, which left the user with no Android and a rollback reported as
 /// failed although nothing was wrong with the previous image.
 #[derive(Default)]
-pub struct Rollback(Mutex<RollbackState>);
+pub struct Rollback(Mutex<RollbackState>, crate::queue::Bells);
 
 #[derive(Default)]
 struct RollbackState {
@@ -547,13 +546,22 @@ impl Rollback {
             running: true,
             stop_asked: false,
         };
+        self.1.ring();
     }
 
     /// Ends the rollback. Returns whether a stop was asked for while it ran.
     fn end(&self) -> bool {
         let mut state = self.lock();
         state.running = false;
-        std::mem::take(&mut state.stop_asked)
+        let asked = std::mem::take(&mut state.stop_asked);
+        drop(state);
+        self.1.ring();
+        asked
+    }
+
+    /// Rings `bell` each time a rollback begins or ends.
+    pub fn ring_on(&self, bell: &crate::queue::Bell) {
+        self.1.add(bell.clone());
     }
 
     /// Remembers a stop while a rollback runs. Returns whether it was put off.
@@ -1012,6 +1020,14 @@ impl UserAndroid for UpdatingAndroid {
         self.notices.alerts().told(user, alert);
         self.image_restart.told(alert);
     }
+    /// What `untold_update_alerts` reads: the alerts raised, the restart's question and news,
+    /// a rollback, and whether Android runs.
+    fn ring_on_update_alerts(&self, bell: &crate::queue::Bell) {
+        self.notices.alerts().ring_on(bell);
+        self.image_restart.ring_on(bell);
+        self.rollback.ring_on(bell);
+        self.session.ring_on_change(bell);
+    }
     fn image_auto_restart(&self, on: bool) {
         self.image_restart.set_auto(on)
     }
@@ -1114,7 +1130,7 @@ impl UserAndroid for UpdatingAndroid {
     fn dns_answered_by_host(&self) -> Option<bool> {
         UserAndroid::dns_answered_by_host(&*self.session)
     }
-    fn watch_links(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         UserAndroid::watch_links(&*self.session)
     }
     fn open_file(&self, file: &crate::files::FileTransfer) -> Result<(), TaskRequestError> {
@@ -1162,21 +1178,21 @@ impl UserAndroid for UpdatingAndroid {
     fn host_clipboard(&self, text: String) {
         UserAndroid::host_clipboard(&*self.session, text)
     }
-    fn watch_clipboard(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
         UserAndroid::watch_clipboard(&*self.session)
     }
     fn host_clipboard_image(&self, png: Vec<u8>) {
         UserAndroid::host_clipboard_image(&*self.session, png)
     }
-    fn watch_clips(&self) -> Option<std::sync::mpsc::Receiver<crate::clipboard::Clip>> {
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
         UserAndroid::watch_clips(&*self.session)
     }
     fn watch_notifications(
         &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::notifications::NotificationEvent>> {
+    ) -> Option<crate::queue::Receiver<crate::notifications::NotificationEvent>> {
         UserAndroid::watch_notifications(&*self.session)
     }
-    fn watch_location(&self) -> Option<std::sync::mpsc::Receiver<crate::location::Wanted>> {
+    fn watch_location(&self) -> Option<crate::queue::Receiver<crate::location::Wanted>> {
         UserAndroid::watch_location(&*self.session)
     }
     fn host_location(&self, event: crate::location::LocationEvent) {
@@ -1190,7 +1206,7 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn watch_gamepad_rumble(
         &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::gamepads::GamepadRumble>> {
+    ) -> Option<crate::queue::Receiver<crate::gamepads::GamepadRumble>> {
         UserAndroid::watch_gamepad_rumble(&*self.session)
     }
     fn notification_action(
@@ -1299,7 +1315,7 @@ impl UserAndroid for UpdatingAndroid {
         // Answer once the session has moved on, as a plain start does.
         let _ = events.recv_timeout(Duration::from_secs(5));
     }
-    fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
+    fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
         UserAndroid::watch_print_jobs(&*self.session)
     }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -1314,7 +1330,7 @@ impl UserAndroid for UpdatingAndroid {
     fn restore_backup(&self) -> Result<crate::session::RestoreOutcome, TaskRequestError> {
         UserAndroid::restore_backup(&*self.session)
     }
-    fn watch_passkeys(&self) -> Option<Receiver<crate::passkeys::PasskeyEvent>> {
+    fn watch_passkeys(&self) -> Option<crate::queue::Receiver<crate::passkeys::PasskeyEvent>> {
         UserAndroid::watch_passkeys(&*self.session)
     }
     fn passkey_result(
@@ -1324,7 +1340,7 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::passkey_result(&*self.session, id, result)
     }
-    fn watch_geocoding(&self) -> Option<Receiver<crate::geocode::GeocodeQuery>> {
+    fn watch_geocoding(&self) -> Option<crate::queue::Receiver<crate::geocode::GeocodeQuery>> {
         UserAndroid::watch_geocoding(&*self.session)
     }
     fn geocode_result(
@@ -1334,7 +1350,7 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::geocode_result(&*self.session, query_id, outcome)
     }
-    fn watch_shares(&self) -> Option<Receiver<crate::share::ShareRequest>> {
+    fn watch_shares(&self) -> Option<crate::queue::Receiver<crate::share::ShareRequest>> {
         UserAndroid::watch_shares(&*self.session)
     }
     fn share_result(

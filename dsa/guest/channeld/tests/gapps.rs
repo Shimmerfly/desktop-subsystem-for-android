@@ -3,7 +3,6 @@
 //! user's disk.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::Arc;
 
 use dsa_guest_channeld::gapps::{Gapps, GuestFacts, IMAGE};
@@ -21,8 +20,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn router(dir: &Path) -> (Router, mpsc::Receiver<Vec<u8>>) {
-    let (to_host, from_guest) = mpsc::channel();
+fn router(dir: &Path) -> (Router, dsa_guest_channeld::to_host::FromGuest) {
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
     let facts = GuestFacts {
         active: Box::new(|| false),
         sdk: Box::new(|| 36),
@@ -38,7 +37,7 @@ fn send(router: &Router, body: Body) {
     router.from_host(&dsa_protocol::encode(&Envelope { body: Some(body) }));
 }
 
-fn state(from_guest: &mpsc::Receiver<Vec<u8>>) -> GappsState {
+fn state(from_guest: &dsa_guest_channeld::to_host::FromGuest) -> GappsState {
     match dsa_protocol::decode(&from_guest.try_recv().unwrap())
         .unwrap()
         .body
@@ -48,7 +47,7 @@ fn state(from_guest: &mpsc::Receiver<Vec<u8>>) -> GappsState {
     }
 }
 
-fn part(from_guest: &mpsc::Receiver<Vec<u8>>) -> AddonImagePart {
+fn part(from_guest: &dsa_guest_channeld::to_host::FromGuest) -> AddonImagePart {
     match dsa_protocol::decode(&from_guest.try_recv().unwrap())
         .unwrap()
         .body
@@ -161,13 +160,13 @@ fn fr32_only_the_agent_says_the_device_id_and_no_client_says_where_the_apps_stan
 
 fn agent_router(
     read: impl Fn() -> Option<String> + Send + Sync + 'static,
-) -> (Router, mpsc::Receiver<Vec<u8>>) {
-    let (to_host, from_guest) = mpsc::channel();
+) -> (Router, dsa_guest_channeld::to_host::FromGuest) {
+    let (to_host, from_guest) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Ok(())).on_google_device_id(read);
     (router, from_guest)
 }
 
-fn device_id_sent_to_host(from_guest: &mpsc::Receiver<Vec<u8>>) -> String {
+fn device_id_sent_to_host(from_guest: &dsa_guest_channeld::to_host::FromGuest) -> String {
     match dsa_protocol::decode(&from_guest.try_recv().unwrap())
         .unwrap()
         .body

@@ -1,7 +1,6 @@
 //! The host's system settings, game controllers and window settings for apps, through the
 //! local API over the in-memory transport.
 
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Following {
     settings: Mutex<Vec<SystemSettings>>,
     gamepads: Mutex<Vec<GamepadEvent>>,
-    rumble: Mutex<Vec<Sender<GamepadRumble>>>,
+    rumble: Mutex<Vec<dsa_host_core::queue::Sender<GamepadRumble>>>,
 }
 
 impl Following {
@@ -79,7 +78,7 @@ impl UserAndroid for Following {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
     fn set_system_settings(&self, settings: SystemSettings) {
@@ -88,8 +87,8 @@ impl UserAndroid for Following {
     fn gamepad(&self, event: GamepadEvent) {
         self.gamepads.lock().unwrap().push(event);
     }
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        let (tx, rx) = mpsc::channel();
+    fn watch_gamepad_rumble(&self) -> Option<dsa_host_core::queue::Receiver<GamepadRumble>> {
+        let (tx, rx) = dsa_host_core::queue::channel();
         self.rumble.lock().unwrap().push(tx);
         Some(rx)
     }
@@ -512,9 +511,9 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
     };
     pads.now.lock().unwrap().push((pad(), pressed));
     let front = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let follower = {
-        let (mut source, stop, front) = (pads.clone(), Arc::clone(&stop), Arc::clone(&front));
+        let (mut source, stop, front) = (pads.clone(), stop.clone(), Arc::clone(&front));
         let mut connector = connector.clone();
         thread::spawn(move || {
             let active = move || front.load(std::sync::atomic::Ordering::SeqCst);
@@ -559,7 +558,7 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
         android.gamepads(4)[3],
         GamepadEvent::Disconnected { pad_id: 0 }
     );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
 }
 
@@ -579,9 +578,9 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
         right_trigger: 0,
     };
     pads.now.lock().unwrap().push((pad(), held));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = dsa_transport::Stop::new();
     let follower = {
-        let (mut source, stop) = (pads.clone(), Arc::clone(&stop));
+        let (mut source, stop) = (pads.clone(), stop.clone());
         let mut connector = connector.clone();
         thread::spawn(move || {
             dsa_host_core::gamepads::follow(
@@ -653,7 +652,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
     let motors = wait_for(|| pads.motors.lock().unwrap().clone(), 2);
     assert_eq!(motors, vec![(0, 40000, 9000), (0, 0, 0)]);
 
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    stop.stop();
     follower.join().unwrap();
     // With no window manager, the page lists nothing and says so.
     let gone = wait_for(

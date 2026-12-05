@@ -261,7 +261,7 @@ fn connect_to(cameras: FakeCameras) -> Connected {
     let (mut listener, mut connector) = memory::pair();
     let record = Arc::clone(&cameras.record);
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &cameras, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
@@ -595,7 +595,7 @@ fn fr26_the_control_role_is_refused_on_the_camera_port() {
     let (mut listener, mut connector) = memory::pair();
     let cameras = FakeCameras::new(None);
     let host = thread::spawn(move || {
-        let connection = listener.accept(WAIT).expect("accepts");
+        let connection = listener.accept(Some(WAIT)).expect("accepts");
         serve_connection(connection, &cameras, "dsa-host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");

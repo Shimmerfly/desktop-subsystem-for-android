@@ -38,11 +38,9 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
     use dsa_host_macos::host_config::MacHostConfig;
+    use dsa_transport::Stop;
+    use std::path::{Path, PathBuf};
 
     fn home() -> Result<PathBuf, String> {
         std::env::var_os("HOME")
@@ -67,28 +65,6 @@ mod macos {
         }
     }
 
-    /// Sets `stop` on SIGTERM and SIGINT, which launchd and a terminal send.
-    fn stop_on_signals(stop: Arc<AtomicBool>) {
-        static STOP: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
-        let _ = STOP.set(stop);
-        extern "C" fn on_signal(_: libc::c_int) {
-            if let Some(stop) = STOP.get() {
-                stop.store(true, Ordering::Relaxed);
-            }
-        }
-        // SAFETY: the handler only stores to an atomic.
-        unsafe {
-            libc::signal(
-                libc::SIGTERM,
-                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            );
-            libc::signal(
-                libc::SIGINT,
-                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            );
-        }
-    }
-
     pub fn run(args: Vec<String>) -> Result<(), String> {
         let build = format!("dsa-hostd {}", dsa_host_macos::VERSION);
         let home = home()?;
@@ -96,8 +72,10 @@ mod macos {
             Some("serve") => {
                 let path = config_path(args.get(1), &home)?;
                 let config = MacHostConfig::read(&path)?;
-                let stop = Arc::new(AtomicBool::new(false));
-                stop_on_signals(Arc::clone(&stop));
+                // SIGTERM and SIGINT, which launchd and a terminal send, end it at once.
+                let stop = Stop::new();
+                dsa_host_unix::signals::stop_on_signals(stop.clone())
+                    .map_err(|e| format!("the stop signals cannot be handled: {e}"))?;
                 dsa_host_macos::service::serve(config, &home, &build, stop)
             }
             Some("install-agent") => {

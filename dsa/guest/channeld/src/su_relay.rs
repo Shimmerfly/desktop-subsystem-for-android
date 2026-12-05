@@ -25,6 +25,7 @@
 //! are the only parts that touch the system; this logic drives them. They are wired into the
 //! daemon's main loop, which this module does not reach into.
 
+use crate::to_host::ToHost;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -445,7 +446,7 @@ pub struct HelperGuard {
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 struct HelperBridge {
     relay: Arc<SuRelay>,
-    to_host: Sender<Vec<u8>>,
+    to_host: ToHost,
     latest: Mutex<Option<RootElevationConfig>>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     active: Mutex<Option<Arc<crate::su_packet::Packet>>>,
@@ -465,11 +466,7 @@ impl HelperGuard {
 
     /// The guard for this guest, also bridging the helper's su requests to `to_host` through
     /// `relay`.
-    pub fn with_host(
-        switch: HelperSwitch,
-        relay: Arc<SuRelay>,
-        to_host: Sender<Vec<u8>>,
-    ) -> HelperGuard {
+    pub fn with_host(switch: HelperSwitch, relay: Arc<SuRelay>, to_host: ToHost) -> HelperGuard {
         HelperGuard {
             socket: PathBuf::from(HELPER_SOCKET),
             switch,
@@ -797,7 +794,7 @@ impl ConfigApplier {
     /// `relay`.
     pub fn of_system_with_host(
         relay: Arc<SuRelay>,
-        to_host: Sender<Vec<u8>>,
+        to_host: ToHost,
         switch: HelperSwitch,
         say: impl Fn(&str) + Send + Sync + 'static,
     ) -> ConfigApplier {

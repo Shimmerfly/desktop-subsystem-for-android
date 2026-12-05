@@ -4,13 +4,12 @@
 //! session and the window manager each check again), because the host hands the link to the
 //! shell, and a shell given a file path or another scheme would run a program on the host.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use crate::follower::wait;
-use crate::host_api::HostApiClient;
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 
 /// The longest link that crosses, in bytes.
 ///
@@ -139,9 +138,6 @@ pub trait LinkOpener: Send {
     fn open(&mut self, url: &str) -> Result<(), String>;
 }
 
-/// How long the watch waits for a link before it looks at `stop` again.
-const POLL: Duration = Duration::from_millis(200);
-
 /// How long the watch waits before it reconnects to the service.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -169,17 +165,18 @@ pub fn follow(
     connector: &mut dyn Connector,
     build: &str,
     opener: &mut dyn LinkOpener,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: &dyn Fn(&str),
 ) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_links());
-        let mut stream = match stream {
-            Ok(stream) => {
+        let watched = stream.and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = match watched {
+            Ok(watched) => {
                 warned = false;
-                stream
+                watched
             }
             Err(why) => {
                 if !warned {
@@ -190,13 +187,17 @@ pub fn follow(
                 continue;
             }
         };
-        while !stop.load(Ordering::Relaxed) {
-            match stream.next(POLL) {
+        // The watch waits for the next link with no time limit; the stop ends it at once.
+        let _closing = stop.close_on_stop(closer);
+        loop {
+            match stream.next(UNTIL_CLOSED) {
                 Ok(None) => {}
                 Ok(Some(url)) => open_link(&url, opener, log),
                 Err(why) => {
-                    log(&format!("links: the watch of Android's links ended: {why}"));
-                    wait(stop, RETRY);
+                    if !stop.is_stopped() {
+                        log(&format!("links: the watch of Android's links ended: {why}"));
+                        wait(stop, RETRY);
+                    }
                     break;
                 }
             }

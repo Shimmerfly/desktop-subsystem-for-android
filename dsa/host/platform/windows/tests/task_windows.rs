@@ -32,7 +32,7 @@ use dsa_host_windows::compositor::touch_gestures::TouchGestureSetup;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::{Connection, Connector, Listener, TransportError};
+use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -146,7 +146,7 @@ struct Running {
     hosts: Hosts,
     started: Started,
     first_windows: FirstWindows,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     thread: Option<thread::JoinHandle<()>>,
     service: Option<RunningService>,
     /// A way into the local API kept until the service has stopped, so the service's
@@ -156,7 +156,7 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -237,8 +237,8 @@ fn start_with(
     if let Some(setup) = touch_gestures {
         compositor = compositor.with_touch_gestures(setup);
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = Stop::new();
+    let flag = stop.clone();
     let thread = thread::spawn(move || compositor.run(flag));
     let android = wait_for("the window manager to watch the tasks", || {
         androids.of(USER)

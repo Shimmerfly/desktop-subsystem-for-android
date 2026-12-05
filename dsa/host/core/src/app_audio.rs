@@ -21,14 +21,17 @@
 //! out of range is brought into it.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::{Connection, Connector, TransportError};
+use dsa_transport::{Connection, Connector, Stop, TransportError};
+
+use crate::follower::{both_ways, wait};
+use crate::host_api::UNTIL_CLOSED;
+use crate::queue::Bell;
 use sha2::{Digest, Sha256};
 
 use crate::background::valid_package;
@@ -277,14 +280,14 @@ impl VolumeChange {
 /// The outputs now, and every list after them.
 pub struct AppAudioWatch {
     pub streams: Vec<AppStream>,
-    pub events: Receiver<Vec<AppStream>>,
+    pub events: crate::queue::Receiver<Vec<AppStream>>,
 }
 
 /// The session's copy of the agent's list, with who watches it.
 #[derive(Default)]
 pub struct AppAudioHub {
     streams: Vec<AppStream>,
-    watchers: Vec<Sender<Vec<AppStream>>>,
+    watchers: Vec<crate::queue::Sender<Vec<AppStream>>>,
 }
 
 impl AppAudioHub {
@@ -311,7 +314,7 @@ impl AppAudioHub {
 
     /// The outputs now, and a receiver of every list after them.
     pub fn watch(&mut self) -> AppAudioWatch {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = crate::queue::channel();
         self.watchers.push(tx);
         AppAudioWatch {
             streams: self.streams(),
@@ -341,7 +344,7 @@ struct VolumesState {
 /// session's volume, when the revision changed.
 pub struct AppVolumes {
     state: Mutex<VolumesState>,
-    changes: Mutex<Option<Sender<VolumeChange>>>,
+    changes: Mutex<Option<crate::queue::Sender<VolumeChange>>>,
 }
 
 impl Default for AppVolumes {
@@ -363,8 +366,8 @@ impl AppVolumes {
     }
 
     /// Where the volumes the user sets on the host go from now on. Each one goes once.
-    pub fn changes(&self) -> Receiver<VolumeChange> {
-        let (tx, rx) = mpsc::channel();
+    pub fn changes(&self) -> crate::queue::Receiver<VolumeChange> {
+        let (tx, rx) = crate::queue::channel();
         *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         rx
     }
@@ -493,8 +496,6 @@ pub fn session_id(package_name: &str) -> [u8; 16] {
 
 /// How long a request to the service is waited for.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long the watch waits for a list before it looks at `stop` and the host's changes.
-const POLL: Duration = Duration::from_millis(50);
 /// How long the follower waits before it connects again.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -502,20 +503,24 @@ const RETRY: Duration = Duration::from_secs(2);
 /// volumes the user sets on the host to the service. `guest_changed` hears each output whose
 /// volume Android changed, for a host that has no mixer of its own per app. A lost
 /// connection is made again; while there is none, every output plays as the shared one.
+///
+/// The lists are read with no time limit on this thread, and the volumes the user sets are
+/// sent as they come on a thread of their own.
 pub fn follow(
     connector: &mut dyn Connector,
     build: &str,
     volumes: &AppVolumes,
-    stop: &AtomicBool,
-    log: &dyn Fn(&str),
+    stop: &Stop,
+    log: &(dyn Fn(&str) + Sync),
     guest_changed: &dyn Fn(&[AppStream]),
 ) {
     let changes = volumes.changes();
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let watch = crate::host_api::HostApiClient::connect(connector, build, ANSWER)
-            .and_then(|client| client.watch_app_audio());
-        let mut watch = match watch {
+            .and_then(|client| client.watch_app_audio())
+            .and_then(|watch| watch.closer().map(|closer| (watch, closer)));
+        let (mut watch, closer) = match watch {
             Ok(watch) => watch,
             Err(why) => {
                 if !warned {
@@ -538,60 +543,64 @@ pub fn follow(
         if !first.is_empty() {
             guest_changed(&first);
         }
+        let bell = Bell::new();
+        changes.ring(&bell);
+        let changes = &changes;
+        let sending = &mut *connector;
         let mut sender: Option<crate::host_api::HostApiClient> = None;
-        while !stop.load(Ordering::Relaxed) {
-            match watch.next(POLL) {
-                Ok(None) => {}
+        both_ways(
+            stop,
+            closer,
+            bell,
+            move || {
+                // Only the newest change of each app goes: a slider being dragged makes many.
+                let mut latest: Vec<VolumeChange> = Vec::new();
+                while let Ok(change) = changes.try_recv() {
+                    latest.retain(|known| known.package_name != change.package_name);
+                    latest.push(change);
+                }
+                for change in latest {
+                    if sender.is_none() {
+                        sender = crate::host_api::HostApiClient::connect(sending, build, ANSWER)
+                            .map_err(|why| {
+                                log(&format!(
+                                    "app audio: the volume set on the host did not reach \
+                                     Android: {why}"
+                                ))
+                            })
+                            .ok();
+                    }
+                    if let Some(client) = sender.as_mut() {
+                        if let Err(why) = client.set_app_volume(&change) {
+                            log(&format!(
+                                "app audio: the volume set on the host did not reach Android: \
+                                 {why}"
+                            ));
+                            sender = None;
+                        }
+                    }
+                }
+                true
+            },
+            || match watch.next(UNTIL_CLOSED) {
+                Ok(None) => true,
                 Ok(Some(streams)) => {
                     let changed = volumes.update(streams);
                     if !changed.is_empty() {
                         guest_changed(&changed);
                     }
+                    true
                 }
                 Err(why) => {
-                    log(&format!("app audio: the service connection ended: {why}"));
-                    break;
-                }
-            }
-            // Only the newest change of each app goes: a slider being dragged makes many.
-            let mut latest: Vec<VolumeChange> = Vec::new();
-            while let Ok(change) = changes.try_recv() {
-                latest.retain(|known| known.package_name != change.package_name);
-                latest.push(change);
-            }
-            for change in latest {
-                if sender.is_none() {
-                    sender = crate::host_api::HostApiClient::connect(connector, build, ANSWER)
-                        .map_err(|why| {
-                            log(&format!(
-                                "app audio: the volume set on the host did not reach Android: \
-                                 {why}"
-                            ))
-                        })
-                        .ok();
-                }
-                if let Some(client) = sender.as_mut() {
-                    if let Err(why) = client.set_app_volume(&change) {
-                        log(&format!(
-                            "app audio: the volume set on the host did not reach Android: {why}"
-                        ));
-                        sender = None;
+                    if !stop.is_stopped() {
+                        log(&format!("app audio: the service connection ended: {why}"));
                     }
+                    false
                 }
-            }
-        }
+            },
+        );
         volumes.forget();
         wait(stop, RETRY);
-    }
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(step);
-        waited += step;
     }
 }
 
@@ -611,7 +620,7 @@ impl AppAudioStream {
     ) -> Result<Option<Vec<AppStream>>, crate::host_api::ClientError> {
         use crate::host_api::ClientError;
         use dsa_protocol::host_api::types::{envelope::Body, Envelope};
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(crate::host_api::wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),

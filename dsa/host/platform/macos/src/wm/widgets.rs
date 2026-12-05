@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -92,7 +91,7 @@ struct Panel {
 struct Panels {
     desk: Desk,
     panels: BTreeMap<i32, Panel>,
-    reports: Sender<WindowReport>,
+    reports: dsa_host_core::queue::Sender<WindowReport>,
     dirty: BTreeSet<i32>,
     /// The timer that ticks the desk, while it is busy.
     timer: Option<Retained<AnyObject>>,
@@ -903,10 +902,14 @@ unsafe fn keep_timer(panels: &mut Panels, now: Instant) {
 /// The panels as the widgets' watch drives them from its thread: its commands go to the
 /// main thread, which hands the reports back.
 struct MainPanels {
-    reports: Receiver<WindowReport>,
+    reports: dsa_host_core::queue::Receiver<WindowReport>,
 }
 
 impl WidgetWindows for MainPanels {
+    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+        self.reports.ring(bell);
+    }
+
     fn command(&mut self, command: WindowCommand) {
         on_main(move || {
             with_panels(|panels| {
@@ -929,13 +932,15 @@ impl WidgetWindows for MainPanels {
 /// a thread of its own through the local API at `host_api`.
 pub fn run_main(
     host_api: PathBuf,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     done: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let watch_stop = stop.clone();
+    let stop = stop.shared_flag();
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
     }
-    let (reports, received) = channel();
+    let (reports, received) = dsa_host_core::queue::channel();
     let (dark, accent) = unsafe { appearance() };
     let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
         dsa_host_core::png::decode(png)
@@ -952,7 +957,7 @@ pub fn run_main(
         })
     });
     {
-        let stop = Arc::clone(&stop);
+        let stop = watch_stop;
         std::thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
@@ -961,7 +966,7 @@ pub fn run_main(
                 dsa_host_core::widget_windows::sync(
                     Box::new(connector),
                     &mut panels,
-                    stop,
+                    &stop,
                     BUILD,
                     Arc::new(log),
                 );

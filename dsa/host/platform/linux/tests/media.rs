@@ -864,7 +864,7 @@ impl VideoDecoder for PatternDecoder {
 /// Serves the video port with [`PatternDecoders`] on the socket the service relays the guest's
 /// video port to, until `stop`. Its log lines go to `log`.
 fn serve_pattern_video(
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     log: Arc<Mutex<Vec<String>>>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
@@ -2124,11 +2124,11 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
     std::fs::write(&config, settings.to_string()).unwrap();
     // The host decoder the guest's codec store finds when it starts, so it must be up before
     // the guest boots.
-    let video_stop = Arc::new(AtomicBool::new(false));
+    let video_stop = dsa_transport::Stop::new();
     let video_log: Arc<Mutex<Vec<String>>> = Arc::default();
     let pattern_video = if check_media {
         Some(serve_pattern_video(
-            Arc::clone(&video_stop),
+            video_stop.clone(),
             Arc::clone(&video_log),
         ))
     } else {
@@ -2378,7 +2378,7 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
         }
     }
 
-    video_stop.store(true, Ordering::Relaxed);
+    video_stop.stop();
     if !problems.is_empty() {
         fail(problems.join("\n"), &service, &log);
     }

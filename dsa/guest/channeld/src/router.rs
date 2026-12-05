@@ -68,6 +68,7 @@
 //! rules run and are tested on any platform. The binder service in `binder` is a thin layer
 //! that turns calls into these.
 
+use crate::to_host::ToHost;
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -341,7 +342,7 @@ impl State {
 
 /// Routes frames between the host connection and the guest's listeners.
 pub struct Router {
-    to_host: Sender<Vec<u8>>,
+    to_host: ToHost,
     state: Mutex<State>,
     agent_check: AgentCheck,
     developer_mode: Option<DeveloperModeSwitch>,
@@ -412,7 +413,7 @@ impl Router {
     /// A router that hands the host's share of guest frames to `to_host`, the channel the
     /// connection pump drains. `agent_check` says whether a caller is the agent.
     pub fn new(
-        to_host: Sender<Vec<u8>>,
+        to_host: ToHost,
         agent_check: impl Fn(Peer) -> Result<(), String> + Send + Sync + 'static,
     ) -> Router {
         Router {

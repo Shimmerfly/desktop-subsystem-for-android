@@ -115,7 +115,7 @@ mod lender {
     use std::thread::JoinHandle;
 
     use dsa_host_unix::device_socket::DeviceSocketListener;
-    use dsa_transport::Listener;
+    use dsa_transport::{Listener, Stop};
 
     use super::{build, spawn, ConnectorFactory, Followers, Log};
     use crate::host_config::{relay_socket, UserFolders};
@@ -143,7 +143,7 @@ mod lender {
     pub fn start_guest_ports(
         connect: &ConnectorFactory,
         user: &UserFolders,
-        stop: &Arc<AtomicBool>,
+        stop: &Stop,
         log: &Log,
     ) -> Vec<JoinHandle<()>> {
         let mut threads = Vec::new();
@@ -154,7 +154,7 @@ mod lender {
                 super::system_volume::OneVolume::default(),
             ));
             {
-                let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+                let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
                 let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
                 threads.extend(spawn("dsa-app-audio", &Arc::clone(&log), move || {
                     dsa_host_core::app_audio::follow(
@@ -176,13 +176,13 @@ mod lender {
                 }));
             }
             {
-                let stop = Arc::clone(stop);
+                let stop = stop.shared_flag();
                 let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
                 threads.extend(spawn("dsa-mac-volume", &Arc::clone(log), move || {
                     super::system_volume::follow(&volumes, &one, &stop)
                 }));
             }
-            let (stop, log) = (Arc::clone(stop), Arc::clone(log));
+            let (stop, log) = (stop.clone(), Arc::clone(log));
             let device: Arc<dyn dsa_host_core::audio::AudioDevice> =
                 Arc::new(super::audio::CoreAudio);
             threads.extend(spawn("dsa-audio", &Arc::clone(&log), move || {
@@ -197,7 +197,7 @@ mod lender {
         }
 
         if let Some(listener) = listen(user, dsa_host_core::video::VIDEO_PORT, "video", log) {
-            let (stop, log) = (Arc::clone(stop), Arc::clone(log));
+            let (stop, log) = (stop.clone(), Arc::clone(log));
             let decoders = Arc::new(super::video::VideoToolboxDecoders);
             threads.extend(spawn("dsa-video", &Arc::clone(&log), move || {
                 dsa_host_core::video::serve(listener, decoders, build("video"), stop, log)
@@ -206,7 +206,7 @@ mod lender {
 
         if let Some(listener) = listen(user, dsa_host_core::camera::CAMERA_PORT, "the cameras", log)
         {
-            let (stop, log) = (Arc::clone(stop), Arc::clone(log));
+            let (stop, log) = (stop.clone(), Arc::clone(log));
             let cameras = Arc::new(super::camera::MacCameras::new());
             threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
                 dsa_host_core::camera::serve(listener, cameras, build("camera"), stop, log)
@@ -219,7 +219,7 @@ mod lender {
             "the sensors",
             log,
         ) {
-            let (stop, log) = (Arc::clone(stop), Arc::clone(log));
+            let (stop, log) = (stop.clone(), Arc::clone(log));
             let sensors = Arc::new(super::sensors::MacSensors);
             threads.extend(spawn("dsa-sensors", &Arc::clone(&log), move || {
                 dsa_host_core::sensors::serve(listener, sensors, build("sensors"), stop, log)
@@ -235,12 +235,12 @@ mod lender {
     pub fn start_followers(
         connect: ConnectorFactory,
         which: Followers,
-        stop: &Arc<AtomicBool>,
+        stop: &Stop,
         log: &Log,
     ) -> Vec<JoinHandle<()>> {
         let mut threads = Vec::new();
         if which.location {
-            let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-location", &Arc::clone(&log), move || {
                 let mut provider = super::location::CoreLocation::new();
                 let line = move |line: &str| log(line);
@@ -254,14 +254,14 @@ mod lender {
             }));
         }
         if which.print {
-            let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
                 let print: super::print_jobs::Print = Arc::new(super::print::print);
                 super::print_jobs::serve(connector, print, stop, log)
             }));
         }
         if which.passkeys {
-            let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-passkeys", &Arc::clone(&log), move || {
                 let perform: super::passkey_ceremonies::Perform =
                     Arc::new(super::passkeys::perform);
@@ -269,25 +269,25 @@ mod lender {
             }));
         }
         if which.geocoding {
-            let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-geocode", &Arc::clone(&log), move || {
                 dsa_host_core::geocode::serve_follower(connector, stop, log)
             }));
         }
         if which.share {
-            let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-share", &Arc::clone(&log), move || {
                 super::share::serve(connector, stop, log)
             }));
         }
         if which.links {
-            let (connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-links", &Arc::clone(&log), move || {
                 super::links::follow(connector, &mut super::links::MacOpener, stop, log)
             }));
         }
         if which.settings {
-            let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (mut connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
             threads.extend(spawn("dsa-settings", &Arc::clone(&log), move || {
                 let mut source = super::settings::MacSettingsSource::new();
                 let line = move |line: &str| log(line);
@@ -301,7 +301,7 @@ mod lender {
             }));
         }
         if which.language {
-            let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-language", &Arc::clone(&log), move || {
                 use dsa_host_core::language::server::{serve, Backends};
                 use dsa_host_core::language::{SpeechRecognizer, SpeechSynthesizer, SpellChecker};
@@ -322,12 +322,12 @@ mod lender {
         if which.gamepads {
             let in_front = Arc::new(AtomicBool::new(false));
             {
-                let (in_front, stop) = (Arc::clone(&in_front), Arc::clone(stop));
+                let (in_front, stop) = (Arc::clone(&in_front), stop.shared_flag());
                 threads.extend(spawn("dsa-front", log, move || {
                     super::front::watch(in_front, stop)
                 }));
             }
-            let (mut connector, stop, log) = (connect(), Arc::clone(stop), Arc::clone(log));
+            let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-gamepads", &Arc::clone(&log), move || {
                 let mut source = super::gamepads::GameControllers::new();
                 let line = move |line: &str| log(line);

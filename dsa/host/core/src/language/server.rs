@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,7 +20,7 @@ use std::time::Duration;
 use dsa_protocol::control::{
     self, envelope::Body, RecognitionEventKind, SpeechOutcome, SpellingMistake, SpellingText,
 };
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::text::{speech_pieces, utf16_len};
 use super::{
@@ -29,7 +29,9 @@ use super::{
     MAX_PCM_PIECE, MAX_SPEAK_CHARS, MAX_SPELLING_CHARS, MAX_SPELLING_TEXTS, MAX_SUGGESTIONS,
     MAX_VOICES, PITCH_RANGE, RATE_RANGE,
 };
-use crate::host_api::HostApiClient;
+use crate::follower::{both_ways, wait};
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::queue::Bell;
 
 /// Where the server writes what it has to say: one line each.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
@@ -119,8 +121,8 @@ struct Active {
 
 /// Answers the guest's speech and spelling requests with the platform's services.
 pub struct LanguageServer {
-    out_tx: Sender<control::Envelope>,
-    out: Receiver<control::Envelope>,
+    out_tx: crate::queue::Sender<control::Envelope>,
+    out: crate::queue::Receiver<control::Envelope>,
     /// The stop of each text being spoken or waiting to be.
     speaking: Arc<Mutex<HashMap<u32, Arc<AtomicBool>>>>,
     speech: Worker<Box<dyn SpeechSynthesizer>>,
@@ -128,11 +130,16 @@ pub struct LanguageServer {
     spelling: Worker<Box<dyn SpellChecker>>,
 }
 
-fn send(out: &Sender<control::Envelope>, body: Body) {
+fn send(out: &crate::queue::Sender<control::Envelope>, body: Body) {
     let _ = out.send(control::Envelope { body: Some(body) });
 }
 
-fn done(out: &Sender<control::Envelope>, id: u32, outcome: SpeechOutcome, message: String) {
+fn done(
+    out: &crate::queue::Sender<control::Envelope>,
+    id: u32,
+    outcome: SpeechOutcome,
+    message: String,
+) {
     send(
         out,
         Body::SpeechDone(control::SpeechDone {
@@ -253,7 +260,7 @@ fn mistakes_of(found: Vec<Mistake>, length: usize, max: usize) -> SpellingText {
 impl LanguageServer {
     /// Starts the three services' threads.
     pub fn start(backends: Backends, log: Log) -> LanguageServer {
-        let (out_tx, out) = mpsc::channel();
+        let (out_tx, out) = crate::queue::channel();
         let Backends {
             speech,
             recognition,
@@ -614,27 +621,38 @@ impl LanguageServer {
 
 /// How long the client waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the client waits for a request before it sends answers again.
-const POLL: Duration = Duration::from_millis(10);
 /// How long the client waits before it connects again.
 const RETRY: Duration = Duration::from_secs(2);
 
+impl LanguageServer {
+    /// Where the services' answers wait to go out, for the thread that sends them.
+    fn outbox(&self) -> &crate::queue::Receiver<control::Envelope> {
+        &self.out
+    }
+}
+
 /// Serves the speech and spelling of the caller's Android through the local API until `stop`
 /// is set, with the platform's services in `backends`. A lost connection stops what was under
-/// way and is made again.
+/// way and is made again. The requests are read and the answers sent on two threads, each of
+/// which waits for its own with no time limit.
 pub fn serve(
     connector: &mut dyn Connector,
     build: &str,
     backends: Backends,
-    stop: &AtomicBool,
+    stop: &Stop,
     log: Log,
 ) {
     let server = LanguageServer::start(backends, Arc::clone(&log));
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
-            .and_then(|client| client.serve_language_services());
-        let mut stream = match stream {
+            .and_then(|client| client.serve_language_services())
+            .and_then(|stream| {
+                let closer = stream.closer()?;
+                let sender = stream.sender()?;
+                Ok((stream, closer, sender))
+            });
+        let (mut stream, closer, mut sender) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
@@ -651,38 +669,43 @@ pub fn serve(
         log("speech and spelling: serving Android's voices, speech recognition and spell checker");
         // An Android that asked before this client was there was told there are no voices.
         server.announce_voices();
-        'connected: while !stop.load(Ordering::Relaxed) {
-            match stream.next(POLL) {
-                Ok(Some(request)) => server.handle(request),
-                Ok(None) => {}
+        let bell = Bell::new();
+        server.outbox().ring(&bell);
+        let outbox = server.outbox();
+        let sending_log = Arc::clone(&log);
+        both_ways(
+            stop,
+            closer,
+            bell,
+            move || {
+                for answer in outbox.try_iter() {
+                    if let Err(why) = sender.send_language(&answer) {
+                        sending_log(&format!(
+                            "speech and spelling: the service connection ended: {why}"
+                        ));
+                        return false;
+                    }
+                }
+                true
+            },
+            || match stream.next(UNTIL_CLOSED) {
+                Ok(Some(request)) => {
+                    server.handle(request);
+                    true
+                }
+                Ok(None) => true,
                 Err(why) => {
-                    log(&format!(
-                        "speech and spelling: the service connection ended: {why}"
-                    ));
-                    break 'connected;
+                    if !stop.is_stopped() {
+                        log(&format!(
+                            "speech and spelling: the service connection ended: {why}"
+                        ));
+                    }
+                    false
                 }
-            }
-            for answer in server.answers(Duration::ZERO) {
-                if let Err(why) = stream.send(&answer) {
-                    log(&format!(
-                        "speech and spelling: the service connection ended: {why}"
-                    ));
-                    break 'connected;
-                }
-            }
-        }
+            },
+        );
         server.reset();
         wait(stop, RETRY);
     }
     server.reset();
-}
-
-/// Sleeps `time`, or less once `stop` is set.
-fn wait(stop: &AtomicBool, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < time && !stop.load(Ordering::Relaxed) {
-        thread::sleep(step);
-        waited += step;
-    }
 }

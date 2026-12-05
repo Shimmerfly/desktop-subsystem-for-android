@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::cacerts::{
@@ -247,7 +246,7 @@ impl Listener for Agent {
 fn fr28_android_trusts_the_root_certificates_the_host_added() {
     let dir = scratch("router");
     std::fs::write(dir.join("conscrypt").join("5ad8a5d6.0"), "Android's own").unwrap();
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let installer = installer(&dir);
     let router = Router::new(to_host, |_| Ok(())).on_host_certificates(move |certificates| {
         let wanted = if certificates.enabled {

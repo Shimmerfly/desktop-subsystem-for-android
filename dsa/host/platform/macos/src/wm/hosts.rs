@@ -23,7 +23,7 @@ use dsa_protocol::window_host::types::envelope::Body;
 use dsa_protocol::window_host::HandshakeError;
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, FrameSender, TransportError};
+use dsa_transport::{Connection, FrameSender, Stop, TransportError};
 
 use super::log;
 use super::manager::ManagerEvent;
@@ -112,7 +112,7 @@ pub fn listen(
     links: Links,
     events: Sender<ManagerEvent>,
     presenter: Arc<Presenter>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
 ) -> Result<(), String> {
     if let Some(folder) = socket.parent() {
         std::fs::create_dir_all(folder)
@@ -125,15 +125,23 @@ pub fn listen(
         .spawn(move || {
             let own = format!("uid:{}", current_uid());
             let mut next = 1u64;
-            while !stop.load(Ordering::Relaxed) {
-                let (connection, peer) = match listener.accept(Duration::from_millis(200)) {
+            // The accept sleeps until a window host connects; the stop ends it at once.
+            let _closing = stop.close_on_stop(listener.closer());
+            while !stop.is_stopped() {
+                let (connection, peer) = match listener.accept(None) {
                     Ok(accepted) => accepted,
-                    Err(TransportError::Timeout) => continue,
                     Err(error) => {
+                        if stop.is_stopped() {
+                            break;
+                        }
                         log(&format!(
                             "could not take an app window's connection: {error}"
                         ));
-                        thread::sleep(Duration::from_millis(200));
+                        if error == TransportError::Closed
+                            || stop.wait_timeout(Duration::from_millis(200))
+                        {
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -151,7 +159,7 @@ pub fn listen(
                     Arc::clone(&links),
                     events.clone(),
                     Arc::clone(&presenter),
-                    Arc::clone(&stop),
+                    stop.shared_flag(),
                 );
                 let _ = thread::Builder::new()
                     .name("dsa-wm-host".into())

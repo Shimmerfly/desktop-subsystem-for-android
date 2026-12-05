@@ -57,6 +57,18 @@ impl PromptProcess for FakeProgram {
     fn end(&mut self) {
         self.ended.store(true, Ordering::Relaxed);
     }
+
+    /// Ends the wait when the program would end, as the system tells of a real one's end.
+    fn close_on_exit(&mut self, closer: dsa_transport::Closer) -> Result<(), String> {
+        if let Some((after, _)) = self.ends {
+            let left = after.saturating_sub(self.started.elapsed());
+            thread::spawn(move || {
+                thread::sleep(left);
+                closer.close();
+            });
+        }
+        Ok(())
+    }
 }
 
 fn secret() -> String {

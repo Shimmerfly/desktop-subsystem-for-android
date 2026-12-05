@@ -108,6 +108,15 @@ impl LiveResizes {
         before != self.any()
     }
 
+    /// When the next live resize ends if no step comes before: what [`LiveResizes::expire`]
+    /// waits for. `None` while no window is resized live.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.last_step
+            .values()
+            .min()
+            .and_then(|step| step.checked_add(LIVE_RESIZE_EXPIRY))
+    }
+
     /// Ends every live resize, as when the guest starts again and has no task left.
     pub fn clear(&mut self) {
         self.last_step.clear();

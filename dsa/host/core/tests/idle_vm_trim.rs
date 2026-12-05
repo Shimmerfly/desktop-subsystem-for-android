@@ -1,7 +1,6 @@
 //! Emptying an idle VM's working set: every minute while no app window is open, never while one
 //! is, through the core's API with a fake VM and a fake Android.
 
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -85,7 +84,7 @@ struct FakeAndroid {
     state: Mutex<SessionState>,
     vm_id: String,
     tasks: Mutex<Vec<i32>>,
-    watchers: Mutex<Vec<Sender<TaskEvent>>>,
+    watchers: Mutex<Vec<dsa_host_core::queue::Sender<TaskEvent>>>,
 }
 
 impl FakeAndroid {
@@ -137,7 +136,7 @@ impl UserAndroid for FakeAndroid {
         (self.state() != SessionState::Stopped).then(|| self.vm_id.clone())
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = dsa_host_core::queue::channel();
         self.watchers.lock().unwrap().push(tx);
         let current = self
             .tasks
@@ -164,7 +163,7 @@ impl UserAndroid for FakeAndroid {
     }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
 }

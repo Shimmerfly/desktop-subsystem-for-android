@@ -30,6 +30,8 @@ pub struct ImageRestart {
     state: Mutex<State>,
     /// Set while a restart into a new image runs.
     restarting: AtomicBool,
+    /// Rung when what decides the question and the news below changes.
+    bells: crate::queue::Bells,
 }
 
 struct State {
@@ -64,6 +66,7 @@ impl Default for ImageRestart {
                 told: HashSet::new(),
             }),
             restarting: AtomicBool::new(false),
+            bells: crate::queue::Bells::default(),
         }
     }
 }
@@ -86,6 +89,13 @@ impl ImageRestart {
         if !on {
             state.asked = None;
         }
+        drop(state);
+        self.bells.ring();
+    }
+
+    /// Rings `bell` each time what decides the question and the news this keeps changes.
+    pub fn ring_on(&self, bell: &crate::queue::Bell) {
+        self.bells.add(bell.clone());
     }
 
     /// The image the running Android booted from, when known.
@@ -125,11 +135,14 @@ impl ImageRestart {
 
     /// Begins a restart. Returns false when one runs already.
     pub(crate) fn begin(&self) -> bool {
-        !self.restarting.swap(true, Ordering::SeqCst)
+        let began = !self.restarting.swap(true, Ordering::SeqCst);
+        self.bells.ring();
+        began
     }
 
     pub(crate) fn end(&self) {
         self.restarting.store(false, Ordering::SeqCst);
+        self.bells.ring();
     }
 
     /// The image the Android waits for now (`None`: none). A question or a request to restart
@@ -142,6 +155,8 @@ impl ImageRestart {
         if state.restart_now.as_deref() != version {
             state.restart_now = None;
         }
+        drop(state);
+        self.bells.ring();
     }
 
     /// Asks the user whether the Android restarts into `version` now, once for each version.
@@ -160,6 +175,8 @@ impl ImageRestart {
             AlertKind::Restart,
             version,
         ));
+        drop(state);
+        self.bells.ring();
         true
     }
 
@@ -194,6 +211,7 @@ impl ImageRestart {
             AlertKind::Applied,
             version,
         ));
+        self.bells.ring();
     }
 
     /// The question and the news the user's desktop has not been told yet.

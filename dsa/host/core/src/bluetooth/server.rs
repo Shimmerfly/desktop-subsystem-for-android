@@ -20,18 +20,16 @@
 //!   answered with an error, so no central waits on a stack that is gone.
 //! - A connection the stack waits for waits on the host's reconnection event until the stack
 //!   cancels it; a connection the stack cancelled that the host made anyway is let go.
-//! - [`serve`] waits for the guest's next message and for what the host reports on one
-//!   channel, so it wakes only when one of them says something.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body};
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::{
     address_text, assign_channels, cut, gatt_table, served_database, AdapterState, Address,
@@ -42,7 +40,9 @@ use super::{
     ATT_UNLIKELY_ERROR, MAX_ADVERTISING_DATA, MAX_ADVERTISING_SETS, MAX_CENTRAL_REQUESTS,
     MAX_DETAIL, MAX_LINKS, MAX_NAME, MAX_RFCOMM_PIECE, MAX_STREAMS, MAX_VALUE, MAX_WAITS,
 };
-use crate::host_api::HostApiClient;
+use crate::follower::wait;
+use crate::host_api::{HostApiClient, UNTIL_CLOSED};
+use crate::queue::Bell;
 
 /// Makes the host's Bluetooth when the guest starts to use it. An error is the state the guest
 /// is told instead: no adapter, or Bluetooth denied to DSA.
@@ -85,12 +85,6 @@ enum Inner {
     /// An advertising set started: the set, its number and the result.
     Advertising(u64, u32, u64, Result<Box<dyn Advertiser>, String>),
     Server(u64, ServerEvent),
-    /// One of the guest's messages, from [`serve`]'s reader.
-    Guest(Box<Body>),
-    /// The guest's connection ended, and why.
-    GuestGone(String),
-    /// [`Waker::wake`]: the loop looks at its stop flag.
-    Wake,
 }
 
 /// What a connect asked for, until it is answered.
@@ -156,8 +150,8 @@ pub struct BluetoothBridge {
     generation: u64,
     using: control::BluetoothUse,
     radio: Radio,
-    tx: Sender<Inner>,
-    rx: Receiver<Inner>,
+    tx: crate::queue::Sender<Inner>,
+    rx: crate::queue::Receiver<Inner>,
     links: BTreeMap<u32, Link>,
     connecting: usize,
     streams: BTreeMap<u32, Stream>,
@@ -185,14 +179,11 @@ pub struct BluetoothBridge {
     next_number: u64,
     /// Remote centrals' requests waiting for the guest's answer.
     central_requests: HashMap<u32, Respond>,
-    /// Why the guest's connection ended, once it has, and whether [`Waker::wake`] was called.
-    guest_gone: Option<String>,
-    woken: bool,
 }
 
 impl BluetoothBridge {
     pub fn new(make: Make, log: Log) -> BluetoothBridge {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::queue::channel();
         BluetoothBridge {
             connects: HashSet::new(),
             cancelled: HashSet::new(),
@@ -205,8 +196,6 @@ impl BluetoothBridge {
             advertisers: BTreeMap::new(),
             next_number: 0,
             central_requests: HashMap::new(),
-            guest_gone: None,
-            woken: false,
             make,
             host: None,
             generation: 0,
@@ -239,11 +228,6 @@ impl BluetoothBridge {
     /// Whether the guest's database is published, and how many advertising sets run.
     pub fn peripheral_state(&self) -> (bool, usize) {
         (self.server.is_some(), self.advertisers.len())
-    }
-
-    /// Hands what [`serve`]'s reader and [`Waker`] say to this bridge's own channel.
-    fn inbox(&self) -> Sender<Inner> {
-        self.tx.clone()
     }
 
     /// Runs `job` on the peripheral thread, which starts with the first.
@@ -1203,17 +1187,6 @@ impl BluetoothBridge {
         out
     }
 
-    /// Waits for whatever comes next: one of the guest's messages, what the host's Bluetooth
-    /// reports, or a wake. Returns what the guest is to be told.
-    fn wait_for_anything(&mut self) -> Vec<Body> {
-        let mut out = Vec::new();
-        if let Ok(inner) = self.rx.recv() {
-            self.took(inner, &mut out);
-        }
-        out.extend(self.take());
-        out
-    }
-
     /// Waits up to `timeout` for what comes back from the host's Bluetooth.
     pub fn wait(&mut self, timeout: Duration) -> Vec<Body> {
         let mut out = Vec::new();
@@ -1563,9 +1536,6 @@ impl BluetoothBridge {
                     }
                 }
             },
-            Inner::Guest(body) => out.extend(self.from_guest(*body)),
-            Inner::GuestGone(why) => self.guest_gone = Some(why),
-            Inner::Wake => self.woken = true,
         }
     }
 }
@@ -1612,150 +1582,109 @@ fn stream_writer(stream: u32, opened: Box<dyn RfcommStream>) -> Sender<Vec<u8>> 
 
 /// How long the server waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the server waits before it connects again, when the service was not there.
+/// How long the server waits before it connects again.
 const RETRY: Duration = Duration::from_secs(2);
 
-/// Wakes [`serve`] at once, wherever it waits, so it sees its stop flag: the window manager
-/// calls it when it stops.
-#[derive(Clone, Default)]
-pub struct Waker {
-    state: Arc<(Mutex<WakerState>, Condvar)>,
-}
-
-#[derive(Default)]
-struct WakerState {
-    woken: bool,
-    inbox: Option<Sender<Inner>>,
-}
-
-impl Waker {
-    pub fn new() -> Waker {
-        Waker::default()
-    }
-
-    /// Wakes the loop; it stays awake from now on.
-    pub fn wake(&self) {
-        let (state, changed) = &*self.state;
-        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-        state.woken = true;
-        if let Some(inbox) = &state.inbox {
-            let _ = inbox.send(Inner::Wake);
-        }
-        changed.notify_all();
-    }
-
-    fn woken(&self) -> bool {
-        self.state.0.lock().unwrap_or_else(|e| e.into_inner()).woken
-    }
-
-    /// Where a wake goes while a bridge runs.
-    fn deliver_to(&self, inbox: Option<Sender<Inner>>) {
-        let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.woken {
-            if let Some(inbox) = &inbox {
-                let _ = inbox.send(Inner::Wake);
-            }
-        }
-        state.inbox = inbox;
-    }
-
-    /// Sleeps `time`, or less once woken.
-    fn sleep(&self, time: Duration) {
-        let (state, changed) = &*self.state;
-        let state = state.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = changed
-            .wait_timeout_while(state, time, |state| !state.woken)
-            .unwrap_or_else(|e| e.into_inner());
+impl BluetoothBridge {
+    /// Rings `bell` each time something comes back from the host's Bluetooth, for a thread
+    /// that waits for it and for the guest at once.
+    pub fn ring_on_results(&self, bell: &Bell) {
+        self.rx.ring(bell);
     }
 }
 
-/// Serves the Bluetooth of the caller's Android through the local API until `stop` is set
-/// and `waker` woken, with the host's Bluetooth `make` makes while the Android uses it. A lost
-/// connection lets go of the host's Bluetooth and is made again.
+/// Serves the Bluetooth of the caller's Android through the local API until `stop` is set,
+/// with the host's Bluetooth `make` makes while the Android uses it. A lost connection lets
+/// go of the host's Bluetooth and is made again.
 ///
-/// The guest's messages are read on a thread of their own and handed to the bridge's channel,
-/// where what the host reports arrives too, so the loop sleeps until one of them says
-/// something.
-pub fn serve(
-    connector: &mut dyn Connector,
-    build: &str,
-    make: Make,
-    stop: &AtomicBool,
-    waker: &Waker,
-    log: Log,
-) {
+/// A thread of the connection's own waits for the guest's messages with no time limit; this
+/// thread, which holds the host's Bluetooth, sleeps until a message or a result rings it.
+pub fn serve(connector: &mut dyn Connector, build: &str, make: Make, stop: &Stop, log: Log) {
     let mut warned = false;
-    while !stop.load(Ordering::Relaxed) && !waker.woken() {
+    while !stop.is_stopped() {
         let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
-            .and_then(|client| client.serve_bluetooth());
-        let mut stream = match stream {
+            .and_then(|client| client.serve_bluetooth())
+            .and_then(|stream| {
+                let closer = stream.closer()?;
+                let sender = stream.sender()?;
+                Ok((stream, closer, sender))
+            });
+        let (mut stream, closer, mut sender) = match stream {
             Ok(stream) => stream,
             Err(why) => {
                 if !warned {
                     log(&format!("bluetooth: cannot serve Android yet: {why}"));
                     warned = true;
                 }
-                waker.sleep(RETRY);
+                wait(stop, RETRY);
                 continue;
             }
         };
         warned = false;
-        let Some(mut sender) = stream.sender() else {
-            log("bluetooth: the service connection cannot be shared between two threads");
-            waker.sleep(RETRY);
-            continue;
-        };
         let mut bridge = BluetoothBridge::new(Arc::clone(&make), Arc::clone(&log));
-        let inbox = bridge.inbox();
-        waker.deliver_to(Some(bridge.inbox()));
-        let reader = thread::Builder::new()
-            .name("dsa-bluetooth-guest".into())
-            .spawn(move || loop {
-                match stream.wait_next() {
-                    Ok(envelope) => {
-                        if let Some(body) = envelope.body {
-                            if inbox.send(Inner::Guest(Box::new(body))).is_err() {
+        let bell = Bell::new();
+        bridge.ring_on_results(&bell);
+        let (messages, received) = crate::queue::channel::<Result<control::Envelope, String>>();
+        received.ring(&bell);
+        let _closing = stop.close_on_stop(closer.clone());
+        let _ringing = stop.close_on_stop(bell.closer());
+        thread::scope(|scope| {
+            let reading = thread::Builder::new()
+                .name("dsa-bluetooth-in".into())
+                .spawn_scoped(scope, move || loop {
+                    match stream.next(UNTIL_CLOSED) {
+                        Ok(None) => {}
+                        Ok(Some(envelope)) => {
+                            if messages.send(Ok(envelope)).is_err() {
                                 return;
                             }
                         }
+                        Err(why) => {
+                            let _ = messages.send(Err(why.to_string()));
+                            return;
+                        }
                     }
-                    Err(why) => {
-                        let _ = inbox.send(Inner::GuestGone(why.to_string()));
-                        return;
+                });
+            if let Err(why) = reading {
+                log(&format!(
+                    "bluetooth: could not start the server's reader: {why}"
+                ));
+                return;
+            }
+            let mut seen = 0;
+            'connected: loop {
+                let mut out = Vec::new();
+                for message in received.try_iter() {
+                    match message {
+                        Ok(envelope) => {
+                            if let Some(body) = envelope.body {
+                                out.extend(bridge.from_guest(body));
+                            }
+                        }
+                        Err(why) => {
+                            if !stop.is_stopped() {
+                                log(&format!("bluetooth: the service connection ended: {why}"));
+                            }
+                            break 'connected;
+                        }
                     }
                 }
-            });
-        if let Err(why) = reader {
-            log(&format!(
-                "bluetooth: could not start reading the service: {why}"
-            ));
-            waker.deliver_to(None);
-            waker.sleep(RETRY);
-            continue;
-        }
-        'connected: loop {
-            let out = bridge.wait_for_anything();
-            for body in out {
-                let envelope = control::Envelope { body: Some(body) };
-                if let Err(why) = sender.send(&envelope) {
-                    log(&format!("bluetooth: the service connection ended: {why}"));
-                    break 'connected;
+                out.extend(bridge.take());
+                for body in out {
+                    let envelope = control::Envelope { body: Some(body) };
+                    if let Err(why) = sender.send_bluetooth(&envelope) {
+                        log(&format!("bluetooth: the service connection ended: {why}"));
+                        break 'connected;
+                    }
+                }
+                if !bell.wait(&mut seen) {
+                    break;
                 }
             }
-            if let Some(why) = &bridge.guest_gone {
-                log(&format!("bluetooth: the service connection ended: {why}"));
-                break 'connected;
-            }
-            if bridge.woken {
-                break 'connected;
-            }
-        }
-        waker.deliver_to(None);
+            // The reader ends with the connection.
+            closer.close();
+        });
         drop(bridge);
-        // The reader ends once the connection does.
-        drop(sender);
-        if !stop.load(Ordering::Relaxed) {
-            waker.sleep(RETRY);
-        }
+        wait(stop, RETRY);
     }
 }

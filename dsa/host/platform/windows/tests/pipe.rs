@@ -55,7 +55,7 @@ fn pr5_the_service_learns_the_clients_user_from_windows() {
     let _client = NamedPipeConnector { name }
         .connect(Duration::from_secs(5))
         .unwrap();
-    let (_, peer) = listener.accept(Duration::from_secs(5)).unwrap();
+    let (_, peer) = listener.accept(Some(Duration::from_secs(5))).unwrap();
     let expected = dsa_host_windows::pipe::current_user_sid().unwrap();
     assert_eq!(peer.user, expected);
 }
@@ -67,7 +67,7 @@ fn fr17_the_service_learns_whether_the_client_is_an_administrator() {
     let _client = NamedPipeConnector { name }
         .connect(Duration::from_secs(5))
         .unwrap();
-    let (_, peer) = listener.accept(Duration::from_secs(5)).unwrap();
+    let (_, peer) = listener.accept(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(
         peer.administrator,
         dsa_host_windows::pipe::current_process_is_administrator()
@@ -93,7 +93,7 @@ fn pr5_an_invalid_security_descriptor_is_refused() {
 fn pr1_a_pipe_sends_from_a_clone_while_another_thread_receives() {
     let (mut listener, mut connector) = pipe_pair();
     let mut near = connector.connect(Duration::from_secs(5)).unwrap();
-    let mut far = listener.accept(Duration::from_secs(5)).unwrap();
+    let mut far = listener.accept(Some(Duration::from_secs(5))).unwrap();
     let mut sender = near
         .try_clone_sender()
         .expect("a pipe can share its handle");

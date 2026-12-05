@@ -1,7 +1,6 @@
 //! When the daemon asks init to drop the guest's caches so free page reporting can hand the
 //! memory back to the host.
 
-use std::sync::mpsc;
 use std::time::Duration;
 
 use dsa_guest_channeld::reclaim::{MemInfo, Reason, ReclaimPolicy, Reclaimer, RECLAIM_PROPERTY};
@@ -66,7 +65,7 @@ fn anon_only(anon: u64) -> MemInfo {
 
 #[test]
 fn nfr1_minimized_tasks_do_not_hold_the_idle_reclaim_back() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     router
         .from_guest(
@@ -102,7 +101,7 @@ fn frame(body: Body) -> Vec<u8> {
 
 #[test]
 fn nfr2_the_router_counts_the_open_tasks_the_reclaim_waits_for() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     let agent = Peer(10);
     assert_eq!(router.task_count(), 0);
@@ -409,7 +408,7 @@ fn nfr2_steady_use_refaults_still_raise_the_target_after_the_boot() {
 
 #[test]
 fn nfr2_the_router_remembers_whether_the_host_is_short_of_memory() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     assert!(!router.host_memory_low());
     router.from_host(&frame(Body::HostMemory(HostMemory { low: true })));
@@ -908,7 +907,7 @@ fn nfr2_the_close_reclaim_starts_when_the_apps_processes_have_exited() {
 
 #[test]
 fn nfr2_the_router_names_each_app_whose_last_task_ended() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     let agent = Peer(10);
     for (task_id, package) in [
@@ -1184,7 +1183,7 @@ fn nfr2_a_minimized_task_counts_less_than_a_shown_one() {
 
 #[test]
 fn nfr2_the_router_counts_the_shown_tasks() {
-    let (to_host, _host) = mpsc::channel();
+    let (to_host, _host) = dsa_guest_channeld::to_host::channel();
     let router = Router::new(to_host, |_| Err("no agent here".to_string()));
     for task_id in [1, 2] {
         router

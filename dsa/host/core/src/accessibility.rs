@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::mpsc::Receiver;
+
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
@@ -1741,7 +1741,7 @@ impl ClientDemand {
 /// the watch is dropped. Dropping the last watch of a task tells the guest to stop reading it.
 pub struct AccessibilityWatch {
     /// The trees and action results the guest sends for the task.
-    pub updates: Receiver<GuestAccessibility>,
+    pub updates: crate::queue::Receiver<GuestAccessibility>,
     on_end: Option<Box<dyn FnOnce() + Send>>,
     on_listening: Option<Box<dyn Fn(bool) + Send>>,
 }
@@ -1749,7 +1749,7 @@ pub struct AccessibilityWatch {
 impl AccessibilityWatch {
     /// A watch that receives on `updates` and runs `on_end` once it is dropped.
     pub fn new(
-        updates: Receiver<GuestAccessibility>,
+        updates: crate::queue::Receiver<GuestAccessibility>,
         on_end: impl FnOnce() + Send + 'static,
     ) -> AccessibilityWatch {
         AccessibilityWatch {

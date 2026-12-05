@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control::envelope::Body;
-use dsa_transport::{Connection, FrameSender, TransportError};
+use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 /// The guest's side of the control channel, past the settings the session sends each time the
 /// guest connects: the host's root certificates and whether backup is on. Their own tests read
@@ -36,5 +36,9 @@ impl Connection for PastConnectSettings {
 
     fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
         self.0.try_clone_sender()
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.0.closer()
     }
 }

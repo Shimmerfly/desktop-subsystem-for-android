@@ -2281,7 +2281,7 @@ mod tests {
         use dsa_transport::{memory, Connector, Listener};
         let (mut listener, mut connector) = memory::pair();
         let mut host_end = connector.connect(Duration::from_secs(5)).unwrap();
-        let mut manager_end = listener.accept(Duration::from_secs(5)).unwrap();
+        let mut manager_end = listener.accept(Some(Duration::from_secs(5))).unwrap();
         let manager = std::thread::spawn(move || {
             let attach =
                 accept_window_host(&mut *manager_end, "wm", Duration::from_secs(5)).unwrap();

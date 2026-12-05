@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::bluetooth::server::{self, Log, Make, Waker};
+use dsa_host_core::bluetooth::server::{self, Log, Make};
 use dsa_host_core::bluetooth::{
     advertised_services, sdp_rfcomm_channel, AdapterState, Address, AddressType, Advertisement,
     Advertiser, CentralAsk, CentralRequest, ClassicDevice, EventSink, Failure, GattCharacteristic,
@@ -87,11 +87,10 @@ const UNKNOWN_RSSI: i32 = -70;
 /// The most bytes read from an RFCOMM connection at once.
 const RFCOMM_READ: u32 = 4096;
 
-/// Serves the Bluetooth of the user's Android until `stop` is set and `waker` woken.
+/// Serves the Bluetooth of the user's Android until `stop`.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
-    waker: Waker,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     // This thread stays in the multithreaded apartment while it serves, so the apartment, and
@@ -100,7 +99,7 @@ pub fn serve(
     let log: Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
     let make: Make =
         Arc::new(|| WindowsBluetooth::open().map(|host| Arc::new(host) as Arc<dyn HostBluetooth>));
-    server::serve(&mut *connector, BUILD, make, &stop, &waker, log);
+    server::serve(&mut *connector, BUILD, make, &stop, log);
 }
 
 /// COM for the calling thread, in the multithreaded apartment, while it lives.

@@ -22,7 +22,7 @@ use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
 use dsa_host_core::memory::growth_failed_line;
-use dsa_host_core::session::{GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
@@ -760,7 +760,7 @@ impl AndroidVmLauncher {
         let vm_id = system
             .runtime_id(CALL_TIMEOUT)
             .map_err(|e| format!("the Android VM started but its ID could not be read: {e}"))?;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm_id);
+        self.vm_id.set(Some(vm_id));
         self.find_picture_region(&system, config);
         // After the pictures', which starts the list afresh.
         self.find_graphics_region(&system, config);
@@ -778,8 +778,7 @@ impl AndroidVmLauncher {
     /// The running VM's ID, which the control channel's Hyper-V sockets are bound to.
     pub fn runtime_id(&self) -> Result<Guid, String> {
         self.vm_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .get()
             .ok_or_else(|| "the Android VM is not running".to_string())
     }
 }
@@ -1024,7 +1023,7 @@ impl GuestLauncher for AndroidVmLauncher {
         }
         self.system = None;
         self.memory_base = None;
-        *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.vm_id.set(None);
         // The VM no longer maps the picture section; it goes once the window manager lets
         // its view go too.
         self.shared_memory.clear();
@@ -1048,6 +1047,17 @@ impl GuestLauncher for AndroidVmLauncher {
         system
             .wait_exited(Duration::ZERO)
             .then(|| "the Android VM exited by itself".to_string())
+    }
+
+    /// HCS reports the VM's exit as an event, which the session hears at once.
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        match self.system.as_ref() {
+            Some(system) => {
+                system.on_exit(Box::new(move || exit.ended()));
+                true
+            }
+            None => false,
+        }
     }
 
     /// A start that returned an error never ran the guest: HCS or HCN refused the VM, or its

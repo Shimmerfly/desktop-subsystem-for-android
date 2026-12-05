@@ -74,7 +74,7 @@ pub use provider::CoreLocation;
 
 #[cfg(target_os = "macos")]
 mod provider {
-    use std::sync::mpsc::Sender;
+    use dsa_host_core::queue::Sender;
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 

@@ -292,7 +292,7 @@ mod tests {
             inner: connector,
         };
         let manager = std::thread::spawn(move || {
-            let mut end = listener.accept(Duration::from_secs(5)).unwrap();
+            let mut end = listener.accept(Some(Duration::from_secs(5))).unwrap();
             let attach = accept_window_host(&mut *end, "wm", Duration::from_secs(5)).unwrap();
             answer_attached(&mut *end, Some([9; 8])).unwrap();
             attach

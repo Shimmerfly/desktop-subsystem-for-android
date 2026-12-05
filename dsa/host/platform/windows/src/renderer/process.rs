@@ -317,7 +317,7 @@ fn serve_port(
         .spawn(move || {
             let mut reported = false;
             loop {
-                match listener.accept(Duration::from_millis(200)) {
+                match listener.accept(None) {
                     Ok(connection) => {
                         reported = false;
                         let renderer = Arc::clone(&renderer);
@@ -330,7 +330,6 @@ fn serve_port(
                                 }
                             });
                     }
-                    Err(TransportError::Timeout) => {}
                     Err(error) => {
                         if !reported {
                             link.note(&format!(
@@ -338,6 +337,11 @@ fn serve_port(
                                  {error}"
                             ));
                             reported = true;
+                        }
+                        // A listener that reports itself closed takes nothing more; any other
+                        // failure is tried again a moment later.
+                        if error == TransportError::Closed {
+                            return;
                         }
                         thread::sleep(Duration::from_millis(500));
                     }
@@ -532,7 +536,7 @@ pub fn run(args: &[String]) -> ! {
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
-    let vm: VmIdSlot = Arc::default();
+    let vm = VmIdSlot::default();
     let mut served = ServedVm::new();
     for (kind, port) in [
         (GraphicsStreamKind::Command, start.command_port),
@@ -540,7 +544,7 @@ pub fn run(args: &[String]) -> ! {
     ] {
         serve_port(
             Arc::clone(&adapter),
-            Arc::clone(&vm),
+            vm.clone(),
             kind,
             port,
             Arc::clone(&link),
@@ -603,7 +607,7 @@ fn wait_to_be_taken_over(
         if left.is_zero() {
             return None;
         }
-        let mut connection = match listener.accept(left.min(Duration::from_millis(500))) {
+        let mut connection = match listener.accept(Some(left)) {
             Ok((connection, _)) => connection,
             Err(TransportError::Timeout) => continue,
             Err(_) => return None,
@@ -691,7 +695,7 @@ fn serve_window_manager(
                         }
                     }
                 };
-                *vm.lock().unwrap_or_else(|e| e.into_inner()) = id;
+                vm.set(id);
             }
             Body::ForgetDisplay(forget) => {
                 DisplayPresenter::forget_display(&**adapter, forget.display_id);
