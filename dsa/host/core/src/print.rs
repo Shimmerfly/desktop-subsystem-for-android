@@ -439,8 +439,10 @@ impl Assembler {
         Assembler::default()
     }
 
-    /// The memory this boot's guest shares for print documents, or `None` when it shares none.
-    /// Slots of the boot before are forgotten: that guest writes nothing any more. The same
+    /// The memory this boot's guest shares for print documents, or `None` when it shares none
+    /// (and when the guest stops, so the memory goes with it). Slots of the boot before are
+    /// forgotten: that guest writes nothing any more, and a document a window manager still
+    /// reads lies in its own view, which keeps the memory. The same
     /// region again (the control daemon connected again within a boot) keeps its slots, since
     /// the window manager may still read some.
     pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>) {

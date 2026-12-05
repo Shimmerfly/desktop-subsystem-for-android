@@ -8680,6 +8680,9 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
+        // The guest writes no slot any more: the session lets the print documents' memory go,
+        // so the launcher's section closes with the VM and its commit goes back.
+        self.prints().set_region(None);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());
