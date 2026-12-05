@@ -1187,6 +1187,55 @@ fn fr2_the_sparse_disk_setting_and_shared_memory_follow_the_build() {
 }
 
 #[test]
+fn nfr9_a_host_side_attach_of_the_users_disk_passes_the_sparse_flag_on_builds_that_know_it() {
+    use dsa_host_windows::vm::{
+        user_disk_open_flags, OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS,
+    };
+    // virtdisk.h: "Open the backing store even if it is a sparse file, on any file system."
+    assert_eq!(OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS, 0x400);
+    for build in [22000, 22621, 26100, 26300] {
+        assert_eq!(
+            user_disk_open_flags(Some(build)),
+            OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS,
+            "build {build} opens the disk with the sparse file support"
+        );
+    }
+    // An older virtdisk refuses a flag it does not know, so nothing is passed there.
+    for build in [Some(19041), Some(19045), Some(20348), None] {
+        assert_eq!(user_disk_open_flags(build), 0, "build {build:?}");
+    }
+}
+
+#[test]
+fn nfr9_a_build_that_does_not_know_the_sparse_flag_never_makes_the_disk_sparse() {
+    use dsa_host_windows::vm::{sparse_disk_files_supported, user_disk_open_flags};
+    for build in [Some(19041), Some(19045), Some(20348), None] {
+        assert!(
+            !sparse_disk_files_supported(build),
+            "build {build:?} keeps the disk a plain file"
+        );
+    }
+    // Wherever the disk is made sparse, HCS attaches it sparse and every host-side open passes
+    // the flag: the three always agree.
+    for build in [19045, 20348, 21999, 22000, 22631, 26100, 26300] {
+        let sparse = sparse_disk_files_supported(Some(build));
+        assert_eq!(
+            sparse,
+            sparse_files_setting_supported(build),
+            "build {build}"
+        );
+        assert_eq!(
+            sparse,
+            user_disk_open_flags(Some(build)) != 0,
+            "build {build}"
+        );
+        let mut vm = config();
+        vm.fit_to_build(build, 0);
+        assert_eq!(vm.always_allow_sparse_files, sparse, "build {build}");
+    }
+}
+
+#[test]
 fn pr3_the_gpu_assignment_request_gives_the_vm_every_host_gpu() {
     use dsa_host_windows::vm::{gpu_assignment_request, GPU_RESOURCE_PATH};
     let request: Value = serde_json::from_str(&gpu_assignment_request()).unwrap();
