@@ -136,6 +136,11 @@
 (allow dsa_channeld dsa_video_pictures_prop (property_service (set)))
 (allow dsa_channeld dsa_video_pictures_prop (file (read open getattr map)))
 
+; The same for the memory the host shares for print documents: vendor.dsa.print_documents (its
+; type, dsa_print_documents_prop, is in memory.cil), which only the daemon may set.
+(allow dsa_channeld dsa_print_documents_prop (property_service (set)))
+(allow dsa_channeld dsa_print_documents_prop (file (read open getattr map)))
+
 ; The same for the graphics memory the host shares: vendor.dsa.graphics_memory (its type,
 ; dsa_graphics_memory_prop, is in memory.cil), which only the daemon may set.
 (allow dsa_channeld dsa_graphics_memory_prop (property_service (set)))

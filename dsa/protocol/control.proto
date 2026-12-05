@@ -2139,7 +2139,9 @@ message VideoSlotReturned {
 // names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
 // (which the guest only reads: the renderer's table of which part of the other each guest process
 // may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-// copies); the guest hands the kernel both at once.
+// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
 message GuestSharedMemory {
   string name = 1;
   uint64 guest_physical_address = 2;
@@ -2159,8 +2161,8 @@ message VideoError {
   string error = 1;
 }
 
-// The sensor port: the host's motion and light sensors, shown to the guest by its sensors
-// HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
+// The sensor port: the host's motion, light and environment sensors, shown to the guest by
+// its sensors HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
 // HelloAccepted and then a SensorList. The host runs a sensor only while the HAL has it on
 // (SensorActivate), and stops every sensor when the connection ends.
 
@@ -2176,6 +2178,17 @@ enum SensorKind {
   SENSOR_KIND_ROTATION_VECTOR = 3;
   // Illuminance, in lux.
   SENSOR_KIND_LIGHT = 4;
+  // The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+  // calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+  SENSOR_KIND_MAGNETIC_FIELD = 5;
+  // Air pressure, in hectopascals.
+  SENSOR_KIND_PRESSURE = 6;
+  // The distance to the nearest object, in centimetres. A sensor that only knows near or far
+  // gives 0 for near and its max_range for far.
+  SENSOR_KIND_PROXIMITY = 7;
+  // The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+  // flat open, 360 folded all the way back.
+  SENSOR_KIND_HINGE_ANGLE = 8;
 }
 
 // One sensor this computer has. `max_range` and `resolution` are in the kind's units;
@@ -3141,10 +3154,28 @@ enum PrintOutcome {
   PRINT_OUTCOME_FAILED = 3;
 }
 
-// Guest to host, from the agent's print service: a print job an app queued, whose document
-// follows as PrintJobChunk pieces in order. The document is a PDF of `size` bytes, at most
-// 128 MiB. The host shows its print dialog once the whole document has arrived, and answers
-// with PrintJobResult. The settings are what the user chose in Android's print dialog.
+// How the printer prints on both sides of the paper.
+enum PrintDuplex {
+  // One side only.
+  PRINT_DUPLEX_NONE = 0;
+  // Both sides, turned on the long edge.
+  PRINT_DUPLEX_LONG_EDGE = 1;
+  // Both sides, turned on the short edge.
+  PRINT_DUPLEX_SHORT_EDGE = 2;
+}
+
+// A run of pages, numbered from 0, both ends included.
+message PrintPageRange {
+  uint32 first = 1;
+  uint32 last = 2;
+}
+
+// Guest to host, from the agent: an app started printing. Android's own print screen is not
+// shown: the host opens its print dialog at once, where the user picks the printer, copies,
+// pages and paper and sees the preview. The host asks for the document with PrintLayout, as
+// often as the user's choices change what the app lays out, and ends the job with
+// PrintJobResult. The guest ends it with PrintJobCancel when the app or the user cancels it
+// there.
 message PrintJob {
   // The agent's number for the job, unique while the agent's connection lasts.
   uint32 job_id = 1;
@@ -3153,35 +3184,87 @@ message PrintJob {
   string app_label = 3;
   // The document's name, as the app gave it.
   string document_name = 4;
-  uint64 size = 5;
-  // The document's pages; 0 when the app did not say.
-  uint32 page_count = 6;
-  uint32 copies = 7;
-  bool color = 8;
-  bool duplex = 9;
-  bool landscape = 10;
-  // The paper's size, in thousandths of an inch; 0 when unknown.
-  uint32 media_width_mils = 11;
-  uint32 media_height_mils = 12;
 }
 
-// Guest to host: one piece of a print job's document. Pieces come in order, each at most
-// 256 KiB, and the one that reaches the job's size ends it.
+// Host to guest: lay the job's document out for these settings and write these pages. The
+// agent passes them to the app's layout and write calls and answers with PrintDocument, or
+// with PrintLayoutFailed. A newer PrintLayout for the same job replaces one still under way,
+// which the agent cancels in the app.
+//
+// When the host shares memory with the guest for print documents (GuestSharedMemory named
+// "print_documents"), the layout names a slot of it: the agent writes the app's PDF there, once,
+// and the host reads it where it lies, so the document crosses the channel without a copy. The
+// slot is the guest's to write until the agent answers this layout, once, with PrintDocument or
+// PrintLayoutFailed (a layout a newer one replaced is answered too), or cancels its job with
+// PrintJobCancel, or its connection ends; only then does the host hand the slot out again.
+message PrintLayout {
+  uint32 job_id = 1;
+  // The host's number for this layout, rising within the job; the answer carries it.
+  uint32 layout_id = 2;
+  // The paper's size as it stands upright, in thousandths of an inch.
+  uint32 media_width_mils = 3;
+  uint32 media_height_mils = 4;
+  // The paper is turned on its side.
+  bool landscape = 5;
+  bool color = 6;
+  PrintDuplex duplex = 7;
+  // The printer's resolution, in dots per inch; 0 when the host does not know it.
+  uint32 dpi = 8;
+  // True while the user looks at the preview; false for the document that is printed.
+  bool preview = 9;
+  // The pages to write; empty for every page.
+  repeated PrintPageRange pages = 10;
+  // The slot for the document: `slot_length` bytes from `slot_offset` of the shared region whose
+  // header carries `region_id`. A `slot_length` of 0 names no slot, and the document comes in
+  // PrintJobChunk pieces.
+  uint64 region_id = 11;
+  uint64 slot_offset = 12;
+  uint64 slot_length = 13;
+}
+
+// Guest to host: the document the app wrote for a PrintLayout. It is a PDF of `size` bytes, at
+// most 128 MiB. When `in_slot` is true it lies at the start of the slot the layout named and no
+// pieces follow; otherwise its PrintJobChunk pieces follow in order.
+message PrintDocument {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  uint64 size = 3;
+  // How many pages the whole document has, as the app's layout said; 0 when it did not say.
+  uint32 page_count = 4;
+  // The pages of the whole document the PDF holds, in order; empty when it holds every page.
+  repeated PrintPageRange written = 5;
+  // The PDF lies in the layout's slot.
+  bool in_slot = 6;
+}
+
+// Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+// one that reaches the document's size ends it.
 message PrintJobChunk {
   uint32 job_id = 1;
   uint64 offset = 2;
   bytes data = 3;
+  uint32 layout_id = 4;
 }
 
-// Guest to host: the job was canceled in Android, by the app or the user, before the host
-// answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
-// sends no result for it.
+// Guest to host: the app could not lay out or write the document for a PrintLayout; the
+// message is the app's reason. The job stays open: the user may change the settings, or
+// cancel.
+message PrintLayoutFailed {
+  uint32 job_id = 1;
+  uint32 layout_id = 2;
+  string message = 3;
+}
+
+// Guest to host: the job was canceled in Android, by the app or the user, or the app went
+// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+// agent also sends it once a job the host answered has ended with the app. Either way it says
+// the agent writes no slot of the job any more.
 message PrintJobCancel {
   uint32 job_id = 1;
 }
 
-// Host to guest: what became of a print job. The agent ends the job in Android's print
-// spooler the same way: completed, canceled, or failed with the message.
+// Host to guest: what became of a print job. The agent ends it with the app: the app hears
+// that printing is over, and the job ends printed, canceled, or failed with the message.
 message PrintJobResult {
   uint32 job_id = 1;
   PrintOutcome outcome = 2;
@@ -4032,6 +4115,9 @@ message Envelope {
     PrintJobChunk print_job_chunk = 221;
     PrintJobCancel print_job_cancel = 222;
     PrintJobResult print_job_result = 223;
+    PrintLayout print_layout = 224;
+    PrintDocument print_document = 225;
+    PrintLayoutFailed print_layout_failed = 226;
     GuestMemoryPressure guest_memory_pressure = 141;
     LocationRequest location_request = 200;
     LocationStatus location_status = 201;

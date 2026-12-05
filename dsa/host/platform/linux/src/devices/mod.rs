@@ -11,6 +11,7 @@
 //! cameras            Video4Linux2, else the camera portal through PipeWire
 //! location           GeoClue2, on the system bus
 //! sensors            the kernel's IIO devices, and iio-sensor-proxy for the light level
+//!                    and the proximity sensor
 //! printing           the print portal's dialog, else CUPS' lp
 //! folders            the XDG user folders, opened with the user's own rights
 //! settings           the time zone, the locale, and the portal's appearance settings
@@ -38,6 +39,7 @@ pub mod audio;
 pub mod camera;
 pub mod dbus;
 pub mod file_share;
+pub mod iio_buffer;
 pub mod language;
 pub mod links;
 pub mod location;
@@ -236,7 +238,7 @@ pub fn start_followers(
         let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
             let printer: Arc<dyn print::Printer> = Arc::new(print::DesktopPrinter);
-            print::serve(connector, printer, print::default_spool_dir(), stop, log)
+            print::serve(connector, printer, stop, log)
         }));
     }
     if which.links {

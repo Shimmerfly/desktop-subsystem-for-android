@@ -509,7 +509,8 @@ mod daemon {
     #[cfg(target_os = "android")]
     fn map_shared_memory(region: &dsa_protocol::control::GuestSharedMemory) {
         use dsa_guest_channeld::shared_memory::{
-            property_value, GraphicsRegions, GRAPHICS_PROPERTY, PROPERTY,
+            print_property_value, property_value, GraphicsRegions, GRAPHICS_PROPERTY,
+            PRINT_PROPERTY, PROPERTY,
         };
         // The graphics memory comes as two regions, which the kernel takes in one value.
         if GraphicsRegions::is_graphics(region) {
@@ -529,6 +530,17 @@ mod daemon {
                         )
                     }
                 }
+            }
+            return;
+        }
+        if let Some(value) = print_property_value(region) {
+            match set_property(PRINT_PROPERTY, &value) {
+                Ok(()) => say!(
+                    "the host shares {} MiB for print documents at {:#x}",
+                    region.length >> 20,
+                    region.guest_physical_address
+                ),
+                Err(why) => say!("print documents come through the control channel: {why}"),
             }
             return;
         }
@@ -1384,9 +1396,21 @@ mod daemon {
     /// reads. init runs it once, early in boot, as KeyMint's user (`dsa-channeld.rc`).
     fn keymint_key() -> i32 {
         use dsa_guest_channeld::keymint_key::{self, Retry};
-        let secret = std::fs::read_to_string(DEFAULT_BOOTCONFIG)
-            .ok()
-            .and_then(|text| secret_from_bootconfig(&text));
+        let bootconfig = std::fs::read_to_string(DEFAULT_BOOTCONFIG).ok();
+        let secret = bootconfig.as_deref().and_then(secret_from_bootconfig);
+        // Before the key file, which KeyMint waits for, so KeyMint finds it when it applies.
+        let upgrade = bootconfig
+            .as_deref()
+            .is_some_and(keymint_key::unlocked_boot_keys_from_bootconfig);
+        let dir = std::path::Path::new(keymint_key::DIR);
+        if let Err(error) = keymint_key::store_unlocked_boot_keys(dir, upgrade) {
+            say!(
+                "KeyMint is not told whether it may upgrade the keys made before the images \
+                 were signed ({error}); it upgrades none"
+            );
+        } else if upgrade {
+            say!("KeyMint may upgrade the keys made before the images were signed");
+        }
         let hello = local_hello(
             Role::Guest,
             concat!("dsa-channeld ", env!("CARGO_PKG_VERSION"), " (keymint)"),
@@ -1399,7 +1423,7 @@ mod daemon {
             &mut connector,
             &hello,
             secret.as_ref(),
-            std::path::Path::new(keymint_key::DIR),
+            dir,
             &Retry::default(),
             &|line: &str| say!("{line}"),
         )

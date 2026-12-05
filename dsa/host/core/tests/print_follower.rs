@@ -2,15 +2,17 @@
 //! timer, and a job that finishes is reported at once, over the local API's in-memory pair.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::host_api_conformance::{
-    sample_print_job, FakeAndroid, FakeAndroids, RunningService,
+    sample_print_request, FakeAndroid, FakeAndroids, RunningService,
 };
 use dsa_host_core::print::{PrintEvent, PrintOutcome};
-use dsa_host_core::print_follower::{follow_print_jobs, PrintFollowing, PrintLog, PrintRun};
+use dsa_host_core::print_follower::{
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRegions, PrintRun,
+};
 use dsa_transport::{local, Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -92,16 +94,23 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
     let following = {
         let (stop, waits, printed) = (stop.clone(), Arc::clone(&waits), Arc::clone(&printed));
         thread::spawn(move || {
-            let mut connector = Counting {
+            let connect: PrintConnect = Arc::new(Mutex::new(Box::new(Counting {
                 inner: Box::new(connector),
                 waits,
-            };
-            let run: PrintRun = Arc::new(move |_, _| {
+            })));
+            let run: PrintRun = Arc::new(move |_| {
                 printed.fetch_add(1, Ordering::SeqCst);
                 PrintOutcome::Printed
             });
             let log: PrintLog = Arc::new(|_: &str| {});
-            follow_print_jobs(&mut connector, &FOLLOWING, &run, &stop, &log);
+            follow_print_jobs(
+                connect,
+                &FOLLOWING,
+                &run,
+                &stop,
+                &log,
+                PrintRegions::none(),
+            );
         })
     };
     let android = the_android(&androids);
@@ -117,7 +126,7 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
     );
 
     // A job is printed, and what became of it reaches Android without waiting for a timer.
-    let job = sample_print_job(7, 2000);
+    let job = sample_print_request(7);
     let deadline = Instant::now() + WAIT;
     while !android.print(PrintEvent::Job(job.clone())) {
         assert!(Instant::now() < deadline, "nobody took the print job");

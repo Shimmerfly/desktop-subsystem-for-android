@@ -1,16 +1,40 @@
 //! The computer's sensors for the apps in the guest: the kernel's IIO devices, and
 //! iio-sensor-proxy where the kernel's are not readable.
 //!
-//! A convertible or tablet carries an accelerometer, often a gyroscope, a light sensor and a
-//! fused orientation, which the kernel shows under `/sys/bus/iio/devices`. Each is read in
-//! the units IIO gives once its scale and offset are applied (m/s^2, rad/s, lux, a unit
-//! quaternion), turned by the mount matrix the firmware gives so its axes are the screen's,
-//! and handed on in the host's units, which the core turns into Android's. A sensor is read
-//! only while an app in the guest listens to it.
+//! A convertible or tablet carries an accelerometer, often a gyroscope, a light sensor, a
+//! magnetometer, a fused orientation, sometimes a barometer and, on some convertibles, a hinge
+//! angle sensor, which the kernel shows under `/sys/bus/iio/devices`. Each is read in the
+//! units IIO gives once its scale and offset are applied (m/s^2, rad/s, lux, a unit
+//! quaternion, gauss, kilopascals, radians), turned by the mount matrix the firmware gives so
+//! its axes are the screen's, and handed on in the host's units, which the core turns into
+//! Android's. A sensor runs only while an app in the guest listens to it.
+//!
+//! An IIO device tells a program of a new reading only through its buffer
+//! (`/dev/iio:deviceN`): a channel's sysfs file is read when asked and never signals a change
+//! ([`crate::iio_scan`]). Setting a buffer up needs root, so the service does it and lends this
+//! program the open device node ([`super::iio_buffer`], [`crate::sensor_buffers`]); a thread
+//! sleeps on the node and wakes only for a sample the device pushed. A HID sensor hub pushes
+//! one when its value moves past the sensitivity it keeps, so an unchanged sensor wakes
+//! nobody, and the rate the app asks for is written as the device's sampling frequency. A
+//! light sensor or a hinge, which Android reports only on change, hands on a sample only when
+//! it differs from the last.
+//!
+//! Without a buffer (a device whose driver has none, or one another program, such as
+//! iio-sensor-proxy, has open), a continuous sensor (accelerometer, gyroscope, orientation,
+//! magnetometer, barometer) is read from sysfs at the rate the app asks for, which is the rate
+//! Android asks it to report at. A hinge is not sampled: without its buffer it is not
+//! offered. A light sensor without a buffer comes from iio-sensor-proxy when it runs, and is
+//! read from sysfs at the app's rate, handed on only when it changes, only where neither
+//! exists: the kernel gives no other way to learn of its change.
 //!
 //! Where iio-sensor-proxy holds the devices (it buffers them, and some drivers then refuse
 //! direct reads), the light level and the accelerometer's orientation come from the proxy
-//! instead: the light in lux, and gravity along the screen edge that points down.
+//! instead: the light in lux, and gravity along the screen edge that points down. The proximity
+//! sensor comes from iio-sensor-proxy only, as near or far (`ProximityNear`): IIO's proximity
+//! channel has no unit on most sensors, and the proxy applies the near threshold the device's
+//! hardware database gives. Each is claimed while an app listens, and its changes come from the
+//! proxy's `PropertiesChanged` signal, which the proxy sends only when the value changes, so
+//! nothing is read between them.
 //!
 //! The readings stay on the device's own axes; the core turns them to the screen as the user
 //! sees it, by how the desktop has turned the built-in screen, which [`LinuxSensors`] follows
@@ -35,13 +59,15 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use dsa_host_core::sensors::{
-    HostReading, HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientation,
-    ScreenOrientationCell, SensorKind, STANDARD_GRAVITY,
+    proximity_cm, HostReading, HostSensorInfo, HostSensors, MagneticAccuracy, ReadingSink,
+    RunningSensor, ScreenOrientation, ScreenOrientationCell, SensorKind, PROXIMITY_FAR_CM,
+    STANDARD_GRAVITY,
 };
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
 
 use super::dbus::proxy;
+use super::iio_buffer;
 
 const IIO_DEVICES: &str = "/sys/bus/iio/devices";
 
@@ -53,7 +79,7 @@ const PROXY: &str = "net.hadess.SensorProxy";
 #[derive(Debug, Clone, PartialEq)]
 enum Source {
     /// An IIO device's folder, and the channel prefix (`in_accel`, `in_anglvel`,
-    /// `in_illuminance`, `in_rot_quaternion`).
+    /// `in_illuminance`, `in_rot_quaternion`, `in_magn`, `in_pressure`, `in_angl0`).
     Iio { dir: PathBuf, channel: &'static str },
     /// iio-sensor-proxy.
     Proxy,
@@ -66,12 +92,23 @@ const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 /// The computer's sensors.
-#[derive(Debug, Default)]
-pub struct LinuxSensors;
+#[derive(Debug)]
+pub struct LinuxSensors {
+    /// Where the service lends IIO buffers.
+    lender: PathBuf,
+}
 
 impl LinuxSensors {
     pub fn new() -> LinuxSensors {
-        LinuxSensors
+        LinuxSensors {
+            lender: PathBuf::from(iio_buffer::LENDER_SOCKET),
+        }
+    }
+}
+
+impl Default for LinuxSensors {
+    fn default() -> LinuxSensors {
+        LinuxSensors::new()
     }
 }
 
@@ -281,49 +318,6 @@ fn follow_proxy(screen: &ScreenOrientationCell) {
     }
 }
 
-/// Whether a `PropertiesChanged` signal of `interface`, with its `changed` and `invalidated`
-/// properties, says iio-sensor-proxy's property `name` changed.
-pub fn proxy_property_changed(
-    interface: &str,
-    changed: &HashMap<String, OwnedValue>,
-    invalidated: &[String],
-    name: &str,
-) -> bool {
-    interface == PROXY && (changed.contains_key(name) || invalidated.iter().any(|n| n == name))
-}
-
-/// Hands iio-sensor-proxy's light level to `sink`: once now, and again each time the proxy
-/// says it changed. Returns when the bus connection is closed, as stopping the sensor does.
-fn follow_proxy_light(bus: &Connection, sink: &(dyn Fn(HostReading) + Send + Sync)) {
-    let Ok(sensor_proxy) = proxy(bus, PROXY_SERVICE, PROXY_PATH.into(), PROXY) else {
-        return;
-    };
-    let Ok(properties) = proxy(bus, PROXY_SERVICE, PROXY_PATH.into(), PROPERTIES) else {
-        return;
-    };
-    // Subscribed before the claim and the first read, so a change in between is not missed.
-    let Ok(changes) = properties.receive_signal("PropertiesChanged") else {
-        return;
-    };
-    // The proxy hands out readings only to a client that claimed the sensor, for as long as
-    // its connection lasts.
-    let _ = sensor_proxy.call::<_, _, ()>("ClaimLight", &());
-    if let Some(reading) = read_proxy(SensorKind::Light, &sensor_proxy) {
-        sink(reading);
-    }
-    for message in changes {
-        type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
-        let Ok((interface, changed, invalidated)) = message.body().deserialize::<Change>() else {
-            continue;
-        };
-        if proxy_property_changed(&interface, &changed, &invalidated, "LightLevel") {
-            if let Some(reading) = read_proxy(SensorKind::Light, &sensor_proxy) {
-                sink(reading);
-            }
-        }
-    }
-}
-
 /// The IIO channel prefix for a kind of sensor.
 fn channel(kind: SensorKind) -> &'static str {
     match kind {
@@ -331,7 +325,35 @@ fn channel(kind: SensorKind) -> &'static str {
         SensorKind::Gyroscope => "in_anglvel",
         SensorKind::RotationVector => "in_rot_quaternion",
         SensorKind::Light => "in_illuminance",
+        SensorKind::MagneticField => "in_magn",
+        SensorKind::Pressure => "in_pressure",
+        // Read through iio-sensor-proxy, never from IIO.
+        SensorKind::Proximity => "in_proximity",
+        // The hinge angle sensor names its hinge channel 0, then the screen's and the
+        // keyboard's angles.
+        SensorKind::HingeAngle => "in_angl0",
     }
+}
+
+/// The type's prefix of an indexed channel (`in_angl0` is of type `in_angl`), for the scale
+/// and offset a driver gives once for all its channels of that type.
+fn type_prefix(prefix: &str) -> &str {
+    prefix.trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+/// A channel with one value, in IIO's units: its `_input`, else its `_raw` with its own offset
+/// and scale or its type's.
+fn scalar_value(dir: &Path, prefix: &str) -> Option<f64> {
+    if let Some(input) = read_number(&dir.join(format!("{prefix}_input"))) {
+        return Some(input);
+    }
+    let raw = read_number(&dir.join(format!("{prefix}_raw")))?;
+    let of_type = type_prefix(prefix);
+    let number = |what: &str| {
+        read_number(&dir.join(format!("{prefix}_{what}")))
+            .or_else(|| read_number(&dir.join(format!("{of_type}_{what}"))))
+    };
+    Some((raw + number("offset").unwrap_or(0.0)) * number("scale").unwrap_or(1.0))
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -395,65 +417,173 @@ fn turn(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
 }
 
-/// A reading of the sensor at `source`.
-fn read(
-    kind: SensorKind,
-    source: &Source,
-    sensor_proxy: Option<&zbus::blocking::Proxy<'_>>,
-) -> Option<HostReading> {
-    match source {
-        Source::Iio { dir, channel } => read_iio(kind, dir, channel),
-        Source::Proxy => read_proxy(kind, sensor_proxy?),
+/// A reading of `kind` from `values` in IIO's units (three axes, one value, or a quaternion's
+/// x, y, z, w), the axes turned by the mount matrix `matrix`.
+fn reading_from(kind: SensorKind, values: &[f64], matrix: &[[f64; 3]; 3]) -> Option<HostReading> {
+    let axes = || -> Option<[f64; 3]> {
+        let v: [f64; 3] = values.get(..3)?.try_into().ok()?;
+        Some(turn(matrix, v))
+    };
+    let one = || values.first().copied();
+    match kind {
+        SensorKind::MagneticField => {
+            let [x, y, z] = axes()?;
+            // IIO gives gauss; one gauss is 100 microtesla. IIO says nothing of calibration;
+            // the sensor hubs convertibles carry calibrate in their firmware.
+            Some(HostReading::MagneticField {
+                x: x * 100.0,
+                y: y * 100.0,
+                z: z * 100.0,
+                accuracy: MagneticAccuracy::High,
+            })
+        }
+        // IIO gives kilopascals; one is 10 hectopascals.
+        SensorKind::Pressure => Some(HostReading::Pressure { hpa: one()? * 10.0 }),
+        // IIO gives radians.
+        SensorKind::HingeAngle => Some(HostReading::HingeAngle {
+            degrees: one()?.to_degrees(),
+        }),
+        SensorKind::Proximity => None,
+        // IIO gives m/s^2; the host's unit is g.
+        SensorKind::Accelerometer => {
+            let [x, y, z] = axes()?;
+            Some(HostReading::Acceleration {
+                x: x / STANDARD_GRAVITY,
+                y: y / STANDARD_GRAVITY,
+                z: z / STANDARD_GRAVITY,
+            })
+        }
+        // IIO gives rad/s; the host's unit is degrees a second.
+        SensorKind::Gyroscope => {
+            let [x, y, z] = axes()?;
+            Some(HostReading::AngularVelocity {
+                x: x.to_degrees(),
+                y: y.to_degrees(),
+                z: z.to_degrees(),
+            })
+        }
+        SensorKind::Light => Some(HostReading::Illuminance { lux: one()? }),
+        SensorKind::RotationVector => {
+            let [x, y, z, w]: [f64; 4] = values.get(..4)?.try_into().ok()?;
+            Some(HostReading::Orientation { w, x, y, z })
+        }
     }
 }
 
-fn read_iio(kind: SensorKind, dir: &Path, prefix: &str) -> Option<HostReading> {
+/// The scan elements a kind's buffered samples carry.
+fn scan_channels(kind: SensorKind) -> &'static [&'static str] {
     match kind {
-        SensorKind::Accelerometer | SensorKind::Gyroscope => {
+        SensorKind::Accelerometer => &["in_accel_x", "in_accel_y", "in_accel_z"],
+        SensorKind::Gyroscope => &["in_anglvel_x", "in_anglvel_y", "in_anglvel_z"],
+        SensorKind::MagneticField => &["in_magn_x", "in_magn_y", "in_magn_z"],
+        SensorKind::RotationVector => &["in_rot_quaternion"],
+        SensorKind::Light => &["in_illuminance"],
+        SensorKind::Pressure => &["in_pressure"],
+        SensorKind::HingeAngle => &["in_angl0"],
+        SensorKind::Proximity => &[],
+    }
+}
+
+/// Whether Android reports `kind` only when it changes.
+fn on_change(kind: SensorKind) -> bool {
+    matches!(
+        kind,
+        SensorKind::Light | SensorKind::HingeAngle | SensorKind::Proximity
+    )
+}
+
+/// What turns a buffered sample's raw values into IIO's units: each scan element's offset and
+/// scale, read once when the sensor starts, and the mount matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Calibration {
+    channels: Vec<(String, f64, f64)>,
+    matrix: [[f64; 3]; 3],
+}
+
+/// A channel's own offset or scale, else its type's.
+fn scalar_number(dir: &Path, prefix: &str, what: &str) -> Option<f64> {
+    read_number(&dir.join(format!("{prefix}_{what}")))
+        .or_else(|| read_number(&dir.join(format!("{}_{what}", type_prefix(prefix)))))
+}
+
+fn calibration(kind: SensorKind, dir: &Path) -> Calibration {
+    let prefix = channel(kind);
+    let channels: Vec<(String, f64, f64)> = match kind {
+        SensorKind::Accelerometer | SensorKind::Gyroscope | SensorKind::MagneticField => {
+            ["x", "y", "z"]
+                .iter()
+                .map(|axis| {
+                    (
+                        format!("{prefix}_{axis}"),
+                        offset(dir, prefix, axis),
+                        scale(dir, prefix, axis),
+                    )
+                })
+                .collect()
+        }
+        _ => vec![(
+            prefix.to_string(),
+            scalar_number(dir, prefix, "offset").unwrap_or(0.0),
+            scalar_number(dir, prefix, "scale").unwrap_or(1.0),
+        )],
+    };
+    Calibration {
+        channels,
+        matrix: mount_matrix(dir, prefix),
+    }
+}
+
+/// A reading of `kind` from one buffered sample.
+pub fn buffered_reading(
+    kind: SensorKind,
+    layout: &crate::iio_scan::Layout,
+    sample: &[u8],
+    calibration: &Calibration,
+) -> Option<HostReading> {
+    let mut values = Vec::with_capacity(4);
+    for (name, offset, scale) in &calibration.channels {
+        for raw in layout.values(sample, name)? {
+            values.push((raw + offset) * scale);
+        }
+    }
+    reading_from(kind, &values, &calibration.matrix)
+}
+
+fn read_iio(kind: SensorKind, dir: &Path, prefix: &str) -> Option<HostReading> {
+    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    match kind {
+        SensorKind::Accelerometer | SensorKind::Gyroscope | SensorKind::MagneticField => {
             let v = [
                 axis_value(dir, prefix, "x")?,
                 axis_value(dir, prefix, "y")?,
                 axis_value(dir, prefix, "z")?,
             ];
-            let [x, y, z] = turn(&mount_matrix(dir, prefix), v);
-            Some(if kind == SensorKind::Accelerometer {
-                // IIO gives m/s^2; the host's unit is g.
-                HostReading::Acceleration {
-                    x: x / STANDARD_GRAVITY,
-                    y: y / STANDARD_GRAVITY,
-                    z: z / STANDARD_GRAVITY,
-                }
-            } else {
-                // IIO gives rad/s; the host's unit is degrees a second.
-                HostReading::AngularVelocity {
-                    x: x.to_degrees(),
-                    y: y.to_degrees(),
-                    z: z.to_degrees(),
-                }
-            })
+            reading_from(kind, &v, &mount_matrix(dir, prefix))
         }
+        SensorKind::Pressure | SensorKind::HingeAngle => {
+            reading_from(kind, &[scalar_value(dir, prefix)?], &identity)
+        }
+        SensorKind::Proximity => None,
         SensorKind::Light => {
             let lux = read_number(&dir.join(format!("{prefix}_input"))).or_else(|| {
                 let raw = read_number(&dir.join(format!("{prefix}_raw")))?;
                 Some(raw * read_number(&dir.join(format!("{prefix}_scale"))).unwrap_or(1.0))
             })?;
-            Some(HostReading::Illuminance { lux })
+            reading_from(kind, &[lux], &identity)
         }
         SensorKind::RotationVector => {
             // Four components, "x y z w", one scale for all.
             let text = read_text(&dir.join(format!("{prefix}_raw")))?;
+            let s = read_number(&dir.join(format!("{prefix}_scale"))).unwrap_or(1.0);
             let values: Vec<f64> = text
                 .split_whitespace()
-                .filter_map(|v| v.parse().ok())
+                .filter_map(|v| v.parse::<f64>().ok())
+                .map(|v| v * s)
                 .collect();
-            let [x, y, z, w] = <[f64; 4]>::try_from(values).ok()?;
-            let s = read_number(&dir.join(format!("{prefix}_scale"))).unwrap_or(1.0);
-            Some(HostReading::Orientation {
-                w: w * s,
-                x: x * s,
-                y: y * s,
-                z: z * s,
-            })
+            if values.len() != 4 {
+                return None;
+            }
+            reading_from(kind, &values, &identity)
         }
     }
 }
@@ -482,6 +612,10 @@ fn read_proxy(kind: SensorKind, proxy: &zbus::blocking::Proxy<'_>) -> Option<Hos
             let orientation: String = proxy.get_property("AccelerometerOrientation").ok()?;
             gravity_for(&orientation)
         }
+        SensorKind::Proximity => {
+            let near: bool = proxy.get_property("ProximityNear").ok()?;
+            Some(proximity_for_near(near))
+        }
         _ => None,
     }
 }
@@ -490,10 +624,17 @@ fn read_proxy(kind: SensorKind, proxy: &zbus::blocking::Proxy<'_>) -> Option<Hos
 fn iio_sources(kind: SensorKind) -> Vec<Source> {
     let prefix = channel(kind);
     let probe = match kind {
-        SensorKind::Accelerometer | SensorKind::Gyroscope => format!("{prefix}_x_raw"),
-        SensorKind::RotationVector => format!("{prefix}_raw"),
-        SensorKind::Light => format!("{prefix}_raw"),
+        SensorKind::Accelerometer | SensorKind::Gyroscope | SensorKind::MagneticField => {
+            format!("{prefix}_x_raw")
+        }
+        SensorKind::RotationVector
+        | SensorKind::Light
+        | SensorKind::Pressure
+        | SensorKind::HingeAngle => format!("{prefix}_raw"),
+        // Near or far comes from iio-sensor-proxy only.
+        SensorKind::Proximity => return Vec::new(),
     };
+    let has_input = matches!(kind, SensorKind::Light | SensorKind::Pressure);
     let mut found: Vec<PathBuf> = fs::read_dir(IIO_DEVICES)
         .map(|dir| dir.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -501,8 +642,7 @@ fn iio_sources(kind: SensorKind) -> Vec<Source> {
     found
         .into_iter()
         .filter(|dir| {
-            dir.join(&probe).exists()
-                || (kind == SensorKind::Light && dir.join(format!("{prefix}_input")).exists())
+            dir.join(&probe).exists() || (has_input && dir.join(format!("{prefix}_input")).exists())
         })
         .map(|dir| Source::Iio {
             dir,
@@ -515,6 +655,7 @@ fn proxy_has(kind: SensorKind) -> bool {
     let property = match kind {
         SensorKind::Accelerometer => "HasAccelerometer",
         SensorKind::Light => "HasAmbientLight",
+        SensorKind::Proximity => "HasProximity",
         _ => return false,
     };
     let Ok(connection) = Connection::system() else {
@@ -526,17 +667,46 @@ fn proxy_has(kind: SensorKind) -> bool {
         .unwrap_or(false)
 }
 
-/// The source to read `kind` from: an IIO device that reads now, else the proxy.
+/// Whether the IIO device at `dir` can buffer every scan element `kind` needs.
+fn buffered(kind: SensorKind, dir: &Path) -> bool {
+    let channels = scan_channels(kind);
+    !channels.is_empty()
+        && channels
+            .iter()
+            .all(|c| crate::iio_scan::has_scan_element(dir, c))
+}
+
+/// The source to read `kind` from: an IIO device that reads now (one with a buffer first),
+/// else the proxy. A hinge comes only from a device with a buffer, and a light sensor without
+/// one only when the proxy has none either.
 fn source_for(kind: SensorKind) -> Option<(Source, String)> {
-    for source in iio_sources(kind) {
-        if let Source::Iio { dir, .. } = &source {
-            if read_iio(kind, dir, channel(kind)).is_some() {
-                let name = read_text(&dir.join("name")).unwrap_or_else(|| kind.name().into());
-                return Some((source, name));
-            }
-        }
+    let reads: Vec<PathBuf> = iio_sources(kind)
+        .into_iter()
+        .filter_map(|source| match source {
+            Source::Iio { dir, .. } => read_iio(kind, &dir, channel(kind)).map(|_| dir),
+            Source::Proxy => None,
+        })
+        .collect();
+    let named = |dir: &PathBuf| {
+        let name = read_text(&dir.join("name")).unwrap_or_else(|| kind.name().into());
+        (
+            Source::Iio {
+                dir: dir.clone(),
+                channel: channel(kind),
+            },
+            name,
+        )
+    };
+    if let Some(dir) = reads.iter().find(|dir| buffered(kind, dir)) {
+        return Some(named(dir));
     }
-    proxy_has(kind).then(|| (Source::Proxy, format!("{} (iio-sensor-proxy)", kind.name())))
+    let proxy =
+        || proxy_has(kind).then(|| (Source::Proxy, format!("{} (iio-sensor-proxy)", kind.name())));
+    match kind {
+        SensorKind::HingeAngle => None,
+        SensorKind::Light => proxy().or_else(|| reads.first().map(named)),
+        _ => reads.first().map(named).or_else(proxy),
+    }
 }
 
 impl HostSensors for LinuxSensors {
@@ -546,7 +716,8 @@ impl HostSensors for LinuxSensors {
             .filter_map(|&kind| {
                 let (source, name) = source_for(kind)?;
                 let min_interval = match (kind, &source) {
-                    (SensorKind::Light, _) | (_, Source::Proxy) => Duration::from_millis(100),
+                    (SensorKind::Light | SensorKind::Pressure | SensorKind::HingeAngle, _)
+                    | (_, Source::Proxy) => Duration::from_millis(100),
                     _ => Duration::from_millis(10),
                 };
                 Some(HostSensorInfo {
@@ -554,6 +725,7 @@ impl HostSensors for LinuxSensors {
                     name,
                     vendor: "Linux IIO".into(),
                     min_interval,
+                    max_range: None,
                 })
             })
             .collect()
@@ -567,65 +739,26 @@ impl HostSensors for LinuxSensors {
     ) -> Result<Box<dyn RunningSensor>, String> {
         let (source, _) =
             source_for(kind).ok_or_else(|| format!("this computer has no {}", kind.name()))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let micros = Arc::new(AtomicU64::new(interval.as_micros() as u64));
-        if source == Source::Proxy && kind == SensorKind::Light {
-            // Android's light sensor reports on change, and so does iio-sensor-proxy: its
-            // LightLevel is followed from the bus, never read on a timer.
-            let bus = Connection::system().map_err(|e| format!("the system bus: {e}"))?;
-            let thread_bus = bus.clone();
-            let thread = thread::Builder::new()
-                .name("dsa-sensor-light".into())
-                .spawn(move || follow_proxy_light(&thread_bus, &*sink))
-                .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
-            return Ok(Box::new(Running {
-                stop,
-                micros,
-                thread: Some(thread),
-                bus: Some(bus),
-            }));
-        }
-        let (thread_stop, thread_micros) = (Arc::clone(&stop), Arc::clone(&micros));
-        let thread = thread::Builder::new()
-            .name(format!("dsa-sensor-{}", channel(kind)))
-            .spawn(move || {
-                // The proxy hands out readings only to a client that claimed the sensor,
-                // for as long as its connection lasts.
-                let connection = (source == Source::Proxy)
-                    .then(Connection::system)
-                    .and_then(Result::ok);
-                let sensor_proxy = connection
-                    .as_ref()
-                    .and_then(|c| proxy(c, PROXY_SERVICE, PROXY_PATH.into(), PROXY).ok());
-                if let Some(proxy) = &sensor_proxy {
-                    let claim = match kind {
-                        SensorKind::Light => "ClaimLight",
-                        _ => "ClaimAccelerometer",
-                    };
-                    let _ = proxy.call::<_, _, ()>(claim, &());
-                }
-                while !thread_stop.load(Ordering::Relaxed) {
-                    if let Some(reading) = read(kind, &source, sensor_proxy.as_ref()) {
-                        sink(reading);
+        let Source::Iio { dir, channel } = source else {
+            return start_proxy_sensor(kind, sink);
+        };
+        if buffered(kind, &dir) {
+            match iio_buffer::borrow(&self.lender, &dir, scan_channels(kind), interval) {
+                Ok(lent) => return start_buffered(kind, &dir, lent, sink),
+                Err(why) => {
+                    if kind == SensorKind::Light && proxy_has(kind) {
+                        return start_proxy_sensor(kind, sink);
                     }
-                    let wait = Duration::from_micros(thread_micros.load(Ordering::Relaxed));
-                    thread::sleep(wait.max(Duration::from_millis(5)));
+                    if kind == SensorKind::HingeAngle {
+                        return Err(format!(
+                            "the hinge angle is reported only on change, and its buffer is \
+                             not lent: {why}"
+                        ));
+                    }
                 }
-                if let Some(proxy) = &sensor_proxy {
-                    let release = match kind {
-                        SensorKind::Light => "ReleaseLight",
-                        _ => "ReleaseAccelerometer",
-                    };
-                    let _ = proxy.call::<_, _, ()>(release, &());
-                }
-            })
-            .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
-        Ok(Box::new(Running {
-            stop,
-            micros,
-            thread: Some(thread),
-            bus: None,
-        }))
+            }
+        }
+        start_sampled(kind, dir, channel, interval, sink)
     }
 
     /// GNOME's turn of the built-in monitor, else iio-sensor-proxy's orientation, each read
@@ -643,16 +776,49 @@ impl HostSensors for LinuxSensors {
     }
 }
 
-struct Running {
+/// Reads an IIO sensor without a buffer from sysfs, at the rate the app asks for, on a thread
+/// of its own; an on-change sensor is handed on only when it changes.
+fn start_sampled(
+    kind: SensorKind,
+    dir: PathBuf,
+    channel: &'static str,
+    interval: Duration,
+    sink: ReadingSink,
+) -> Result<Box<dyn RunningSensor>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let micros = Arc::new(AtomicU64::new(interval.as_micros() as u64));
+    let (thread_stop, thread_micros) = (Arc::clone(&stop), Arc::clone(&micros));
+    let thread = thread::Builder::new()
+        .name(format!("dsa-sensor-{channel}"))
+        .spawn(move || {
+            let mut last = None;
+            while !thread_stop.load(Ordering::Relaxed) {
+                if let Some(reading) = read_iio(kind, &dir, channel) {
+                    if !(on_change(kind) && last == Some(reading)) {
+                        last = Some(reading);
+                        sink(reading);
+                    }
+                }
+                let wait = Duration::from_micros(thread_micros.load(Ordering::Relaxed));
+                thread::sleep(wait.max(Duration::from_millis(5)));
+            }
+        })
+        .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
+    Ok(Box::new(Sampled {
+        stop,
+        micros,
+        thread: Some(thread),
+    }))
+}
+
+/// A sensor read from sysfs at the app's rate.
+struct Sampled {
     stop: Arc<AtomicBool>,
     micros: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
-    /// The bus a sensor followed from its signals listens on; closing it ends the thread's
-    /// wait for the next signal, and iio-sensor-proxy releases the sensor of a client gone.
-    bus: Option<Connection>,
 }
 
-impl RunningSensor for Running {
+impl RunningSensor for Sampled {
     fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
         self.micros
             .store(interval.as_micros() as u64, Ordering::Relaxed);
@@ -660,11 +826,321 @@ impl RunningSensor for Running {
     }
 }
 
-impl Drop for Running {
+impl Drop for Sampled {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(bus) = self.bus.take() {
-            let _ = bus.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Hands on the readings of the samples in `bytes`, whole samples of `layout`; an on-change
+/// sensor's only when one differs from `last`, which it updates.
+pub fn hand_on_samples(
+    kind: SensorKind,
+    layout: &crate::iio_scan::Layout,
+    calibration: &Calibration,
+    bytes: &[u8],
+    last: &mut Option<HostReading>,
+    sink: &dyn Fn(HostReading),
+) {
+    for sample in bytes.chunks_exact(layout.sample_bytes.max(1)) {
+        let Some(reading) = buffered_reading(kind, layout, sample, calibration) else {
+            continue;
+        };
+        if on_change(kind) && *last == Some(reading) {
+            continue;
+        }
+        *last = Some(reading);
+        sink(reading);
+    }
+}
+
+/// Follows an IIO sensor through the buffer the service lent: a thread sleeps in `poll` on the
+/// device node and an event descriptor that ends it, with no time limit, and turns each sample
+/// the device pushes into a reading. Stopping wakes the thread, and closing the connection has
+/// the service turn the buffer off.
+fn start_buffered(
+    kind: SensorKind,
+    dir: &Path,
+    lent: iio_buffer::LentBuffer,
+    sink: ReadingSink,
+) -> Result<Box<dyn RunningSensor>, String> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let elements = crate::iio_scan::scan_elements(dir, scan_channels(kind))
+        .ok_or_else(|| format!("cannot read the scan elements of {}", dir.display()))?;
+    let layout = crate::iio_scan::layout(elements);
+    let calibration = calibration(kind, dir);
+    // SAFETY: eventfd returns a new descriptor or -1.
+    let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    if raw < 0 {
+        return Err(format!(
+            "cannot make the sensor's stop event: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `raw` is a descriptor this process just made and nothing else owns.
+    let stop = unsafe { OwnedFd::from_raw_fd(raw) };
+    let thread_stop = stop
+        .try_clone()
+        .map_err(|e| format!("cannot share the sensor's stop event: {e}"))?;
+    let node = lent.node;
+    let thread = thread::Builder::new()
+        .name(format!("dsa-sensor-{}", channel(kind)))
+        .spawn(move || {
+            let mut buffer = vec![0u8; layout.sample_bytes.max(1) * 32];
+            let mut last = None;
+            'wait: loop {
+                let mut fds = [
+                    libc::pollfd {
+                        fd: node.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: thread_stop.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: two valid pollfds; no time limit, so it sleeps until one is ready.
+                let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                if ready < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if fds[1].revents != 0 || fds[0].revents & libc::POLLIN == 0 {
+                    // Stopped, or the device went away.
+                    break;
+                }
+                loop {
+                    // SAFETY: reads into a buffer of the length given.
+                    let read = unsafe {
+                        libc::read(node.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
+                    };
+                    if read == 0 {
+                        // Ready yet nothing to read: the node would only wake the thread
+                        // again for nothing, so it is left.
+                        break 'wait;
+                    }
+                    if read < 0 {
+                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+                        {
+                            break;
+                        }
+                        break 'wait;
+                    }
+                    hand_on_samples(
+                        kind,
+                        &layout,
+                        &calibration,
+                        &buffer[..read as usize],
+                        &mut last,
+                        &*sink,
+                    );
+                }
+            }
+        })
+        .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
+    Ok(Box::new(Buffered {
+        stop,
+        thread: Some(thread),
+        connection: lent.connection,
+    }))
+}
+
+/// A sensor followed through its lent buffer.
+struct Buffered {
+    stop: std::os::fd::OwnedFd,
+    thread: Option<JoinHandle<()>>,
+    connection: dsa_host_unix::fd_frames::FdConnection,
+}
+
+impl RunningSensor for Buffered {
+    /// The device's sampling frequency, which the service writes.
+    fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
+        iio_buffer::set_rate(&mut self.connection, interval)
+    }
+}
+
+impl Drop for Buffered {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: writes eight bytes to the event descriptor this sensor owns.
+        unsafe {
+            libc::write(self.stop.as_raw_fd(), one.as_ptr().cast(), one.len());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        // The service sees the connection end and turns the buffer off.
+        dsa_transport::Connection::close(&mut self.connection);
+    }
+}
+
+/// What a `PropertiesChanged` signal of iio-sensor-proxy says of a sensor it lends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProxyReading {
+    /// The new reading, carried by the signal.
+    Now(HostReading),
+    /// It changed, but the signal does not carry all of it: it is read.
+    Read,
+    /// Nothing to hand on: the signal is about something else, or the new value says nothing
+    /// (an orientation not known yet, a light level not in lux).
+    Nothing,
+}
+
+/// The proxy's property a kind reads, and its claim and release methods.
+fn proxy_sensor(kind: SensorKind) -> Option<(&'static str, &'static str, &'static str)> {
+    match kind {
+        SensorKind::Light => Some(("LightLevel", "ClaimLight", "ReleaseLight")),
+        SensorKind::Accelerometer => Some((
+            "AccelerometerOrientation",
+            "ClaimAccelerometer",
+            "ReleaseAccelerometer",
+        )),
+        SensorKind::Proximity => Some(("ProximityNear", "ClaimProximity", "ReleaseProximity")),
+        _ => None,
+    }
+}
+
+/// What the `PropertiesChanged` signal of `interface`, with its `changed` and `invalidated`
+/// properties, says of the proxy's sensor for `kind`. The proxy sends the light level with
+/// its unit, and only "lux" is a reading.
+pub fn proxy_reading_change(
+    kind: SensorKind,
+    interface: &str,
+    changed: &mut HashMap<String, OwnedValue>,
+    invalidated: &[String],
+) -> ProxyReading {
+    let Some((property, _, _)) = proxy_sensor(kind) else {
+        return ProxyReading::Nothing;
+    };
+    if interface != PROXY {
+        return ProxyReading::Nothing;
+    }
+    if let Some(value) = changed.remove(property) {
+        return match kind {
+            SensorKind::Light => {
+                let Ok(level) = f64::try_from(value) else {
+                    return ProxyReading::Read;
+                };
+                match changed.remove("LightLevelUnit").map(String::try_from) {
+                    Some(Ok(unit)) if unit == "lux" => {
+                        ProxyReading::Now(HostReading::Illuminance { lux: level })
+                    }
+                    Some(Ok(_)) => ProxyReading::Nothing,
+                    _ => ProxyReading::Read,
+                }
+            }
+            SensorKind::Accelerometer => String::try_from(value)
+                .ok()
+                .and_then(|orientation| gravity_for(&orientation))
+                .map_or(ProxyReading::Nothing, ProxyReading::Now),
+            SensorKind::Proximity => bool::try_from(value).map_or(ProxyReading::Read, |near| {
+                ProxyReading::Now(proximity_for_near(near))
+            }),
+            _ => ProxyReading::Nothing,
+        };
+    }
+    if invalidated.iter().any(|name| name == property) {
+        return ProxyReading::Read;
+    }
+    ProxyReading::Nothing
+}
+
+/// Near or far, as Android's proximity sensor reports it: 0 cm when near, its far reading
+/// when not.
+pub fn proximity_for_near(near: bool) -> HostReading {
+    HostReading::Proximity {
+        cm: proximity_cm(near, None, PROXIMITY_FAR_CM),
+    }
+}
+
+/// Starts a sensor through iio-sensor-proxy: a connection of its own claims it, hands on its
+/// value now, then each change the proxy signals, on a thread that waits on the bus and does
+/// nothing in between. The proxy reports at no rate a client sets and signals only a value
+/// that changed, so an accelerometer from the proxy (its orientation, as gravity) is handed on
+/// when the device turns. Stopping releases the claim and closes the connection, which ends
+/// the wait.
+fn start_proxy_sensor(
+    kind: SensorKind,
+    sink: ReadingSink,
+) -> Result<Box<dyn RunningSensor>, String> {
+    let (_, claim, release) =
+        proxy_sensor(kind).ok_or_else(|| format!("iio-sensor-proxy has no {}", kind.name()))?;
+    let connection =
+        Connection::system().map_err(|e| format!("cannot reach the system bus: {e}"))?;
+    let sensor_proxy = proxy(&connection, PROXY_SERVICE, PROXY_PATH.into(), PROXY)
+        .map_err(|e| format!("cannot reach iio-sensor-proxy: {e}"))?;
+    let properties = proxy(&connection, PROXY_SERVICE, PROXY_PATH.into(), PROPERTIES)
+        .map_err(|e| format!("cannot reach iio-sensor-proxy: {e}"))?;
+    // Subscribed before the claim and the first read, so a change in between is not missed.
+    let changes = properties
+        .receive_signal("PropertiesChanged")
+        .map_err(|e| format!("cannot follow iio-sensor-proxy: {e}"))?;
+    sensor_proxy
+        .call::<_, _, ()>(claim, &())
+        .map_err(|e| format!("iio-sensor-proxy did not lend the {}: {e}", kind.name()))?;
+    if let Some(reading) = read_proxy(kind, &sensor_proxy) {
+        sink(reading);
+    }
+    let reader = sensor_proxy.clone();
+    let thread = thread::Builder::new()
+        .name(format!("dsa-sensor-proxy-{}", channel(kind)))
+        .spawn(move || {
+            for message in changes {
+                type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
+                let Ok((interface, mut changed, invalidated)) =
+                    message.body().deserialize::<Change>()
+                else {
+                    continue;
+                };
+                let reading =
+                    match proxy_reading_change(kind, &interface, &mut changed, &invalidated) {
+                        ProxyReading::Now(reading) => Some(reading),
+                        ProxyReading::Read => read_proxy(kind, &reader),
+                        ProxyReading::Nothing => None,
+                    };
+                if let Some(reading) = reading {
+                    sink(reading);
+                }
+            }
+        })
+        .map_err(|e| format!("cannot start the sensor's thread: {e}"))?;
+    Ok(Box::new(ProxySensor {
+        sensor_proxy,
+        release,
+        connection: Some(connection),
+        thread: Some(thread),
+    }))
+}
+
+/// A sensor while iio-sensor-proxy lends it.
+struct ProxySensor {
+    sensor_proxy: zbus::blocking::Proxy<'static>,
+    release: &'static str,
+    connection: Option<Connection>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RunningSensor for ProxySensor {
+    /// The proxy reports on change, at no rate a client sets.
+    fn set_interval(&mut self, _interval: Duration) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Drop for ProxySensor {
+    fn drop(&mut self) {
+        let _ = self.sensor_proxy.call::<_, _, ()>(self.release, &());
+        if let Some(connection) = self.connection.take() {
+            let _ = connection.close();
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -675,26 +1151,6 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fr26_the_proxys_light_level_is_read_again_only_when_it_says_it_changed() {
-        let level = |interface: &str, name: &str| {
-            let mut changed = HashMap::new();
-            changed.insert(name.to_string(), OwnedValue::from(42u32));
-            proxy_property_changed(interface, &changed, &[], "LightLevel")
-        };
-        assert!(level(PROXY, "LightLevel"));
-        // Another property, or another interface, wakes nothing.
-        assert!(!level(PROXY, "AccelerometerOrientation"));
-        assert!(!level("org.freedesktop.DBus.Peer", "LightLevel"));
-        // A change that does not carry the value still says it changed.
-        assert!(proxy_property_changed(
-            PROXY,
-            &HashMap::new(),
-            &["LightLevel".to_string()],
-            "LightLevel"
-        ));
-    }
 
     fn fake_device(files: &[(&str, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -836,6 +1292,277 @@ mod tests {
             proxy_orientation_change("org.example", &mut named("left-up"), &[]),
             ProxyChange::Nothing
         );
+    }
+
+    #[test]
+    fn fr26_an_iio_magnetometer_reads_in_microtesla_on_the_screens_axes() {
+        let dir = fake_device(&[
+            ("in_magn_x_raw", "100\n"),
+            ("in_magn_y_raw", "-200\n"),
+            ("in_magn_z_raw", "-400\n"),
+            ("in_magn_scale", "0.001\n"),
+            ("in_magn_mount_matrix", "0, 1, 0; 1, 0, 0; 0, 0, 1\n"),
+            ("name", "magn_3d\n"),
+        ]);
+        let reading = read_iio(SensorKind::MagneticField, &dir, "in_magn").unwrap();
+        let HostReading::MagneticField { x, y, z, accuracy } = reading else {
+            panic!("not a magnetic field: {reading:?}");
+        };
+        // 0.1 gauss is 10 microtesla, after the mount matrix swaps x and y.
+        assert!((x + 20.0).abs() < 1e-6, "{x}");
+        assert!((y - 10.0).abs() < 1e-6, "{y}");
+        assert!((z + 40.0).abs() < 1e-6, "{z}");
+        assert_eq!(accuracy, MagneticAccuracy::High);
+        let android = reading.to_android().unwrap();
+        assert_eq!(android.len(), 4);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_an_iio_barometer_reads_in_hectopascals() {
+        let dir = fake_device(&[("in_pressure_input", "101.325\n"), ("name", "bmp280\n")]);
+        let Some(HostReading::Pressure { hpa }) =
+            read_iio(SensorKind::Pressure, &dir, "in_pressure")
+        else {
+            panic!("no pressure");
+        };
+        assert!((hpa - 1013.25).abs() < 1e-9, "{hpa}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_an_iio_hinge_reads_in_degrees() {
+        // The hinge sensor gives raw values and one scale for all its angle channels.
+        let dir = fake_device(&[
+            ("in_angl0_raw", "15708\n"),
+            ("in_angl1_raw", "0\n"),
+            ("in_angl_scale", "0.0001\n"),
+        ]);
+        let Some(HostReading::HingeAngle { degrees }) =
+            read_iio(SensorKind::HingeAngle, &dir, "in_angl0")
+        else {
+            panic!("no hinge angle");
+        };
+        assert!((degrees - 90.0).abs() < 0.01, "{degrees}");
+        // IIO's proximity has no unit, so it is never read from IIO.
+        assert_eq!(read_iio(SensorKind::Proximity, &dir, "in_proximity"), None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn named<T: Into<zbus::zvariant::Value<'static>>>(
+        pairs: Vec<(&str, T)>,
+    ) -> HashMap<String, OwnedValue> {
+        pairs
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.into().try_to_owned().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn fr26_the_proxys_proximity_reads_near_and_far_in_centimetres() {
+        let near = |value: bool| named(vec![("ProximityNear", value)]);
+        let change = |interface: &str, changed: &mut HashMap<String, OwnedValue>, gone: &[&str]| {
+            let gone: Vec<String> = gone.iter().map(|g| g.to_string()).collect();
+            proxy_reading_change(SensorKind::Proximity, interface, changed, &gone)
+        };
+        assert_eq!(
+            change(PROXY, &mut near(true), &[]),
+            ProxyReading::Now(HostReading::Proximity { cm: 0.0 })
+        );
+        assert_eq!(
+            change(PROXY, &mut HashMap::new(), &["ProximityNear"]),
+            ProxyReading::Read
+        );
+        assert_eq!(
+            change(PROXY, &mut HashMap::new(), &["LightLevel"]),
+            ProxyReading::Nothing
+        );
+        assert_eq!(
+            change("org.example", &mut near(true), &[]),
+            ProxyReading::Nothing
+        );
+        assert_eq!(proximity_for_near(true), HostReading::Proximity { cm: 0.0 });
+        assert_eq!(
+            proximity_for_near(false),
+            HostReading::Proximity {
+                cm: f64::from(PROXIMITY_FAR_CM)
+            }
+        );
+    }
+
+    #[test]
+    fn nfr3_the_proxys_light_comes_from_its_change_signal_in_lux() {
+        // The proxy signals the level with its unit, only when the level changes.
+        let mut lux = named(vec![
+            ("LightLevel", zbus::zvariant::Value::from(320.0f64)),
+            ("LightLevelUnit", zbus::zvariant::Value::from("lux")),
+        ]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Light, PROXY, &mut lux, &[]),
+            ProxyReading::Now(HostReading::Illuminance { lux: 320.0 })
+        );
+        // A level in the vendor's percent is no reading in lux.
+        let mut vendor = named(vec![
+            ("LightLevel", zbus::zvariant::Value::from(40.0f64)),
+            ("LightLevelUnit", zbus::zvariant::Value::from("vendor")),
+        ]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Light, PROXY, &mut vendor, &[]),
+            ProxyReading::Nothing
+        );
+        // A level without its unit is read whole.
+        let mut level = named(vec![("LightLevel", 5.0f64)]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Light, PROXY, &mut level, &[]),
+            ProxyReading::Read
+        );
+        // The orientation changing says nothing of the light.
+        let mut turned = named(vec![("AccelerometerOrientation", "left-up")]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Light, PROXY, &mut turned, &[]),
+            ProxyReading::Nothing
+        );
+    }
+
+    #[test]
+    fn nfr3_the_proxys_accelerometer_comes_from_its_change_signal() {
+        let mut turned = named(vec![("AccelerometerOrientation", "left-up")]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Accelerometer, PROXY, &mut turned, &[]),
+            ProxyReading::Now(HostReading::Acceleration {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0
+            })
+        );
+        let mut unknown = named(vec![("AccelerometerOrientation", "undefined")]);
+        assert_eq!(
+            proxy_reading_change(SensorKind::Accelerometer, PROXY, &mut unknown, &[]),
+            ProxyReading::Nothing
+        );
+        // A kind the proxy does not lend.
+        assert_eq!(
+            proxy_reading_change(SensorKind::HingeAngle, PROXY, &mut turned, &[]),
+            ProxyReading::Nothing
+        );
+    }
+
+    /// A HID hinge sensor's folder: one angle channel in a 32-bit word and its timestamp, with
+    /// the hub's scale from degrees to radians.
+    fn buffered_hinge(tag: &str) -> PathBuf {
+        // The tag gives each test a folder of its own.
+        let dir = fake_device(&[
+            (tag, ""),
+            ("name", "hinge\n"),
+            ("in_angl0_raw", "90\n"),
+            ("in_angl_scale", "0.017453293\n"),
+        ]);
+        fs::create_dir_all(dir.join("scan_elements")).unwrap();
+        for (file, text) in [
+            ("in_angl0_en", "0\n"),
+            ("in_angl0_index", "0\n"),
+            ("in_angl0_type", "le:s32/32>>0\n"),
+            ("in_timestamp_en", "0\n"),
+            ("in_timestamp_index", "3\n"),
+            ("in_timestamp_type", "le:s64/64>>0\n"),
+        ] {
+            fs::write(dir.join("scan_elements").join(file), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn fr26_a_buffered_hinge_reads_in_degrees() {
+        let dir = buffered_hinge("degrees");
+        assert!(buffered(SensorKind::HingeAngle, &dir));
+        assert!(!buffered(SensorKind::MagneticField, &dir));
+        let elements =
+            crate::iio_scan::scan_elements(&dir, scan_channels(SensorKind::HingeAngle)).unwrap();
+        let layout = crate::iio_scan::layout(elements);
+        assert_eq!(layout.sample_bytes, 4);
+        let calibration = calibration(SensorKind::HingeAngle, &dir);
+        let Some(HostReading::HingeAngle { degrees }) = buffered_reading(
+            SensorKind::HingeAngle,
+            &layout,
+            &135i32.to_le_bytes(),
+            &calibration,
+        ) else {
+            panic!("no hinge angle");
+        };
+        assert!((degrees - 135.0).abs() < 0.001, "{degrees}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nfr3_a_buffered_on_change_sensor_hands_on_only_what_changed() {
+        let dir = buffered_hinge("only-changes");
+        let layout =
+            crate::iio_scan::layout(crate::iio_scan::scan_elements(&dir, &["in_angl0"]).unwrap());
+        let calibration = calibration(SensorKind::HingeAngle, &dir);
+        let mut bytes = Vec::new();
+        for angle in [90i32, 90, 91, 91, 90] {
+            bytes.extend_from_slice(&angle.to_le_bytes());
+        }
+        let handed = std::sync::Mutex::new(Vec::new());
+        let mut last = None;
+        hand_on_samples(
+            SensorKind::HingeAngle,
+            &layout,
+            &calibration,
+            &bytes,
+            &mut last,
+            &|reading| handed.lock().unwrap().push(reading),
+        );
+        let degrees: Vec<i64> = handed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| match r {
+                HostReading::HingeAngle { degrees } => degrees.round() as i64,
+                other => panic!("not a hinge angle: {other:?}"),
+            })
+            .collect();
+        assert_eq!(degrees, vec![90, 91, 90]);
+        // A continuous sensor hands on every sample the device pushed.
+        assert!(!on_change(SensorKind::MagneticField));
+        assert!(on_change(SensorKind::Light));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr26_a_buffered_magnetometer_reads_in_microtesla_on_the_screens_axes() {
+        let dir = fake_device(&[
+            ("in_magn_x_raw", "0\n"),
+            ("in_magn_y_raw", "0\n"),
+            ("in_magn_z_raw", "0\n"),
+            ("in_magn_scale", "0.001\n"),
+            ("in_magn_mount_matrix", "0, 1, 0; 1, 0, 0; 0, 0, 1\n"),
+        ]);
+        let element = |name: &str, index: u32| crate::iio_scan::ScanElement {
+            name: name.into(),
+            index,
+            kind: crate::iio_scan::parse_scan_type("le:s32/32>>0").unwrap(),
+        };
+        let layout = crate::iio_scan::layout(vec![
+            element("in_magn_x", 0),
+            element("in_magn_y", 1),
+            element("in_magn_z", 2),
+        ]);
+        let mut sample = Vec::new();
+        for raw in [100i32, -200, -400] {
+            sample.extend_from_slice(&raw.to_le_bytes());
+        }
+        let calibration = calibration(SensorKind::MagneticField, &dir);
+        let Some(HostReading::MagneticField { x, y, z, .. }) =
+            buffered_reading(SensorKind::MagneticField, &layout, &sample, &calibration)
+        else {
+            panic!("no magnetic field");
+        };
+        // The same reading as through sysfs: 0.1 gauss is 10 microtesla, x and y swapped.
+        assert!((x + 20.0).abs() < 1e-6, "{x}");
+        assert!((y - 10.0).abs() < 1e-6, "{y}");
+        assert!((z + 40.0).abs() < 1e-6, "{z}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

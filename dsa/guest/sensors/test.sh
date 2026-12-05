@@ -29,7 +29,8 @@ mkdir -p "$out"
 "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
-    "$here/src/sensor_messages.cpp" "$here/src/sensor_table.cpp" "$here/src/event_queue.cpp" "$here/src/host_link.cpp" \
+    "$here/src/sensor_messages.cpp" "$here/src/sensor_table.cpp" "$here/src/event_queue.cpp" \
+    "$here/src/host_link.cpp" "$here/src/wake_lock.cpp" \
     "$here/tests/sensors_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/sensors_test"
 "$out/sensors_test" "$protocol"

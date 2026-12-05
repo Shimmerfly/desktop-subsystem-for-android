@@ -441,10 +441,17 @@ impl Boot for SessionBoot {
     /// the guest and then stalled or ran out of time is the image's even when the start before
     /// it was refused by the host.
     fn image_to_blame(&self) -> bool {
-        !matches!(
+        if matches!(
             self.session.problem(),
             Some(BootProblem::DiskFromOtherKeys { .. })
-        ) && !matches!(self.stopped, Some(StopReason::HostFailed { .. }))
+        ) {
+            return false;
+        }
+        match &self.stopped {
+            // The boot stalled or ran out of time while the guest ran.
+            None => true,
+            Some(reason) => guest_failed(reason),
+        }
     }
 
     fn boot(
@@ -514,6 +521,29 @@ impl Boot for SessionBoot {
                 return;
             }
         }
+    }
+}
+
+/// Whether a boot that stopped for `reason` failed in the guest: Android ran and did not
+/// finish starting, or the host's verified boot refused the image. Everything else (the host
+/// could not run Android, a stop someone asked for, a host that could not listen or stop)
+/// says nothing about the image.
+fn guest_failed(reason: &StopReason) -> bool {
+    match reason {
+        StopReason::GuestExited { .. }
+        | StopReason::GuestCrashed { .. }
+        | StopReason::AgentDidNotConnect { .. }
+        | StopReason::HandshakeRejected(_)
+        | StopReason::GuestFromOtherRelease(_)
+        | StopReason::ChannelLost(_) => true,
+        // Only the guest's side of a refused start: the session reports a start the host
+        // could not make as HostFailed.
+        StopReason::GuestFailedToStart(_) => true,
+        StopReason::Requested
+        | StopReason::HostFailed { .. }
+        | StopReason::ListenerFailed(_)
+        | StopReason::StopFailed(_)
+        | StopReason::PrerequisiteLost(_) => false,
     }
 }
 
@@ -640,6 +670,18 @@ fn alert_of(outcome: &Outcome) -> Option<UpdateAlert> {
             Subject::Android,
             failed.version.clone(),
             format!("it did not start ({reason}), and no other image is installed"),
+        )),
+        Outcome::KeptNoWayBack {
+            image,
+            reason,
+            no_way_back,
+        } => Some(UpdateAlert::failed(
+            Subject::Android,
+            image.version.clone(),
+            format!(
+                "it did not start ({reason}), and it stays in use because the Android before \
+                 it cannot be gone back to: {no_way_back}"
+            ),
         )),
     }
 }
@@ -816,6 +858,16 @@ impl UpdatingAndroid {
         let Some(booted) = self.image_restart.booted() else {
             return;
         };
+        // Its agent passed the handshake, so this host can go back to it later.
+        if let Err(error) = self
+            .store
+            .record_schema(&booted, dsa_protocol::SCHEMA_HASH_HEX)
+        {
+            eprintln!(
+                "update: Android {booted} started, but that it talks to this DSA is not \
+                 recorded: {error}"
+            );
+        }
         let Ok(state) = self.store.state() else {
             return;
         };
@@ -1262,7 +1314,7 @@ impl UserAndroid for UpdatingAndroid {
                     | Outcome::RolledBackNotReady { image, .. },
                 ) => image_restart.set_booted(Some(image.version.clone())),
                 Ok(Outcome::GaveUp { .. }) => image_restart.set_booted(None),
-                Ok(Outcome::Undecided { .. }) | Err(_) => {}
+                Ok(Outcome::Undecided { .. } | Outcome::KeptNoWayBack { .. }) | Err(_) => {}
             }
             if let Some(alert) = outcome.as_ref().ok().and_then(alert_of) {
                 notices.raise(alert);
@@ -1306,6 +1358,16 @@ impl UserAndroid for UpdatingAndroid {
                 ),
                 Ok(Outcome::Undecided { image, reason }) => format!(
                     "Android {} is kept on trial and is not to blame: {reason}",
+                    image.version
+                ),
+                Ok(Outcome::KeptNoWayBack {
+                    image,
+                    reason,
+                    no_way_back,
+                }) => format!(
+                    "Android {} did not start ({reason}). It stays in use, and the next start \
+                     tries it again, because the Android before it cannot be gone back to: \
+                     {no_way_back}",
                     image.version
                 ),
                 Err(error) => error.to_string(),
@@ -1840,6 +1902,46 @@ pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: Arc<Atomic
     while !stop.load(Ordering::Relaxed) {
         if !checker.tick(Instant::now(), fetch) {
             thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod trial_blame_tests {
+    use super::*;
+
+    #[test]
+    fn fr14_only_the_guests_own_failure_blames_an_image_on_trial() {
+        let diagnostics = None;
+        for reason in [
+            StopReason::GuestExited {
+                why: "the guest ended while booting".into(),
+                diagnostics: diagnostics.clone(),
+            },
+            StopReason::GuestCrashed {
+                why: "kernel panic".into(),
+                diagnostics: diagnostics.clone(),
+            },
+            StopReason::AgentDidNotConnect {
+                waited: Duration::from_secs(120),
+                diagnostics: diagnostics.clone(),
+            },
+            StopReason::GuestFromOtherRelease("another schema".into()),
+            StopReason::GuestFailedToStart(crate::verified_boot::not_verified("x")),
+        ] {
+            assert!(guest_failed(&reason), "{reason}");
+        }
+        for reason in [
+            StopReason::HostFailed {
+                why: "the user's disk could not be attached".into(),
+                diagnostics: diagnostics.clone(),
+            },
+            StopReason::Requested,
+            StopReason::ListenerFailed("the port is taken".into()),
+            StopReason::StopFailed("the VM did not stop".into()),
+            StopReason::PrerequisiteLost("the network service went away".into()),
+        ] {
+            assert!(!guest_failed(&reason), "{reason}");
         }
     }
 }

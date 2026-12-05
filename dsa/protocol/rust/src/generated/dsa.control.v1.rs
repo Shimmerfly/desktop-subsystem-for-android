@@ -2259,7 +2259,9 @@ pub struct VideoSlotReturned {
 /// names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
 /// (which the guest only reads: the renderer's table of which part of the other each guest process
 /// may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-/// copies); the guest hands the kernel both at once.
+/// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+/// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+/// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestSharedMemory {
     #[prost(string, tag = "1")]
@@ -3375,10 +3377,20 @@ pub struct DiagnosticsDone {
     #[prost(string, tag = "2")]
     pub error: ::prost::alloc::string::String,
 }
-/// Guest to host, from the agent's print service: a print job an app queued, whose document
-/// follows as PrintJobChunk pieces in order. The document is a PDF of `size` bytes, at most
-/// 128 MiB. The host shows its print dialog once the whole document has arrived, and answers
-/// with PrintJobResult. The settings are what the user chose in Android's print dialog.
+/// A run of pages, numbered from 0, both ends included.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintPageRange {
+    #[prost(uint32, tag = "1")]
+    pub first: u32,
+    #[prost(uint32, tag = "2")]
+    pub last: u32,
+}
+/// Guest to host, from the agent: an app started printing. Android's own print screen is not
+/// shown: the host opens its print dialog at once, where the user picks the printer, copies,
+/// pages and paper and sees the preview. The host asks for the document with PrintLayout, as
+/// often as the user's choices change what the app lays out, and ends the job with
+/// PrintJobResult. The guest ends it with PrintJobCancel when the app or the user cancels it
+/// there.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJob {
     /// The agent's number for the job, unique while the agent's connection lasts.
@@ -3392,27 +3404,79 @@ pub struct PrintJob {
     /// The document's name, as the app gave it.
     #[prost(string, tag = "4")]
     pub document_name: ::prost::alloc::string::String,
-    #[prost(uint64, tag = "5")]
-    pub size: u64,
-    /// The document's pages; 0 when the app did not say.
-    #[prost(uint32, tag = "6")]
-    pub page_count: u32,
-    #[prost(uint32, tag = "7")]
-    pub copies: u32,
-    #[prost(bool, tag = "8")]
-    pub color: bool,
-    #[prost(bool, tag = "9")]
-    pub duplex: bool,
-    #[prost(bool, tag = "10")]
-    pub landscape: bool,
-    /// The paper's size, in thousandths of an inch; 0 when unknown.
-    #[prost(uint32, tag = "11")]
-    pub media_width_mils: u32,
-    #[prost(uint32, tag = "12")]
-    pub media_height_mils: u32,
 }
-/// Guest to host: one piece of a print job's document. Pieces come in order, each at most
-/// 256 KiB, and the one that reaches the job's size ends it.
+/// Host to guest: lay the job's document out for these settings and write these pages. The
+/// agent passes them to the app's layout and write calls and answers with PrintDocument, or
+/// with PrintLayoutFailed. A newer PrintLayout for the same job replaces one still under way,
+/// which the agent cancels in the app.
+///
+/// When the host shares memory with the guest for print documents (GuestSharedMemory named
+/// "print_documents"), the layout names a slot of it: the agent writes the app's PDF there, once,
+/// and the host reads it where it lies, so the document crosses the channel without a copy. The
+/// slot is the guest's to write until the agent answers this layout, once, with PrintDocument or
+/// PrintLayoutFailed (a layout a newer one replaced is answered too), or cancels its job with
+/// PrintJobCancel, or its connection ends; only then does the host hand the slot out again.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrintLayout {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    /// The host's number for this layout, rising within the job; the answer carries it.
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    /// The paper's size as it stands upright, in thousandths of an inch.
+    #[prost(uint32, tag = "3")]
+    pub media_width_mils: u32,
+    #[prost(uint32, tag = "4")]
+    pub media_height_mils: u32,
+    /// The paper is turned on its side.
+    #[prost(bool, tag = "5")]
+    pub landscape: bool,
+    #[prost(bool, tag = "6")]
+    pub color: bool,
+    #[prost(enumeration = "PrintDuplex", tag = "7")]
+    pub duplex: i32,
+    /// The printer's resolution, in dots per inch; 0 when the host does not know it.
+    #[prost(uint32, tag = "8")]
+    pub dpi: u32,
+    /// True while the user looks at the preview; false for the document that is printed.
+    #[prost(bool, tag = "9")]
+    pub preview: bool,
+    /// The pages to write; empty for every page.
+    #[prost(message, repeated, tag = "10")]
+    pub pages: ::prost::alloc::vec::Vec<PrintPageRange>,
+    /// The slot for the document: `slot_length` bytes from `slot_offset` of the shared region whose
+    /// header carries `region_id`. A `slot_length` of 0 names no slot, and the document comes in
+    /// PrintJobChunk pieces.
+    #[prost(uint64, tag = "11")]
+    pub region_id: u64,
+    #[prost(uint64, tag = "12")]
+    pub slot_offset: u64,
+    #[prost(uint64, tag = "13")]
+    pub slot_length: u64,
+}
+/// Guest to host: the document the app wrote for a PrintLayout. It is a PDF of `size` bytes, at
+/// most 128 MiB. When `in_slot` is true it lies at the start of the slot the layout named and no
+/// pieces follow; otherwise its PrintJobChunk pieces follow in order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrintDocument {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+    /// How many pages the whole document has, as the app's layout said; 0 when it did not say.
+    #[prost(uint32, tag = "4")]
+    pub page_count: u32,
+    /// The pages of the whole document the PDF holds, in order; empty when it holds every page.
+    #[prost(message, repeated, tag = "5")]
+    pub written: ::prost::alloc::vec::Vec<PrintPageRange>,
+    /// The PDF lies in the layout's slot.
+    #[prost(bool, tag = "6")]
+    pub in_slot: bool,
+}
+/// Guest to host: one piece of a document. Pieces come in order, each at most 256 KiB, and the
+/// one that reaches the document's size ends it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobChunk {
     #[prost(uint32, tag = "1")]
@@ -3421,17 +3485,32 @@ pub struct PrintJobChunk {
     pub offset: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub layout_id: u32,
 }
-/// Guest to host: the job was canceled in Android, by the app or the user, before the host
-/// answered it. The host drops it, or leaves it unprinted if its dialog is already open, and
-/// sends no result for it.
+/// Guest to host: the app could not lay out or write the document for a PrintLayout; the
+/// message is the app's reason. The job stays open: the user may change the settings, or
+/// cancel.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PrintLayoutFailed {
+    #[prost(uint32, tag = "1")]
+    pub job_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub layout_id: u32,
+    #[prost(string, tag = "3")]
+    pub message: ::prost::alloc::string::String,
+}
+/// Guest to host: the job was canceled in Android, by the app or the user, or the app went
+/// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+/// agent also sends it once a job the host answered has ended with the app. Either way it says
+/// the agent writes no slot of the job any more.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobCancel {
     #[prost(uint32, tag = "1")]
     pub job_id: u32,
 }
-/// Host to guest: what became of a print job. The agent ends the job in Android's print
-/// spooler the same way: completed, canceled, or failed with the message.
+/// Host to guest: what became of a print job. The agent ends it with the app: the app hears
+/// that printing is over, and the job ends printed, canceled, or failed with the message.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrintJobResult {
     #[prost(uint32, tag = "1")]
@@ -4183,7 +4262,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 830, 831, 832"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 830, 831, 832"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4453,6 +4532,12 @@ pub mod envelope {
         PrintJobCancel(super::PrintJobCancel),
         #[prost(message, tag = "223")]
         PrintJobResult(super::PrintJobResult),
+        #[prost(message, tag = "224")]
+        PrintLayout(super::PrintLayout),
+        #[prost(message, tag = "225")]
+        PrintDocument(super::PrintDocument),
+        #[prost(message, tag = "226")]
+        PrintLayoutFailed(super::PrintLayoutFailed),
         #[prost(message, tag = "141")]
         GuestMemoryPressure(super::GuestMemoryPressure),
         #[prost(message, tag = "200")]
@@ -5675,6 +5760,17 @@ pub enum SensorKind {
     RotationVector = 3,
     /// Illuminance, in lux.
     Light = 4,
+    /// The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+    /// calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+    MagneticField = 5,
+    /// Air pressure, in hectopascals.
+    Pressure = 6,
+    /// The distance to the nearest object, in centimetres. A sensor that only knows near or far
+    /// gives 0 for near and its max_range for far.
+    Proximity = 7,
+    /// The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+    /// flat open, 360 folded all the way back.
+    HingeAngle = 8,
 }
 impl SensorKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5688,6 +5784,10 @@ impl SensorKind {
             Self::Gyroscope => "SENSOR_KIND_GYROSCOPE",
             Self::RotationVector => "SENSOR_KIND_ROTATION_VECTOR",
             Self::Light => "SENSOR_KIND_LIGHT",
+            Self::MagneticField => "SENSOR_KIND_MAGNETIC_FIELD",
+            Self::Pressure => "SENSOR_KIND_PRESSURE",
+            Self::Proximity => "SENSOR_KIND_PROXIMITY",
+            Self::HingeAngle => "SENSOR_KIND_HINGE_ANGLE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5698,6 +5798,10 @@ impl SensorKind {
             "SENSOR_KIND_GYROSCOPE" => Some(Self::Gyroscope),
             "SENSOR_KIND_ROTATION_VECTOR" => Some(Self::RotationVector),
             "SENSOR_KIND_LIGHT" => Some(Self::Light),
+            "SENSOR_KIND_MAGNETIC_FIELD" => Some(Self::MagneticField),
+            "SENSOR_KIND_PRESSURE" => Some(Self::Pressure),
+            "SENSOR_KIND_PROXIMITY" => Some(Self::Proximity),
+            "SENSOR_KIND_HINGE_ANGLE" => Some(Self::HingeAngle),
             _ => None,
         }
     }
@@ -6147,6 +6251,39 @@ impl PrintOutcome {
             "PRINT_OUTCOME_PRINTED" => Some(Self::Printed),
             "PRINT_OUTCOME_CANCELED" => Some(Self::Canceled),
             "PRINT_OUTCOME_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// How the printer prints on both sides of the paper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PrintDuplex {
+    /// One side only.
+    None = 0,
+    /// Both sides, turned on the long edge.
+    LongEdge = 1,
+    /// Both sides, turned on the short edge.
+    ShortEdge = 2,
+}
+impl PrintDuplex {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "PRINT_DUPLEX_NONE",
+            Self::LongEdge => "PRINT_DUPLEX_LONG_EDGE",
+            Self::ShortEdge => "PRINT_DUPLEX_SHORT_EDGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PRINT_DUPLEX_NONE" => Some(Self::None),
+            "PRINT_DUPLEX_LONG_EDGE" => Some(Self::LongEdge),
+            "PRINT_DUPLEX_SHORT_EDGE" => Some(Self::ShortEdge),
             _ => None,
         }
     }

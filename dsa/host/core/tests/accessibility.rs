@@ -755,7 +755,7 @@ fn fr18_the_service_focus_trace_line_reaches_only_its_users_diagnostics() {
     let logged = service_focus_trace_line(user, &line);
     assert!(
         logged.starts_with(
-            "S-1-5-21-1-2-3-1001: accessibility focus trace: task 147: focus 115,              accessibility focus none, the host service sent it on at "
+            "S-1-5-21-1-2-3-1001: accessibility focus trace: task 147: focus 115, accessibility focus none, the host service sent it on at "
         ),
         "{logged}"
     );

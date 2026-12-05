@@ -840,19 +840,67 @@ std::map<std::string, v1::Envelope> Cases() {
     job->set_package_name("com.example.docs");
     job->set_app_label("Docs");
     job->set_document_name("Report");
-    job->set_size(1000);
-    job->set_page_count(3);
-    job->set_copies(2);
-    job->set_color(true);
-    job->set_duplex(true);
-    job->set_media_width_mils(8268);
-    job->set_media_height_mils(11693);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    v1::PrintPageRange* written = document->add_written();
+    written->set_first(3);
+    written->set_last(3);
   }
   {
     v1::PrintJobChunk* chunk = cases["print_job_chunk"].mutable_print_job_chunk();
     chunk->set_job_id(5);
     chunk->set_offset(262144);
     chunk->set_data(std::string("\x01\x02\x03", 3));
+    chunk->set_layout_id(2);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_landscape(true);
+    layout->set_color(true);
+    layout->set_duplex(v1::PRINT_DUPLEX_LONG_EDGE);
+    layout->set_dpi(300);
+    layout->set_preview(true);
+    v1::PrintPageRange* first = layout->add_pages();
+    first->set_first(0);
+    first->set_last(1);
+    v1::PrintPageRange* second = layout->add_pages();
+    second->set_first(3);
+    second->set_last(3);
+  }
+  {
+    v1::PrintDocument* document = cases["print_document_in_slot"].mutable_print_document();
+    document->set_job_id(5);
+    document->set_layout_id(2);
+    document->set_size(1000);
+    document->set_page_count(3);
+    document->set_in_slot(true);
+  }
+  {
+    v1::PrintLayout* layout = cases["print_layout_slot"].mutable_print_layout();
+    layout->set_job_id(5);
+    layout->set_layout_id(2);
+    layout->set_media_width_mils(8268);
+    layout->set_media_height_mils(11693);
+    layout->set_color(true);
+    layout->set_dpi(300);
+    layout->set_region_id(0x1122334455667788ULL);
+    layout->set_slot_offset(65536);
+    layout->set_slot_length(4194304);
+  }
+  {
+    v1::PrintLayoutFailed* failed = cases["print_layout_failed"].mutable_print_layout_failed();
+    failed->set_job_id(5);
+    failed->set_layout_id(2);
+    failed->set_message("the app failed");
   }
   cases["print_job_cancel"].mutable_print_job_cancel()->set_job_id(5);
   {
@@ -879,6 +927,57 @@ std::map<std::string, v1::Envelope> Cases() {
     reading->set_kind(v1::SENSOR_KIND_LIGHT);
     reading->set_timestamp_us(1000);
     reading->add_values(2.5f);
+  }
+  {
+    v1::SensorList* list = cases["sensor_list_more_kinds"].mutable_sensor_list();
+    v1::SensorDescription* magnetometer = list->add_sensors();
+    magnetometer->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetometer->set_name("Magnetometer");
+    magnetometer->set_max_range(4912.0f);
+    magnetometer->set_resolution(0.15f);
+    magnetometer->set_min_interval_us(20000);
+    v1::SensorDescription* barometer = list->add_sensors();
+    barometer->set_kind(v1::SENSOR_KIND_PRESSURE);
+    barometer->set_name("Barometer");
+    barometer->set_max_range(1100.0f);
+    barometer->set_min_interval_us(100000);
+    v1::SensorDescription* proximity = list->add_sensors();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_name("Proximity");
+    proximity->set_max_range(5.0f);
+    v1::SensorDescription* hinge = list->add_sensors();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_name("Hinge");
+    hinge->set_max_range(360.0f);
+    hinge->set_resolution(1.0f);
+  }
+  {
+    v1::SensorActivate* activate = cases["sensor_activate_hinge_angle"].mutable_sensor_activate();
+    activate->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    activate->set_enabled(true);
+    activate->set_interval_us(100000);
+  }
+  {
+    v1::SensorReadings* readings = cases["sensor_readings_more_kinds"].mutable_sensor_readings();
+    v1::SensorReading* magnetic = readings->add_readings();
+    magnetic->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetic->set_timestamp_us(1000);
+    magnetic->add_values(12.5f);
+    magnetic->add_values(-20.0f);
+    magnetic->add_values(-40.25f);
+    magnetic->add_values(2.0f);
+    v1::SensorReading* pressure = readings->add_readings();
+    pressure->set_kind(v1::SENSOR_KIND_PRESSURE);
+    pressure->set_timestamp_us(1000);
+    pressure->add_values(1013.25f);
+    v1::SensorReading* proximity = readings->add_readings();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_timestamp_us(2000);
+    proximity->add_values(0.0f);
+    v1::SensorReading* hinge = readings->add_readings();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_timestamp_us(3000);
+    hinge->add_values(135.0f);
   }
   {
     const std::string provider = "com.example.clock/.ClockWidget";

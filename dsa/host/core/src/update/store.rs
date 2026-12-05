@@ -54,6 +54,10 @@ impl Fetch for FileFetch {
     }
 }
 
+/// The file beside `state.json` that records which control protocol each image's Android
+/// talked to a host with ([`ImageStore::record_schema`]).
+pub const SCHEMAS_FILE: &str = "schemas.json";
+
 /// What the store records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -302,6 +306,77 @@ impl ImageStore {
     /// image records a first image by name only, and nothing can boot from that.
     pub fn has_image(&self, version: &str) -> bool {
         self.image_dir(version).is_dir()
+    }
+
+    fn schemas_path(&self) -> PathBuf {
+        self.root.join(SCHEMAS_FILE)
+    }
+
+    /// The control protocol schema hash each image's Android talked to a host here with, by
+    /// version ([`record_schema`](Self::record_schema)). A file of its own beside the state,
+    /// so that a build from before it still reads the state.
+    pub fn schemas(&self) -> BTreeMap<String, String> {
+        fs::read(self.schemas_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Records that Android from `version` finished starting and talked to a host built from
+    /// the control protocol whose schema hash is `schema` (hexadecimal): that host can go back
+    /// to it. Only the current and the previous image are kept, as their files are. Writes
+    /// nothing when that is already recorded.
+    pub fn record_schema(&self, version: &str, schema: &str) -> Result<(), UpdateError> {
+        let state = self.state()?;
+        let mut schemas = self.schemas();
+        let before = schemas.clone();
+        schemas.insert(version.to_string(), schema.to_string());
+        schemas.retain(|kept, _| {
+            kept == version
+                || *kept == state.current.version
+                || state.previous.as_ref().is_some_and(|p| p.version == *kept)
+        });
+        if schemas == before {
+            return Ok(());
+        }
+        let path = self.schemas_path();
+        let temporary = self.root.join(format!("{SCHEMAS_FILE}.new"));
+        let text = serde_json::to_vec_pretty(&schemas).expect("a map of strings serialises");
+        fs::write(&temporary, text).map_err(|e| store_error("writing", &temporary, e))?;
+        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))
+    }
+
+    /// Why going back from the current image to the one before it would leave Android unable
+    /// to start under a host built from the control protocol whose schema hash is `schema`, or
+    /// `None` when it would not, or when there is no previous image with files to go back to
+    /// (the rollback reports those itself). An image goes back only to one whose Android has
+    /// talked to such a host here: one built from another protocol definition would be refused
+    /// at every start, and the user would be left with no Android at all.
+    pub fn way_back_problem(&self, schema: &str) -> Result<Option<String>, UpdateError> {
+        let state = self.state()?;
+        let Some(previous) = state.previous else {
+            return Ok(None);
+        };
+        if previous.is_none() || !self.has_image(&previous.version) {
+            return Ok(None);
+        }
+        let short = |hash: &str| hash.chars().take(12).collect::<String>();
+        Ok(match self.schemas().get(&previous.version) {
+            Some(talked) if talked.eq_ignore_ascii_case(schema) => None,
+            Some(talked) => Some(format!(
+                "Android {} was built from another protocol definition than this DSA (schema \
+                 hash {}, this DSA {}), so this DSA could not talk to it",
+                previous.version,
+                short(talked),
+                short(schema)
+            )),
+            None => Some(format!(
+                "Android {} has not started under this DSA's protocol definition (schema hash \
+                 {}), so this DSA cannot tell that it could talk to it",
+                previous.version,
+                short(schema)
+            )),
+        })
     }
 
     /// The version of the image the next start boots, or `None` while no image is installed:

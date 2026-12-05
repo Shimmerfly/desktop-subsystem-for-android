@@ -3992,9 +3992,9 @@ CODEC2_SERVICE_CONTEXT = f"{CODEC2_INSTANCE} u:object_r:hal_codec2_service:s0"
 # allocator. The guest's software decoders take handles as well.
 CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
 # DSA's sensors HAL (dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
-# orientation and light sensors to Android, and the Cuttlefish APEXes whose sensors HAL it
-# replaces. It runs in the vendor sensors domain; sensors.cil lets it reach the host's sensor
-# port over vsock.
+# orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
+# and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
+# domain; sensors.cil lets it reach the host's sensor port over vsock.
 SENSORS_DIR = REPO / "dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
@@ -5214,6 +5214,16 @@ def declares_type(policy, name):
     return re.search(rf"\(type {re.escape(name)}\)", policy) is not None
 
 
+def sensors_wake_lock_policy(plat_policy):
+    """The rules that let the sensors HAL hold a wake lock (SENSORS_WAKE_LOCK_POLICY), to add to
+    the platform policy `plat_policy`, or nothing when it does not declare sysfs_wake_lock: a
+    rule on a type the policy lacks would stop the policy compiling at boot, and the HAL then
+    only goes without its wake lock."""
+    if not declares_type(plat_policy, "sysfs_wake_lock"):
+        return ""
+    return "\n" + SENSORS_WAKE_LOCK_POLICY.read_text()
+
+
 def needs_widevine_hal_policy(vendor_policy):
     """Whether the image must declare the Widevine service's types itself: the vendor policy
     (its text, or None when the image has none) does not."""
@@ -5547,6 +5557,14 @@ VIDEO_PICTURES_PROPERTY_CONTEXT = f"{VIDEO_PICTURES_PROPERTY} u:object_r:dsa_vid
 # The driver's device, which only the codec HAL may open (codec2.cil): it holds the pictures of
 # every app's video. Its type is in memory.cil, which every image carries, so the label is too.
 VIDEO_PICTURES_DEVICE_CONTEXT = "/dev/dsa_video_pictures u:object_r:dsa_video_pictures_device:s0"
+# dsa-channeld sets this to where the memory the host shares for the PDFs apps print is in the VM
+# ("<address>,<length>"), and dsa-memory.rc hands it to the kernel's driver (memory.cil).
+PRINT_DOCUMENTS_PROPERTY = "vendor.dsa.print_documents"
+PRINT_DOCUMENTS_PROPERTY_CONTEXT = (f"{PRINT_DOCUMENTS_PROPERTY} u:object_r:dsa_print_documents_prop:s0 "
+                                    "exact string")
+# The driver's device, which only the agent's domain may open (memory.cil): it holds every app's
+# printed documents. Its type is in memory.cil, which every image carries, so the label is too.
+PRINT_DOCUMENTS_DEVICE_CONTEXT = "/dev/dsa_print_documents u:object_r:dsa_print_documents_device:s0"
 # dsa-channeld sets this to where the two regions of the graphics memory the host shares are in
 # the VM, and dsa-memory.rc hands it to the kernel's driver (memory.cil).
 GRAPHICS_MEMORY_PROPERTY = "vendor.dsa.graphics_memory"
@@ -6991,6 +7009,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     entries.append((r"/dev/dsa_video_pictures", VIDEO_PICTURES_DEVICE_CONTEXT))
     # The kernel's shared graphics memory: every GPU user may open it.
     entries.append((r"/dev/dsa_graphics_memory", GRAPHICS_MEMORY_DEVICE_CONTEXT))
+    # The kernel's shared print documents: the agent alone may open it.
+    entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
     if dxg:
         entries += dxg_vendor_file_contexts(dxg)
     # Usually there already, as /(vendor|system/vendor)/overlay(/.*)?.
@@ -7056,6 +7076,8 @@ def update_vendor_property_contexts(text):
         lines.append(VIDEO_PICTURES_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GRAPHICS_MEMORY_PROPERTY] for line in lines):
         lines.append(GRAPHICS_MEMORY_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [PRINT_DOCUMENTS_PROPERTY] for line in lines):
+        lines.append(PRINT_DOCUMENTS_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
@@ -7197,6 +7219,9 @@ GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
 SENSORS_POLICY = HERE / "sepolicy/sensors.cil"
+# The sensors HAL's wake lock for its wake-up sensors' events, added only where the platform
+# policy declares the type of /sys/power/wake_lock (sensors_wake_lock_policy).
+SENSORS_WAKE_LOCK_POLICY = HERE / "sepolicy/sensors-wake-lock.cil"
 CAMERA_POLICY = HERE / "sepolicy/camera.cil"
 AGENT_POLICY = HERE / "sepolicy/agent.cil"
 MEMORY_POLICY = HERE / "sepolicy/memory.cil"
@@ -7931,8 +7956,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The Bluetooth HAL reaches the daemon.
                 plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
             if has_sensors:
-                # The sensors HAL reaches the host's sensor port.
+                # The sensors HAL reaches the host's sensor port, and holds a wake lock for
+                # its wake-up sensors' events.
                 plat_patched += "\n" + SENSORS_POLICY.read_text()
+                plat_patched += sensors_wake_lock_policy(plat_patched)
             if has_camera:
                 # The camera HAL reaches the host's camera port.
                 plat_patched += "\n" + CAMERA_POLICY.read_text()
@@ -10089,6 +10116,61 @@ def unlisted_verified_boot_partitions(found, fstab):
     return [name for _, name in found if name not in listed]
 
 
+def vbmeta_algorithm(info):
+    """The signing algorithm `avbtool info_image` prints for a vbmeta image, `NONE` for one no key
+    signs; None when it prints none."""
+    for line in info.splitlines():
+        if line.strip().startswith("Algorithm:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def unsigned_vbmeta_problems(found, info_of):
+    """The problems with the signatures of the vbmeta images verified boot reads: the top-level
+    vbmeta and every partition it chains to (`found`, from verified_boot_partitions) must be
+    signed, or a locked boot refuses them. `info_of` gives `avbtool info_image`'s output for an
+    image file of PARTITION_IMAGES, or None when the build made no such file."""
+    problems = []
+    files = {name[:-len("_a")]: file for name, file in PARTITION_IMAGES.items()}
+    for name in ["vbmeta"] + [name for kind, name in found if kind == "chain"]:
+        file = files.get(name)
+        info = info_of(file) if file else None
+        if info is None:
+            problems.append(f"verified boot reads {name}'s vbmeta, which the build did not make")
+            continue
+        algorithm = vbmeta_algorithm(info)
+        if algorithm in (None, "NONE"):
+            problems.append(f"{file}'s vbmeta is signed by no key, so a locked boot refuses it "
+                            f"(OK_NOT_SIGNED)")
+    return problems
+
+
+def standalone_vbmeta_entries(fstab):
+    """The fstab entries that have first stage init check their partition's own vbmeta (avb_keys).
+    A logical partition's own vbmeta is the one in its footer, which the build signs with no key:
+    its hashtree is described by the chained vbmeta its avb= names. A locked boot logs that the
+    footer is not signed (OK_NOT_SIGNED) before it falls back, so no entry asks for it."""
+    entries = []
+    for line in fstab.splitlines():
+        fields = line.split()
+        if line.startswith("#") or len(fields) < 5:
+            continue
+        if any(flag.split("=", 1)[0] == "avb_keys" for flag in fields[4].split(",")):
+            entries.append(fields[1])
+    return entries
+
+
+def avbtool_info(otatools, image):
+    """`avbtool info_image`'s output for `image`, or None when it is not there."""
+    if not image.exists():
+        return None
+    result = subprocess.run([otatools / "bin/avbtool", "info_image", "--image", image],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"avbtool could not read {image.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
 def system_disk(images, otatools, work, out):
     """Lays the system images out on the shared read-only system disk and converts it to a dynamic VHDX."""
     super_raw = work / "super.raw"
@@ -10113,6 +10195,13 @@ def system_disk(images, otatools, work, out):
     unlisted = unlisted_verified_boot_partitions(found, (HERE / "fstab.dsa").read_text())
     if unlisted:
         sys.exit(f"verified boot reads {', '.join(unlisted)}, which fstab.dsa does not list for first stage mount")
+    unsigned = unsigned_vbmeta_problems(found, lambda file: avbtool_info(otatools, images / file))
+    if unsigned:
+        sys.exit("; ".join(unsigned))
+    standalone = standalone_vbmeta_entries((HERE / "fstab.dsa").read_text())
+    if standalone:
+        sys.exit(f"fstab.dsa has first stage init check the unsigned footer vbmeta of {', '.join(standalone)} "
+                 "(avb_keys); their hashtrees are in the chained vbmeta images")
     sgdisk = shutil.which("sgdisk") or str(otatools / "bin/sgdisk")
     cmd = [sgdisk, "--clear", f"--disk-guid={SYSTEM_DISK_GUID}"]
     number = 1
@@ -10273,7 +10362,7 @@ def main():
                              "guest's sound on the host's default output device")
     parser.add_argument("--sensors", type=Path,
                         help="DSA's sensors HAL (dsa-sensors) built for the guest; it replaces "
-                             "Cuttlefish's, and shows the host's motion and light sensors")
+                             "Cuttlefish's, and shows the host's motion, light and environment sensors")
     parser.add_argument("--camera", type=Path,
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")

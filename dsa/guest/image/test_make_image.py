@@ -594,6 +594,7 @@ class ImageLayoutTests(unittest.TestCase):
                  patch.object(make_image, "make_raw_disk", side_effect=lambda path, size: path.write_bytes(b"")), \
                  patch.object(make_image, "materialize_backup_gpt"), \
                  patch.object(make_image, "verified_boot_partitions", return_value=[]), \
+                 patch.object(make_image, "unsigned_vbmeta_problems", return_value=[]), \
                  patch.object(make_image.subprocess, "run", side_effect=fake_subprocess_run):
                 cmdline = make_image.system_disk(images, root, root, root / "system.vhdx")
         sgdisk = next(c for c in calls if "--clear" in c)
@@ -659,6 +660,48 @@ class ImageLayoutTests(unittest.TestCase):
 /dev/block/by-name/init_boot /init_boot emmc defaults recoveryonly,slotselect,first_stage_mount,avb=init_boot
 """
         self.assertEqual(make_image.unlisted_verified_boot_partitions(found, fstab), ["vbmeta_system", "vendor_boot"])
+
+    def test_fr36_the_image_build_signs_every_chained_vbmeta_on_every_release(self):
+        # A locked boot refuses a vbmeta no key signs. The top-level vbmeta and every one it
+        # chains to are signed by DSA's AVB key for every release the image is made for, and no
+        # mount table entry has first stage init check a logical partition's unsigned footer
+        # vbmeta (avb_keys), which logged OK_NOT_SIGNED for /system and /system_dlkm.
+        signed = "Minimum libavb version:   1.0\nAlgorithm:                SHA256_RSA4096\n"
+        unsigned = "Minimum libavb version:   1.0\nAlgorithm:                NONE\n"
+        found = [("chain", "boot"), ("chain", "init_boot"), ("chain", "vbmeta_system"),
+                 ("chain", "vbmeta_system_dlkm"), ("chain", "vbmeta_vendor_dlkm"), ("hash", "vendor_boot")]
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertLessEqual({16, 17}, set(supported["supported_majors"]))
+        fstab = Path(make_image.__file__).with_name("fstab.dsa").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target-files.zip"
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr("META/apexkeys.txt", "")
+            args = make_image.key_arguments(target, "keys")
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertEqual(make_image.unsigned_vbmeta_problems(found, lambda file: signed), [])
+                for name in ["vbmeta"] + [n for kind, n in found if kind == "chain"]:
+                    file = make_image.PARTITION_IMAGES[f"{name}_a"]
+                    problems = make_image.unsigned_vbmeta_problems(
+                        found, lambda f, file=file: unsigned if f == file else signed)
+                    self.assertEqual(len(problems), 1, name)
+                    self.assertIn(file, problems[0])
+                    # The image build gives every one of them DSA's key.
+                    self.assertTrue(f"--avb_{name}_key" in args or f"{name}=keys/avb.pem" in args, name)
+                missing = make_image.unsigned_vbmeta_problems(
+                    found, lambda f: None if f == "vbmeta_system_dlkm.img" else signed)
+                self.assertTrue(any("vbmeta_system_dlkm" in p for p in missing), missing)
+                self.assertEqual(make_image.standalone_vbmeta_entries(fstab), [])
+                self.assertEqual(make_image.standalone_vbmeta_entries(
+                    "system /system erofs ro wait,logical,avb=vbmeta_system,avb_keys=/avb\n"), ["/system"])
+                # Each logical partition still names the vbmeta its hashtree is in.
+                for line in fstab.splitlines():
+                    fields = line.split()
+                    if line.startswith("#") or len(fields) < 5 or "logical" not in fields[4].split(","):
+                        continue
+                    self.assertIn("avb", [f.split("=", 1)[0] for f in fields[4].split(",")], fields[1])
 
     def test_fr1_windows_backed_wsl_uses_a_sparse_raw_disk(self):
         self.assertTrue(make_image.is_wsl_windows_mount(("/", "mnt", "c", "dsa", "disk.raw")))
@@ -2888,6 +2931,43 @@ class GuestMemoryTests(unittest.TestCase):
                       "labelled system_server_tmpfs, so the binder calls that carry them fail", refused)
         policy = self.PLATFORM_MEMFD_RULES + make_image.SENSORS_POLICY.read_text()
         self.assertEqual(make_image.memfd_sharing_problems(policy, sharing=sensors, to_apps=[]), [])
+
+    # What the Android 16 and 17 platform policies say of /sys/power/wake_lock: the type, which
+    # AOSP's public file.te declares, and its label, from its genfs_contexts. Both releases
+    # carry the same lines.
+    WAKE_LOCK_POLICY_BY_ANDROID = {
+        release: "(type init)\n(type sysfs_wake_lock)\n"
+                 '(genfscon sysfs "/power/wake_lock" (u object_r sysfs_wake_lock ((s0) (s0))))\n'
+        for release in ("16", "17")
+    }
+
+    def test_fr26_the_sensors_hal_may_hold_a_wake_lock_for_its_wake_up_sensors(self):
+        # The proximity and hinge angle sensors are wake-up sensors: the HAL holds a wake lock
+        # until the framework has handled their events, which needs the wakelock group,
+        # CAP_BLOCK_SUSPEND and write access to /sys/power/wake_lock.
+        rc = (Path(make_image.__file__).parents[1] / "sensors" / "dsa-sensors.rc").read_text()
+        self.assertIn("    group system wakelock\n", rc)
+        self.assertIn("    capabilities BLOCK_SUSPEND\n", rc)
+        for release, platform in self.WAKE_LOCK_POLICY_BY_ANDROID.items():
+            with self.subTest(android=release), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "target-files.zip"
+                sensors = root / "dsa-sensors"
+                sensors.write_bytes(b"\x7fELF sensors")
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", platform)
+                    archive.writestr("META/vendor_filesystem_config.txt",
+                                     "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                    archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                     "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                modified = root / "modified.zip"
+                make_image.modify(source, modified, sensors=sensors)
+                with zipfile.ZipFile(modified) as archive:
+                    policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                self.assertIn("(allow hal_sensors_server sysfs_wake_lock (file (open read write getattr)))", policy)
+                self.assertIn("(allow hal_sensors_server self (capability2 (block_suspend)))", policy)
+        # A policy without the type gets no rule that names it, so it still compiles at boot.
+        self.assertEqual(make_image.sensors_wake_lock_policy("(type init)\n"), "")
 
     def test_fr4_the_boot_density_reaches_surfaceflinger_through_a_vendor_script(self):
         rc = (Path(make_image.__file__).with_name("dsa-display.rc")).read_text()
@@ -11299,6 +11379,59 @@ class SharedPictureMemoryTests(unittest.TestCase):
         self.assertIn(make_image.GRAPHICS_MEMORY_DEVICE_CONTEXT,
                       make_image.update_vendor_file_contexts("").splitlines())
         self.assertIn("    chmod 0666 /dev/dsa_graphics_memory\n", self.RC.replace("\r\n", "\n"))
+
+
+class SharedPrintDocumentMemoryTests(unittest.TestCase):
+    """The memory the host shares for the PDFs apps print: dsa-channeld sets where it is, init
+    hands it to the kernel's driver, and only the agent's domain may map the driver's device. Every
+    type the rules name is in Android 16's and 17's policy alike (platform_app, vendor_init,
+    mlstrustedobject, dev_type), and the rules are the same for both releases."""
+
+    HERE = Path(make_image.__file__).parent
+    MEMORY = (HERE / "sepolicy/memory.cil").read_text()
+    CHANNELD = (HERE / "sepolicy/channeld.cil").read_text()
+    RC = (HERE / "dsa-memory.rc").read_text()
+
+    def test_fr26_init_hands_the_kernel_where_the_print_document_memory_is(self):
+        self.assertIn(
+            "on property:vendor.dsa.print_documents=*\n"
+            "    write /sys/module/dsa_print_documents/parameters/print_documents "
+            "${vendor.dsa.print_documents}\n",
+            self.RC.replace("\r\n", "\n"),
+        )
+        self.assertIn(make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+        self.assertIn('(genfscon sysfs "/module/dsa_print_documents" (u object_r dsa_sysfs_shared_memory '
+                      '((s0) (s0))))', self.MEMORY)
+        policy = self.MEMORY + self.CHANNELD
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
+                             policy)
+        self.assertEqual(setters, ["dsa_channeld"])
+        writers = re.findall(r"\(allow\s+(\S+)\s+dsa_sysfs_shared_memory\s+\(\s*file\s+\([^)]*\bwrite\b", policy)
+        self.assertEqual(writers, ["vendor_init"])
+
+    def test_fr26_only_the_agent_maps_the_print_documents(self):
+        policy = self.MEMORY + self.CHANNELD
+        openers = [(who, perms.split()) for who, perms in
+                   re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_device\s+\(\s*chr_file\s+\(([^)]*)\)", policy)
+                   if "open" in perms.split()]
+        self.assertEqual([who for who, _ in openers], ["platform_app"])
+        self.assertTrue({"read", "write", "map"} <= set(openers[0][1]))
+        self.assertIn("(typeattributeset mlstrustedobject (dsa_print_documents_device))", self.MEMORY)
+        self.assertIn("    chmod 0666 /dev/dsa_print_documents\n", self.RC.replace("\r\n", "\n"))
+        for codec2 in (False, True):
+            contexts = make_image.update_vendor_file_contexts("", codec2=codec2).splitlines()
+            self.assertIn(make_image.PRINT_DOCUMENTS_DEVICE_CONTEXT, contexts)
+
+    def test_fr26_every_supported_release_gets_the_same_print_document_rules(self):
+        # Nothing the rules name is in one release's policy only: no type Android 17 alone
+        # declares and no folder only one release's system has.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertTrue(supported)
+        names = set(re.findall(r"\((?:allow|typeattributeset)\s+(\S+)",
+                               "\n".join(line for line in self.MEMORY.splitlines() if "print_documents" in line)))
+        self.assertLessEqual(names, {"vendor_init", "platform_app", "property_type", "vendor_property_type",
+                                     "dev_type", "mlstrustedobject"})
 
 
 class AppGraphicsMemoryAccessTests(unittest.TestCase):

@@ -15,7 +15,9 @@ package io.github.thisisthepy.dsa.control.v1;
  * names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
  * (which the guest only reads: the renderer's table of which part of the other each guest process
  * may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
- * copies); the guest hands the kernel both at once.
+ * copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+ * agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+ * the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.GuestSharedMemory}
@@ -220,7 +222,9 @@ public  final class GuestSharedMemory extends
    * names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
    * (which the guest only reads: the renderer's table of which part of the other each guest process
    * may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
-   * copies); the guest hands the kernel both at once.
+   * copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+   * agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+   * the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.GuestSharedMemory}

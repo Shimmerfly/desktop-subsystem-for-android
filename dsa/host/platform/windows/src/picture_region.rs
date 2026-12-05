@@ -181,6 +181,17 @@ pub fn prepare_section(
     existed: bool,
     length: u64,
 ) -> io::Result<u64> {
+    prepare_section_with(pages, existed, length, write_header)
+}
+
+/// [`prepare_section`] for a region whose header `write` writes (its magic, `id` and length):
+/// the print documents' region (`dsa_host_core::print_region::write_header`) is made the same way.
+pub fn prepare_section_with(
+    pages: &mut dyn SectionPages,
+    existed: bool,
+    length: u64,
+    write: fn(&mut [u8], u64, u64) -> bool,
+) -> io::Result<u64> {
     if (pages.len() as u64) < length || pages.len() < SLOTS_START {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -198,11 +209,11 @@ pub fn prepare_section(
     pages.commit(0, SLOTS_START).map_err(|why| {
         io::Error::new(
             why.kind(),
-            format!("the video pictures' region header could not be committed ({why})"),
+            format!("the region's header could not be committed ({why})"),
         )
     })?;
     let id = new_region_id();
-    write_header(pages.bytes_mut(0, 24), id, length);
+    write(pages.bytes_mut(0, 24), id, length);
     Ok(id)
 }
 
@@ -265,6 +276,17 @@ mod system {
         /// guest names the new id. Fails, and the boot goes without the region, when the
         /// system will not commit the header.
         pub fn create(name: &str, sddl: &str, length: u64) -> io::Result<PictureSection> {
+            Self::create_with(name, sddl, length, dsa_host_core::video_slots::write_header)
+        }
+
+        /// [`PictureSection::create`] for a region whose header `write` writes: the print
+        /// documents' section (`crate::print_section`) is made the same way.
+        pub fn create_with(
+            name: &str,
+            sddl: &str,
+            length: u64,
+            write: fn(&mut [u8], u64, u64) -> bool,
+        ) -> io::Result<PictureSection> {
             let sddl_w = wide(sddl);
             let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
@@ -307,7 +329,7 @@ mod system {
             }
             let handle = Handle(handle);
             let mut view = View::map(handle.0)?;
-            let id = super::prepare_section(&mut view, existed, length)
+            let id = super::prepare_section_with(&mut view, existed, length, write)
                 .map_err(|why| io::Error::new(why.kind(), format!("{name}: {why}")))?;
             drop(view);
             Ok(PictureSection {
@@ -519,8 +541,8 @@ mod system {
                 unsafe { DiscardVirtualMemory(self.view.base.add(offset).cast(), end - offset) };
             if code != 0 {
                 eprintln!(
-                    "video: the shared picture memory was not given back ({code}); it goes with \
-                     the view"
+                    "shared memory: pages of a shared section were not given back ({code}); they \
+                     go with the view"
                 );
             }
         }
