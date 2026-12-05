@@ -887,7 +887,12 @@ impl GuestLauncher for AndroidVmLauncher {
         if config.zram_disk.is_some() {
             more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
         }
-        more.push_str(&verified.bootconfig());
+        {
+            let id = &self.id;
+            more.push_str(
+                &verified.bootconfig_for_data(&config.data_disk, &|line| eprintln!("{id}: {line}")),
+            );
+        }
         self.zram_disk = config.zram_disk.clone();
         let properties = self
             .boot_properties

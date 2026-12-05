@@ -602,6 +602,7 @@ class ImageLayoutTests(unittest.TestCase):
                  patch.object(make_image, "make_raw_disk", side_effect=lambda path, size: path.write_bytes(b"")), \
                  patch.object(make_image, "materialize_backup_gpt"), \
                  patch.object(make_image, "verified_boot_partitions", return_value=[]), \
+                 patch.object(make_image, "unsigned_vbmeta_problems", return_value=[]), \
                  patch.object(make_image.subprocess, "run", side_effect=fake_subprocess_run):
                 cmdline = make_image.system_disk(images, root, root, root / "system.vhdx")
         sgdisk = next(c for c in calls if "--clear" in c)
@@ -667,6 +668,48 @@ class ImageLayoutTests(unittest.TestCase):
 /dev/block/by-name/init_boot /init_boot emmc defaults recoveryonly,slotselect,first_stage_mount,avb=init_boot
 """
         self.assertEqual(make_image.unlisted_verified_boot_partitions(found, fstab), ["vbmeta_system", "vendor_boot"])
+
+    def test_fr36_the_image_build_signs_every_chained_vbmeta_on_every_release(self):
+        # A locked boot refuses a vbmeta no key signs. The top-level vbmeta and every one it
+        # chains to are signed by DSA's AVB key for every release the image is made for, and no
+        # mount table entry has first stage init check a logical partition's unsigned footer
+        # vbmeta (avb_keys), which logged OK_NOT_SIGNED for /system and /system_dlkm.
+        signed = "Minimum libavb version:   1.0\nAlgorithm:                SHA256_RSA4096\n"
+        unsigned = "Minimum libavb version:   1.0\nAlgorithm:                NONE\n"
+        found = [("chain", "boot"), ("chain", "init_boot"), ("chain", "vbmeta_system"),
+                 ("chain", "vbmeta_system_dlkm"), ("chain", "vbmeta_vendor_dlkm"), ("hash", "vendor_boot")]
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertLessEqual({16, 17}, set(supported["supported_majors"]))
+        fstab = Path(make_image.__file__).with_name("fstab.dsa").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target-files.zip"
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr("META/apexkeys.txt", "")
+            args = make_image.key_arguments(target, "keys")
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertEqual(make_image.unsigned_vbmeta_problems(found, lambda file: signed), [])
+                for name in ["vbmeta"] + [n for kind, n in found if kind == "chain"]:
+                    file = make_image.PARTITION_IMAGES[f"{name}_a"]
+                    problems = make_image.unsigned_vbmeta_problems(
+                        found, lambda f, file=file: unsigned if f == file else signed)
+                    self.assertEqual(len(problems), 1, name)
+                    self.assertIn(file, problems[0])
+                    # The image build gives every one of them DSA's key.
+                    self.assertTrue(f"--avb_{name}_key" in args or f"{name}=keys/avb.pem" in args, name)
+                missing = make_image.unsigned_vbmeta_problems(
+                    found, lambda f: None if f == "vbmeta_system_dlkm.img" else signed)
+                self.assertTrue(any("vbmeta_system_dlkm" in p for p in missing), missing)
+                self.assertEqual(make_image.standalone_vbmeta_entries(fstab), [])
+                self.assertEqual(make_image.standalone_vbmeta_entries(
+                    "system /system erofs ro wait,logical,avb=vbmeta_system,avb_keys=/avb\n"), ["/system"])
+                # Each logical partition still names the vbmeta its hashtree is in.
+                for line in fstab.splitlines():
+                    fields = line.split()
+                    if line.startswith("#") or len(fields) < 5 or "logical" not in fields[4].split(","):
+                        continue
+                    self.assertIn("avb", [f.split("=", 1)[0] for f in fields[4].split(",")], fields[1])
 
     def test_fr1_windows_backed_wsl_uses_a_sparse_raw_disk(self):
         self.assertTrue(make_image.is_wsl_windows_mount(("/", "mnt", "c", "dsa", "disk.raw")))

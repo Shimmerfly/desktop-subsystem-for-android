@@ -66,6 +66,33 @@ pub fn is_not_verified(reason: &str) -> bool {
         .is_some_and(|first| first.contains(NOT_VERIFIED_PREFIX))
 }
 
+/// What the account of a boot starts with when the host could not read the image's files to
+/// check them (a disk it could not open, a file it could not read). Nothing of the image was
+/// checked or run, so the session reports it as a problem with the computer, not with the
+/// image, and an image on trial is not given up for it.
+pub const NOT_CHECKED_PREFIX: &str =
+    "the host could not read Android's image to check it, so it was not started: ";
+
+/// The account of a boot whose image could not be read to be checked, for `why`.
+pub fn not_checked(why: &str) -> String {
+    format!("{NOT_CHECKED_PREFIX}{why}")
+}
+
+/// Whether `reason` (a start's error, or a status's last reason) is a check that could not
+/// read the image.
+pub fn is_not_checked(reason: &str) -> bool {
+    reason
+        .lines()
+        .next()
+        .is_some_and(|first| first.contains(NOT_CHECKED_PREFIX))
+}
+
+/// Whether the check failed because a file could not be opened or read, rather than because
+/// what it read is wrong. Every such account of the check starts so.
+fn unreadable(why: &str) -> bool {
+    why.starts_with("cannot open ") || why.starts_with("cannot read ")
+}
+
 /// The file beside `image.json` that holds its signature: PKCS #1 v1.5 with SHA-256, by the
 /// AVB key that signs the image's vbmeta images.
 pub const SIGNATURE_FILE: &str = "image.json.sig";
@@ -197,6 +224,10 @@ pub struct VerifiedBoot {
     pub vbmeta: Option<VbmetaFacts>,
     /// Why the boot is not verified, for an unverified one.
     pub unverified_because: Option<String>,
+    /// Whether the boot is unverified only because the image was made before images carried a
+    /// signed `image.json`: its vbmeta images are DSA's and passed, but nothing vouches for its
+    /// kernel and initrd.
+    pub before_signing: bool,
 }
 
 impl VerifiedBoot {
@@ -234,6 +265,26 @@ impl VerifiedBoot {
             .collect()
     }
 
+    /// [`VerifiedBoot::bootconfig`] for a boot of the user data on the disk `data_disk`, with
+    /// the line that lets KeyMint keep the keys that data was made with
+    /// ([`UNLOCKED_BOOT_KEYS_BOOTCONFIG`]) when this boot may, and the record of this boot
+    /// ([`unverified_boot_record`]) kept up to date. Lines for the log go to `say`.
+    pub fn bootconfig_for_data(&self, data_disk: &Path, say: &dyn Fn(&str)) -> String {
+        let mut text = self.bootconfig();
+        match unlocked_boot_keys(self, &unverified_boot_record(data_disk)) {
+            Ok(true) => {
+                say(
+                    "verified boot: KeyMint may upgrade the keys this data was made with while \
+                     the images were not yet signed",
+                );
+                text.push_str(&format!("{UNLOCKED_BOOT_KEYS_BOOTCONFIG} = \"upgrade\"\n"));
+            }
+            Ok(false) => {}
+            Err(why) => say(&format!("verified boot: {why}")),
+        }
+        text
+    }
+
     /// One line for the log.
     pub fn describe(&self) -> String {
         let digest = self
@@ -249,6 +300,69 @@ impl VerifiedBoot {
                 "verified boot: booting orange and unlocked, as an unlocked device does, because {}{digest}",
                 why.as_deref().unwrap_or("the image could not be verified")
             ),
+        }
+    }
+}
+
+/// The bootconfig key that tells the guest's KeyMint it may open, in this verified boot, the key
+/// blobs made while the images were not yet signed, and wrap them again for this boot.
+///
+/// KeyMint binds every key blob to the boot's root of trust: the verified boot key, whether the
+/// device is locked, and the verified boot state. Images made before images carried a signed
+/// `image.json` booted `orange` and `unlocked`, which KeyMint reports with an all-zero key, so
+/// the first `green` and `locked` boot of that data finds every blob bound to another root of
+/// trust, and Android cannot unlock its storage. With this line (value `upgrade`), and only in a
+/// verified boot, KeyMint also tries that one other root of trust, and answers
+/// KEY_REQUIRES_UPGRADE for a blob it opens so, so Keystore and vold wrap it again for this boot.
+///
+/// The host gives the line only for data that was never booted unverified for any other reason
+/// ([`unverified_boot_record`]): keys made by an image nothing vouched for then stay out of a
+/// verified boot's reach, as on a locked phone.
+pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";
+
+/// The file beside a user's data disk that records that the data was booted unverified for a
+/// reason other than an image made before signing. Once it is there, KeyMint is never again
+/// told it may upgrade keys made in an unverified boot for that data.
+pub fn unverified_boot_record(data_disk: &Path) -> PathBuf {
+    let mut name = data_disk
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".unverified-boot");
+    data_disk.with_file_name(name)
+}
+
+/// Whether the boot `verified` may let KeyMint upgrade the keys made in an unverified boot of the
+/// data `record` belongs to ([`unverified_boot_record`]). An unverified boot for any reason but an
+/// image made before signing writes the record, and says no; a verified boot says yes unless the
+/// record is there. `Err` when the record cannot be read or written, which counts as no.
+pub fn unlocked_boot_keys(verified: &VerifiedBoot, record: &Path) -> Result<bool, String> {
+    match verified.state {
+        BootState::Verified => match std::fs::metadata(record) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(format!(
+                "cannot tell whether this data was booted unverified ({}: {e}), so KeyMint \
+                 upgrades no key made in an unverified boot",
+                record.display()
+            )),
+        },
+        BootState::Unverified if verified.before_signing => Ok(false),
+        BootState::Unverified => {
+            let why = verified
+                .unverified_because
+                .as_deref()
+                .unwrap_or("the image could not be verified");
+            if record.exists() {
+                return Ok(false);
+            }
+            std::fs::write(record, format!("{why}\n")).map_err(|e| {
+                format!(
+                    "cannot record that this data was booted unverified ({}: {e})",
+                    record.display()
+                )
+            })?;
+            Ok(false)
         }
     }
 }
@@ -669,7 +783,8 @@ impl Verifier {
     }
 
     /// Checks `image` before it boots. `Ok` says how the boot is reported; `Err` is the account
-    /// of a boot that must not happen ([`not_verified`]).
+    /// of a boot that must not happen: [`not_verified`] when the image is not what DSA's key
+    /// vouches for, [`not_checked`] when the host could not read it to tell.
     pub fn verify(&self, image: &BootImage<'_>) -> Result<VerifiedBoot, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let result = self.check(image, &mut cache);
@@ -678,7 +793,13 @@ impl Verifier {
         } else {
             cache.used.clear();
         }
-        result.map_err(|why| not_verified(&why))
+        result.map_err(|why| {
+            if unreadable(&why) {
+                not_checked(&why)
+            } else {
+                not_verified(&why)
+            }
+        })
     }
 
     fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, String> {
@@ -704,6 +825,7 @@ impl Verifier {
                     state: BootState::Unverified,
                     vbmeta,
                     unverified_because: Some(because),
+                    before_signing: false,
                 });
             }
         };
@@ -733,6 +855,7 @@ impl Verifier {
                          nothing vouches for its kernel and initrd"
                             .into(),
                     ),
+                    before_signing: true,
                 });
             }
             Err(e) => return Err(format!("cannot read {}: {e}", signature_path.display())),
@@ -796,6 +919,7 @@ impl Verifier {
             state: BootState::Verified,
             vbmeta: Some(chain.facts),
             unverified_because: None,
+            before_signing: false,
         })
     }
 }
