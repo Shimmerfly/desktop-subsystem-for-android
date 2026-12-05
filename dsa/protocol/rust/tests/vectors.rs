@@ -1569,6 +1569,80 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
+            "sensor_list_more_kinds",
+            wrap(Body::SensorList(SensorList {
+                sensors: vec![
+                    SensorDescription {
+                        kind: SensorKind::MagneticField as i32,
+                        name: "Magnetometer".into(),
+                        vendor: String::new(),
+                        max_range: 4912.0,
+                        resolution: 0.15,
+                        min_interval_us: 20000,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::Pressure as i32,
+                        name: "Barometer".into(),
+                        vendor: String::new(),
+                        max_range: 1100.0,
+                        resolution: 0.0,
+                        min_interval_us: 100000,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::Proximity as i32,
+                        name: "Proximity".into(),
+                        vendor: String::new(),
+                        max_range: 5.0,
+                        resolution: 0.0,
+                        min_interval_us: 0,
+                    },
+                    SensorDescription {
+                        kind: SensorKind::HingeAngle as i32,
+                        name: "Hinge".into(),
+                        vendor: String::new(),
+                        max_range: 360.0,
+                        resolution: 1.0,
+                        min_interval_us: 0,
+                    },
+                ],
+            })),
+        ),
+        (
+            "sensor_activate_hinge_angle",
+            wrap(Body::SensorActivate(SensorActivate {
+                kind: SensorKind::HingeAngle as i32,
+                enabled: true,
+                interval_us: 100000,
+            })),
+        ),
+        (
+            "sensor_readings_more_kinds",
+            wrap(Body::SensorReadings(SensorReadings {
+                readings: vec![
+                    SensorReading {
+                        kind: SensorKind::MagneticField as i32,
+                        timestamp_us: 1000,
+                        values: vec![12.5, -20.0, -40.25, 2.0],
+                    },
+                    SensorReading {
+                        kind: SensorKind::Pressure as i32,
+                        timestamp_us: 1000,
+                        values: vec![1013.25],
+                    },
+                    SensorReading {
+                        kind: SensorKind::Proximity as i32,
+                        timestamp_us: 2000,
+                        values: vec![0.0],
+                    },
+                    SensorReading {
+                        kind: SensorKind::HingeAngle as i32,
+                        timestamp_us: 3000,
+                        values: vec![135.0],
+                    },
+                ],
+            })),
+        ),
+        (
             "speak_text",
             wrap(Body::SpeakText(SpeakText {
                 request_id: 3,

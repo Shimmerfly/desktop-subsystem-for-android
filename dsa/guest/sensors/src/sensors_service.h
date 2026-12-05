@@ -4,21 +4,28 @@
 // android.hardware.sensors.ISensors (version 2): the host's sensors as the guest's. The list
 // is fixed for the life of the process, from the host's answer at start. Turning a sensor on
 // or off, or changing its rate, is passed to the host; the host's readings are written into
-// the framework's event queue as they come.
+// the framework's event queue as they come. While an event of a wake-up sensor (proximity,
+// hinge angle) waits for the framework, the HAL holds a wake lock, which it lets go when the
+// framework says through its wake lock queue that it has handled them, or a second after the
+// last one if the framework has not said so.
 
 #pragma once
 
 #include <sys/types.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <thread>
 #include <vector>
 
 #include <aidl/android/hardware/sensors/BnSensors.h>
 
 #include "event_queue.h"
 #include "sensor_table.h"
+#include "wake_lock.h"
 
 namespace dsa::sensors {
 
@@ -65,16 +72,33 @@ class Sensors : public aidl::android::hardware::sensors::BnSensors {
     void ask(const Request& request);
     void unmapLocked();
     void writeLocked(const std::vector<aidl::android::hardware::sensors::Event>& events);
+    // Waits for the framework to say it handled wake-up events, and lets the wake lock go once
+    // it has handled them all, or once the interface's timeout has passed since the last one.
+    // Runs on a thread of its own, started in initialize only when this HAL has a wake-up
+    // sensor; it sleeps on the queue's flag word in between, with a deadline only while an
+    // event waits.
+    void waitForHandled(WakeLockQueue* queue);
+    // Ends the thread that waits, if one runs. Called without the mutex held.
+    void stopWaiting();
 
     const std::vector<SensorDef> mDefs;
     const Sender mSend;
+    // The handles of the wake-up sensors.
+    const std::set<int32_t> mWakeUpHandles;
 
     std::mutex mMutex;
     Activations mActivations;
     EventClock mClock;
     std::unique_ptr<EventQueue> mQueue;
+    std::unique_ptr<WakeLockQueue> mWakeLockQueue;
     std::vector<Mapping> mMappings;
     std::shared_ptr<SensorsCallback> mCallback;
+    WakeUpCount mWakeUps;
+    KernelWakeLock mWakeLock{"dsa-sensors-wakeup"};
+
+    // Not under the mutex: only initialize and the destructor start and stop it.
+    std::thread mWaiter;
+    WakeLockQueue* mWaiting = nullptr;
 };
 
 }  // namespace dsa::sensors

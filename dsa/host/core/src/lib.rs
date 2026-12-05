@@ -49,7 +49,8 @@
 //! - [`print`]: the documents apps in the guest print, which the host prints.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder.
 //! - [`video_keyframe`]: where a video stream may start decoding (its key frames).
-//! - [`sensors`]: the host's motion and light sensors, read by the guest's sensors HAL.
+//! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's
+//!   sensors HAL.
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
 //! - [`bluetooth`]: the host's Bluetooth, lent to the apps in the guest through the guest's
 //!   Bluetooth HAL while they use it.

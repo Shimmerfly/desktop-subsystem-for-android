@@ -5802,35 +5802,51 @@ bool SensorKind_IsValid(int value) {
     case 2:
     case 3:
     case 4:
+    case 5:
+    case 6:
+    case 7:
+    case 8:
       return true;
     default:
       return false;
   }
 }
 
-static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> SensorKind_strings[5] = {};
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> SensorKind_strings[9] = {};
 
 static const char SensorKind_names[] =
   "SENSOR_KIND_ACCELEROMETER"
   "SENSOR_KIND_GYROSCOPE"
+  "SENSOR_KIND_HINGE_ANGLE"
   "SENSOR_KIND_LIGHT"
+  "SENSOR_KIND_MAGNETIC_FIELD"
+  "SENSOR_KIND_PRESSURE"
+  "SENSOR_KIND_PROXIMITY"
   "SENSOR_KIND_ROTATION_VECTOR"
   "SENSOR_KIND_UNSPECIFIED";
 
 static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry SensorKind_entries[] = {
   { {SensorKind_names + 0, 25}, 1 },
   { {SensorKind_names + 25, 21}, 2 },
-  { {SensorKind_names + 46, 17}, 4 },
-  { {SensorKind_names + 63, 27}, 3 },
-  { {SensorKind_names + 90, 23}, 0 },
+  { {SensorKind_names + 46, 23}, 8 },
+  { {SensorKind_names + 69, 17}, 4 },
+  { {SensorKind_names + 86, 26}, 5 },
+  { {SensorKind_names + 112, 20}, 6 },
+  { {SensorKind_names + 132, 21}, 7 },
+  { {SensorKind_names + 153, 27}, 3 },
+  { {SensorKind_names + 180, 23}, 0 },
 };
 
 static const int SensorKind_entries_by_number[] = {
-  4, // 0 -> SENSOR_KIND_UNSPECIFIED
+  8, // 0 -> SENSOR_KIND_UNSPECIFIED
   0, // 1 -> SENSOR_KIND_ACCELEROMETER
   1, // 2 -> SENSOR_KIND_GYROSCOPE
-  3, // 3 -> SENSOR_KIND_ROTATION_VECTOR
-  2, // 4 -> SENSOR_KIND_LIGHT
+  7, // 3 -> SENSOR_KIND_ROTATION_VECTOR
+  3, // 4 -> SENSOR_KIND_LIGHT
+  4, // 5 -> SENSOR_KIND_MAGNETIC_FIELD
+  5, // 6 -> SENSOR_KIND_PRESSURE
+  6, // 7 -> SENSOR_KIND_PROXIMITY
+  2, // 8 -> SENSOR_KIND_HINGE_ANGLE
 };
 
 const std::string& SensorKind_Name(
@@ -5839,12 +5855,12 @@ const std::string& SensorKind_Name(
       ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
           SensorKind_entries,
           SensorKind_entries_by_number,
-          5, SensorKind_strings);
+          9, SensorKind_strings);
   (void) dummy;
   int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
       SensorKind_entries,
       SensorKind_entries_by_number,
-      5, value);
+      9, value);
   return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
                      SensorKind_strings[idx].get();
 }
@@ -5852,7 +5868,7 @@ bool SensorKind_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, SensorKind* value) {
   int int_value;
   bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
-      SensorKind_entries, 5, name, &int_value);
+      SensorKind_entries, 9, name, &int_value);
   if (success) {
     *value = static_cast<SensorKind>(int_value);
   }

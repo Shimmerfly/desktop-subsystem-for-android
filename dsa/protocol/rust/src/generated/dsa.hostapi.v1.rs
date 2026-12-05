@@ -533,6 +533,48 @@ pub struct LanguageServiceFrame {
 /// connection lasts across restarts of the Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ServeBluetooth {}
+/// The sensor buffer lender (Linux): a socket of its own beside the local API's
+/// (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
+/// IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
+/// and setting a buffer up (its scan elements, its trigger, its rate, turning it on) needs root,
+/// while the user's device lender runs as the user. So the service sets it up and hands the
+/// device node over, open for reading, and the user's lender waits on it.
+///
+/// After the handshake the client sends OpenSensorBuffer. The service answers
+/// SensorBufferOpened, with the device node's descriptor on that frame, or SensorBufferRefused,
+/// and then closes the connection. After SensorBufferOpened the client may send
+/// SetSensorBufferRate, which the service does not answer. When the connection ends the service
+/// turns the buffer off, so the sensor powers down.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenSensorBuffer {
+    /// The device's folder under /sys/bus/iio/devices: "iio:device" and its number.
+    #[prost(string, tag = "1")]
+    pub device: ::prost::alloc::string::String,
+    /// The scan elements to capture, by their names without "_en", such as "in_magn_x". Every
+    /// other scan element of the device is turned off.
+    #[prost(string, repeated, tag = "2")]
+    pub channels: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// About how often a sample is wanted, in microseconds, for a device with a sampling
+    /// frequency; 0 leaves the device's own.
+    #[prost(uint32, tag = "3")]
+    pub interval_us: u32,
+}
+/// The buffer is on; this frame carries the device node's descriptor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SensorBufferOpened {}
+/// Why the buffer was not lent: the device has no buffer, another program uses it, or it
+/// refused to start. A sentence a person can act on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SensorBufferRefused {
+    #[prost(string, tag = "1")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// A new rate for the lent buffer, as OpenSensorBuffer's interval_us.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetSensorBufferRate {
+    #[prost(uint32, tag = "1")]
+    pub interval_us: u32,
+}
 /// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
 /// serves Bluetooth. The service checks each one the client sends is a message the host sends
 /// and passes it on unchanged, so the messages are defined once, where the Android reads them.
@@ -4005,7 +4047,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4103,6 +4145,14 @@ pub mod envelope {
         AppAudio(super::AppAudio),
         #[prost(message, tag = "800")]
         BluetoothServiceFrame(super::BluetoothServiceFrame),
+        #[prost(message, tag = "820")]
+        OpenSensorBuffer(super::OpenSensorBuffer),
+        #[prost(message, tag = "821")]
+        SensorBufferOpened(super::SensorBufferOpened),
+        #[prost(message, tag = "822")]
+        SensorBufferRefused(super::SensorBufferRefused),
+        #[prost(message, tag = "823")]
+        SetSensorBufferRate(super::SetSensorBufferRate),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

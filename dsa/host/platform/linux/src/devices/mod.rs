@@ -11,6 +11,7 @@
 //! cameras            Video4Linux2, else the camera portal through PipeWire
 //! location           GeoClue2, on the system bus
 //! sensors            the kernel's IIO devices, and iio-sensor-proxy for the light level
+//!                    and the proximity sensor
 //! printing           the print portal's dialog, else CUPS' lp
 //! folders            the XDG user folders, opened with the user's own rights
 //! settings           the time zone, the locale, and the portal's appearance settings
@@ -38,6 +39,7 @@ pub mod audio;
 pub mod camera;
 pub mod dbus;
 pub mod file_share;
+pub mod iio_buffer;
 pub mod language;
 pub mod links;
 pub mod location;

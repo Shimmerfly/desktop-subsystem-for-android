@@ -928,6 +928,57 @@ std::map<std::string, v1::Envelope> Cases() {
     reading->add_values(2.5f);
   }
   {
+    v1::SensorList* list = cases["sensor_list_more_kinds"].mutable_sensor_list();
+    v1::SensorDescription* magnetometer = list->add_sensors();
+    magnetometer->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetometer->set_name("Magnetometer");
+    magnetometer->set_max_range(4912.0f);
+    magnetometer->set_resolution(0.15f);
+    magnetometer->set_min_interval_us(20000);
+    v1::SensorDescription* barometer = list->add_sensors();
+    barometer->set_kind(v1::SENSOR_KIND_PRESSURE);
+    barometer->set_name("Barometer");
+    barometer->set_max_range(1100.0f);
+    barometer->set_min_interval_us(100000);
+    v1::SensorDescription* proximity = list->add_sensors();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_name("Proximity");
+    proximity->set_max_range(5.0f);
+    v1::SensorDescription* hinge = list->add_sensors();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_name("Hinge");
+    hinge->set_max_range(360.0f);
+    hinge->set_resolution(1.0f);
+  }
+  {
+    v1::SensorActivate* activate = cases["sensor_activate_hinge_angle"].mutable_sensor_activate();
+    activate->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    activate->set_enabled(true);
+    activate->set_interval_us(100000);
+  }
+  {
+    v1::SensorReadings* readings = cases["sensor_readings_more_kinds"].mutable_sensor_readings();
+    v1::SensorReading* magnetic = readings->add_readings();
+    magnetic->set_kind(v1::SENSOR_KIND_MAGNETIC_FIELD);
+    magnetic->set_timestamp_us(1000);
+    magnetic->add_values(12.5f);
+    magnetic->add_values(-20.0f);
+    magnetic->add_values(-40.25f);
+    magnetic->add_values(2.0f);
+    v1::SensorReading* pressure = readings->add_readings();
+    pressure->set_kind(v1::SENSOR_KIND_PRESSURE);
+    pressure->set_timestamp_us(1000);
+    pressure->add_values(1013.25f);
+    v1::SensorReading* proximity = readings->add_readings();
+    proximity->set_kind(v1::SENSOR_KIND_PROXIMITY);
+    proximity->set_timestamp_us(2000);
+    proximity->add_values(0.0f);
+    v1::SensorReading* hinge = readings->add_readings();
+    hinge->set_kind(v1::SENSOR_KIND_HINGE_ANGLE);
+    hinge->set_timestamp_us(3000);
+    hinge->add_values(135.0f);
+  }
+  {
     const std::string provider = "com.example.clock/.ClockWidget";
     auto clock = [&](v1::WidgetProvider* p) {
       p->set_provider(provider);
