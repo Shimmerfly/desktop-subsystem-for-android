@@ -1845,6 +1845,19 @@ message SetRootApproval {
   string account = 2;
 }
 
+// Sets the computer's install policy: the mode ("open", "no-sideload" or "allowlist") and the
+// whole allowlist (entries as Settings.install_allowlist writes them). Tightening (a more
+// restricted mode, fewer entries) needs no approval. Loosening (a freer mode, or an entry the
+// allowlist does not have) needs the approval of one of the computer's administrators: an
+// administrator caller gives it by asking, and a caller that is not one is asked for it in
+// its own session, as root elevation asks. A part the organization's policy decides cannot be
+// changed. The service answers Done, or an error that says why not (NOT_ALLOWED for a refused
+// approval or a managed part, INVALID_SETTING for a value that does not read).
+message SetInstallPolicy {
+  string mode = 1;
+  repeated string allowlist = 2;
+}
+
 // How a SetAppRoot went.
 enum AppRootStatus {
   APP_ROOT_STATUS_UNSPECIFIED = 0;
@@ -2348,6 +2361,26 @@ message Settings {
   // released shows the title bar whatever this says, and Esc hides it. A client sends back
   // the value it read. It applies at once, to the windows open already.
   bool app_top_edge_reveal = 47;
+  // The computer's install policy: "open" (the default: every install goes through),
+  // "no-sideload" (installs a store app makes, and APKs signed by a certificate on the
+  // allowlist) or "allowlist" (only APKs signed by a certificate on the allowlist). The
+  // organization's policy, when it sets one, wins. A client changes it with SetInstallPolicy;
+  // SetSettings leaves it as it is.
+  string install_policy = 90;
+  // The allowlist: each entry a signing certificate's SHA-256 (64 hex digits), then
+  // optionally a space and the one package it allows. Changed with SetInstallPolicy.
+  repeated string install_allowlist = 91;
+  // The settings the organization's policy decides on this computer, by the names
+  // `dsa settings set` takes ("install-policy", "install-allowlist", "root-elevation",
+  // "root-approval", "developer-mode", "alternative-stores", "google-play"). A client shows
+  // them locked, as managed by the organization, and the service refuses to change them.
+  repeated string managed = 92;
+  // Whether the alternative stores and microG may be installed: true unless the
+  // organization's policy does not allow them. A client cannot change it.
+  bool alternative_stores_allowed = 93;
+  // Whether Google Play may be installed and used: true unless the organization's policy does
+  // not allow it. A client cannot change it.
+  bool google_play_allowed = 94;
   // A run mode setting (run_mode, a RunMode enum, stop_after_secs and keep_for_notifications)
   // was here and is gone: an idle Android stays in Doze. Its numbers and names are never
   // used again, so an older peer that still sends them is read without them. The enum name
@@ -3594,6 +3627,7 @@ message Request {
     SetRunAsArm set_run_as_arm = 340;
     SetAppRoot set_app_root = 341;
     SetRootApproval set_root_approval = 342;
+    SetInstallPolicy set_install_policy = 343;
     ReportTouchGestures report_touch_gestures = 350;
     ReportGraphics report_graphics = 351;
     ServeLanguageServices serve_language_services = 620;
