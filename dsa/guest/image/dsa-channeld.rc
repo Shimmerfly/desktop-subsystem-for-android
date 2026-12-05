@@ -249,9 +249,9 @@ on property:vendor.dsa.google_device_id=request
 # makes the folder and starts it on init, long before KeyMint (class early_hal, at late-fs),
 # which waits a bounded time for the file. It runs as nobody, KeyMint's user, so the file it
 # makes (mode 0400) is KeyMint's to read. The system group lets it read /proc/bootconfig,
-# where the host puts the boot's secret: init.rc gives that file to root and the system
-# group alone, so as nobody without it the read fails with EACCES and the helper cannot
-# reach the host.
+# where the host puts the boot's secret: the file is 0440, and dsa-keymint-key.rc gives it
+# to the system group before it starts the helper, so as nobody without that group the read
+# fails with EACCES and the helper cannot reach the host.
 service dsa_keymint_key /vendor/bin/dsa-channeld --keymint-key
     user nobody
     group nobody system
