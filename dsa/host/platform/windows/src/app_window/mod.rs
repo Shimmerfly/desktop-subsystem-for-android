@@ -476,6 +476,8 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
     // Nothing waits on the window manager any more.
     surfaces.close();
     drop(frames_tx);
+    // A frame still waiting for its window's presenter waits no more.
+    presenters.stop();
     let _ = presenting.join();
     // The windows close first; the pointer input ends with them.
     ui.stop();

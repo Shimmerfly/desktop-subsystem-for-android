@@ -160,22 +160,32 @@ pub type Report = Arc<dyn Fn(FromHost) + Send + Sync>;
 pub type Presenters = Arc<PresenterMap>;
 
 /// The presenters by task behind one lock, and what tells a thread waiting for a window's
-/// presenter that one was added ([`PresenterMap::wait_for`]).
-#[derive(Default)]
-pub struct PresenterMap {
-    map: Mutex<HashMap<i32, Arc<WindowPresenter>>>,
+/// presenter that one was added ([`PresenterMap::wait_for`]). Generic over the presenter only
+/// so that its waits can be shown without a GPU.
+pub struct PresenterMap<P = WindowPresenter> {
+    map: Mutex<HashMap<i32, Arc<P>>>,
     added: std::sync::Condvar,
+    /// Set by [`PresenterMap::stop`]: every wait ends, and no later one begins.
+    stopped: std::sync::atomic::AtomicBool,
 }
 
-impl PresenterMap {
-    pub fn lock(
-        &self,
-    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<i32, Arc<WindowPresenter>>>> {
+impl<P> Default for PresenterMap<P> {
+    fn default() -> Self {
+        PresenterMap {
+            map: Mutex::new(HashMap::new()),
+            added: std::sync::Condvar::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<P> PresenterMap<P> {
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<i32, Arc<P>>>> {
         self.map.lock()
     }
 
     /// Adds task `task_id`'s presenter and wakes whoever waits for it.
-    pub fn insert(&self, task_id: i32, presenter: Arc<WindowPresenter>) {
+    pub fn insert(&self, task_id: i32, presenter: Arc<P>) {
         self.map
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -183,9 +193,21 @@ impl PresenterMap {
         self.added.notify_all();
     }
 
+    /// Ends every wait for a presenter, now and from now on: the program is ending, and no
+    /// window opens any more.
+    pub fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Under the lock, so a waiter that has just looked at the flag is already asleep and
+        // is woken, rather than going to sleep after this.
+        let _map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        self.added.notify_all();
+    }
+
     /// Task `task_id`'s presenter, waiting at most `timeout` for its window, which opens on
-    /// the UI thread, to add it. The wait wakes when a presenter is added, never on a timer.
-    pub fn wait_for(&self, task_id: i32, timeout: Duration) -> Option<Arc<WindowPresenter>> {
+    /// the UI thread, to add it. The wait wakes when a presenter is added or the map is
+    /// stopped, never on a timer. `None` when the time passed or the map was stopped first.
+    pub fn wait_for(&self, task_id: i32, timeout: Duration) -> Option<Arc<P>> {
         let deadline = Instant::now() + timeout;
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -193,7 +215,7 @@ impl PresenterMap {
                 return Some(Arc::clone(presenter));
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
             map = self
@@ -2827,7 +2849,6 @@ impl Ui {
         self.publish();
     }
 
-    /// Logs the windows left showing a frame of an older size.
     /// Does what of the windows is due now, and says when something is due next: the
     /// earliest of what each window's presenter and tree say. `None` while nothing is due
     /// until an event rings.
@@ -3226,6 +3247,67 @@ fn report_drag_started(data: &WindowData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a test lets a thread that should stay asleep go on waiting, to see it does.
+    const STAYS_ASLEEP: Duration = Duration::from_millis(300);
+
+    /// Starts a thread that waits for task `task_id`'s presenter in `map`, with a limit far
+    /// past the test's, and sends what the wait returned.
+    fn waiter(
+        map: &Arc<PresenterMap<u32>>,
+        task_id: i32,
+    ) -> std::sync::mpsc::Receiver<Option<Arc<u32>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let map = Arc::clone(map);
+        std::thread::spawn(move || {
+            let _ = tx.send(map.wait_for(task_id, Duration::from_secs(600)));
+        });
+        rx
+    }
+
+    #[test]
+    fn nfr3_a_frame_waits_for_its_windows_presenter_only_until_it_is_added() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let mine = waiter(&map, 7);
+        let other = waiter(&map, 8);
+        // Nothing is added yet: both sleep.
+        assert!(mine.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(7, Arc::new(70));
+        // The waiter for task 7 wakes with its presenter, well before its limit.
+        assert_eq!(
+            mine.recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&70)
+        );
+        // The waiter for task 8 was woken by the same notice, found nothing of its own and
+        // sleeps on.
+        assert!(other.recv_timeout(STAYS_ASLEEP).is_err());
+        map.insert(8, Arc::new(80));
+        assert_eq!(
+            other
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .as_deref(),
+            Some(&80)
+        );
+        // A presenter that is there already is returned without a wait.
+        assert_eq!(map.wait_for(7, Duration::ZERO).as_deref(), Some(&70));
+    }
+
+    #[test]
+    fn nfr3_a_stop_ends_the_wait_for_a_presenter() {
+        let map: Arc<PresenterMap<u32>> = Arc::default();
+        let waiting = waiter(&map, 3);
+        assert!(waiting.recv_timeout(STAYS_ASLEEP).is_err());
+        map.stop();
+        // The stop wakes it at once, with nothing, though its limit is minutes away.
+        assert_eq!(waiting.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+        // A wait that begins after the stop does not sleep at all.
+        let started = Instant::now();
+        assert_eq!(map.wait_for(4, Duration::from_secs(600)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     /// A task window that records what is done to it, and what it showed when it left the
     /// screen.
