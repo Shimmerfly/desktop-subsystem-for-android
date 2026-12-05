@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "port_news.h"
 #include "sensor_messages.h"
 
 namespace dsa::sensors {
@@ -28,8 +30,13 @@ class HostLink {
    public:
     using ReadingsHandler = std::function<void(const std::vector<Reading>&)>;
     using ConnectedHandler = std::function<void()>;
+    // Connects to the host's sensor port: a connected socket, or -1.
+    using Connect = std::function<int()>;
 
-    HostLink(ReadingsHandler onReadings, ConnectedHandler onConnected);
+    // After a failed connection the link waits for `news` of the host listening on a device
+    // port again; it never tries on a timer.
+    HostLink(ReadingsHandler onReadings, ConnectedHandler onConnected, Connect connect,
+             device_ports::PortNews& news);
     ~HostLink();
 
     void start();
@@ -47,14 +54,19 @@ class HostLink {
 
     ReadingsHandler mOnReadings;
     ConnectedHandler mOnConnected;
+    Connect mConnect;
+    device_ports::PortNews& mNews;
 
     std::mutex mMutex;
     std::condition_variable mChanged;
     int mFd = -1;
-    bool mStopping = false;
+    std::atomic<bool> mStopping{false};
     std::optional<std::vector<HostSensor>> mFirstList;
     std::mutex mSendLock;
     std::thread mThread;
 };
+
+// Connects to the host's sensor port over vsock: the socket, or -1.
+int connectSensorPort();
 
 }  // namespace dsa::sensors

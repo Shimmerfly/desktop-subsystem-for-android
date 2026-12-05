@@ -47,7 +47,8 @@ int main() {
             if (const std::shared_ptr<Sensors> sensors = current()) {
                 sensors->hostConnected();
             }
-        });
+        },
+        connectSensorPort, dsa::device_ports::systemPortNews());
     link.start();
 
     const std::optional<std::vector<HostSensor>> host = link.waitForList(kListTimeout);

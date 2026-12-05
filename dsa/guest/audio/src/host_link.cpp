@@ -11,9 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <variant>
 #include <vector>
@@ -28,13 +26,6 @@ namespace {
 
 // 200 ms of sound with its framing: past this the host is not reading, and sound is dropped.
 constexpr size_t kOutboundLimit = 48000 * 4 / 5 + 4096;
-// The wait before connecting again after the host's audio port could not be reached, doubled
-// after each failure up to the longest; a host that refused the stream starts at the longest.
-// A vsock port that starts listening tells nobody, so this is the one wait here; it runs only
-// while the host's window manager, which serves the port, is not there or refuses, and never
-// while the connection is open.
-constexpr std::chrono::milliseconds kFirstRetry{250};
-constexpr std::chrono::milliseconds kLongestRetry{8000};
 
 }  // namespace
 
@@ -54,10 +45,12 @@ int connectToHost() {
     return fd;
 }
 
-HostLink::HostLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect)
+HostLink::HostLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect,
+                   device_ports::PortNews& news)
     : mName(std::move(name)),
       mFramesPerBurst(framesPerBurst),
       mConnect(std::move(connect)),
+      mNews(news),
       mOutbound(kOutboundLimit) {
     mThread = std::thread([this] { run(); });
 }
@@ -66,11 +59,11 @@ HostLink::~HostLink() {
     {
         std::lock_guard<std::mutex> lock(mLock);
         mStopping = true;
-        if (mSocket.ok()) {
+        if (mLive) {
             shutdown(mSocket.get(), SHUT_RDWR);
         }
     }
-    mWake.notify_all();
+    mNews.wake();
     if (mThread.joinable()) {
         mThread.join();
     }
@@ -110,16 +103,12 @@ bool HostLink::open(int fd) {
 
 void HostLink::run() {
     bool loggedRetry = false;
-    std::chrono::milliseconds retry = kFirstRetry;
     for (;;) {
-        {
-            std::unique_lock<std::mutex> lock(mLock);
-            if (mStopping) return;
-        }
+        if (mStopping) return;
+        // Read before the try, so word that comes while it tries still ends the wait after it.
+        const uint32_t seen = mNews.count();
         UniqueFd fd(mConnect());
-        bool refused = false;
         if (fd.ok() && !open(fd.get())) {
-            refused = true;
             fd.reset();
         }
         if (!fd.ok()) {
@@ -128,52 +117,62 @@ void HostLink::run() {
                            mName.c_str());
                 loggedRetry = true;
             }
-            std::unique_lock<std::mutex> lock(mLock);
-            const std::chrono::milliseconds wait = refused ? kLongestRetry : retry;
-            mWake.wait_for(lock, wait, [this] { return mStopping; });
-            retry = std::min(wait * 2, kLongestRetry);
+            // Nobody serves the port, or the host refused: the host says when it listens on a
+            // device port again, and until then nothing here wakes.
+            if (!mNews.waitPast(seen, [this] { return mStopping.load(); })) return;
             continue;
         }
         loggedRetry = false;
-        retry = kFirstRetry;
         AUDIO_LOGI("the %s stream reaches the host", mName.c_str());
         const int socket = fd.get();
         {
             std::lock_guard<std::mutex> lock(mLock);
             mSocket = std::move(fd);
+            mLive = true;
             mOutbound.clear();
             if (mHasState) {
                 sendLocked(withLength(encodeControl(mState)), false, 0);
             }
         }
-        // Watch for the host going away. It sends nothing more after AudioOutputReady.
+        // Watch for the host going away. It sends nothing more after AudioOutputReady, so this
+        // sleeps until the connection ends: the host closing it, a send that failed, or the
+        // link closing (both shut the socket down, which ends the poll).
         for (;;) {
             pollfd p{socket, POLLIN, 0};
-            const int ready = poll(&p, 1, 200);
+            const int ready = poll(&p, 1, -1);
+            if (ready < 0 && errno == EINTR) continue;
             std::lock_guard<std::mutex> lock(mLock);
-            if (mStopping || !mSocket.ok() || mSocket.get() != socket) {
+            if (mStopping || !mLive) {
                 break;
             }
-            if (ready > 0) {
-                uint8_t scratch[256];
-                const ssize_t n = recv(socket, scratch, sizeof(scratch), MSG_DONTWAIT);
-                if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
-                    lost();
-                    break;
-                }
+            uint8_t scratch[256];
+            const ssize_t n = recv(socket, scratch, sizeof(scratch), MSG_DONTWAIT);
+            if (ready < 0 || n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                lost();
+                break;
             }
         }
+        {
+            // The socket is closed here only, by the thread that polls it.
+            std::lock_guard<std::mutex> lock(mLock);
+            mSocket.reset();
+        }
+        if (mStopping) return;
         AUDIO_LOGW("the %s stream lost the host; connecting again", mName.c_str());
     }
 }
 
 void HostLink::lost() {
-    mSocket.reset();
+    // Ends the poll of the watching thread, which closes the socket.
+    if (mLive) {
+        shutdown(mSocket.get(), SHUT_RDWR);
+    }
+    mLive = false;
     mOutbound.clear();
 }
 
 void HostLink::sendLocked(const std::vector<uint8_t>& frame, bool isPcm, size_t frames) {
-    if (!mSocket.ok()) {
+    if (!mLive) {
         if (isPcm) mDropped += frames;
         return;
     }
@@ -192,7 +191,6 @@ void HostLink::sendLocked(const std::vector<uint8_t>& frame, bool isPcm, size_t 
     });
     if (!ok) {
         lost();
-        mWake.notify_all();
     }
 }
 

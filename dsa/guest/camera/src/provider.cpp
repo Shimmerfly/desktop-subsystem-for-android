@@ -56,7 +56,8 @@ void Provider::start() {
         connectCameraPort, [this](std::vector<HostCamera> listed) { apply(std::move(listed)); },
         // The host not answering means no camera: its window manager is not running, so
         // nobody is there to lend one.
-        [](const std::string& why) { CAMERA_LOGI("no host cameras for now: %s", why.c_str()); });
+        [](const std::string& why) { CAMERA_LOGI("no host cameras for now: %s", why.c_str()); },
+        device_ports::systemPortNews());
     mFollower->start();
 }
 

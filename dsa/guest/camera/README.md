@@ -19,9 +19,9 @@ the host: a camera the user has blocked there is not offered to Android at all.
    each time the operating system reports a change: a camera plugged in or out, or blocked
    or allowed in the privacy settings. The provider never asks again, so nothing wakes while
    the cameras stay as they are, in Doze too. A camera that comes or goes, the window
-   manager's own start and stop included, is reported to the camera service. Only while the
-   window manager is not there does the provider try its port again, after a wait that
-   doubles up to 8 seconds, since a vsock port that starts listening tells nobody.
+   manager's own start and stop included, is reported to the camera service. While the
+   window manager is not there, the provider waits for the host's word that it listens on a
+   device port again (`dsa/guest/device_ports`), and only then tries its port: no timer.
 2. Each camera is described at Android's EXTERNAL hardware level: a camera on the front of
    the screen faces front (`LENS_FACING_FRONT`), one on the back faces back, and any other
    (a USB camera, or one Windows does not place) is external. Its stream sizes and rates are

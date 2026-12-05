@@ -6,7 +6,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <utility>
 #include <variant>
@@ -17,13 +16,6 @@ namespace {
 
 // The largest frame the host may send: a 4096 by 2304 picture with its framing, and room.
 constexpr uint32_t kMaxHostFrame = 16 * 1024 * 1024;
-
-// The wait before connecting again after the host's camera port could not be reached, doubled
-// after each failure up to the longest. A vsock port that starts listening tells nobody, so
-// this is the one wait here; it runs only while the host's window manager, which serves the
-// port, is not there, and never while the connection is open.
-constexpr std::chrono::milliseconds kFirstRetry{250};
-constexpr std::chrono::milliseconds kLongestRetry{8000};
 
 bool readAll(int fd, uint8_t* out, size_t size) {
     size_t done = 0;
@@ -48,8 +40,9 @@ bool readFramed(int fd, std::vector<uint8_t>* frame) {
     return readAll(fd, frame->data(), size);
 }
 
-CameraListFollower::CameraListFollower(Connect connect, OnList onList, OnFailure onFailure)
-    : mConnect(std::move(connect)), mOnList(std::move(onList)), mOnFailure(std::move(onFailure)) {}
+CameraListFollower::CameraListFollower(Connect connect, OnList onList, OnFailure onFailure,
+                                       device_ports::PortNews& news)
+    : mConnect(std::move(connect)), mOnList(std::move(onList)), mOnFailure(std::move(onFailure)), mNews(news) {}
 
 CameraListFollower::~CameraListFollower() { stop(); }
 
@@ -69,6 +62,7 @@ void CameraListFollower::stop() {
         }
     }
     mChanged.notify_all();
+    mNews.wake();
     if (mThread.joinable() && mThread.get_id() != std::this_thread::get_id()) {
         mThread.join();
     }
@@ -88,13 +82,13 @@ void CameraListFollower::firstDone() {
 }
 
 void CameraListFollower::run() {
-    std::chrono::milliseconds retry = kFirstRetry;
     bool failing = false;
-    while (true) {
-        {
-            std::lock_guard<std::mutex> lock(mLock);
-            if (mStopped) break;
-        }
+    // Whether the last connection brought a list before it ended: then the host may have
+    // closed just that one, and it is tried again at once.
+    bool lostWorking = false;
+    while (!mStopped) {
+        // Read before the try, so word that comes while it tries still ends the wait after it.
+        const uint32_t seen = mNews.count();
         std::string error;
         const int fd = mConnect(&error);
         if (fd >= 0) {
@@ -108,8 +102,7 @@ void CameraListFollower::run() {
                 mFd = fd;
             }
             failing = false;
-            retry = kFirstRetry;
-            follow(fd);
+            lostWorking = follow(fd);
             {
                 std::lock_guard<std::mutex> lock(mLock);
                 mFd = -1;
@@ -117,19 +110,24 @@ void CameraListFollower::run() {
             ::close(fd);
             // The host went away: its cameras with it.
             mOnList({});
+            firstDone();
+            if (lostWorking) {
+                continue;
+            }
         } else if (!failing) {
             failing = true;
             mOnFailure(error);
         }
         firstDone();
-        std::unique_lock<std::mutex> lock(mLock);
-        if (mChanged.wait_for(lock, retry, [this] { return mStopped; })) break;
-        retry = std::min(retry * 2, kLongestRetry);
+        // Nobody serves the port now. The host says when it listens there again; until then
+        // nothing here wakes.
+        if (!mNews.waitPast(seen, [this] { return mStopped.load(); })) break;
     }
     firstDone();
 }
 
-void CameraListFollower::follow(int fd) {
+bool CameraListFollower::follow(int fd) {
+    bool listed = false;
     std::vector<uint8_t> frame;
     // The host sends a list now and on each change; it sends nothing else on a connection that
     // opens no camera. The read waits as long as that takes.
@@ -137,9 +135,11 @@ void CameraListFollower::follow(int fd) {
         HostMessage message = decodeHostFrame(frame.data(), frame.size());
         if (auto* list = std::get_if<CameraList>(&message)) {
             mOnList(std::move(list->cameras));
+            listed = true;
             firstDone();
         }
     }
+    return listed;
 }
 
 }  // namespace dsa::camera

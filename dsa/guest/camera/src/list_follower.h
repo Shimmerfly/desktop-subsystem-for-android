@@ -4,11 +4,12 @@
 // The provider's one connection to the host's camera port that opens no camera. The host sends
 // its camera list when the connection opens and again each time its cameras change (one
 // plugged in or out, or the user's privacy setting changed), so the guest never asks: while
-// the connection is open and nothing changes, nothing here wakes.
+// the connection is open and nothing changes, nothing here wakes. While nobody serves the
+// port, it waits for the host's word that it listens there again (device_ports), not a timer.
 
 #pragma once
 
-#include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "camera_messages.h"
+#include "port_news.h"
 
 namespace dsa::camera {
 
@@ -35,7 +37,9 @@ class CameraListFollower {
     // Takes a line on why the host cannot be followed, once for each run of failures.
     using OnFailure = std::function<void(const std::string& why)>;
 
-    CameraListFollower(Connect connect, OnList onList, OnFailure onFailure);
+    // `news` says when the host starts listening on a device port, which a follower with no
+    // host waits for.
+    CameraListFollower(Connect connect, OnList onList, OnFailure onFailure, device_ports::PortNews& news);
     ~CameraListFollower();
 
     // Connects and waits until the first list came or the first connection failed, so the
@@ -50,16 +54,18 @@ class CameraListFollower {
 
    private:
     void run();
-    // Reads the host's lists on `fd` until the connection ends or `stop`.
-    void follow(int fd);
+    // Reads the host's lists on `fd` until the connection ends or `stop`. True when the host
+    // sent at least one list on it.
+    bool follow(int fd);
     void firstDone();
 
     Connect mConnect;
     OnList mOnList;
     OnFailure mOnFailure;
+    device_ports::PortNews& mNews;
     mutable std::mutex mLock;
     std::condition_variable mChanged;
-    bool mStopped = false;
+    std::atomic<bool> mStopped{false};
     bool mFirstDone = false;
     int mFd = -1;
     uint32_t mConnections = 0;

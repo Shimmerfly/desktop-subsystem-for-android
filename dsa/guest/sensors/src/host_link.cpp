@@ -24,13 +24,6 @@ namespace {
 // The largest frame the host sends: a batch of readings is a few kilobytes.
 constexpr uint32_t kMaxHostFrame = 1024 * 1024;
 
-// The wait before connecting again after the host's sensor port could not be reached, doubled
-// after each failure up to the longest. A vsock port that starts listening tells nobody, so
-// this is the one wait here; it runs only while the host's window manager, which serves the
-// port, is not there, and never while the connection is open.
-constexpr std::chrono::milliseconds kFirstRetry{250};
-constexpr std::chrono::milliseconds kLongestRetry{8000};
-
 bool writeAll(int fd, const std::vector<uint8_t>& bytes) {
     size_t done = 0;
     while (done < bytes.size()) {
@@ -70,8 +63,12 @@ void setReceiveTimeout(int fd, int seconds) {
 
 }  // namespace
 
-HostLink::HostLink(ReadingsHandler onReadings, ConnectedHandler onConnected)
-    : mOnReadings(std::move(onReadings)), mOnConnected(std::move(onConnected)) {}
+HostLink::HostLink(ReadingsHandler onReadings, ConnectedHandler onConnected, Connect connect,
+                   device_ports::PortNews& news)
+    : mOnReadings(std::move(onReadings)),
+      mOnConnected(std::move(onConnected)),
+      mConnect(std::move(connect)),
+      mNews(news) {}
 
 HostLink::~HostLink() {
     {
@@ -82,6 +79,7 @@ HostLink::~HostLink() {
         }
     }
     mChanged.notify_all();
+    mNews.wake();
     if (mThread.joinable()) {
         mThread.join();
     }
@@ -109,9 +107,7 @@ bool HostLink::send(const std::vector<uint8_t>& frame) {
     return writeAll(fd, withLength(frame));
 }
 
-// Connects to the sensor port, does the handshake and reads the sensor list. Returns the
-// socket, or -1 with the reason logged once in a row.
-int HostLink::connectAndGreet(std::vector<HostSensor>* list) {
+int connectSensorPort() {
     const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         SENSORS_LOGE("cannot make a vsock socket (errno %d)", errno);
@@ -123,6 +119,16 @@ int HostLink::connectAndGreet(std::vector<HostSensor>* list) {
     address.svm_port = kSensorPort;
     if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
         ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Connects to the sensor port, does the handshake and reads the sensor list. Returns the
+// socket, or -1 with the reason logged once in a row.
+int HostLink::connectAndGreet(std::vector<HostSensor>* list) {
+    const int fd = mConnect();
+    if (fd < 0) {
         return -1;
     }
     setReceiveTimeout(fd, 5);
@@ -161,12 +167,10 @@ int HostLink::connectAndGreet(std::vector<HostSensor>* list) {
 
 void HostLink::run() {
     bool warned = false;
-    std::chrono::milliseconds retry = kFirstRetry;
     while (true) {
-        {
-            std::lock_guard<std::mutex> lock(mMutex);
-            if (mStopping) return;
-        }
+        if (mStopping) return;
+        // Read before the try, so word that comes while it tries still ends the wait after it.
+        const uint32_t seen = mNews.count();
         std::vector<HostSensor> list;
         const int fd = connectAndGreet(&list);
         if (fd < 0) {
@@ -174,13 +178,12 @@ void HostLink::run() {
                 SENSORS_LOGI("waiting for the host's sensor port (the DSA window manager)");
                 warned = true;
             }
-            std::unique_lock<std::mutex> lock(mMutex);
-            mChanged.wait_for(lock, retry, [this] { return mStopping; });
-            retry = std::min(retry * 2, kLongestRetry);
+            // The host says when it listens on a device port again; until then nothing here
+            // wakes.
+            if (!mNews.waitPast(seen, [this] { return mStopping.load(); })) return;
             continue;
         }
         warned = false;
-        retry = kFirstRetry;
         SENSORS_LOGI("connected to the host's sensors: it has %zu", list.size());
         {
             std::lock_guard<std::mutex> lock(mMutex);
