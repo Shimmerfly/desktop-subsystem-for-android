@@ -70,17 +70,64 @@ impl SplashPurpose {
         self == SplashPurpose::Preview
     }
 
-    /// The window's title, which its band, the taskbar or dock and the window switcher show:
-    /// the app's name while an app opens, the animation's name in `language` for the preview.
-    pub fn title(self, app_name: &str, language: UiLanguage) -> String {
+    /// The window's title, which its band, the taskbar or dock and the window switcher show,
+    /// in `language`: that Android is starting while an app waits, the animation's name for
+    /// the preview. The waiting window closes when the app's own window opens, so it does not
+    /// name the app it was opened for.
+    pub fn title(self, language: UiLanguage) -> &'static str {
         match self {
-            SplashPurpose::Launch => app_name.to_string(),
-            SplashPurpose::Preview => {
-                crate::ui_text::caption::boot_animation_preview(language).to_string()
-            }
+            SplashPurpose::Launch => crate::ui_text::caption::starting_android_title(language),
+            SplashPurpose::Preview => crate::ui_text::caption::boot_animation_preview(language),
         }
     }
 
+    /// The taskbar or Dock item the window stands on. For both purposes it is the waiting
+    /// window's own item, never the app's: the window shows the robot head, and the app's
+    /// button appears beside it when the app's window opens.
+    pub fn taskbar_item(self) -> TaskbarItem<'static> {
+        TaskbarItem::BootSplash
+    }
+
+    /// The icon of the band's icon cell, `side` pixels square (the layout's
+    /// [`CaptionLayout::icon`], the size a task window's app icon has at that DPI), as rows of
+    /// premultiplied BGRA pixels: the green robot head, its eyes in the band's `background`.
+    /// The same for both purposes, as the preview shows the waiting window.
+    pub fn band_icon(self, side: u32, background: [u8; 3]) -> Vec<u8> {
+        super::robot_head::paint(side, Some(background))
+    }
+}
+
+/// The name the waiting window's taskbar item is told apart by: one word, which no Android
+/// package can be (a package has at least two parts), so it never matches an app's.
+pub const BOOT_SPLASH_ITEM: &str = "BootSplash";
+
+/// Which taskbar or Dock item a window stands on. A host turns [`TaskbarItem::name`] into its
+/// own identity the way it does for an app (Windows' AppUserModelID, a Linux desktop's app ID),
+/// so the waiting window gets an item of its own with the robot head, apart from the app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarItem<'a> {
+    /// The app of this package: its windows share one item with the app's icon.
+    App(&'a str),
+    /// The waiting window's own item.
+    BootSplash,
+}
+
+impl TaskbarItem<'_> {
+    /// The name the host builds the item's identity from: the package, or
+    /// [`BOOT_SPLASH_ITEM`].
+    pub fn name(&self) -> &str {
+        match self {
+            TaskbarItem::App(package) => package,
+            TaskbarItem::BootSplash => BOOT_SPLASH_ITEM,
+        }
+    }
+}
+
+/// The sides of the robot icons a host that keeps an icon as images (the Dock, a desktop's
+/// icon theme) is given, from the smallest list entry to the largest Retina Dock icon.
+pub const SHELL_ICON_SIDES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
+impl SplashPurpose {
     /// What the window says of itself to a screen reader in `language`: that Android is
     /// starting, or, for the preview, which starts nothing, the animation's name.
     pub fn accessible_name(self, language: UiLanguage) -> &'static str {
@@ -564,7 +611,7 @@ mod tests {
     #[test]
     fn fr17_boot_animation_preview_is_titled_for_itself_and_says_android_does_not_start() {
         for language in UiLanguage::ALL {
-            let title = SplashPurpose::Preview.title("Notes", language);
+            let title = SplashPurpose::Preview.title(language);
             assert!(!title.trim().is_empty(), "{language:?}");
             assert_eq!(
                 SplashPurpose::Preview.accessible_name(language),
@@ -576,12 +623,95 @@ mod tests {
                 SplashPurpose::Preview.accessible_name(language),
                 crate::ui_text::caption::starting_android(language)
             );
-            // A launch keeps the app's name and says that Android starts.
-            assert_eq!(SplashPurpose::Launch.title("Notes", language), "Notes");
+            // A launch is titled that Android starts, not with the app's name, and says so.
+            assert_eq!(
+                SplashPurpose::Launch.title(language),
+                crate::ui_text::caption::starting_android_title(language)
+            );
+            assert_ne!(
+                SplashPurpose::Launch.title(language),
+                SplashPurpose::Preview.title(language)
+            );
             assert_eq!(
                 SplashPurpose::Launch.accessible_name(language),
                 crate::ui_text::caption::starting_android(language)
             );
+        }
+    }
+
+    #[test]
+    fn fr7_boot_splash_shows_the_android_robot_and_title_in_every_language() {
+        use crate::compositor::caption::{
+            paint_title_bar, CaptionLayout, CaptionPalette, CaptionState, TitleBarContent,
+        };
+        use crate::compositor::robot_head::{self, GREEN_RGB};
+        let [r, g, b] = GREEN_RGB;
+        assert_eq!([r, g, b], [0x3D, 0xDC, 0x84]);
+        for dpi in [96, 120, 144, 192] {
+            let band = layout(window_size(dpi), 32 * dpi / 96, dpi).title_bar;
+            // The icon has the size and place a task window's app icon has in its band.
+            let task = CaptionLayout::new(band.width, band.height, dpi, 0);
+            assert_eq!(band.icon_rect(), task.icon_rect(), "{dpi}");
+            let side = band.icon;
+            for dark in [false, true] {
+                let ground = background(dark);
+                for purpose in [SplashPurpose::Launch, SplashPurpose::Preview] {
+                    // The band's icon is the robot head drawn from core's geometry at the
+                    // window's DPI, its eyes in the band's background.
+                    let icon = purpose.band_icon(side, ground);
+                    assert_eq!(icon, robot_head::paint(side, Some(ground)), "{dpi}");
+                    let face = robot_head::HEAD.coverage(side, side / 2, side * 13 / 24);
+                    assert_eq!(face, (1.0, 0.0));
+                    let at = (((side * 13 / 24) * side + side / 2) * 4) as usize;
+                    assert_eq!(&icon[at..at + 4], &[b, g, r, 255], "{dpi}");
+                }
+                // Drawn in the band where a task window draws its app's icon.
+                let icon = SplashPurpose::Launch.band_icon(side, ground);
+                let pixels = paint_title_bar(
+                    &band,
+                    dpi,
+                    &CaptionPalette::of(title_bar_tone(ground)),
+                    &CaptionState {
+                        active: true,
+                        ..CaptionState::default()
+                    },
+                    &TitleBarContent {
+                        icon: Some(&icon),
+                        ..TitleBarContent::default()
+                    },
+                );
+                let (left, top, ..) = band.icon_rect().expect("room for the icon");
+                let (x, y) = (left as u32 + side / 2, top as u32 + side * 13 / 24);
+                let at = ((y * band.width + x) * 4) as usize;
+                assert_eq!(&pixels[at..at + 4], &[b, g, r, 255], "{dpi}");
+            }
+        }
+        // The title says that Android starts, in every interface language, and it is no
+        // longer the app's name.
+        for language in UiLanguage::ALL {
+            let title = SplashPurpose::Launch.title(language);
+            assert!(!title.trim().is_empty(), "{language:?}");
+            assert!(title.contains("Android"), "{language:?}: {title}");
+            assert!(!title.contains(char::from_u32(0x2014).unwrap()));
+            if language != UiLanguage::English {
+                assert_ne!(title, SplashPurpose::Launch.title(UiLanguage::English));
+            }
+        }
+        assert_eq!(
+            SplashPurpose::Launch.title(UiLanguage::Korean),
+            "Android 시작 중"
+        );
+        // The waiting window stands on a taskbar item of its own, never the app's.
+        for purpose in [SplashPurpose::Launch, SplashPurpose::Preview] {
+            let item = purpose.taskbar_item();
+            assert_eq!(item, TaskbarItem::BootSplash);
+            for package in ["com.example.notes", "android", "BootSplash.app"] {
+                assert_ne!(item, TaskbarItem::App(package));
+                assert_ne!(item.name(), TaskbarItem::App(package).name());
+            }
+            assert!(!crate::compositor::window_hosts::is_valid_package(
+                item.name()
+            ));
         }
     }
 }

@@ -236,29 +236,23 @@ pub fn starting_text() -> &'static str {
     super::messages::starting(crate::ui_language::user_language())
 }
 
-/// A window under the app's name and icon, shown while the app is being opened, so the
-/// taskbar shows the app at once. It shows the boot animation while Android starts
-/// ([`super::starting_splash`]) and fades out when it is closed.
+/// The window shown while Android starts for something the user opened, so the taskbar shows
+/// at once that it is coming: the boot animation under the robot head and "Starting Android",
+/// on a taskbar button of its own ([`super::starting_splash`]). It fades out when it is closed.
 pub struct StartingWindow {
     control: Arc<SplashControl>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StartingWindow {
-    /// Shows the window, titled `title`, on a thread of its own. What it showed, and how long
+    /// Shows the window on a thread of its own. What it showed, and how long
     /// its frames took, goes to `logger`.
-    pub fn show(
-        title: &str,
-        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
-    ) -> StartingWindow {
+    pub fn show(logger: Option<Arc<crate::compositor::log::CompositorLogger>>) -> StartingWindow {
         let control = Arc::new(SplashControl::default());
         let shared = Arc::clone(&control);
-        let title = title.to_string();
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || {
-                super::starting_splash::run(&title, SplashPurpose::Launch, shared, logger)
-            })
+            .spawn(move || super::starting_splash::run(SplashPurpose::Launch, shared, logger))
             .ok();
         StartingWindow { control, thread }
     }

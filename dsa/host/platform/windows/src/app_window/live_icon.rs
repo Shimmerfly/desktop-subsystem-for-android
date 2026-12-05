@@ -141,6 +141,37 @@ pub unsafe fn apply(hwnd: HWND, png: &[u8]) -> Option<WindowIcons> {
             big: made(big_side),
         })
     })?;
+    set_icons(hwnd, icons)
+}
+
+/// Gives the window `hwnd` icons that `draw` draws for a side (rows of straight-alpha BGRA
+/// pixels, that side square) as its small and big icon, at the sizes Windows uses at `dpi`, so
+/// the taskbar, Alt+Tab and the window's system menu show them sharp at that scale. Returns the
+/// icons, which must outlive their use by the window; `None` when none could be made, and the
+/// window keeps its icon.
+///
+/// # Safety
+///
+/// `hwnd` is a live window of the calling thread.
+pub unsafe fn apply_drawn(
+    hwnd: HWND,
+    dpi: u32,
+    draw: impl Fn(u32) -> Vec<u8>,
+) -> Option<WindowIcons> {
+    let (small_side, big_side) = icon_sides(dpi.max(96));
+    let icons = WindowIcons {
+        small: icon(&draw(small_side), small_side),
+        big: icon(&draw(big_side), big_side),
+    };
+    set_icons(hwnd, icons)
+}
+
+/// Sends `icons` to the window `hwnd` as its small and big icon; `None` when neither was made.
+///
+/// # Safety
+///
+/// `hwnd` is a live window of the calling thread.
+unsafe fn set_icons(hwnd: HWND, icons: WindowIcons) -> Option<WindowIcons> {
     if icons.small.is_null() && icons.big.is_null() {
         return None;
     }

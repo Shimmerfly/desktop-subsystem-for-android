@@ -1631,7 +1631,7 @@ pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut starting = None;
     client
         .ensure_running(Duration::from_secs(120), watch_status, |_| {
-            show_starting(&mut starting, package)
+            show_starting(&mut starting)
         })
         .map_err(|error| error.to_string())?;
     let watch = starting.as_ref().and_then(|_| watch_for_window(package));
@@ -1689,9 +1689,9 @@ fn fade_into_app(
 }
 
 /// Shows the window with the boot animation the first time a launch has to wait for Android.
-fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>, package: &str) {
+fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>) {
     if starting.is_none() {
-        *starting = Some(super::starting_splash::StartingWindow::show(package));
+        *starting = Some(super::starting_splash::StartingWindow::show());
     }
 }
 
@@ -1703,7 +1703,7 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
             let mut starting = None;
             client
                 .ensure_running(Duration::from_secs(120), watch_status, |_| {
-                    show_starting(&mut starting, package)
+                    show_starting(&mut starting)
                 })
                 .map_err(|error| error.to_string())?;
             let watch = starting.as_ref().and_then(|_| watch_for_window(package));
