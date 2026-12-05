@@ -3876,6 +3876,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.FILES_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
             + make_image.DNS_PROPERTY_CONTEXT + "\n"
+            + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.HOST_MEMORY_PROPERTY_CONTEXT + "\n"
             + make_image.HOST_MEMORY_REAL_PROPERTY_CONTEXT + "\n"
@@ -10349,6 +10350,25 @@ class HostDnsTests(unittest.TestCase):
             self.assertRegex(self.POLICY, rf"\(allow\s+dsa_channeld\s+port\s+\(\s*{cls}\s+\(\s*name_bind")
         self.assertIn(make_image.DNS_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_fr26_the_hals_wait_on_the_daemons_count_of_the_hosts_device_ports(self):
+        # The same names on every supported release: the HAL attributes and mediacodec are
+        # AOSP's public policy on Android 16 and 17 alike, and the property is the image's own.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for android in supported["supported_majors"]:
+            with self.subTest(android=android):
+                self.assertIn(make_image.DEVICE_PORTS_PROPERTY_CONTEXT,
+                              make_image.update_vendor_property_contexts("").splitlines())
+                self.assertEqual(make_image.DEVICE_PORTS_PROPERTY, "vendor.dsa.device_ports")
+                self.assertIn("(typeattributeset vendor_property_type (dsa_device_ports_prop))", self.POLICY)
+                setters = re.findall(
+                    r"\(allow\s+(\S+)\s+dsa_device_ports_prop\s+\(\s*property_service\s+\(([^)]*)\)",
+                    self.POLICY)
+                self.assertEqual({who for who, perms in setters if "set" in perms.split()}, {"dsa_channeld"})
+                for reader in ("dsa_channeld", "hal_audio_server", "hal_camera_server", "hal_sensors_server",
+                               "mediacodec"):
+                    self.assertIn(f"(allow {reader} dsa_device_ports_prop (file (read open getattr map)))",
+                                  self.POLICY)
 
     def test_fr28_check_image_names_what_the_hosts_dns_lacks(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:

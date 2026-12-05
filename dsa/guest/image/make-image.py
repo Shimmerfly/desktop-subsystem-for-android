@@ -5521,6 +5521,11 @@ ROOT_ELEVATION_PROPERTY_CONTEXT = f"{ROOT_ELEVATION_PROPERTY} u:object_r:dsa_roo
 # query to the daemon's stub, or stop doing so, to match (channeld.cil).
 DNS_PROPERTY = "vendor.dsa.dns"
 DNS_PROPERTY_CONTEXT = f"{DNS_PROPERTY} u:object_r:dsa_dns_prop:s0 exact enum on off"
+# dsa-channeld counts in this each device port (sound, cameras, sensors, video decoding) the host
+# starts listening on; the HALs that reach those ports wait for it to change after a failed
+# connection instead of trying again on a timer (channeld.cil).
+DEVICE_PORTS_PROPERTY = "vendor.dsa.device_ports"
+DEVICE_PORTS_PROPERTY_CONTEXT = f"{DEVICE_PORTS_PROPERTY} u:object_r:dsa_device_ports_prop:s0 exact uint"
 # dsa-channeld sets this to "request" when the agent has no Google Services Framework Android ID
 # to give; dsa-channeld.rc has dsa-channeld --google-device-id read it from Google Play services'
 # files as root and set it to the ID or to "none" (channeld.cil).
@@ -7039,6 +7044,8 @@ def update_vendor_property_contexts(text):
         lines.append(ROOT_ELEVATION_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [DNS_PROPERTY] for line in lines):
         lines.append(DNS_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [DEVICE_PORTS_PROPERTY] for line in lines):
+        lines.append(DEVICE_PORTS_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [GOOGLE_DEVICE_ID_PROPERTY] for line in lines):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [HOST_MEMORY_PROPERTY] for line in lines):
