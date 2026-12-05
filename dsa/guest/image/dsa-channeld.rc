@@ -248,10 +248,13 @@ on property:vendor.dsa.google_device_id=request
 # when the host has no key, or cannot be reached within half a minute. dsa-keymint-key.rc
 # makes the folder and starts it on init, long before KeyMint (class early_hal, at late-fs),
 # which waits a bounded time for the file. It runs as nobody, KeyMint's user, so the file it
-# makes (mode 0400) is KeyMint's to read.
+# makes (mode 0400) is KeyMint's to read. The system group lets it read /proc/bootconfig,
+# where the host puts the boot's secret: init.rc gives that file to root and the system
+# group alone, so as nobody without it the read fails with EACCES and the helper cannot
+# reach the host.
 service dsa_keymint_key /vendor/bin/dsa-channeld --keymint-key
     user nobody
-    group nobody
+    group nobody system
     seclabel u:r:dsa_keymint_key:s0
     oneshot
     disabled
