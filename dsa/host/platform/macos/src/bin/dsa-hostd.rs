@@ -159,6 +159,8 @@ mod macos {
             network: config.network,
             mac_address: None,
             listen_ports: vec![config.control_port],
+            // A check boots nothing, so there is nothing to share for print documents.
+            print_memory: None,
         };
         println!("kernel command line: {}", vm.cmdline);
         match dsa_host_macos::vz::validate(&vm) {
