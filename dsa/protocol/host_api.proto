@@ -348,6 +348,16 @@ message ReportTouchGestures {
   string problem = 2;
 }
 
+// Says that the caller has just started listening on one of its Android's device ports
+// (sound, video decoding, sensors, cameras): the window manager sends it each time it binds
+// one for a VM, and the device lender each time it opens one. The service tells the guest
+// (the control protocol's DevicePortListening), whose HALs wait for that instead of trying the
+// port again on a timer. The service answers Done, also while the caller's Android is not
+// running: a guest that starts later hears of the port when its daemon connects.
+message ReportDevicePort {
+  uint32 port = 1;
+}
+
 // Says what the caller's graphics renderer runs on: `state` is "native" (a native Vulkan
 // driver), "dozen" (Dozen, Vulkan on Direct3D 12, on a GPU), "dozen-cpu" (Dozen on the
 // software Direct3D 12 device, so the CPU draws everything) or "unavailable" (no Vulkan the
@@ -3559,6 +3569,7 @@ message Request {
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
     ServeBluetooth serve_bluetooth = 800;
+    ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
   }
 }

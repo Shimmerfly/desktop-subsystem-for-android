@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -339,12 +340,34 @@ struct VolumesState {
 }
 
 /// The platform's view of what each output plays and how loud: the guest's latest list, and
-/// the volumes the user set on the host since. The platform's player reads it for its output
-/// ([`AppVolumes::app_of`]) each time it wakes, and opens its session as the app, or sets the
-/// session's volume, when the revision changed.
+/// the volumes the user set on the host since. The platform's player hears of each change
+/// ([`AppVolumes::listen`]), reads it for its output then ([`AppVolumes::app_of`]), and opens
+/// its session as the app, or sets the session's volume, when the revision changed. Nothing
+/// reads it on a timer.
 pub struct AppVolumes {
     state: Mutex<VolumesState>,
     changes: Mutex<Option<crate::queue::Sender<VolumeChange>>>,
+    listeners: Mutex<Vec<(u64, Listener)>>,
+    next_listener: AtomicU64,
+}
+
+/// What a player gives [`AppVolumes::listen`].
+type Listener = Arc<dyn Fn() + Send + Sync>;
+
+/// A player's hearing of the changes of an [`AppVolumes`]; dropping it ends it.
+pub struct VolumesListener {
+    volumes: Arc<AppVolumes>,
+    id: u64,
+}
+
+impl Drop for VolumesListener {
+    fn drop(&mut self) {
+        lock(&self.volumes.listeners).retain(|(id, _)| *id != self.id);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Default for AppVolumes {
@@ -352,6 +375,8 @@ impl Default for AppVolumes {
         AppVolumes {
             state: Mutex::new(VolumesState::default()),
             changes: Mutex::new(None),
+            listeners: Mutex::new(Vec::new()),
+            next_listener: AtomicU64::new(0),
         }
     }
 }
@@ -363,6 +388,32 @@ impl AppVolumes {
 
     fn state(&self) -> MutexGuard<'_, VolumesState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Calls `changed` after each change of what an output plays or how loud, until the
+    /// returned listener is dropped. It is called on the thread that made the change, so it
+    /// only wakes the player.
+    pub fn listen(
+        self: &Arc<AppVolumes>,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> VolumesListener {
+        let id = self.next_listener.fetch_add(1, Ordering::Relaxed);
+        lock(&self.listeners).push((id, Arc::new(changed)));
+        VolumesListener {
+            volumes: Arc::clone(self),
+            id,
+        }
+    }
+
+    /// Tells every listener that the revision moved.
+    fn tell(&self) {
+        let listeners: Vec<Listener> = lock(&self.listeners)
+            .iter()
+            .map(|(_, listener)| Arc::clone(listener))
+            .collect();
+        for listener in listeners {
+            listener();
+        }
     }
 
     /// Where the volumes the user sets on the host go from now on. Each one goes once.
@@ -379,6 +430,7 @@ impl AppVolumes {
     pub fn update(&self, streams: Vec<AppStream>) -> Vec<AppStream> {
         let mut guard = self.state();
         let state = &mut *guard;
+        let before = state.revision;
         let listed = state.listed;
         state.listed = true;
         let mut changed = Vec::new();
@@ -413,6 +465,11 @@ impl AppVolumes {
             state.streams.remove(&name);
             state.revision += 1;
         }
+        let moved = state.revision != before;
+        drop(guard);
+        if moved {
+            self.tell();
+        }
         changed
     }
 
@@ -420,11 +477,16 @@ impl AppVolumes {
     /// until the next list.
     pub fn forget(&self) {
         let mut state = self.state();
-        if !state.streams.is_empty() {
+        let moved = !state.streams.is_empty();
+        if moved {
             state.streams.clear();
             state.revision += 1;
         }
         state.listed = false;
+        drop(state);
+        if moved {
+            self.tell();
+        }
     }
 
     /// What `stream` plays and its volume, and the revision to compare with the next time. An
@@ -684,6 +746,38 @@ mod tests {
                 .collect(),
         });
         assert_eq!(streams.len(), MAX_STREAMS);
+    }
+
+    #[test]
+    fn fr26_a_player_hears_each_change_of_its_volumes_and_nothing_else() {
+        use std::sync::atomic::AtomicUsize;
+        let volumes = AppVolumes::new();
+        let heard = Arc::new(AtomicUsize::new(0));
+        let listener = {
+            let heard = Arc::clone(&heard);
+            volumes.listen(move || {
+                heard.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let list = checked_streams(control::AppAudio {
+            streams: vec![entry("app 0", "com.example.music", 0.5)],
+        });
+        volumes.update(list.clone());
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+        // The same list again changes nothing, so the player is not woken.
+        volumes.update(list);
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+        volumes.update(checked_streams(control::AppAudio {
+            streams: vec![entry("app 0", "com.example.music", 0.25)],
+        }));
+        assert_eq!(heard.load(Ordering::SeqCst), 2);
+        volumes.forget();
+        assert_eq!(heard.load(Ordering::SeqCst), 3);
+        drop(listener);
+        volumes.update(checked_streams(control::AppAudio {
+            streams: vec![entry("app 1", "com.example.video", 1.0)],
+        }));
+        assert_eq!(heard.load(Ordering::SeqCst), 3);
     }
 
     #[test]

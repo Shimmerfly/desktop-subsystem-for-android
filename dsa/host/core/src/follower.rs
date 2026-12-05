@@ -186,6 +186,67 @@ pub fn follow_status(
     }
 }
 
+/// Runs one watch of a follower whose own work finishes on other threads (a print dialog, a
+/// passkey prompt) until the watch ends or `stop`.
+///
+/// A thread of the watch's own waits in `next` with no time limit and passes on each event;
+/// this thread sleeps on `bell` until an event comes or the follower's other work rings it,
+/// and then calls `each` with every event that came (and once with `None`, for the other
+/// work). `closer` ends the wait in `next`. Returns why the watch ended, or `None` on the stop.
+/// Nothing wakes either thread on a timer.
+pub fn watch_until_ended<E: Send>(
+    stop: &Stop,
+    bell: &Bell,
+    closer: Closer,
+    mut next: impl FnMut() -> Result<Option<E>, String> + Send,
+    mut each: impl FnMut(Option<E>),
+) -> Option<String> {
+    let (events, came) = crate::queue::channel::<Result<E, String>>();
+    came.ring(bell);
+    let _closing = stop.close_on_stop(closer.clone());
+    thread::scope(|scope| {
+        let reading = thread::Builder::new()
+            .name("dsa-follower-in".into())
+            .spawn_scoped(scope, move || loop {
+                match next() {
+                    Ok(None) => {}
+                    Ok(Some(event)) => {
+                        if events.send(Ok(event)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(why) => {
+                        let _ = events.send(Err(why));
+                        return;
+                    }
+                }
+            });
+        if let Err(why) = reading {
+            return Some(format!("the watch's reader did not start: {why}"));
+        }
+        let mut seen = 0;
+        let ended = 'watching: loop {
+            each(None);
+            for item in came.try_iter() {
+                match item {
+                    Ok(event) => each(Some(event)),
+                    Err(why) => break 'watching Some(why),
+                }
+            }
+            if stop.is_stopped() || !bell.wait(&mut seen) {
+                break None;
+            }
+        };
+        // The reader ends with the connection.
+        closer.close();
+        if stop.is_stopped() {
+            None
+        } else {
+            ended
+        }
+    })
+}
+
 /// Runs `run` on a thread named `name`. A thread that cannot start is logged, and `None`
 /// says so.
 pub fn spawn(name: &str, log: &Log, run: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {

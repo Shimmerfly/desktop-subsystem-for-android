@@ -13,8 +13,10 @@
 //! apart from any transport so they are tested with a fake provider. Nothing here names a
 //! host operating system API; the platform supplies the provider.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
@@ -292,7 +294,18 @@ pub trait LocationProvider {
     ) -> Result<(), (Access, String)>;
     /// Stops the service. Nothing more is sent to the last `events`.
     fn stop(&mut self);
+    /// Calls `changed` each time the user's permission to read the location, or the
+    /// computer's location switch, may have changed, from the platform's own notification of
+    /// it, until the returned watch is dropped. The follower watches only while a location is
+    /// wanted and the service was refused, and tries the service again at each call. An error
+    /// says the platform cannot tell; the service is then tried again only when Android asks
+    /// anew.
+    fn watch_access(&mut self, changed: Box<dyn Fn() + Send + Sync>)
+        -> Result<AccessWatch, String>;
 }
+
+/// What keeps a platform's watch of the location permission running; dropping it ends it.
+pub type AccessWatch = Box<dyn Send>;
 
 /// The rules between what the guest wants and the host's location service: the service runs
 /// only while a location is wanted, is stopped when the guest stops wanting one or the bridge
@@ -457,11 +470,6 @@ impl LocationHub {
 
 /// How long the watcher waits for the service each time it connects.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often the watcher tries again to start a location service that could not start while
-/// Android wants a location, so turning location on in the privacy settings takes effect.
-/// The host's location service gives no event for that switch, so this is a retry, and it
-/// runs only while a location is wanted and refused.
-const REFUSED_RETRY: Duration = Duration::from_secs(5);
 
 /// Gives the location of the host to the caller's Android through the local API until `stop`
 /// is set: runs `provider` while the Android wants locations, and sends what it reports. A
@@ -469,8 +477,9 @@ const REFUSED_RETRY: Duration = Duration::from_secs(5);
 /// that is away wakes nothing until `starts` says it listens.
 ///
 /// A thread of the connection's own waits for the Android's wishes with no time limit; this
-/// thread, which runs the provider, sleeps until a wish or a report rings it. Nothing wakes on
-/// a timer, but for [`REFUSED_RETRY`].
+/// thread, which runs the provider, sleeps until a wish, a report or the platform's word that
+/// the location permission changed ([`LocationProvider::watch_access`]) rings it. Nothing wakes
+/// on a timer.
 pub fn follow(
     connector: &mut dyn Connector,
     starts: &mut dyn ServiceStarts,
@@ -532,8 +541,11 @@ pub fn follow(
                 return;
             }
             let mut last_access = None;
-            let mut last_retry = Instant::now();
             let mut seen = 0;
+            // Set by the platform's watch of the permission, while the service is refused.
+            let access_changed = Arc::new(AtomicBool::new(false));
+            let mut access_watch: Option<AccessWatch> = None;
+            let mut watch_failed = false;
             'connected: loop {
                 let mut out = Vec::new();
                 for wish in wished.try_iter() {
@@ -557,9 +569,36 @@ pub fn follow(
                         log("location: Android wants none; stopped");
                     }
                 }
-                if bridge.refused() && last_retry.elapsed() >= REFUSED_RETRY {
-                    last_retry = Instant::now();
+                if bridge.refused() && access_watch.is_none() && !watch_failed {
+                    let changed = {
+                        let (flag, bell) = (Arc::clone(&access_changed), bell.clone());
+                        Box::new(move || {
+                            flag.store(true, Ordering::SeqCst);
+                            bell.ring();
+                        })
+                    };
+                    match bridge.provider.watch_access(changed) {
+                        Ok(watch) => {
+                            access_watch = Some(watch);
+                            // A switch turned between the refusal and the watch counts too.
+                            access_changed.store(true, Ordering::SeqCst);
+                        }
+                        Err(why) => {
+                            watch_failed = true;
+                            log(&format!(
+                                "location: a change of the location permission cannot be \
+                                 followed, so Android must ask again after it: {why}"
+                            ));
+                        }
+                    }
+                }
+                if access_changed.swap(false, Ordering::SeqCst) && bridge.refused() {
                     out.extend(bridge.retry());
+                }
+                if !bridge.refused() {
+                    // Running, or not wanted: the permission is the service's to report now.
+                    access_watch = None;
+                    watch_failed = false;
                 }
                 out.extend(bridge.take());
                 for event in out {
@@ -574,8 +613,7 @@ pub fn follow(
                         break 'connected;
                     }
                 }
-                let retry_at = bridge.refused().then(|| last_retry + REFUSED_RETRY);
-                if !bell.wait_until(&mut seen, retry_at) {
+                if !bell.wait(&mut seen) {
                     break;
                 }
             }

@@ -524,7 +524,7 @@ mod tests {
         })
     }
 
-    /// The layouts a link asked for, by their number.
+    /// The layouts a dialog asked for, each with its id, in the order it asked.
     type Asked = Arc<Mutex<Vec<(u32, PrintLayout)>>>;
 
     fn recording() -> (Arc<PrintJobLink>, Asked) {

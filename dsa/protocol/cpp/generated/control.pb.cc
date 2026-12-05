@@ -1095,6 +1095,19 @@ struct DeviceIdleDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DeviceIdleDefaultTypeInternal _DeviceIdle_default_instance_;
+PROTOBUF_CONSTEXPR DevicePortListening::DevicePortListening(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.port_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct DevicePortListeningDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR DevicePortListeningDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~DevicePortListeningDefaultTypeInternal() {}
+  union {
+    DevicePortListening _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DevicePortListeningDefaultTypeInternal _DevicePortListening_default_instance_;
 PROTOBUF_CONSTEXPR ClipboardText::ClipboardText(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
@@ -26926,6 +26939,186 @@ void DeviceIdle::InternalSwap(DeviceIdle* other) {
 
 std::string DeviceIdle::GetTypeName() const {
   return "dsa.control.v1.DeviceIdle";
+}
+
+
+// ===================================================================
+
+class DevicePortListening::_Internal {
+ public:
+};
+
+DevicePortListening::DevicePortListening(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.DevicePortListening)
+}
+DevicePortListening::DevicePortListening(const DevicePortListening& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  DevicePortListening* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.port_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _this->_impl_.port_ = from._impl_.port_;
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.DevicePortListening)
+}
+
+inline void DevicePortListening::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.port_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+DevicePortListening::~DevicePortListening() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.DevicePortListening)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void DevicePortListening::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void DevicePortListening::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void DevicePortListening::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.DevicePortListening)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.port_ = 0u;
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* DevicePortListening::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint32 port = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.port_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* DevicePortListening::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.DevicePortListening)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint32 port = 1;
+  if (this->_internal_port() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_port(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.DevicePortListening)
+  return target;
+}
+
+size_t DevicePortListening::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.DevicePortListening)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // uint32 port = 1;
+  if (this->_internal_port() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_port());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void DevicePortListening::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const DevicePortListening*>(
+      &from));
+}
+
+void DevicePortListening::MergeFrom(const DevicePortListening& from) {
+  DevicePortListening* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.DevicePortListening)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_port() != 0) {
+    _this->_internal_set_port(from._internal_port());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void DevicePortListening::CopyFrom(const DevicePortListening& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.DevicePortListening)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool DevicePortListening::IsInitialized() const {
+  return true;
+}
+
+void DevicePortListening::InternalSwap(DevicePortListening* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  swap(_impl_.port_, other->_impl_.port_);
+}
+
+std::string DevicePortListening::GetTypeName() const {
+  return "dsa.control.v1.DevicePortListening";
 }
 
 
@@ -85965,6 +86158,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::GuestDiskSpaceQuery& guest_disk_space_query(const Envelope* msg);
   static const ::dsa::control::v1::GuestDiskSpace& guest_disk_space(const Envelope* msg);
   static const ::dsa::control::v1::GuestDiskReserve& guest_disk_reserve(const Envelope* msg);
+  static const ::dsa::control::v1::DevicePortListening& device_port_listening(const Envelope* msg);
 };
 
 const ::dsa::control::v1::Hello&
@@ -86950,6 +87144,10 @@ Envelope::_Internal::guest_disk_space(const Envelope* msg) {
 const ::dsa::control::v1::GuestDiskReserve&
 Envelope::_Internal::guest_disk_reserve(const Envelope* msg) {
   return *msg->_impl_.body_.guest_disk_reserve_;
+}
+const ::dsa::control::v1::DevicePortListening&
+Envelope::_Internal::device_port_listening(const Envelope* msg) {
+  return *msg->_impl_.body_.device_port_listening_;
 }
 void Envelope::set_allocated_hello(::dsa::control::v1::Hello* hello) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -90641,6 +90839,21 @@ void Envelope::set_allocated_guest_disk_reserve(::dsa::control::v1::GuestDiskRes
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.guest_disk_reserve)
 }
+void Envelope::set_allocated_device_port_listening(::dsa::control::v1::DevicePortListening* device_port_listening) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (device_port_listening) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(device_port_listening);
+    if (message_arena != submessage_arena) {
+      device_port_listening = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, device_port_listening, submessage_arena);
+    }
+    set_has_device_port_listening();
+    _impl_.body_.device_port_listening_ = device_port_listening;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.device_port_listening)
+}
 Envelope::Envelope(::PROTOBUF_NAMESPACE_ID::Arena* arena,
                          bool is_message_owned)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
@@ -91886,6 +92099,11 @@ Envelope::Envelope(const Envelope& from)
     case kGuestDiskReserve: {
       _this->_internal_mutable_guest_disk_reserve()->::dsa::control::v1::GuestDiskReserve::MergeFrom(
           from._internal_guest_disk_reserve());
+      break;
+    }
+    case kDevicePortListening: {
+      _this->_internal_mutable_device_port_listening()->::dsa::control::v1::DevicePortListening::MergeFrom(
+          from._internal_device_port_listening());
       break;
     }
     case BODY_NOT_SET: {
@@ -93403,6 +93621,12 @@ void Envelope::clear_body() {
     case kGuestDiskReserve: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.guest_disk_reserve_;
+      }
+      break;
+    }
+    case kDevicePortListening: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.device_port_listening_;
       }
       break;
     }
@@ -95398,6 +95622,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.DevicePortListening device_port_listening = 833;
+      case 833:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          ptr = ctx->ParseMessage(_internal_mutable_device_port_listening(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -97149,6 +97381,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::guest_disk_reserve(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.DevicePortListening device_port_listening = 833;
+  if (_internal_has_device_port_listening()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(833, _Internal::device_port_listening(this),
+        _Internal::device_port_listening(this).GetCachedSize(), target, stream);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -98888,6 +99127,13 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.guest_disk_reserve_);
       break;
     }
+    // .dsa.control.v1.DevicePortListening device_port_listening = 833;
+    case kDevicePortListening: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.device_port_listening_);
+      break;
+    }
     case BODY_NOT_SET: {
       break;
     }
@@ -100144,6 +100390,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_guest_disk_reserve());
       break;
     }
+    case kDevicePortListening: {
+      _this->_internal_mutable_device_port_listening()->::dsa::control::v1::DevicePortListening::MergeFrom(
+          from._internal_device_port_listening());
+      break;
+    }
     case BODY_NOT_SET: {
       break;
     }
@@ -100450,6 +100701,10 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ShareResult >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DeviceIdle*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DeviceIdle >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::DeviceIdle >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::DevicePortListening*
+Arena::CreateMaybeMessage< ::dsa::control::v1::DevicePortListening >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::DevicePortListening >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ClipboardText*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ClipboardText >(Arena* arena) {

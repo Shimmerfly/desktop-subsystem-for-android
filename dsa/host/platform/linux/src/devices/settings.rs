@@ -85,7 +85,11 @@ impl Word {
                 libc::inotify_add_watch(
                     zone.as_raw_fd(),
                     c"/etc".as_ptr(),
-                    libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB,
+                    libc::IN_CREATE
+                        | libc::IN_MOVED_TO
+                        | libc::IN_DELETE
+                        | libc::IN_CLOSE_WRITE
+                        | libc::IN_ATTRIB,
                 )
             };
             (added >= 0).then_some(zone)
@@ -141,7 +145,6 @@ impl Word {
         let Some(zone) = &self.zone else {
             return false;
         };
-        const EVENT: usize = std::mem::size_of::<libc::inotify_event>();
         let mut buffer = [0u8; 4096];
         let mut changed = false;
         loop {
@@ -151,21 +154,30 @@ impl Word {
             if read <= 0 {
                 return changed;
             }
-            let read = read as usize;
-            let mut at = 0;
-            while at + EVENT <= read {
-                // SAFETY: the kernel writes whole events; read unaligned from the buffer.
-                let event: libc::inotify_event =
-                    unsafe { std::ptr::read_unaligned(buffer[at..].as_ptr().cast()) };
-                let length = event.len as usize;
-                let name = &buffer[at + EVENT..(at + EVENT + length).min(read)];
-                if name.split(|b| *b == 0).next() == Some(b"localtime".as_slice()) {
-                    changed = true;
-                }
-                at += EVENT + length;
-            }
+            changed |= names_localtime(&buffer[..read as usize]);
         }
     }
+}
+
+/// Whether a read of inotify events names `localtime`, the time zone's link in `/etc`.
+pub fn names_localtime(events: &[u8]) -> bool {
+    // struct inotify_event: wd, mask, cookie and len (4 bytes each), then len bytes of name.
+    let mut at = 0;
+    while at + 16 <= events.len() {
+        let len = u32::from_ne_bytes([
+            events[at + 12],
+            events[at + 13],
+            events[at + 14],
+            events[at + 15],
+        ]) as usize;
+        let name = events.get(at + 16..at + 16 + len).unwrap_or_default();
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        if name == b"localtime" {
+            return true;
+        }
+        at += 16 + len;
+    }
+    false
 }
 
 /// Whether the desktop prefers dark windows, and whether its animations are turned off, as
@@ -519,6 +531,32 @@ pub fn accent_from_rgb(channels: &[f64]) -> Option<u32> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// One inotify event for `name`, padded with NULs to `len` bytes as the kernel does.
+    fn inotify_event(name: &str, len: usize) -> Vec<u8> {
+        let mut event = Vec::new();
+        event.extend_from_slice(&1i32.to_ne_bytes());
+        event.extend_from_slice(&(libc::IN_CREATE).to_ne_bytes());
+        event.extend_from_slice(&0u32.to_ne_bytes());
+        event.extend_from_slice(&(len as u32).to_ne_bytes());
+        let mut padded = name.as_bytes().to_vec();
+        padded.resize(len, 0);
+        event.extend_from_slice(&padded);
+        event
+    }
+
+    #[test]
+    fn fr26_the_time_zone_is_read_again_on_its_links_inotify_event_not_a_timer() {
+        assert!(names_localtime(&inotify_event("localtime", 16)));
+        // Among others in one read.
+        let mut both = inotify_event("hosts", 16);
+        both.extend(inotify_event("localtime", 16));
+        assert!(names_localtime(&both));
+        // Another file in /etc wakes nothing.
+        assert!(!names_localtime(&inotify_event("hostname", 16)));
+        assert!(!names_localtime(&inotify_event("localtime.new", 16)));
+        assert!(!names_localtime(&[]));
+    }
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs

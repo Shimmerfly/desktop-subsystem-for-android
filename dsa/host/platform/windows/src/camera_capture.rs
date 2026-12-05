@@ -11,6 +11,10 @@
 //! cameras are listed: when camera access, or access for desktop apps, is off, no camera is
 //! offered. A camera Windows refuses to open (access denied) is marked blocked as well.
 //!
+//! The cameras are listed again only when Windows reports a change: a `DeviceWatcher` of the
+//! video capture devices, and a write to the camera privacy switches. Nothing lists them on
+//! a timer.
+//!
 //! The pure parts ([`consent_blocks`], [`panel_from_windows`], [`device_key`],
 //! [`frame_rate`]) are tested on every platform; the rest is Windows only.
 
@@ -83,14 +87,18 @@ pub use system::{list_here, MediaFoundationCameras};
 mod system {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use dsa_host_core::camera::{
         facing_of, list_text, nv12_to_bgr, parse_list_text, sensor_orientation, Camera,
-        CameraStream, Cameras, Frame, Mode, Panel,
+        CameraStream, CameraWatch, Cameras, Frame, Mode, Panel,
     };
+    use windows::core::IInspectable;
     use windows::core::{GUID, PWSTR};
-    use windows::Devices::Enumeration::{DeviceClass, DeviceInformation};
+    use windows::Devices::Enumeration::{
+        DeviceClass, DeviceInformation, DeviceInformationUpdate, DeviceWatcher,
+    };
+    use windows::Foundation::TypedEventHandler;
     use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
@@ -114,7 +122,6 @@ mod system {
         COINIT_MULTITHREADED, STREAM_SEEK_CUR,
     };
     use windows::Win32::System::Variant::{VARIANT, VT_R4};
-    use windows_future::AsyncStatus;
 
     use super::{consent_blocks, device_key, frame_rate, panel_from_windows};
 
@@ -170,8 +177,7 @@ mod system {
 
     /// Whether the user's privacy settings keep DSA from the cameras.
     fn consent_blocked() -> bool {
-        let manager = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager";
-        let webcam = format!(r"{manager}\ConsentStore\webcam");
+        let webcam = crate::capability_access::consent_key("webcam");
         let non_packaged = format!(r"{webcam}\NonPackaged");
         consent_blocks(&[
             registry_text(false, &webcam, "Value"),
@@ -252,12 +258,9 @@ mod system {
         let Ok(operation) = DeviceInformation::FindAllAsyncDeviceClass(class) else {
             return out;
         };
-        // Waited for here, briefly: the list comes from the device database at once.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while operation.Status().ok() == Some(AsyncStatus::Started) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let Ok(devices) = operation.GetResults() else {
+        // Waited for here: the list comes from the device database at once, and the wait
+        // ends on the operation's own completion.
+        let Ok(devices) = operation.join() else {
             return out;
         };
         let count = devices.Size().unwrap_or(0);
@@ -567,6 +570,102 @@ mod system {
         }
     }
 
+    /// Windows' reports of a change to the cameras: a `DeviceWatcher` of the video capture
+    /// devices (one plugged in, unplugged, or turned on or off in Device Manager) and the
+    /// camera privacy switches ([`ConsentWatch`](crate::capability_access::ConsentWatch)).
+    /// What the watcher finds as it first enumerates is not a change: the cameras present then
+    /// are the ones the first list has. Dropping it stops both.
+    struct CameraChanges {
+        watcher: DeviceWatcher,
+        tokens: [i64; 3],
+        _consent: crate::capability_access::ConsentWatch,
+    }
+
+    // SAFETY: a WinRT device watcher is agile, and may be stopped and have its handlers
+    // removed from any thread.
+    unsafe impl Send for CameraChanges {}
+
+    impl CameraChanges {
+        fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<CameraChanges, String> {
+            // SAFETY: COM for this thread, in the multithreaded apartment, kept for its life.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let failed =
+                |e: windows::core::Error| format!("Windows does not report camera changes: {e}");
+            let consent = {
+                let changed = Arc::clone(&changed);
+                crate::capability_access::ConsentWatch::start("webcam", move || changed())?
+            };
+            let watcher = DeviceInformation::CreateWatcherDeviceClass(DeviceClass::VideoCapture)
+                .map_err(failed)?;
+            let enumerated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done = Arc::clone(&enumerated);
+            watcher
+                .EnumerationCompleted(&TypedEventHandler::<DeviceWatcher, IInspectable>::new(
+                    move |_, _| {
+                        done.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    },
+                ))
+                .map_err(failed)?;
+            let report = |enumerated: &Arc<std::sync::atomic::AtomicBool>| {
+                let (enumerated, changed) = (Arc::clone(enumerated), Arc::clone(&changed));
+                move || {
+                    if enumerated.load(std::sync::atomic::Ordering::SeqCst) {
+                        changed();
+                    }
+                }
+            };
+            let added = report(&enumerated);
+            let added = watcher
+                .Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(
+                    move |_, _| {
+                        added();
+                        Ok(())
+                    },
+                ))
+                .map_err(failed)?;
+            let removed = report(&enumerated);
+            let removed = watcher
+                .Removed(
+                    &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
+                        move |_, _| {
+                            removed();
+                            Ok(())
+                        },
+                    ),
+                )
+                .map_err(failed)?;
+            let updated = report(&enumerated);
+            let updated = watcher
+                .Updated(
+                    &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
+                        move |_, _| {
+                            updated();
+                            Ok(())
+                        },
+                    ),
+                )
+                .map_err(failed)?;
+            let changes = CameraChanges {
+                watcher,
+                tokens: [added, removed, updated],
+                _consent: consent,
+            };
+            changes.watcher.Start().map_err(failed)?;
+            Ok(changes)
+        }
+    }
+
+    impl Drop for CameraChanges {
+        fn drop(&mut self) {
+            let _ = self.watcher.Stop();
+            let [added, removed, updated] = self.tokens;
+            let _ = self.watcher.RemoveAdded(added);
+            let _ = self.watcher.RemoveRemoved(removed);
+            let _ = self.watcher.RemoveUpdated(updated);
+        }
+    }
+
     /// How long listing the cameras in a child process may take before no camera is offered.
     const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -698,6 +797,10 @@ mod system {
                 }
             }
             cameras
+        }
+
+        fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
+            Ok(Box::new(CameraChanges::start(Arc::from(changed))?))
         }
 
         fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String> {

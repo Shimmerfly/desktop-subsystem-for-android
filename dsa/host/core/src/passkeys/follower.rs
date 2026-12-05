@@ -19,7 +19,7 @@ use std::time::Duration;
 use dsa_transport::{Connector, Stop};
 
 use super::{Ceremony, CeremonyResult, PasskeyEvent};
-use crate::follower::{both_ways, Reconnect, ServiceStarts};
+use crate::follower::{watch_until_ended, Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::{Bell, Receiver, Sender};
 
@@ -115,16 +115,12 @@ pub struct PasskeyFollowing {
     pub thread_name: &'static str,
 }
 
-/// The ceremonies running now, each with what cancels it.
-type Running = Mutex<HashMap<u64, Arc<Cancel>>>;
-
 /// Performs the passkey ceremonies of the user's Android until `stop`.
 ///
-/// The watch waits for the next ceremony with no time limit, and a thread of the connection's
-/// own sends what became of each ceremony as it ends, woken by it. A lost connection is made
-/// again as [`Reconnect`] says, so a service that is away wakes nothing until `starts` says it
-/// listens; what finished meanwhile is sent once a connection is made. Nothing wakes on a
-/// timer.
+/// The watch waits for ceremonies with no time limit, and a ceremony that ends rings the
+/// follower, which then reports it. A lost connection is made again as [`Reconnect`] says, so
+/// a service that is away wakes nothing until `starts` says it listens; what finished meanwhile
+/// is reported once a connection is made. Nothing wakes on a timer.
 pub fn follow_passkeys(
     connector: &mut dyn Connector,
     starts: &mut dyn ServiceStarts,
@@ -133,16 +129,22 @@ pub fn follow_passkeys(
     stop: &Stop,
     log: &PasskeyLog,
 ) {
+    let bell = Bell::new();
+    let _ringing = stop.close_on_stop(bell.closer());
     let (done_tx, done) = crate::queue::channel();
-    let running: Running = Mutex::new(HashMap::new());
+    done.ring(&bell);
+    let mut running: HashMap<u64, Arc<Cancel>> = HashMap::new();
     let mut last_error = String::new();
     let mut reach = Reconnect::new(starts);
     while reach.next(stop) {
-        let watched = HostApiClient::connect(&mut *connector, following.build, following.answer)
+        let watch = HostApiClient::connect(&mut *connector, following.build, following.answer)
             .and_then(|client| client.watch_passkeys())
-            .and_then(|watch| watch.closer().map(|closer| (watch, closer)));
-        let (mut watch, closer) = match watched {
-            Ok(watched) => watched,
+            .and_then(|watch| {
+                let closer = watch.closer()?;
+                Ok((watch, closer))
+            });
+        let (mut watch, closer) = match watch {
+            Ok(watch) => watch,
             Err(error) => {
                 let error = error.to_string();
                 if error != last_error {
@@ -153,22 +155,16 @@ pub fn follow_passkeys(
             }
         };
         last_error.clear();
-        let bell = Bell::new();
-        done.ring(&bell);
-        let (done, running, done_tx) = (&done, &running, &done_tx);
-        let sending = &mut *connector;
-        both_ways(
+        let ended = watch_until_ended(
             stop,
+            &bell,
             closer,
-            bell,
-            move || {
-                report(sending, following, done, running, log);
-                true
-            },
-            || match watch.next(UNTIL_CLOSED) {
-                Ok(Some(PasskeyEvent::Ceremony { id, ceremony })) => {
+            || watch.next(UNTIL_CLOSED).map_err(|e| e.to_string()),
+            |event| match event {
+                None => report(&mut *connector, following, &done, &mut running, log),
+                Some(PasskeyEvent::Ceremony { id, ceremony }) => {
                     let cancel = Arc::new(Cancel::new());
-                    lock(running).insert(id, Arc::clone(&cancel));
+                    running.insert(id, Arc::clone(&cancel));
                     start(
                         following.thread_name,
                         id,
@@ -178,35 +174,25 @@ pub fn follow_passkeys(
                         done_tx.clone(),
                         Arc::clone(log),
                     );
-                    true
                 }
-                Ok(Some(PasskeyEvent::Withdrawn { id })) => {
-                    if let Some(cancel) = lock(running).get(&id) {
+                Some(PasskeyEvent::Withdrawn { id }) => {
+                    if let Some(cancel) = running.get(&id) {
                         cancel.withdraw();
                     }
-                    true
-                }
-                Ok(None) => true,
-                Err(error) => {
-                    if !stop.is_stopped() {
-                        log(&format!(
-                            "the passkeys' connection to the service ended: {error}"
-                        ));
-                    }
-                    false
                 }
             },
         );
+        if let Some(error) = ended {
+            log(&format!(
+                "the passkeys' connection to the service ended: {error}"
+            ));
+        }
         reach.ended();
     }
     // The follower is ending: what still runs is canceled in the host's prompt.
-    for cancel in lock(&running).values() {
+    for cancel in running.values() {
         cancel.withdraw();
     }
-}
-
-fn lock(running: &Running) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<Cancel>>> {
-    running.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Passes what became of each finished ceremony to the service. A withdrawn one has nobody
@@ -215,11 +201,11 @@ fn report(
     connector: &mut dyn Connector,
     following: &PasskeyFollowing,
     done: &Receiver<(u64, CeremonyResult)>,
-    running: &Running,
+    running: &mut HashMap<u64, Arc<Cancel>>,
     log: &PasskeyLog,
 ) {
     while let Ok((id, result)) = done.try_recv() {
-        let withdrawn = lock(running)
+        let withdrawn = running
             .remove(&id)
             .is_some_and(|cancel| cancel.is_withdrawn());
         if withdrawn {

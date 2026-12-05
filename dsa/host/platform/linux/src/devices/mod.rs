@@ -76,8 +76,15 @@ fn build(device: &str) -> String {
     format!("dsa-devices {} {device}", crate::VERSION)
 }
 
-/// Listens on vsock `port` for the guest, or logs why it cannot.
-fn listen(port: u32, what: &str, log: &Log) -> Option<Box<dyn Listener>> {
+/// Listens on vsock `port` for the guest, or logs why it cannot. Once it listens it tells the
+/// service through `connect`, so the guest's HAL for the port, which waits for that word rather
+/// than trying the port on a timer, connects now.
+fn listen(
+    connect: &ConnectorFactory,
+    port: u32,
+    what: &str,
+    log: &Log,
+) -> Option<Box<dyn Listener>> {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -89,7 +96,14 @@ fn listen(port: u32, what: &str, log: &Log) -> Option<Box<dyn Listener>> {
     };
     let path = relay::device_socket(&runtime, port);
     match relay::DeviceSocketListener::bind(&path) {
-        Ok(listener) => Some(Box::new(listener)),
+        Ok(listener) => {
+            let reported =
+                dsa_host_core::host_api::report_device_port(&mut *connect(), &build("ports"), port);
+            if let Err(why) = reported {
+                log(&why);
+            }
+            Some(Box::new(listener))
+        }
         Err(error) => {
             log(&format!(
                 "{what} is not lent to Android: {} cannot be opened ({error})",
@@ -113,7 +127,7 @@ pub fn start_guest_ports(
 ) -> Vec<JoinHandle<()>> {
     let mut threads = Vec::new();
 
-    if let Some(mut listener) = listen(dsa_host_core::audio::AUDIO_PORT, "sound", log) {
+    if let Some(mut listener) = listen(connect, dsa_host_core::audio::AUDIO_PORT, "sound", log) {
         let volumes = dsa_host_core::app_audio::AppVolumes::new();
         {
             let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
@@ -139,7 +153,12 @@ pub fn start_guest_ports(
         }));
     }
 
-    if let Some(listener) = listen(dsa_host_core::camera::CAMERA_PORT, "the cameras", log) {
+    if let Some(listener) = listen(
+        connect,
+        dsa_host_core::camera::CAMERA_PORT,
+        "the cameras",
+        log,
+    ) {
         let (stop, log) = (stop.clone(), Arc::clone(log));
         let cameras = Arc::new(portal_camera::HostCameras::new(Arc::clone(&log)));
         threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
@@ -147,7 +166,12 @@ pub fn start_guest_ports(
         }));
     }
 
-    if let Some(listener) = listen(dsa_host_core::sensors::SENSOR_PORT, "the sensors", log) {
+    if let Some(listener) = listen(
+        connect,
+        dsa_host_core::sensors::SENSOR_PORT,
+        "the sensors",
+        log,
+    ) {
         let (stop, log) = (stop.clone(), Arc::clone(log));
         let sensors = Arc::new(sensors::LinuxSensors::new());
         threads.extend(spawn("dsa-sensors", &Arc::clone(&log), move || {

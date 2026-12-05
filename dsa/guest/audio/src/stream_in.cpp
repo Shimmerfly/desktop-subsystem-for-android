@@ -56,7 +56,8 @@ std::shared_ptr<StreamIn> StreamIn::create(int32_t portConfigId, int64_t bufferF
         stream->mOnClosed = nullptr;
         return nullptr;
     }
-    stream->mHost = InputLink::open("primary", static_cast<uint32_t>(bufferFrames), connectToHost, error);
+    stream->mHost = InputLink::open("primary", static_cast<uint32_t>(bufferFrames), connectToHost,
+                                    device_ports::systemPortNews(), error);
     if (stream->mHost == nullptr) {
         stream->mOnClosed = nullptr;
         return nullptr;

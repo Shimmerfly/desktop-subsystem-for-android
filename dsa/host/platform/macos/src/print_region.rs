@@ -234,6 +234,6 @@ mod tests {
         assert!(patch.contains(&format!("#define VIRTIO_ID_DSA_SHARED_REGIONS {DEVICE_ID}")));
         assert!(patch.contains(&format!("#define DSA_REGION_PRINT_DOCUMENTS {REGION_ID}")));
         // Modern virtio over PCI carries device IDs up to 0x107f - 0x1040.
-        assert!(DEVICE_ID <= 0x3f);
+        const { assert!(DEVICE_ID <= 0x3f) };
     }
 }

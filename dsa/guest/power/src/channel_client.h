@@ -40,6 +40,8 @@ class ChannelClient {
    private:
     void run();
     static void onBinderDied(void* cookie);
+    // The service manager registered the daemon's service (again).
+    static void onRegistered(const char* instance, AIBinder* binder, void* cookie);
 
     FrameHandler mOnFrame;
     ConnectHandler mOnConnected;
@@ -49,6 +51,8 @@ class ChannelClient {
     std::shared_ptr<aidl::io::github::thisisthepy::dsa::channel::IChannel> mChannel;
     bool mLost = true;
     bool mStopping = false;
+    // Set by the service manager's notification that the daemon's service is registered.
+    bool mRegistered = false;
     ndk::ScopedAIBinder_DeathRecipient mDeath;
     std::thread mThread;
 };

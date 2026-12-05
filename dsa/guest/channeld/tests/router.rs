@@ -621,6 +621,28 @@ fn fr20_developer_mode_reaches_the_switch_and_no_client() {
 }
 
 #[test]
+fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
+    let (router, _host) = router();
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&counted);
+    let router = router.on_device_port(move |port| seen.lock().unwrap().push(port));
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+
+    router.host_connected();
+    let listening = |port| {
+        frame(Body::DevicePortListening(
+            dsa_protocol::control::DevicePortListening { port },
+        ))
+    };
+    router.from_host(&listening(5572));
+    router.from_host(&listening(5568));
+
+    assert_eq!(*counted.lock().unwrap(), vec![5572, 5568]);
+    assert!(agent.frames().is_empty(), "the agent is not told");
+}
+
+#[test]
 fn fr29_file_sharing_reaches_the_switch_and_the_agent() {
     let (router, _host) = router();
     let switched = Arc::new(Mutex::new(Vec::new()));

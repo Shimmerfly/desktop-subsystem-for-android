@@ -16,15 +16,15 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::follower::ServiceStarts;
 use dsa_host_core::language::server::{self, Backends};
 use dsa_host_core::language::text::{normalize_tag, pick_voice, primary_language, words};
 use dsa_host_core::language::{
-    Mistake, Pcm, SpeakError, Speech, SpeechRecognizer, SpeechSynthesizer, SpellChecker,
-    Unavailable, Voice, Voices,
+    Mistake, Pcm, SpeakError, Speech, SpeechRecognizer, SpeechStop, SpeechSynthesizer,
+    SpellChecker, Unavailable, Voice, Voices,
 };
 use dsa_transport::Connector;
 
@@ -271,7 +271,7 @@ impl SpeechDispatcher {
         Ok(self.connection.as_mut().expect("connected above"))
     }
 
-    fn speak_with(&mut self, speech: &Speech, stop: &AtomicBool) -> Result<(), String> {
+    fn speak_with(&mut self, speech: &Speech, stop: &SpeechStop) -> Result<(), String> {
         if self.voices.is_empty() {
             let _ = self.voices();
         }
@@ -306,25 +306,38 @@ impl SpeechDispatcher {
             }
         };
         let id = queued.lines.first().cloned().unwrap_or_default();
+        // The guest's stop goes to Speech Dispatcher from the thread that sets it, and the
+        // CANCELED event it answers with ends the wait below: nothing here wakes on a timer.
+        // The stop may write only while this waits, which reads and never writes; the slot is
+        // emptied before this returns and the connection is written again.
+        let stopper = Arc::new(Mutex::new(ssip.writer.try_clone().ok()));
+        {
+            let stopper = Arc::clone(&stopper);
+            stop.on_stop(move || {
+                if let Some(writer) = stopper.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    let _ = writer.write_all(b"STOP self\r\n");
+                }
+            });
+        }
         let deadline = Instant::now() + Duration::from_secs(600);
-        let mut stopped = false;
-        loop {
-            if stop.load(Ordering::Relaxed) && !stopped {
-                stopped = true;
-                let _ = ssip.writer.write_all(b"STOP self\r\n");
+        let ended = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err("Speech Dispatcher did not finish speaking".to_string());
             }
-            match ssip.reply(Duration::from_millis(50))? {
-                Some(event) if matches!(event.code, 702 | 703) => {
+            match ssip.reply(left) {
+                Ok(Some(event)) if matches!(event.code, 702 | 703) => {
                     if event.lines.first() == Some(&id) || id.is_empty() {
-                        return Ok(());
+                        break Ok(());
                     }
                 }
-                Some(_) | None => {}
+                Ok(Some(_)) => {}
+                Ok(None) => break Err("Speech Dispatcher did not finish speaking".to_string()),
+                Err(why) => break Err(why),
             }
-            if Instant::now() > deadline {
-                return Err("Speech Dispatcher did not finish speaking".into());
-            }
-        }
+        };
+        *stopper.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        ended
     }
 }
 
@@ -352,7 +365,7 @@ impl SpeechSynthesizer for SpeechDispatcher {
     fn speak(
         &mut self,
         speech: &Speech,
-        stop: &AtomicBool,
+        stop: &SpeechStop,
         _sound: &mut dyn FnMut(Pcm),
     ) -> Result<(), SpeakError> {
         self.speak_with(speech, stop).map_err(|why| {

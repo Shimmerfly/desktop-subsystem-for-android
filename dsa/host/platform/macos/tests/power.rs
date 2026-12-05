@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::power::{PowerHub, PowerState, SleepEvent, SLEEP_WAIT};
 use dsa_host_macos::power::{
     from_power_sources, needs_answer, sleep_event, PowerSource, AC_POWER, CAN_SYSTEM_SLEEP,
-    INTERNAL_BATTERY, SAVER_POLL, SYSTEM_HAS_POWERED_ON, SYSTEM_WILL_NOT_SLEEP,
-    SYSTEM_WILL_POWER_ON, SYSTEM_WILL_SLEEP,
+    INTERNAL_BATTERY, SYSTEM_HAS_POWERED_ON, SYSTEM_WILL_NOT_SLEEP, SYSTEM_WILL_POWER_ON,
+    SYSTEM_WILL_SLEEP,
 };
 
 fn battery(percent: i64, state: &str, charging: bool, charged: bool) -> PowerSource {
@@ -75,8 +75,6 @@ fn fr10_low_power_mode_on_the_mac_is_battery_saver_in_the_guest() {
     assert!(!from_power_sources(Some("Battery Power"), &on_battery, false).power_saver);
     // A Mac without a battery has Low Power Mode too.
     assert!(from_power_sources(Some(AC_POWER), &[], true).power_saver);
-    // Read often enough that the guest's display follows within a second.
-    assert!(SAVER_POLL < Duration::from_secs(1));
 }
 
 #[test]

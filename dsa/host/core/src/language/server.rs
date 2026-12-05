@@ -25,9 +25,9 @@ use dsa_transport::{Connector, Stop};
 use super::text::{speech_pieces, utf16_len};
 use super::{
     cut, Heard, Listen, Listening, Mistake, Pcm, RecognitionFailure, SpeakError, Speech,
-    SpeechRecognizer, SpeechSynthesizer, SpellChecker, DEFAULT_SUGGESTIONS, MAX_ALTERNATIVES,
-    MAX_PCM_PIECE, MAX_SPEAK_CHARS, MAX_SPELLING_CHARS, MAX_SPELLING_TEXTS, MAX_SUGGESTIONS,
-    MAX_VOICES, PITCH_RANGE, RATE_RANGE,
+    SpeechRecognizer, SpeechStop, SpeechSynthesizer, SpellChecker, DEFAULT_SUGGESTIONS,
+    MAX_ALTERNATIVES, MAX_PCM_PIECE, MAX_SPEAK_CHARS, MAX_SPELLING_CHARS, MAX_SPELLING_TEXTS,
+    MAX_SUGGESTIONS, MAX_VOICES, PITCH_RANGE, RATE_RANGE,
 };
 use crate::follower::{both_ways, Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
@@ -124,7 +124,7 @@ pub struct LanguageServer {
     out_tx: crate::queue::Sender<control::Envelope>,
     out: crate::queue::Receiver<control::Envelope>,
     /// The stop of each text being spoken or waiting to be.
-    speaking: Arc<Mutex<HashMap<u32, Arc<AtomicBool>>>>,
+    speaking: Arc<Mutex<HashMap<u32, Arc<SpeechStop>>>>,
     speech: Worker<Box<dyn SpeechSynthesizer>>,
     recognition: Worker<Recognition>,
     spelling: Worker<Box<dyn SpellChecker>>,
@@ -347,7 +347,7 @@ impl LanguageServer {
             Some(Body::SpeakText(speak)) => self.speak(speak),
             Some(Body::StopSpeaking(stop)) => {
                 if let Some(flag) = self.speaking().get(&stop.request_id) {
-                    flag.store(true, Ordering::Relaxed);
+                    flag.set();
                 }
             }
             Some(Body::StartRecognition(start)) => self.start_recognition(start),
@@ -375,16 +375,16 @@ impl LanguageServer {
         }
     }
 
-    fn speaking(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+    fn speaking(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<SpeechStop>>> {
         self.speaking.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn speak(&self, speak: control::SpeakText) {
         let id = speak.request_id;
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(SpeechStop::new());
         // A number used again stops the request it named.
         if let Some(old) = self.speaking().insert(id, Arc::clone(&stop)) {
-            old.store(true, Ordering::Relaxed);
+            old.set();
         }
         let out = self.out_tx.clone();
         let speaking = Arc::clone(&self.speaking);
@@ -393,7 +393,7 @@ impl LanguageServer {
             let mut format: Option<(u32, u32)> = None;
             let mut outcome = Ok(());
             for piece in speech_pieces(&text) {
-                if stop.load(Ordering::Relaxed) {
+                if stop.is_set() {
                     break;
                 }
                 let request = Speech {
@@ -405,7 +405,7 @@ impl LanguageServer {
                 };
                 let mut mismatch = None;
                 let mut sound = |pcm: Pcm| {
-                    if stop.load(Ordering::Relaxed) || mismatch.is_some() {
+                    if stop.is_set() || mismatch.is_some() {
                         return;
                     }
                     let this = (pcm.sample_rate_hz, pcm.channels);
@@ -458,9 +458,7 @@ impl LanguageServer {
             }
             drop(speaking);
             match outcome {
-                _ if stop.load(Ordering::Relaxed) => {
-                    done(&out, id, SpeechOutcome::Stopped, String::new())
-                }
+                _ if stop.is_set() => done(&out, id, SpeechOutcome::Stopped, String::new()),
                 Ok(()) => done(&out, id, SpeechOutcome::Done, String::new()),
                 Err(SpeakError::Unavailable(why)) => {
                     done(&out, id, SpeechOutcome::Unavailable, why)
@@ -607,7 +605,7 @@ impl LanguageServer {
     /// sent yet is dropped.
     pub fn reset(&self) {
         for flag in self.speaking().values() {
-            flag.store(true, Ordering::Relaxed);
+            flag.set();
         }
         self.recognition.run(|r| {
             if let Some(mut active) = r.active.take() {

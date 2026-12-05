@@ -1243,6 +1243,17 @@ pub struct DeviceIdle {
     #[prost(bool, tag = "1")]
     pub idle: bool,
 }
+/// Host to guest, for the control daemon alone: the host has just started listening on one of
+/// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
+/// time it starts listening on one, as when its window manager or device lender starts or binds
+/// the ports of a new VM, and, when the daemon connects, once for each port it started
+/// listening on during this boot. The daemon counts these in a system property; a HAL that
+/// could not reach its port waits for the count to change instead of trying again on a timer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DevicePortListening {
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
+}
 /// Text on a clipboard, in either direction. Host to guest: the user's host clipboard got new
 /// text, which becomes the guest's primary clip. Guest to host: the guest's primary clip changed
 /// to text, which becomes the user's host clipboard. Neither side sends back what it was just
@@ -3704,7 +3715,9 @@ pub struct CameraDevice {
 }
 /// Host to guest, first on each connection: the cameras an app in the guest may use now. A
 /// camera the user has blocked in the computer's privacy settings is not listed, nor is one
-/// that cannot be opened.
+/// that cannot be opened. On a connection that has opened no camera, the host sends it again
+/// each time its operating system reports that the cameras, or the user's permission to use
+/// them, changed, so the guest never asks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CameraList {
     #[prost(message, repeated, tag = "1")]
@@ -4414,7 +4427,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4914,6 +4927,8 @@ pub mod envelope {
         GuestDiskSpace(super::GuestDiskSpace),
         #[prost(message, tag = "832")]
         GuestDiskReserve(super::GuestDiskReserve),
+        #[prost(message, tag = "833")]
+        DevicePortListening(super::DevicePortListening),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

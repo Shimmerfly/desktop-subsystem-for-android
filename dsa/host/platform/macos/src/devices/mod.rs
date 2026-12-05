@@ -133,10 +133,28 @@ mod lender {
     use crate::host_config::{relay_socket, UserFolders};
 
     /// Listens on the socket `dsa-hostd` relays the guest's `port` to, or logs why it cannot.
-    fn listen(user: &UserFolders, port: u32, what: &str, log: &Log) -> Option<Box<dyn Listener>> {
+    /// Once it listens it tells the service through `connect`, so the guest's HAL for the port,
+    /// which waits for that word rather than trying the port on a timer, connects now.
+    fn listen(
+        connect: &ConnectorFactory,
+        user: &UserFolders,
+        port: u32,
+        what: &str,
+        log: &Log,
+    ) -> Option<Box<dyn Listener>> {
         let path = relay_socket(user, port);
         match DeviceSocketListener::bind(&path) {
-            Ok(listener) => Some(Box::new(listener)),
+            Ok(listener) => {
+                let reported = dsa_host_core::host_api::report_device_port(
+                    &mut *connect(),
+                    &build("ports"),
+                    port,
+                );
+                if let Err(why) = reported {
+                    log(&why);
+                }
+                Some(Box::new(listener))
+            }
             Err(error) => {
                 log(&format!(
                     "{what} is not lent to Android: {} cannot be opened ({error})",
@@ -161,7 +179,13 @@ mod lender {
     ) -> Vec<JoinHandle<()>> {
         let mut threads = Vec::new();
 
-        if let Some(mut listener) = listen(user, dsa_host_core::audio::AUDIO_PORT, "sound", log) {
+        if let Some(mut listener) = listen(
+            connect,
+            user,
+            dsa_host_core::audio::AUDIO_PORT,
+            "sound",
+            log,
+        ) {
             let volumes = dsa_host_core::app_audio::AppVolumes::new();
             let one = Arc::new(std::sync::Mutex::new(
                 super::system_volume::OneVolume::default(),
@@ -191,7 +215,7 @@ mod lender {
                 }));
             }
             {
-                let stop = stop.shared_flag();
+                let stop = stop.clone();
                 let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
                 threads.extend(spawn("dsa-mac-volume", &Arc::clone(log), move || {
                     super::system_volume::follow(&volumes, &one, &stop)
@@ -211,7 +235,13 @@ mod lender {
             }));
         }
 
-        if let Some(listener) = listen(user, dsa_host_core::video::VIDEO_PORT, "video", log) {
+        if let Some(listener) = listen(
+            connect,
+            user,
+            dsa_host_core::video::VIDEO_PORT,
+            "video",
+            log,
+        ) {
             let (stop, log) = (stop.clone(), Arc::clone(log));
             let decoders = Arc::new(super::video::VideoToolboxDecoders);
             threads.extend(spawn("dsa-video", &Arc::clone(&log), move || {
@@ -219,8 +249,13 @@ mod lender {
             }));
         }
 
-        if let Some(listener) = listen(user, dsa_host_core::camera::CAMERA_PORT, "the cameras", log)
-        {
+        if let Some(listener) = listen(
+            connect,
+            user,
+            dsa_host_core::camera::CAMERA_PORT,
+            "the cameras",
+            log,
+        ) {
             let (stop, log) = (stop.clone(), Arc::clone(log));
             let cameras = Arc::new(super::camera::MacCameras::new());
             threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
@@ -229,6 +264,7 @@ mod lender {
         }
 
         if let Some(listener) = listen(
+            connect,
             user,
             dsa_host_core::sensors::SENSOR_PORT,
             "the sensors",

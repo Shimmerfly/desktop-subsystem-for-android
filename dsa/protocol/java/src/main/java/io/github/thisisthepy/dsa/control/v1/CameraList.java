@@ -7,7 +7,9 @@ package io.github.thisisthepy.dsa.control.v1;
  * <pre>
  * Host to guest, first on each connection: the cameras an app in the guest may use now. A
  * camera the user has blocked in the computer's privacy settings is not listed, nor is one
- * that cannot be opened.
+ * that cannot be opened. On a connection that has opened no camera, the host sends it again
+ * each time its operating system reports that the cameras, or the user's permission to use
+ * them, changed, so the guest never asks.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.CameraList}
@@ -199,7 +201,9 @@ public  final class CameraList extends
    * <pre>
    * Host to guest, first on each connection: the cameras an app in the guest may use now. A
    * camera the user has blocked in the computer's privacy settings is not listed, nor is one
-   * that cannot be opened.
+   * that cannot be opened. On a connection that has opened no camera, the host sends it again
+   * each time its operating system reports that the cameras, or the user's permission to use
+   * them, changed, so the guest never asks.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.CameraList}
