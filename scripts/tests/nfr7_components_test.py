@@ -8,6 +8,7 @@ check the real dsa/third-party.toml against the real .csproj and Gradle files.
 """
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -154,6 +155,43 @@ class RealManifest(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIn('"Android is a trademark of Google LLC."', source)
         self.assertIn("not affiliated with", source.replace('",\n        "', " "))
+
+    def test_fr7_notices_carry_the_android_robot_attribution(self):
+        attribution = ("The Android robot is reproduced or modified from work created and shared "
+                       "by Google and used according to terms described in the Creative Commons 3.0 "
+                       "Attribution License.")
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn(attribution, " ".join(line.strip().strip('",') for line in source.splitlines()))
+        robot = [c for c in gl.load_components(REPO / "dsa")["component"] if c["name"] == "Android robot"]
+        self.assertEqual(len(robot), 1)
+        self.assertEqual(robot[0]["license"], "CC-BY-3.0")
+        self.assertEqual(robot[0]["notice"], attribution)
+        self.assertIn(attribution, gl.components_notice(REPO / "dsa"))
+        for readme in ("README.md", "docs/locales/README_ko.md"):
+            text = " ".join((REPO / readme).read_text(encoding="utf-8").split())
+            self.assertIn(attribution, text, readme)
+        # The settings apps' About pages show it, from core's text or their string tables.
+        two_lines = attribution.replace("by Google and", "by Google\nand")
+        settings = REPO / "dsa/host/platform/windows/settings/DsaSettings"
+        tables = sorted(settings.glob("Strings*.resx"))
+        self.assertEqual(len(tables), 14)
+        for table in tables:
+            # A checkout with Windows line endings keeps the text the same.
+            text = table.read_text(encoding="utf-8").replace("\r\n", "\n")
+            self.assertIn(f"<value>{two_lines}</value>", text, table.name)
+        self.assertIn("AboutRobotAttribution.Text",
+                      (settings / "Pages/AboutPage.xaml").read_text(encoding="utf-8"))
+        mac = REPO / "dsa/host/platform/macos/settings"
+        self.assertIn('T("AboutRobotAttribution.Text")',
+                      (mac / "Sources/DsaSettings/SystemPages.swift").read_text(encoding="utf-8"))
+        catalog = json.loads((mac / "Resources/Localizable.xcstrings").read_text(encoding="utf-8"))
+        texts = catalog["strings"]["AboutRobotAttribution.Text"]["localizations"]
+        self.assertEqual(len(texts), 14)
+        self.assertTrue(all(t["stringUnit"]["value"] == two_lines for t in texts.values()))
+        self.assertIn("robot_head::ATTRIBUTION", (REPO / "dsa/host/platform/linux/settings/src/ui/status.rs")
+                      .read_text(encoding="utf-8"))
+        core = (REPO / "dsa/host/core/src/compositor/robot_head.rs").read_text(encoding="utf-8")
+        self.assertIn("shared by Google\\nand used", core)
 
     def test_nfr7_every_shipped_component_follows_the_licence_rule(self):
         self.assertEqual(gl.check_components(REPO / "dsa"), [])
