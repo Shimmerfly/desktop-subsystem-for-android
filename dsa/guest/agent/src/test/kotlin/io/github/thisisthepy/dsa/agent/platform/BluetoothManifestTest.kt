@@ -34,6 +34,7 @@ class BluetoothManifestTest {
         val privileged = listOf(
             "android.permission.BLUETOOTH_PRIVILEGED",
             "android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS",
+            "android.permission.MANAGE_COMPANION_DEVICES",
         )
         for (permission in runtime + privileged) assertTrue(permission, permission in manifest)
         val granted = names("default-permissions-dsa-agent.xml", "permission")

@@ -257,7 +257,7 @@ class Agent(
     /** The default display's windows, among them the apps' overlay windows the host shows. */
     private val overlayWindows: io.github.thisisthepy.dsa.agent.overlays.OverlaySource =
         io.github.thisisthepy.dsa.agent.overlays.OverlaySource.NONE,
-    /** Android's Bluetooth adapter, which is on only while an app that uses it is open. */
+    /** Android's Bluetooth adapter, which is on only while an app uses it. */
     bluetooth: BluetoothPort = BluetoothPort.NONE,
     /**
      * Runs a slow read off the scheduler's thread: the guest's memory and the launcher's apps
@@ -1453,7 +1453,8 @@ class Agent(
         // A task whose app left freeform goes back to its window when the host says so, and is
         // reported at its window's bounds from the start.
         val (running, windowing) = fullScreenHolds.apply(stacked)
-        // Bluetooth is on while an app that uses it has a window, connected or not.
+        // Bluetooth is on while an app that uses it has a window (or works without one, which
+        // BluetoothUse follows itself), connected or not.
         try {
             bluetoothUse.tasks(running.mapNotNull { it.packageName }.toSet())
         } catch (e: Exception) {

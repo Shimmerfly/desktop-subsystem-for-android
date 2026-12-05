@@ -25,7 +25,7 @@ class BluetoothUseTest {
 
     private class FakePort : BluetoothPort {
         var on = false
-        val users = mutableSetOf("com.example.scanner")
+        val users = mutableSetOf("com.example.scanner", "com.example.fitness", "com.example.watch", "android")
         val bonded = mutableSetOf<String>()
         val bondsStarted = mutableListOf<HostPaired>()
         var confirm: ((String) -> Boolean)? = null
@@ -63,7 +63,27 @@ class BluetoothUseTest {
         override fun bond(device: HostPaired): Boolean {
             bondsStarted += device
             bonded += device.address
+            // Android says the bond changed, as it does once one ends.
+            bondsChanged?.invoke()
             return true
+        }
+        var bondsChanged: (() -> Unit)? = null
+        var workChanged: ((Int, Boolean) -> Unit)? = null
+        val workingAtStart = mutableSetOf<Int>()
+        val packages = mutableMapOf(
+            10_123 to listOf("com.example.fitness"),
+            10_200 to listOf("com.example.notes"),
+            1_000 to listOf("android", "com.android.phone"),
+        )
+        var companionsChanged: ((Set<String>) -> Unit)? = null
+        override fun followWork(changed: (uid: Int, working: Boolean) -> Unit) {
+            workChanged = changed
+        }
+        override fun workingNow() = workingAtStart.toSet()
+        override fun packagesOf(uid: Int) = packages[uid].orEmpty()
+        override fun followCompanions(changed: (packages: Set<String>) -> Unit) {
+            companionsChanged = changed
+            changed(emptySet())
         }
         /** How many times each package was asked about, each a call into Android's package manager. */
         val asked = mutableMapOf<String, Int>()
@@ -71,9 +91,14 @@ class BluetoothUseTest {
             asked[packageName] = (asked[packageName] ?: 0) + 1
             return packageName in users
         }
-        override fun listen(confirm: (address: String) -> Boolean, permissionsChanged: () -> Unit) {
+        override fun listen(
+            confirm: (address: String) -> Boolean,
+            permissionsChanged: () -> Unit,
+            bondsChanged: () -> Unit,
+        ) {
             this.confirm = confirm
             this.permissionsChanged = permissionsChanged
+            this.bondsChanged = bondsChanged
         }
     }
 
@@ -180,8 +205,9 @@ class BluetoothUseTest {
         use.start()
         use.tasks(setOf("com.example.scanner"))
         host(BluetoothRadio.BLUETOOTH_RADIO_ON, headphones, sensor)
-        advance(BluetoothUse.BOND_RETRY_MS)
-        advance(BluetoothUse.BOND_RETRY_MS)
+        // The next bond starts when Android says the last one changed, not on a timer.
+        advance(0)
+        assertTrue(delayed.isEmpty())
         assertEquals(
             listOf(HostPaired("00:1A:7D:DA:71:13", le = false), HostPaired("C4:7C:8D:6A:33:01", le = true)),
             port.bondsStarted,
@@ -281,6 +307,70 @@ class BluetoothUseTest {
         port.systemTurnsOn()
         advance(0)
         assertFalse(port.on)
+    }
+
+    private fun stackHolds(busy: Boolean) {
+        use.handle(
+            Envelope.newBuilder().setBluetoothUse(
+                io.github.thisisthepy.dsa.control.v1.BluetoothUse.newBuilder()
+                    .setRadio(true).setHal(true).setBusy(busy),
+            ).build(),
+        )
+    }
+
+    @Test
+    fun fr26_a_background_app_keeps_using_bluetooth() {
+        use.start()
+        // A fitness app's foreground service or job starts with no window open.
+        port.workChanged!!(10_123, true)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+        // A note app that does not use Bluetooth, and the system's own processes, count for
+        // nothing.
+        port.workChanged!!(10_200, true)
+        port.workChanged!!(1_000, true)
+        advance(0)
+        assertEquals(listOf(true), usesRadio())
+
+        // Its work ends, but Android's stack still holds its background scan or connection:
+        // Bluetooth stays on, and its GATT notifications keep coming.
+        stackHolds(true)
+        port.workChanged!!(10_123, false)
+        advance(BluetoothUse.GRACE_MS * 2)
+        assertTrue(port.on)
+
+        // The stack lets it go: the adapter goes off after the grace, and its memory is given
+        // back.
+        stackHolds(false)
+        advance(BluetoothUse.GRACE_MS - 1)
+        assertTrue(port.on)
+        advance(1)
+        assertFalse(port.on)
+        assertEquals(listOf(true, false), usesRadio())
+    }
+
+    @Test
+    fun fr26_a_background_app_keeps_using_bluetooth_through_a_companion_device() {
+        use.start()
+        port.companionsChanged!!(setOf("com.example.watch"))
+        advance(0)
+        host(BluetoothRadio.BLUETOOTH_RADIO_ON)
+        assertTrue(port.on)
+        advance(BluetoothUse.GRACE_MS * 2)
+        assertTrue("a companion device keeps Bluetooth on with no window", port.on)
+        port.companionsChanged!!(emptySet())
+        advance(0)
+        advance(BluetoothUse.GRACE_MS)
+        assertFalse(port.on)
+    }
+
+    @Test
+    fun fr26_an_app_working_when_the_agent_starts_turns_bluetooth_on() {
+        port.workingAtStart += 10_123
+        use.start()
+        assertEquals(listOf(true), usesRadio())
     }
 
     @Test

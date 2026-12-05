@@ -10,6 +10,7 @@
         <permission name="android.permission.MANAGE_ACTIVITY_TASKS" />
         <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
         <permission name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS" />
+        <permission name="android.permission.MANAGE_COMPANION_DEVICES" />
         <permission name="android.permission.REAL_GET_TASKS" />
         <permission name="android.permission.REMOVE_TASKS" />
         <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
