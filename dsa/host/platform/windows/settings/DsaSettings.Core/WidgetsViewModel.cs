@@ -552,13 +552,14 @@ public sealed class WidgetsViewModel : ObservableObject
         }
     }
 
-    /// <summary>Watches the placed widgets until <paramref name="cancel"/> stops it, watching
-    /// again after <paramref name="retry"/> whenever the watch ends, as it does when Android
-    /// stops.</summary>
-    public async Task WatchAsync(TimeSpan retry, CancellationToken cancel)
+    /// <summary>Watches the placed widgets until <paramref name="cancel"/> stops it. When the
+    /// watch ends, as it does when Android stops or the service restarts, it watches again once
+    /// <paramref name="turns"/> says a status, not on a timer.</summary>
+    public async Task WatchAsync(StatusTurns turns, CancellationToken cancel)
     {
         while (!cancel.IsCancellationRequested)
         {
+            var seen = turns.Count;
             try
             {
                 await WatchOnceAsync(cancel).ConfigureAwait(true);
@@ -574,7 +575,7 @@ public sealed class WidgetsViewModel : ObservableObject
             }
             try
             {
-                await Task.Delay(retry, cancel).ConfigureAwait(true);
+                await turns.AfterAsync(seen, cancel).ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {
