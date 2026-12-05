@@ -178,11 +178,6 @@ fn collect_paths(value: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// Lower-case hex of `bytes`.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Whether `apk` is `store`'s package, signed by the certificate recorded for it. The reason
 /// says what differs, so a user can tell a changed source from a broken download.
 pub fn check(store: &Store, apk: &ApkInfo) -> Result<(), String> {
@@ -198,8 +193,9 @@ pub fn check(store: &Store, apk: &ApkInfo) -> Result<(), String> {
             store.name
         )
     })?;
-    let got = hex(&signer.sha256());
-    if got != store.certificate_sha256 {
+    let digest = signer.sha256();
+    if !crate::apk_info::signing::certificate_is(&digest, store.certificate_sha256) {
+        let got = crate::hex::encode(&digest);
         return Err(format!(
             "the file downloaded for {} is signed by a certificate with SHA-256 {got}, not by \
              {}'s ({}), so it was not installed",
