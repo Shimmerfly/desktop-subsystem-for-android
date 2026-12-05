@@ -209,10 +209,10 @@ pub fn start_followers(
         }));
     }
     if which.print {
-        let (connector, stop, log) = (connect(), stop.shared_flag(), Arc::clone(log));
+        let (connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
             let printer: Arc<dyn print::Printer> = Arc::new(print::DesktopPrinter);
-            print::serve(connector, printer, print::default_spool_dir(), stop, log)
+            print::serve(connector, printer, stop, log)
         }));
     }
     if which.links {
