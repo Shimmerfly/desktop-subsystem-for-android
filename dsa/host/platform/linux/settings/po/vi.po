@@ -63,8 +63,17 @@ msgstr "Trình kết xuất đồ họa"
 msgid "App window"
 msgstr "Cửa sổ ứng dụng"
 
+msgid "Service"
+msgstr "Dịch vụ"
+
+msgid "Other process"
+msgstr "Tiến trình khác"
+
 msgid "Process {0}, {1} private"
 msgstr "Tiến trình {0}, {1} riêng"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Tiến trình {0}, {1} riêng. Dùng chung cho mọi người dùng của máy tính này."
 
 msgid "Apps and system"
 msgstr "Ứng dụng và hệ thống"
@@ -666,8 +675,8 @@ msgstr "Trên máy tính này"
 msgid "In use on this computer"
 msgstr "Đang dùng trên máy tính này"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "RAM mà máy ảo, trình quản lý cửa sổ và các cửa sổ ứng dụng đang giữ."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "RAM mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang giữ."
 
 msgid "Android's VM now"
 msgstr "VM của Android hiện tại"

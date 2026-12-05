@@ -251,7 +251,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     host.set_header_suffix(Some(&refresh));
     let (total_row, total_label) = value_row(&tr("In use on this computer"), "");
     total_row.set_subtitle(&tr(
-        "The RAM the virtual machine, the window manager and the app windows hold now.",
+        "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.",
     ));
     host.add(&total_row);
     let (vm_row, vm_label) = value_row(&tr("Android's VM now"), "");
@@ -323,7 +323,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                     kernel_rows.clear();
                     process_rows.clear();
                     let Ok(memory) = r else { return };
-                    total_label.set_label(&view::size_kb(view::host_own_kb(&memory)));
+                    total_label.set_label(&view::size_kb(view::page_total_kb(&memory)));
                     vm_label.set_label(
                         &match (view::vm_size_kb(&memory), memory.vm_beyond_guest_kb) {
                             (Some(vm), Some(beyond)) => trf(
@@ -338,7 +338,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                             (None, _) => String::new(),
                         },
                     );
-                    if memory.host.is_empty() {
+                    if !view::android_running(&memory) {
                         host_rows.note(&tr(
                             "Android is not running, so it takes no memory on this computer.",
                         ));

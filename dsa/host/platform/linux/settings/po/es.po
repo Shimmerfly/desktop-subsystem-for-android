@@ -63,8 +63,17 @@ msgstr "Renderizador de gráficos"
 msgid "App window"
 msgstr "Ventana de aplicación"
 
+msgid "Service"
+msgstr "Servicio"
+
+msgid "Other process"
+msgstr "Otro proceso"
+
 msgid "Process {0}, {1} private"
 msgstr "Proceso {0}, {1} privada"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Proceso {0}, {1} privada. Lo comparten todos los usuarios de este equipo."
 
 msgid "Apps and system"
 msgstr "Aplicaciones y sistema"
@@ -666,8 +675,8 @@ msgstr "En este equipo"
 msgid "In use on this computer"
 msgstr "En uso en este equipo"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "La RAM que ocupan ahora la máquina virtual, el gestor de ventanas y las ventanas de aplicaciones."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "La RAM que ocupan ahora la máquina virtual, el gestor de ventanas, el renderizador de gráficos, las ventanas de aplicaciones y el servicio."
 
 msgid "Android's VM now"
 msgstr "La VM de Android ahora"
