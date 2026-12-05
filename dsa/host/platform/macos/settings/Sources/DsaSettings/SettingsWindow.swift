@@ -170,7 +170,7 @@ struct SettingsWindow: View {
     @ViewBuilder private var detail: some View {
         switch page ?? .general {
         case .general: GeneralPage(vm: model.general, settings: model.settings, status: model.status)
-        case .memory: MemoryPage(vm: model.memory, settings: model.settings, status: model.status)
+        case .memory: MemoryPage(vm: model.memory, settings: model.settings)
         case .apps: AppsPage(vm: model.apps)
         case .background: BackgroundPage(vm: model.background)
         case .widgets: WidgetsPage(vm: model.widgets)

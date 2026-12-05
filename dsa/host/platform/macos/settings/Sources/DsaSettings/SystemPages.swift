@@ -92,7 +92,9 @@ struct MemoryRowView: View {
 struct MemoryPage: View {
     @ObservedObject var vm: MemoryViewModel
     @ObservedObject var settings: SettingsViewModel
-    let status: StatusFollower
+    @State private var live = LiveRefresh()
+    @State private var appeared = false
+    @State private var windowVisible = false
 
     var body: some View {
         Form {
@@ -160,18 +162,22 @@ struct MemoryPage: View {
         .toolbar {
             Button { Task { await vm.refresh() } } label: { Label(T("MemoryRefreshButton.Content"), systemImage: "arrow.clockwise") }
         }
-        .task {
-            await settings.load()
-            await vm.refresh()
-            // The report is read again when Android's state changes, which is what moves it most
-            // (a start, a stop, Doze), and when the user asks with Refresh. Nothing tells how much
-            // memory a VM uses as it changes, so nothing is read on a timer in between.
-            for await news in status.news() {
-                if case .status = news {
-                    await vm.refresh()
-                }
-            }
+        // The numbers are live: read when the page is seen and then once a second while it
+        // stays seen, and not at all while it is left or its window is minimised, hidden or
+        // covered. Nothing tells how much memory a VM uses as it changes.
+        .background(WindowVisibility { visible in
+            windowVisible = visible
+            live.update(appeared: appeared, windowVisible: visible) { await vm.refresh() }
+        })
+        .onAppear {
+            appeared = true
+            live.update(appeared: true, windowVisible: windowVisible) { await vm.refresh() }
         }
+        .onDisappear {
+            appeared = false
+            live.update(appeared: false, windowVisible: windowVisible) {}
+        }
+        .task { await settings.load() }
     }
 }
 
