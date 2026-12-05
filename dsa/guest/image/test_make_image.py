@@ -11361,6 +11361,59 @@ class SharedPictureMemoryTests(unittest.TestCase):
         self.assertIn("    chmod 0666 /dev/dsa_graphics_memory\n", self.RC.replace("\r\n", "\n"))
 
 
+class SharedPrintDocumentMemoryTests(unittest.TestCase):
+    """The memory the host shares for the PDFs apps print: dsa-channeld sets where it is, init
+    hands it to the kernel's driver, and only the agent's domain may map the driver's device. Every
+    type the rules name is in Android 16's and 17's policy alike (platform_app, vendor_init,
+    mlstrustedobject, dev_type), and the rules are the same for both releases."""
+
+    HERE = Path(make_image.__file__).parent
+    MEMORY = (HERE / "sepolicy/memory.cil").read_text()
+    CHANNELD = (HERE / "sepolicy/channeld.cil").read_text()
+    RC = (HERE / "dsa-memory.rc").read_text()
+
+    def test_fr26_init_hands_the_kernel_where_the_print_document_memory_is(self):
+        self.assertIn(
+            "on property:vendor.dsa.print_documents=*\n"
+            "    write /sys/module/dsa_print_documents/parameters/print_documents "
+            "${vendor.dsa.print_documents}\n",
+            self.RC.replace("\r\n", "\n"),
+        )
+        self.assertIn(make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+        self.assertIn('(genfscon sysfs "/module/dsa_print_documents" (u object_r dsa_sysfs_shared_memory '
+                      '((s0) (s0))))', self.MEMORY)
+        policy = self.MEMORY + self.CHANNELD
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_prop\s+\(\s*property_service\s+\([^)]*\bset\b",
+                             policy)
+        self.assertEqual(setters, ["dsa_channeld"])
+        writers = re.findall(r"\(allow\s+(\S+)\s+dsa_sysfs_shared_memory\s+\(\s*file\s+\([^)]*\bwrite\b", policy)
+        self.assertEqual(writers, ["vendor_init"])
+
+    def test_fr26_only_the_agent_maps_the_print_documents(self):
+        policy = self.MEMORY + self.CHANNELD
+        openers = [(who, perms.split()) for who, perms in
+                   re.findall(r"\(allow\s+(\S+)\s+dsa_print_documents_device\s+\(\s*chr_file\s+\(([^)]*)\)", policy)
+                   if "open" in perms.split()]
+        self.assertEqual([who for who, _ in openers], ["platform_app"])
+        self.assertTrue({"read", "write", "map"} <= set(openers[0][1]))
+        self.assertIn("(typeattributeset mlstrustedobject (dsa_print_documents_device))", self.MEMORY)
+        self.assertIn("    chmod 0666 /dev/dsa_print_documents\n", self.RC.replace("\r\n", "\n"))
+        for codec2 in (False, True):
+            contexts = make_image.update_vendor_file_contexts("", codec2=codec2).splitlines()
+            self.assertIn(make_image.PRINT_DOCUMENTS_DEVICE_CONTEXT, contexts)
+
+    def test_fr26_every_supported_release_gets_the_same_print_document_rules(self):
+        # Nothing the rules name is in one release's policy only: no type Android 17 alone
+        # declares and no folder only one release's system has.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertTrue(supported)
+        names = set(re.findall(r"\((?:allow|typeattributeset)\s+(\S+)",
+                               "\n".join(line for line in self.MEMORY.splitlines() if "print_documents" in line)))
+        self.assertLessEqual(names, {"vendor_init", "platform_app", "property_type", "vendor_property_type",
+                                     "dev_type", "mlstrustedobject"})
+
+
 class AppGraphicsMemoryAccessTests(unittest.TestCase):
     """check-image.py refuses an image whose app processes cannot reach the kernel's write
     protection of their Vulkan copies or the graphics memory the host shares."""

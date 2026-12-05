@@ -5,8 +5,8 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * Host to guest: what became of a print job. The agent ends the job in Android's print
- * spooler the same way: completed, canceled, or failed with the message.
+ * Host to guest: what became of a print job. The agent ends it with the app: the app hears
+ * that printing is over, and the job ends printed, canceled, or failed with the message.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.PrintJobResult}
@@ -217,8 +217,8 @@ public  final class PrintJobResult extends
 
   /**
    * <pre>
-   * Host to guest: what became of a print job. The agent ends the job in Android's print
-   * spooler the same way: completed, canceled, or failed with the message.
+   * Host to guest: what became of a print job. The agent ends it with the app: the app hears
+   * that printing is over, and the job ends printed, canceled, or failed with the message.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.PrintJobResult}

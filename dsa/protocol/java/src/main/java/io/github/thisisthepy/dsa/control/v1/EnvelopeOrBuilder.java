@@ -1449,6 +1449,39 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.PrintJobResult getPrintJobResult();
 
   /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   * @return Whether the printLayout field is set.
+   */
+  boolean hasPrintLayout();
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   * @return The printLayout.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout();
+
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   * @return Whether the printDocument field is set.
+   */
+  boolean hasPrintDocument();
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   * @return The printDocument.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument();
+
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   * @return Whether the printLayoutFailed field is set.
+   */
+  boolean hasPrintLayoutFailed();
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   * @return The printLayoutFailed.
+   */
+  io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed();
+
+  /**
    * <code>.dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;</code>
    * @return Whether the guestMemoryPressure field is set.
    */

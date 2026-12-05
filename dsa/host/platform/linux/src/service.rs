@@ -353,6 +353,7 @@ pub fn create_user_android(
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
             grow_memory: config.grow_memory,
+            print_shared_memory_mb: config.print_shared_memory_mb,
         },
         plan,
     )

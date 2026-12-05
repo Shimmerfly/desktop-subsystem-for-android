@@ -556,7 +556,7 @@ impl Compositor {
         let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&flag);
         let video_thread = self.start_video(&stop);
-        let print_thread = self.start_print(&flag);
+        let print_thread = self.start_print(&stop);
         let passkeys_thread = self.start_passkeys(&flag);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
@@ -1315,7 +1315,7 @@ impl Compositor {
 
     /// Starts printing the documents the user's Android prints, on a thread of its own that
     /// ends with `stop`. Each job's dialog runs on a thread of its own besides.
-    fn start_print(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_print(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.print_jobs {
             return None;
         }
@@ -1327,8 +1327,7 @@ impl Compositor {
             .name("dsa-wm-print-jobs".into())
             .spawn(move || {
                 let printer = Arc::new(print::WindowsPrinter);
-                let spool = print::default_spool_dir();
-                print::serve(connector, printer, spool, stop, logger);
+                print::serve(connector, printer, stop, logger);
             })
             .map_err(|e| {
                 note(

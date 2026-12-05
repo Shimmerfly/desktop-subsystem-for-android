@@ -271,6 +271,14 @@ pub struct HostConfig {
     /// to the most it used, until the VM stops, and memory is taken only while video plays.
     #[serde(default)]
     pub video_shared_memory_mb: Option<u64>,
+    /// The size in MiB of the memory the VM shares with the window manager for the PDFs apps
+    /// print (64 when absent, 0 for none). The agent writes each printed document there and the
+    /// print dialog reads it where it lies, instead of the document crossing the control channel
+    /// in pieces; the size is fixed when the VM is made and only reserved. The system's commit
+    /// limit is charged only for the slots lent, up to the most at once, until the VM stops, and
+    /// memory is taken only while a document is printed.
+    #[serde(default)]
+    pub print_shared_memory_mb: Option<u64>,
     /// The size in MiB of the memory the VM shares with the graphics renderer (512 when absent,
     /// 0 for none). Apps' Vulkan host-visible memory and gralloc buffers' CPU uploads and read
     /// backs go there instead of through the graphics stream; the size is fixed when the VM is
@@ -657,6 +665,10 @@ impl HostConfig {
             socket_sids.first().map(String::as_str),
             self.graphics_shared_memory_mb,
         );
+        let print_region = crate::print_section::print_region(
+            socket_sids.first().map(String::as_str),
+            self.print_shared_memory_mb,
+        );
         Ok(AndroidVmConfig {
             owner: format!("DSA ({vm_name})"),
             kernel: files.kernel,
@@ -683,6 +695,7 @@ impl HostConfig {
             direct_mapped: None,
             picture_region,
             graphics_region,
+            print_region,
             gpu_paravirtualization: self.gpu_paravirtualization,
         })
     }

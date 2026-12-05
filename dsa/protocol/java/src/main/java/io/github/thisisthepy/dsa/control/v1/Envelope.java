@@ -151,6 +151,9 @@ public  final class Envelope extends
     PRINT_JOB_CHUNK(221),
     PRINT_JOB_CANCEL(222),
     PRINT_JOB_RESULT(223),
+    PRINT_LAYOUT(224),
+    PRINT_DOCUMENT(225),
+    PRINT_LAYOUT_FAILED(226),
     GUEST_MEMORY_PRESSURE(141),
     LOCATION_REQUEST(200),
     LOCATION_STATUS(201),
@@ -400,6 +403,9 @@ public  final class Envelope extends
         case 221: return PRINT_JOB_CHUNK;
         case 222: return PRINT_JOB_CANCEL;
         case 223: return PRINT_JOB_RESULT;
+        case 224: return PRINT_LAYOUT;
+        case 225: return PRINT_DOCUMENT;
+        case 226: return PRINT_LAYOUT_FAILED;
         case 141: return GUEST_MEMORY_PRESSURE;
         case 200: return LOCATION_REQUEST;
         case 201: return LOCATION_STATUS;
@@ -7069,6 +7075,156 @@ public  final class Envelope extends
    */
   private void clearPrintJobResult() {
     if (bodyCase_ == 223) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_LAYOUT_FIELD_NUMBER = 224;
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintLayout() {
+    return bodyCase_ == 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout() {
+    if (bodyCase_ == 224) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintLayout) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintLayout.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void setPrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void mergePrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+    value.getClass();
+  if (bodyCase_ == 224 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintLayout.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintLayout.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintLayout) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 224;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+   */
+  private void clearPrintLayout() {
+    if (bodyCase_ == 224) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_DOCUMENT_FIELD_NUMBER = 225;
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintDocument() {
+    return bodyCase_ == 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument() {
+    if (bodyCase_ == 225) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintDocument) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintDocument.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void setPrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void mergePrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+    value.getClass();
+  if (bodyCase_ == 225 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintDocument.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintDocument.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintDocument) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 225;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+   */
+  private void clearPrintDocument() {
+    if (bodyCase_ == 225) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int PRINT_LAYOUT_FAILED_FIELD_NUMBER = 226;
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  @java.lang.Override
+  public boolean hasPrintLayoutFailed() {
+    return bodyCase_ == 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed() {
+    if (bodyCase_ == 226) {
+       return (io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void setPrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void mergePrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+    value.getClass();
+  if (bodyCase_ == 226 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.newBuilder((io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 226;
+  }
+  /**
+   * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+   */
+  private void clearPrintLayoutFailed() {
+    if (bodyCase_ == 226) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -18624,6 +18780,150 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintLayout() {
+      return instance.hasPrintLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintLayout getPrintLayout() {
+      return instance.getPrintLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder setPrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+      copyOnWrite();
+      instance.setPrintLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder setPrintLayout(
+        io.github.thisisthepy.dsa.control.v1.PrintLayout.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintLayout(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder mergePrintLayout(io.github.thisisthepy.dsa.control.v1.PrintLayout value) {
+      copyOnWrite();
+      instance.mergePrintLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayout print_layout = 224;</code>
+     */
+    public Builder clearPrintLayout() {
+      copyOnWrite();
+      instance.clearPrintLayout();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintDocument() {
+      return instance.hasPrintDocument();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintDocument getPrintDocument() {
+      return instance.getPrintDocument();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder setPrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+      copyOnWrite();
+      instance.setPrintDocument(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder setPrintDocument(
+        io.github.thisisthepy.dsa.control.v1.PrintDocument.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintDocument(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder mergePrintDocument(io.github.thisisthepy.dsa.control.v1.PrintDocument value) {
+      copyOnWrite();
+      instance.mergePrintDocument(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintDocument print_document = 225;</code>
+     */
+    public Builder clearPrintDocument() {
+      copyOnWrite();
+      instance.clearPrintDocument();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    @java.lang.Override
+    public boolean hasPrintLayoutFailed() {
+      return instance.hasPrintLayoutFailed();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed getPrintLayoutFailed() {
+      return instance.getPrintLayoutFailed();
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder setPrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+      copyOnWrite();
+      instance.setPrintLayoutFailed(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder setPrintLayoutFailed(
+        io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.Builder builderForValue) {
+      copyOnWrite();
+      instance.setPrintLayoutFailed(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder mergePrintLayoutFailed(io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed value) {
+      copyOnWrite();
+      instance.mergePrintLayoutFailed(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;</code>
+     */
+    public Builder clearPrintLayoutFailed() {
+      copyOnWrite();
+      instance.clearPrintLayoutFailed();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;</code>
      */
     @java.lang.Override
@@ -23704,6 +24004,9 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.PrintJobChunk.class,
             io.github.thisisthepy.dsa.control.v1.PrintJobCancel.class,
             io.github.thisisthepy.dsa.control.v1.PrintJobResult.class,
+            io.github.thisisthepy.dsa.control.v1.PrintLayout.class,
+            io.github.thisisthepy.dsa.control.v1.PrintDocument.class,
+            io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed.class,
             io.github.thisisthepy.dsa.control.v1.SensorList.class,
             io.github.thisisthepy.dsa.control.v1.SensorActivate.class,
             io.github.thisisthepy.dsa.control.v1.SensorReadings.class,
@@ -23821,7 +24124,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.GuestDiskReserve.class,
           };
           java.lang.String info =
-              "\u0000\u00ea\u0001\u0000\u0001\u0340\u00ea\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u00ed\u0001\u0000\u0001\u0340\u00ed\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -23836,25 +24139,25 @@ public  final class Envelope extends
               "\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086<\u0000\u0087" +
               "<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000\u009a<\u0000" +
               "\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc<\u0000\u00dd" +
-              "<\u0000\u00de<\u0000\u00df<\u0000\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000" +
-              "\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b" +
-              "<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000" +
-              "\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179" +
-              "<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000" +
-              "\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a" +
-              "<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000" +
-              "\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e" +
-              "<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000" +
-              "\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283" +
-              "<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000" +
-              "\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290" +
-              "<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000" +
-              "\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02da<\u0000\u02db" +
-              "<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000" +
-              "\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a" +
-              "<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000" +
-              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u033e<\u0000\u033f<\u0000\u0340" +
-              "<\u0000";
+              "<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000\u00f0<\u0000" +
+              "\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107<\u0000\u0108" +
+              "<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000\u0154<\u0000" +
+              "\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f<\u0000\u0160" +
+              "<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000\u017e<\u0000" +
+              "\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196<\u0000\u0197" +
+              "<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000\u019d<\u0000" +
+              "\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9" +
+              "<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000" +
+              "\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280" +
+              "<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000" +
+              "\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d" +
+              "<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000" +
+              "\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6" +
+              "<\u0000\u02cb<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000" +
+              "\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327" +
+              "<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000" +
+              "\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334" +
+              "<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through
