@@ -5923,6 +5923,9 @@ CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0
 KEYMINT_KEY_RC = "SYSTEM/etc/init/dsa-keymint-key.rc"
 KEYMINT_KEY_SERVICE = "service dsa_keymint_key /vendor/bin/dsa-channeld --keymint-key"
 KEYMINT_KEY_DIR = "/dev/dsa_keymint"
+# First stage init leaves /proc/bootconfig 0440 root root and init.rc gives it to the system
+# group only on boot, after KeyMint needs its key, so the KeyMint script does it first.
+KEYMINT_BOOTCONFIG_CHOWN = "    chown root system /proc/bootconfig"
 KEYMINT_KEY_CONTEXT = f"{KEYMINT_KEY_DIR}(/.*)? u:object_r:dsa_keymint_key_file:s0"
 # The root certificates a user or administrator added to the host, among Android's system
 # certificates: a system script (as init, which alone may mount over a system folder) makes a
@@ -7446,7 +7449,7 @@ def keymint_key_problems(names, read):
         (KEYMINT_KEY_SERVICE, "nothing fetches KeyMint's root key from the host"),
         ("    user nobody", "the key file is not KeyMint's user's"),
         ("    group nobody system", "the helper cannot read the boot's secret in /proc/bootconfig, "
-         "which init gives to the system group alone, so it never reaches the host"),
+         "which is 0440 and readable by the system group alone, so it never reaches the host"),
         ("    seclabel u:r:dsa_keymint_key:s0", "the key is fetched outside its own domain"),
         ("    oneshot", "init would ask the host for the key again, which it refuses"),
     ]:
@@ -7460,6 +7463,11 @@ def keymint_key_problems(names, read):
             if line not in script:
                 problems.append(f"{KEYMINT_KEY_RC} lacks \"{line.strip()}\", so the key is not there "
                                 "before KeyMint starts")
+        chown, start = KEYMINT_BOOTCONFIG_CHOWN, "    start dsa_keymint_key"
+        if chown not in script or (start in script and script.index(chown) > script.index(start)):
+            problems.append(f"{KEYMINT_KEY_RC} does not run \"{chown.strip()}\" before it starts the helper, so "
+                            "/proc/bootconfig is still root's alone (init.rc gives it to the system group only "
+                            "on boot), the helper cannot read the boot's secret, and vold reboots into recovery")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
     if KEYMINT_KEY_CONTEXT not in contexts:

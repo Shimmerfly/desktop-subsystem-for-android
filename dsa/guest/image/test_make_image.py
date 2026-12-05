@@ -10451,14 +10451,17 @@ class KeyMintKeyImageTests(unittest.TestCase):
     def test_fr36_keymint_root_key_is_fetched_once_before_keymint_starts(self):
         rc = (self.HERE / "dsa-channeld.rc").read_text()
         service = self._block(rc, make_image.KEYMINT_KEY_SERVICE)
-        # The system group: init.rc gives /proc/bootconfig, where the boot's secret is, to root
-        # and the system group alone, and nobody without it cannot read the secret.
+        # The system group: /proc/bootconfig, where the boot's secret is, is 0440, and nobody
+        # without the group cannot read the secret.
         for option in ["user nobody", "group nobody system", "seclabel u:r:dsa_keymint_key:s0", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-keymint-key.rc").read_text()
-        # On init: before late-fs, where init starts KeyMint with class early_hal.
+        # On init: before late-fs, where init starts KeyMint with class early_hal. First stage
+        # init leaves /proc/bootconfig root's alone and init.rc gives it to the system group only
+        # on boot, so the script gives it to the group before it starts the helper.
         block = self._block(script, "on init\n")
-        self.assertEqual(block[1:], ["mkdir /dev/dsa_keymint 0700 nobody nobody", "start dsa_keymint_key"])
+        self.assertEqual(block[1:], ["mkdir /dev/dsa_keymint 0700 nobody nobody",
+                                     "chown root system /proc/bootconfig", "start dsa_keymint_key"])
         self.assertNotIn("/data", script + "\n".join(service))
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = archive.namelist()
@@ -10503,6 +10506,19 @@ class KeyMintKeyImageTests(unittest.TestCase):
         for text in expected:
             self.assertTrue(any(text in p for p in problems), (text, problems))
         self.assertEqual(len(problems), len(expected), problems)
+
+    def test_fr36_check_image_needs_bootconfig_given_to_system_before_the_helper(self):
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        script = files[make_image.KEYMINT_KEY_RC].decode().splitlines()
+        chown = make_image.KEYMINT_BOOTCONFIG_CHOWN
+        without = [line for line in script if line != chown]
+        late = without + [chown]
+        for lines in (without, late):
+            files[make_image.KEYMINT_KEY_RC] = "\n".join(lines).encode()
+            problems = make_image.keymint_key_problems(list(files), files.__getitem__)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("chown root system /proc/bootconfig", problems[0])
 
 
 class HostDnsTests(unittest.TestCase):
