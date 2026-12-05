@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ use super::wayland::{Desktop, Event, Events, Wake};
 use super::window_menu::menu_work;
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
-use crate::input::evdev::EvdevGamepads;
+use crate::input::evdev::{Gamepads, Motors};
 use crate::interface_language::ui_language;
 use crate::renderer::client::RendererClient;
 use crate::shell::dbus::{Notifier, Signal};
@@ -51,6 +51,7 @@ use crate::shell::desktop_entry::{self, Folders};
 use crate::shell::notifications::{dsa_notice, Shown as ShownNotifications, UPDATE_PAGE_ARGUMENTS};
 use crate::shell::pin_shortcuts::{self, Questions};
 use dsa_host_core::android_presence::{follow_in_background as follow_presence, SharedPresence};
+use dsa_host_core::gamepads::{controllers_reach_android, PadSignals, PadWaits};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::update::alerts::is_update_key;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
@@ -703,20 +704,31 @@ fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
     });
 }
 
-fn follow_gamepads(active: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        let mut source = EvdevGamepads::new();
-        let stop = AtomicBool::new(false);
-        let mut connector: Box<dyn Connector> = Box::new(connector());
-        dsa_host_core::gamepads::follow(
-            &mut *connector,
-            BUILD,
-            &mut source,
-            &|| active.load(Ordering::Relaxed),
-            &stop,
-            &log,
-        );
-    });
+/// Carries the user's controllers to Android: the evdev reader and the compositor's focus tell
+/// core's carrier, which waits on them and on the service, and runs the motors through
+/// `motors`.
+fn follow_gamepads(waits: PadWaits, motors: Option<Motors>) {
+    let spawned = std::thread::Builder::new()
+        .name("dsa-gamepads".into())
+        .spawn(move || {
+            let mut connect = || -> Box<dyn Connector> { Box::new(connector()) };
+            let mut rumble = |pad_id: u32, strong: u16, weak: u16| {
+                if let Some(motors) = &motors {
+                    motors.rumble(pad_id, strong, weak);
+                }
+            };
+            dsa_host_core::gamepads::follow_events(
+                &mut connect,
+                BUILD,
+                waits,
+                false,
+                &mut rumble,
+                &log,
+            );
+        });
+    if let Err(why) = spawned {
+        log(&format!("gamepads: cannot carry the controllers: {why}"));
+    }
 }
 
 /// Starts the graphics renderer process (`dsa-gfx`) while Android runs, and starts it again
@@ -843,7 +855,14 @@ struct Main {
     clipboard: Sender<dsa_host_core::clipboard::Clip>,
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
-    active: Arc<AtomicBool>,
+    /// The user's controllers under `/dev/input`, whose watch the loop waits on.
+    gamepads: Option<Gamepads>,
+    /// Tells the controllers' carrier whether they reach Android.
+    pad_signals: PadSignals,
+    /// Whether the controllers reach Android now.
+    controllers_reach: bool,
+    /// The task window that had the focus last, whose app may keep it.
+    last_focused: Option<i32>,
     /// The apps the guest told of, for the launcher entries.
     apps: BTreeMap<String, AppInfo>,
     folders: Option<Folders>,
@@ -1130,10 +1149,20 @@ impl Main {
             FromHost::Focus { task_id, focused } => {
                 if focused {
                     self.focused = Some(task_id);
+                    self.last_focused = Some(task_id);
                 } else if self.focused == Some(task_id) {
                     self.focused = None;
                 }
-                self.active.store(self.focused.is_some(), Ordering::Relaxed);
+                // The controllers reach Android while one of its windows has the focus, and
+                // after, while the last one shows an app that keeps its focus.
+                let kept = self
+                    .last_focused
+                    .is_some_and(|task| self.windows.keeps_focus(task));
+                let reach = controllers_reach_android(self.focused.is_some(), kept);
+                if reach != self.controllers_reach {
+                    self.controllers_reach = reach;
+                    self.pad_signals.active(reach);
+                }
             }
             FromHost::Dragging { task_id, dragging } => {
                 let requests = self.windows.window_dragging(task_id, dragging, now);
@@ -1348,7 +1377,16 @@ pub fn run() -> Result<(), String> {
     let (input, input_receiver) = mpsc::channel();
     let (clipboard, clipboard_receiver) = mpsc::channel();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
-    let active = Arc::new(AtomicBool::new(false));
+    // The controllers are heard as they come, go and change; none reaches Android until a
+    // window of it has the focus.
+    let (pad_signals, pad_waits) = dsa_host_core::gamepads::pad_signals();
+    let gamepads = match Gamepads::start(pad_signals.clone()) {
+        Ok(gamepads) => Some(gamepads),
+        Err(why) => {
+            log(&format!("gamepads: {why}"));
+            None
+        }
+    };
     let folders = Folders::from_env();
 
     watch_tasks(to_main.clone());
@@ -1361,7 +1399,7 @@ pub fn run() -> Result<(), String> {
     }
     let pins = folders.clone().map(ask_pins);
     tell_crashes(folders.as_ref().map(|folders| folders.icons.clone()));
-    follow_gamepads(active.clone());
+    follow_gamepads(pad_waits, gamepads.as_ref().map(Gamepads::motors));
     let images = desktop
         .state
         .takes_gpu_frames()
@@ -1380,7 +1418,10 @@ pub fn run() -> Result<(), String> {
         clipboard,
         frames,
         images,
-        active,
+        gamepads,
+        pad_signals,
+        controllers_reach: false,
+        last_focused: None,
         apps: BTreeMap::new(),
         folders,
         guest_clipboard: None,
@@ -1426,8 +1467,17 @@ pub fn run() -> Result<(), String> {
                 }
             }
         }
-        main.desktop.wait(wake_read.as_raw_fd(), TICK)?;
+        let gamepad_fd = main.gamepads.as_ref().map(Gamepads::fd);
+        let ready = match gamepad_fd {
+            Some(fd) => main.desktop.wait(&[wake_read.as_raw_fd(), fd], TICK)?,
+            None => main.desktop.wait(&[wake_read.as_raw_fd()], TICK)?,
+        };
         drain(&wake_read);
+        if ready.get(1).copied().unwrap_or(false) {
+            if let Some(gamepads) = &main.gamepads {
+                gamepads.hotplug();
+            }
+        }
         while let Ok(message) = messages.try_recv() {
             main.message(message);
         }
