@@ -5,9 +5,15 @@
 //! portal (`org.freedesktop.portal.Print`, `PreparePrint`): the user picks the printer, copies,
 //! pages, paper and orientation there. Nothing of Android's own print screen shows. The app then
 //! lays its document out for the paper and settings the user picked and writes it, and the PDF
-//! goes to the portal unchanged (`Print`), in memory (a memfd), with the dialog's settings: the
-//! printing system receives it as vector. Where no portal answers, the job goes to the default
-//! CUPS printer with `lp`, laid out for that printer's paper.
+//! goes to the portal unchanged (`Print`), with the dialog's settings: the printing system
+//! receives it as vector. Where no portal answers, the job goes to the default CUPS printer with
+//! `lp`, laid out for that printer's paper.
+//!
+//! The PDF is read where it lies: in the memory the VM shares for print documents (a file in
+//! `/dev/shm`), where the guest's agent wrote it, when it came that way. The portal and `lp` take
+//! it through a pipe whose pages are the document's own (`vmsplice`): nothing here copies it,
+//! and the reader copies it out as it reads. The portal reads the pipe while the call that hands
+//! it over waits, so the pipe is fed on a thread of its own for as long as that call lasts.
 //!
 //! The portal applies the pages the user picked to the document it is given, so the app is
 //! asked for every page here: asking it for only the picked pages would have the portal pick
@@ -23,7 +29,8 @@ use std::time::Duration;
 
 use dsa_host_core::print::{Duplex, PrintLayout, PrintOutcome};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, LinkError, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
+    follow_print_jobs, LinkError, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions,
+    PrintRun,
 };
 use dsa_transport::{Connector, Stop};
 use zbus::blocking::Connection;
@@ -60,7 +67,19 @@ pub trait Printer: Send + Sync {
 pub fn serve(connector: Box<dyn Connector>, printer: Arc<dyn Printer>, stop: Stop, log: Log) {
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
-    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log);
+    follow_print_jobs(connect, &FOLLOWING, &run, &stop, &log, print_regions());
+}
+
+/// This user's view of the memory the service made for print documents.
+fn print_regions() -> PrintRegions {
+    use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
+    PrintRegions::new(Arc::new(|| {
+        // SAFETY: no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
+            .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
+        Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }))
 }
 
 /// The desktop's print dialog through the print portal, else CUPS' default printer.
@@ -195,9 +214,9 @@ fn lp_print(link: &PrintJobLink) -> PrintOutcome {
             ))
         }
     };
-    if let Some(mut input) = child.stdin.take() {
-        use std::io::Write;
-        if let Err(error) = input.write_all(&document.pdf) {
+    if let Some(input) = child.stdin.take() {
+        // lp reads its standard input on its own, so the pipe is fed here, by reference.
+        if let Err(error) = splice_into(&input, &document.pdf) {
             let _ = child.kill();
             return PrintOutcome::Failed(format!("CUPS did not take the document: {error}"));
         }
@@ -298,27 +317,53 @@ fn texts(values: &HashMap<String, Entry>) -> HashMap<String, String> {
         .collect()
 }
 
-/// The PDF in memory, as a file the portal reads: no copy is written to disk.
-fn memory_file(pdf: &[u8]) -> Result<std::fs::File, String> {
-    use std::io::Write;
+/// Puts `pdf` into the pipe `into` by reference: the pipe holds the document's own pages
+/// (`vmsplice`), so nothing copies them on the way in, and the reader copies them out as it
+/// reads. Waits while the pipe is full, until the reader has taken room.
+fn splice_into(into: &impl std::os::fd::AsRawFd, pdf: &[u8]) -> std::io::Result<()> {
+    let mut at = 0;
+    while at < pdf.len() {
+        let rest = &pdf[at..];
+        let piece = libc::iovec {
+            iov_base: rest.as_ptr() as *mut libc::c_void,
+            iov_len: rest.len(),
+        };
+        // SAFETY: one iovec over bytes that outlive the call, and stay unchanged while the pipe
+        // holds them: the document is held until its job is over, after the reader has read.
+        let moved = unsafe { libc::vmsplice(into.as_raw_fd(), &piece, 1, 0) };
+        if moved < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if moved == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        at += moved as usize;
+    }
+    Ok(())
+}
+
+/// A pipe whose read end the portal takes, and its write end.
+fn pipe() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
     use std::os::fd::FromRawFd;
-    // SAFETY: memfd_create with a name that outlives the call; the descriptor it returns is
-    // owned by the file made from it.
-    let fd = unsafe { libc::memfd_create(c"dsa-print".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
+    let mut ends = [0 as libc::c_int; 2];
+    // SAFETY: two descriptors to fill.
+    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
         return Err(format!(
-            "the document could not be put in memory: {}",
+            "no pipe could be made for the document: {}",
             std::io::Error::last_os_error()
         ));
     }
-    // SAFETY: the descriptor was just made, and nothing else owns it.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-    file.write_all(pdf)
-        .map_err(|e| format!("the document could not be put in memory: {e}"))?;
-    use std::io::Seek;
-    file.rewind()
-        .map_err(|e| format!("the document could not be put in memory: {e}"))?;
-    Ok(file)
+    // SAFETY: the two descriptors were just made, and nothing else owns them.
+    Ok(unsafe {
+        (
+            std::os::fd::OwnedFd::from_raw_fd(ends[0]),
+            std::os::fd::OwnedFd::from_raw_fd(ends[1]),
+        )
+    })
 }
 
 fn portal_print(link: &PrintJobLink) -> Result<PrintOutcome, PortalError> {
@@ -375,17 +420,38 @@ fn portal_print(link: &PrintJobLink) -> Result<PrintOutcome, PortalError> {
         Err(LinkError::Failed(why)) => return Err(PortalError::Failed(why)),
         Err(error) => return Ok(error.outcome()),
     };
-    let file = memory_file(&document.pdf).map_err(PortalError::Failed)?;
+    let (reading, writing) = pipe().map_err(PortalError::Failed)?;
     let token = format!("{token}_send");
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
     options.insert("token", Value::from(print_token));
-    let sent = portal_request(&connection, "Print", &token, |print| {
-        use std::os::fd::AsFd;
-        print.call(
-            "Print",
-            &("", title.as_str(), Fd::from(file.as_fd()), options),
-        )
+    // The portal reads the pipe while the call waits: it is fed beside the call, and its end
+    // closes once the whole document is in, which tells the portal the document ends there.
+    let sent = std::thread::scope(|scope| {
+        let pdf: &[u8] = &document.pdf;
+        let feeding = scope.spawn(move || {
+            let fed = splice_into(&writing, pdf);
+            drop(writing);
+            fed
+        });
+        let sent = portal_request(&connection, "Print", &token, |print| {
+            use std::os::fd::AsFd;
+            print.call(
+                "Print",
+                &("", title.as_str(), Fd::from(reading.as_fd()), options),
+            )
+        });
+        // The portal has the read end of its own; this one goes, so a portal that stopped
+        // reading ends the feeding with a broken pipe instead of a wait.
+        drop(reading);
+        if let Ok(Err(error)) = feeding.join() {
+            if sent.is_ok() {
+                return Err(PortalError::Failed(format!(
+                    "the document did not reach the printer: {error}"
+                )));
+            }
+        }
+        sent
     });
     if link.is_withdrawn() {
         return Ok(PrintOutcome::Canceled);
@@ -479,12 +545,25 @@ mod tests {
     }
 
     #[test]
-    fn fr26_the_document_reaches_the_portal_from_memory_unchanged() {
+    fn nfr3_the_document_reaches_the_reader_through_a_pipe_of_its_own_pages_unchanged() {
         use std::io::Read;
-        let pdf = b"%PDF-1.7 the app's document".to_vec();
-        let mut file = memory_file(&pdf).unwrap();
-        let mut read = Vec::new();
-        file.read_to_end(&mut read).unwrap();
+        // Larger than a pipe holds at once, so the feeding waits for the reader.
+        let pdf: Vec<u8> = b"%PDF-1.7 "
+            .iter()
+            .copied()
+            .chain((0..300_000).map(|i| (i % 251) as u8))
+            .collect();
+        let (reading, writing) = pipe().unwrap();
+        let read = std::thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let mut read = Vec::new();
+                std::fs::File::from(reading).read_to_end(&mut read).unwrap();
+                read
+            });
+            splice_into(&writing, &pdf).unwrap();
+            drop(writing);
+            reader.join().unwrap()
+        });
         assert_eq!(read, pdf);
     }
 }

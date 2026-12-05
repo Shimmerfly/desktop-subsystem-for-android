@@ -58,6 +58,7 @@ fn launcher(
             run_dir: dir.join("run"),
             console_log: dir.join("console.log"),
             grow_memory: true,
+            print_shared_memory_mb: Some(0),
         },
         Box::new(move || {
             Ok(BootPlan {

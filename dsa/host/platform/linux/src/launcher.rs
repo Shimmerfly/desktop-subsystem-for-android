@@ -195,6 +195,14 @@ pub struct LinuxVmLauncher {
     /// Checks each boot's image before it boots, as a bootloader does (see
     /// `dsa_host_core::verified_boot`).
     verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// The size in MiB of the memory shared for print documents; `None` for the default, 0 for
+    /// none.
+    print_shared_memory_mb: Option<u64>,
+    /// This boot's memory for print documents, as the service maps it, and where the VM sees it.
+    print_region: Option<(
+        Arc<dsa_host_unix::shared_region::SharedFileRegion>,
+        dsa_protocol::control::GuestSharedMemory,
+    )>,
 }
 
 /// What a launcher is made from: who it is for and where their files are.
@@ -218,6 +226,9 @@ pub struct LauncherSetup {
     pub run_dir: PathBuf,
     pub console_log: PathBuf,
     pub grow_memory: bool,
+    /// The size in MiB of the memory the VM shares for print documents (`None` for the default,
+    /// 0 for none).
+    pub print_shared_memory_mb: Option<u64>,
 }
 
 impl LinuxVmLauncher {
@@ -251,6 +262,8 @@ impl LinuxVmLauncher {
             report: None,
             direct_mapped: None,
             verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            print_shared_memory_mb: setup.print_shared_memory_mb,
+            print_region: None,
         }
     }
 
@@ -492,7 +505,72 @@ impl LinuxVmLauncher {
             networking.network.detach();
             *networking.status.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        // The VM no longer maps it; the file goes once the session and the window manager let
+        // their views go too.
+        self.print_region = None;
         self.report = self.console_report("ended with");
+    }
+
+    /// Makes this boot's memory for print documents, owned by the user, and says where the VM
+    /// maps it. `None`, with the reason in the log, when it cannot be made or placed: every
+    /// document then goes through the control channel.
+    fn make_print_region(&mut self, memory_max_mb: u32) -> Option<crate::crosvm::FileMapping> {
+        use dsa_host_unix::shared_region::{region_len, RegionPlace, SharedFileRegion};
+        self.print_region = None;
+        let length = region_len(self.print_shared_memory_mb)?;
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let Some(bits) = crate::crosvm::guest_phys_bits(self.arch, &cpuinfo) else {
+            eprintln!(
+                "{}: printed documents go through the control channel: the CPU's address size is \
+                 unknown",
+                self.name
+            );
+            return None;
+        };
+        let Some(address) =
+            crate::crosvm::print_region_address(bits, length, u64::from(memory_max_mb))
+        else {
+            eprintln!(
+                "{}: printed documents go through the control channel: a {bits}-bit address space \
+                 has no room for their memory above the VM's",
+                self.name
+            );
+            return None;
+        };
+        let place = RegionPlace::print_documents(self.account.uid);
+        let RegionPlace::File(path) = place.clone() else {
+            return None;
+        };
+        match SharedFileRegion::create(
+            &place,
+            self.account.uid,
+            length,
+            dsa_host_core::print_region::write_header,
+        ) {
+            Ok(region) => {
+                self.print_region = Some((
+                    std::sync::Arc::new(region),
+                    dsa_protocol::control::GuestSharedMemory {
+                        name: dsa_host_core::print_region::REGION_NAME.into(),
+                        guest_physical_address: address,
+                        length,
+                    },
+                ));
+                Some(crate::crosvm::FileMapping {
+                    path,
+                    address,
+                    length,
+                })
+            }
+            Err(why) => {
+                eprintln!(
+                    "{}: {}",
+                    self.name,
+                    dsa_host_unix::shared_region::not_made(&why)
+                );
+                None
+            }
+        }
     }
 
     fn start_vm(&mut self, secret: &BootSecret) -> Result<(), String> {
@@ -615,6 +693,7 @@ impl LinuxVmLauncher {
             network: backend,
             mac_address: mac.unwrap_or_else(|| crate::crosvm::mac_address(self.account.uid)),
             direct_mapped,
+            print_region: self.make_print_region(memory_max_mb.unwrap_or(plan.memory_mb)),
         };
         let args = config.crosvm_args().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.crosvm);
@@ -832,6 +911,18 @@ impl GuestLauncher for LinuxVmLauncher {
         self.report
             .clone()
             .or_else(|| self.console_report("last showed"))
+    }
+
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        self.print_region
+            .iter()
+            .map(|(_, told)| told.clone())
+            .collect()
+    }
+
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        let (region, _) = self.print_region.as_ref()?;
+        Some(Arc::clone(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
     }
 
     fn vm_id(&self) -> Option<String> {
