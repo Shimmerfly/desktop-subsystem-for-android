@@ -3130,6 +3130,25 @@ impl Session {
         approval.approve_keep_root_request(request)
     }
 
+    /// Asks the computer's administrator once, through the same prompt as su calls, to let this
+    /// user's root requests ask only the account's owner from now on. `Ok` names who approved;
+    /// `Err` says why not, including when this host has no prompt to ask through.
+    pub fn approve_owner_mode(&self) -> Result<String, String> {
+        let approval = self
+            .shared
+            .root_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(approval, _)| Arc::clone(approval));
+        let Some(approval) = approval else {
+            return Err("this computer cannot ask its administrator for root approval".into());
+        };
+        approval.approve_owner_mode(crate::root_approval::ApprovalRequest::owner_mode(
+            &self.shared.prompt_language(),
+        ))
+    }
+
     /// Gives the guest's agent the device name `source` says each time it connects, which the
     /// agent makes the guest's.
     pub fn set_device_name_source(&self, source: DeviceNameSource) {

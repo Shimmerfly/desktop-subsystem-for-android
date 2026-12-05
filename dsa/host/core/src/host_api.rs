@@ -377,6 +377,12 @@ pub trait UserAndroid: Send + Sync {
         let _ = package;
         Err("this computer cannot ask its administrator for root approval".into())
     }
+    /// Asks the computer's administrator once, in this user's session and through the prompt
+    /// su calls use, to let this user's root requests ask only the account's owner. `Ok` names
+    /// who approved; `Err` says why not.
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Err("this computer cannot ask its administrator for root approval".into())
+    }
     /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
     /// Android's shared storage at. It starts this Android when it is stopped.
     fn android_files(&self) -> Result<String, String> {
@@ -1160,6 +1166,9 @@ impl UserAndroid for Session {
     }
     fn approve_keep_root(&self, package: &str) -> Result<(), String> {
         Session::approve_keep_root(self, package)
+    }
+    fn approve_owner_mode(&self) -> Result<String, String> {
+        Session::approve_owner_mode(self)
     }
     fn android_files(&self) -> Result<String, String> {
         Session::android_files(self)
@@ -2541,6 +2550,9 @@ pub struct SettingsReport {
     /// mode is on, "unavailable" while root elevation is off, and empty while developer mode is
     /// off (adb is closed) or from a service that does not report it.
     pub adb_shell_root: String,
+    /// How the caller's root requests are approved: "admin" or "owner". Empty from a service
+    /// that does not report it.
+    pub root_approval: String,
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
@@ -5399,6 +5411,90 @@ impl HostApiService {
         }
     }
 
+    /// Sets how one account's root requests are approved. Switching to `owner` takes one
+    /// administrator approval: an administrator caller gives it by asking, and a caller that is
+    /// not one is asked for it in its own session. Switching to `admin` needs none. Only an
+    /// administrator may name another account. The switch is logged with the account, who
+    /// asked and who approved.
+    fn set_root_approval(&self, peer: &Peer, set: types::SetRootApproval) -> response::Body {
+        use crate::root_approval::ApprovalMode;
+        let Some((store, _facts)) = &self.settings else {
+            return Self::no_settings();
+        };
+        let Some(mode) = ApprovalMode::from_code(&set.mode) else {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!(
+                    "the root approval mode is admin or owner, not {:?}",
+                    set.mode
+                ),
+            );
+        };
+        let account = match set.account.trim() {
+            "" => peer.user.clone(),
+            named => named.to_string(),
+        };
+        if account != peer.user && !peer.administrator {
+            return error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "only an administrator may set the root approval of another account ({account}); \
+                     run the command as an administrator"
+                ),
+            );
+        }
+        let current = store.root_approval(&account).unwrap_or_default();
+        let approved_by = match mode {
+            ApprovalMode::Owner if current != ApprovalMode::Owner => {
+                if peer.administrator {
+                    Some(format!("{}, an administrator, by asking", peer.user))
+                } else {
+                    let approved = self
+                        .androids
+                        .android(&peer.user)
+                        .and_then(|android| android.approve_owner_mode());
+                    match approved {
+                        Ok(approver) => Some(approver),
+                        Err(why) => {
+                            eprintln!(
+                                "root: {} {account}: switching to owner-only approval was not \
+                                 allowed: {why}",
+                                now_stamp()
+                            );
+                            return error(
+                                ErrorCode::NotAllowed,
+                                format!(
+                                    "switching to owner-only approval of root requests needs \
+                                     one approval of the computer's administrators, and it was \
+                                     not given: {why}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Err(why) = store.set_root_approval(&account, mode) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        if current != mode {
+            self.settings_saves.saved();
+            eprintln!(
+                "root: {} {account}: root approval switched from {} to {} by {}{}",
+                now_stamp(),
+                current.code(),
+                mode.code(),
+                peer.user,
+                match &approved_by {
+                    Some(approver) => format!(", approved by {approver}"),
+                    None => " (switching back needs no approval)".to_string(),
+                }
+            );
+        }
+        response::Body::Done(types::Done {})
+    }
+
     /// The adb shell item's level for `user`, as the Settings message reports it: empty while
     /// developer mode is off, "unavailable" while root elevation is off for the computer, and
     /// otherwise its level (ask unless the user set another).
@@ -6486,6 +6582,7 @@ impl HostApiService {
             }
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(peer, set),
+            Some(request::Body::SetRootApproval(set)) => self.set_root_approval(peer, set),
             Some(request::Body::CloseTask(close)) => self.request(
                 peer,
                 TaskRequest::Close {
@@ -6775,6 +6872,7 @@ impl HostApiService {
                         | request::Body::RestartForUpdate(_)
                         | request::Body::SetRunAsArm(_)
                         | request::Body::SetAppRoot(_)
+                        | request::Body::SetRootApproval(_)
                         | request::Body::BackupNow(_)
                         | request::Body::GetBackup(_)
                         | request::Body::RestoreBackup(_)
@@ -8171,6 +8269,11 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8505,6 +8608,11 @@ impl HostApiService {
                 wire.network = self.network_now(&peer.user, &settings);
                 wire.adb_auto_connect_state = self.adb_auto_connect_now(&peer.user);
                 wire.adb_shell_root = self.adb_shell_root_now(&peer.user, &settings);
+                wire.root_approval = store
+                    .root_approval(&peer.user)
+                    .unwrap_or_default()
+                    .code()
+                    .to_string();
                 self.touch_gestures_now(&peer.user, &mut wire);
                 self.graphics_now(&peer.user, &mut wire);
                 wire.imported_certificates = self.host_certificates_now(&peer.user);
@@ -8528,6 +8636,15 @@ fn app_full_screen_from_wire(
         top_edge_reveal,
     }
     .resolved()
+}
+
+/// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
+fn now_stamp() -> String {
+    resize_trace::utc_stamp(
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -8584,6 +8701,7 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         graphics_state: String::new(),
         graphics_detail: String::new(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
@@ -8646,6 +8764,7 @@ fn settings_from_wire(settings: types::Settings) -> SettingsReport {
         ),
         graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
         adb_shell_root: settings.adb_shell_root,
+        root_approval: settings.root_approval,
         imported_certificates: settings
             .imported_certificates
             .into_iter()
@@ -9555,6 +9674,24 @@ impl HostApiClient {
             response::Body::AppRootResult(result) => Ok(result),
             _ => Err(ClientError::Malformed(
                 "expected how setting the app's root level went".into(),
+            )),
+        }
+    }
+
+    /// Sets how `account`'s root requests are approved: "admin" or "owner"; the caller's own
+    /// when `account` is empty. Switching to "owner" waits for one administrator approval when
+    /// the caller is not an administrator, so the answer is awaited as long as su would wait.
+    pub fn set_root_approval(&mut self, mode: &str, account: &str) -> Result<(), ClientError> {
+        match self.exchange(
+            request::Body::SetRootApproval(types::SetRootApproval {
+                mode: mode.to_string(),
+                account: account.to_string(),
+            }),
+            self.timeout.max(crate::root_elevation::ANSWER_TIMEOUT),
+        )? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the root approval mode to be set".into(),
             )),
         }
     }

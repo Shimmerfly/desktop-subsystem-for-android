@@ -1289,6 +1289,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         touch_gestures: Default::default(),
         graphics: GraphicsState::LayeredOnCpu("Microsoft Basic Render Driver".into()),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1478,6 +1479,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1516,6 +1518,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         touch_gestures: state,
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -4609,6 +4612,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5240,6 +5244,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -5274,6 +5279,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         touch_gestures: Default::default(),
         graphics: Default::default(),
         adb_shell_root: String::new(),
+        root_approval: String::new(),
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
