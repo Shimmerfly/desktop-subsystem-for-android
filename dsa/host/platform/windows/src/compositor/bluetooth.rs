@@ -962,7 +962,7 @@ impl HostBluetooth for WindowsBluetooth {
 
     fn advertise(
         &self,
-        _set: u32,
+        set: u32,
         advertisement: &Advertisement,
     ) -> Result<Box<dyn Advertiser>, String> {
         let _com = Apartment::enter();
@@ -973,19 +973,23 @@ impl HostBluetooth for WindowsBluetooth {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        // A connectable set offers the services it lists that the database has: Windows
-        // advertises those itself, connectable.
+        // A connectable set makes the database's services connectable, as a phone's
+        // connectable advertisement lets a central connect and find every service, and offers
+        // the services it lists: Windows advertises those itself.
         let mut offered = Vec::new();
+        let mut offering = None;
         if advertisement.connectable {
             if let Some(published) = &published {
-                for service in &published.services {
-                    if listed.contains(&service.uuid) {
-                        service
-                            .advertise(true)
-                            .map_err(|e| format!("offering {}: {e}", service.uuid.text()))?;
-                        offered.push(service.uuid);
-                    }
-                }
+                offered = published
+                    .services
+                    .iter()
+                    .map(|s| s.uuid)
+                    .filter(|uuid| listed.contains(uuid))
+                    .collect();
+                published
+                    .offer(set, offered.clone())
+                    .map_err(|e| format!("offering the database: {e}"))?;
+                offering = Some(Arc::clone(published));
             }
         }
         let rest: Vec<(u8, Vec<u8>)> = sections
@@ -995,14 +999,14 @@ impl HostBluetooth for WindowsBluetooth {
             .collect();
         let mut advertiser = WindowsAdvertiser {
             publisher: None,
-            offered,
-            published,
+            set,
+            offering,
         };
         if !rest.is_empty() {
             advertiser.publisher =
                 Some(publisher_of(&rest).map_err(|e| format!("advertising its data: {e}"))?);
         }
-        if advertiser.publisher.is_none() && advertiser.offered.is_empty() {
+        if advertiser.publisher.is_none() && advertiser.offering.is_none() {
             return Err(
                 "the set carries nothing Windows can advertise: Windows sets the flags, the \
                  name and the transmit power itself"
@@ -1332,17 +1336,32 @@ struct ProvidedService {
     uuid: Uuid,
     provider: GattServiceProvider,
     characteristics: Vec<Provided>,
+    /// How Windows publishes it now (connectable, discoverable), or None before it does.
+    published_as: Mutex<Option<(bool, bool)>>,
 }
 
 impl ProvidedService {
-    /// Advertises the service again, offered in advertisements (`discoverable`) or only
-    /// published for centrals that connect.
-    fn advertise(&self, discoverable: bool) -> windows::core::Result<()> {
-        let _ = self.provider.StopAdvertising();
+    /// Publishes the service. `StartAdvertising` is what puts a provider's service in the
+    /// database a central discovers; `IsConnectable` has Windows send a connectable
+    /// advertisement, and `IsDiscoverable` puts the service's UUID (and the name) in it
+    /// (learn.microsoft.com, "Bluetooth GATT Server"). With neither, the service is published
+    /// for centrals connected already and Windows advertises nothing for it, as on a phone
+    /// whose app serves GATT without advertising. Nothing is done when it is published so
+    /// already.
+    fn publish_as(&self, connectable: bool, discoverable: bool) -> windows::core::Result<()> {
+        let mut now = self.published_as.lock().unwrap_or_else(|e| e.into_inner());
+        if *now == Some((connectable, discoverable)) {
+            return Ok(());
+        }
+        if now.is_some() {
+            let _ = self.provider.StopAdvertising();
+        }
         let parameters = GattServiceProviderAdvertisingParameters::new()?;
-        parameters.SetIsConnectable(true)?;
-        parameters.SetIsDiscoverable(discoverable)?;
-        self.provider.StartAdvertisingWithParameters(&parameters)
+        parameters.SetIsConnectable(connectable)?;
+        parameters.SetIsDiscoverable(discoverable && connectable)?;
+        self.provider.StartAdvertisingWithParameters(&parameters)?;
+        *now = Some((connectable, discoverable));
+        Ok(())
     }
 }
 
@@ -1350,6 +1369,35 @@ impl ProvidedService {
 struct Published {
     services: Vec<ProvidedService>,
     centrals: Arc<Centrals>,
+    /// The connectable advertising sets that run now, by set, with the services each lists.
+    offers: Mutex<HashMap<u32, Vec<Uuid>>>,
+}
+
+impl Published {
+    /// Connectable set `set` runs and lists `listed`: every service becomes connectable, and
+    /// the listed ones discoverable.
+    fn offer(&self, set: u32, listed: Vec<Uuid>) -> windows::core::Result<()> {
+        let mut offers = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        offers.insert(set, listed);
+        self.apply(&offers)
+    }
+
+    /// Connectable set `set` stopped: the services go back to being published only, unless
+    /// another connectable set runs.
+    fn withdraw(&self, set: u32) {
+        let mut offers = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        offers.remove(&set);
+        let _ = self.apply(&offers);
+    }
+
+    fn apply(&self, offers: &HashMap<u32, Vec<Uuid>>) -> windows::core::Result<()> {
+        let connectable = !offers.is_empty();
+        for service in &self.services {
+            let discoverable = offers.values().any(|listed| listed.contains(&service.uuid));
+            service.publish_as(connectable, discoverable)?;
+        }
+        Ok(())
+    }
 }
 
 impl Published {
@@ -1362,6 +1410,7 @@ impl Published {
         let mut published = Published {
             services: Vec::new(),
             centrals: Arc::clone(&centrals),
+            offers: Mutex::new(HashMap::new()),
         };
         for service in services.iter().filter(|s| s.primary) {
             let result = GattServiceProvider::CreateAsync(guid_of(service.uuid))
@@ -1506,9 +1555,11 @@ impl Published {
                 uuid: service.uuid,
                 provider,
                 characteristics,
+                published_as: Mutex::new(None),
             };
+            // Published as the app added it, whether or not it advertises.
             provided
-                .advertise(false)
+                .publish_as(false, false)
                 .map_err(|e| format!("publishing the service {}: {e}", service.uuid.text()))?;
             published.services.push(provided);
         }
@@ -1672,9 +1723,10 @@ fn lists_services(kind: u8) -> bool {
 /// One of the guest's advertising sets while Windows advertises it.
 struct WindowsAdvertiser {
     publisher: Option<BluetoothLEAdvertisementPublisher>,
-    /// The services this set offers, by UUID, in the database it was started with.
-    offered: Vec<Uuid>,
-    published: Option<Arc<Published>>,
+    /// The set, as the stack numbers it.
+    set: u32,
+    /// The database a connectable set offers, as it was when the set started.
+    offering: Option<Arc<Published>>,
 }
 
 impl Advertiser for WindowsAdvertiser {}
@@ -1685,12 +1737,8 @@ impl Drop for WindowsAdvertiser {
         if let Some(publisher) = self.publisher.take() {
             let _ = publisher.Stop();
         }
-        if let Some(published) = &self.published {
-            for service in &published.services {
-                if self.offered.contains(&service.uuid) {
-                    let _ = service.advertise(false);
-                }
-            }
+        if let Some(published) = self.offering.take() {
+            published.withdraw(self.set);
         }
     }
 }
