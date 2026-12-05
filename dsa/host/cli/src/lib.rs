@@ -25,7 +25,8 @@
 //! dsa app-window [<package> [--fixed-size on|off] [--start-size <width>x<height>|auto]
 //!     [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off]
 //!     [--keep-focus on|off] | <package> reset]
-//! dsa games [list | keep-focus on|off <package>... | select-all]
+//! dsa games [list | keep-focus on|off <package>... | select-all | add <package>... |
+//!     remove <package>... | addable | watch]
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
 //!     export <package> <file> | import <file>]
@@ -116,13 +117,20 @@
 //! the `fullscreen` and `immersive` choices and the `top_edge_reveal` switch every app without
 //! its own follows.
 //!
-//! `dsa games` lists the installed apps as the settings app's Games page does, games first (the
-//! apps whose Android category is game), each with whether it keeps its focus (`--keep-focus`
-//! above). `dsa games keep-focus on|off <package>...` turns it on or off for each app named,
-//! and `dsa games select-all` turns it on for every installed app, or off for every app when
-//! every one is on already, as the page's Select all does. None of them starts Android: the
-//! list is the one the service keeps. With `--json` they print `apps`, each with `package`,
-//! `label`, `game`, `keep_focus` and `icon_png` (base64).
+//! `dsa games` lists the apps of the settings app's Games page: the installed games (the apps
+//! whose Android category is game) and the apps the user added, games first, each with whether
+//! it keeps its focus (`--keep-focus` above). An app with keep focus on counts as added.
+//! `dsa games keep-focus on|off <package>...` turns it on or off for each app named, and
+//! `dsa games select-all` turns it on for every app of the list, or off for every one when
+//! every one is on already, as the page's Select all does. `dsa games add <package>...` puts
+//! installed apps on the list, where they stay, across restarts of DSA, until
+//! `dsa games remove <package>...` takes them off (it also turns their keep focus off); a game
+//! cannot be taken off. `dsa games addable` lists the installed apps that are not on the list,
+//! which the page's Add app offers. `dsa games watch` prints the list, then prints it again
+//! each time the installed apps change it (an app installed or uninstalled), until it is
+//! stopped. None of them starts Android: the list is the one the service keeps. With `--json`
+//! they print `apps`, each with `package`, `label`, `game`, `added`, `removable`,
+//! `keep_focus` and `icon_png` (base64).
 //!
 //! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps
 //! ([`game_controls`]).
@@ -558,7 +566,8 @@ pub const USAGE: &str = "usage: dsa <status [--no-start] | start | stop | freeze
      app-window [<package> [--fixed-size on|off] [--start-size <w>x<h>|auto] \
      [--dpi-scaling app|system|system-forced|auto] [--below-title-bar on|off] \
      [--keep-focus on|off] | <package> reset] | \
-     games [list | keep-focus on|off <package>... | select-all] | \
+     games [list | keep-focus on|off <package>... | select-all | add <package>... | \
+     remove <package>... | addable | watch] | \
      gamepads [list | watch | android <key> on|off | rumble <key>] | \
      keymap [list | show <package> | on|off <package> | delete <package> | \
      export <package> <file> | import <file>] | \
@@ -654,7 +663,7 @@ pub enum Command {
     Apps,
     /// Show or change the window settings of apps ([`Invocation::app_window`]).
     AppWindow,
-    /// List the apps of the Games page, or turn keep focus on or off
+    /// List the apps of the Games page, add or remove them, or turn keep focus on or off
     /// ([`Invocation::games`]).
     Games,
     /// List the controllers, give one to Android or take it away, or test its rumble
@@ -729,12 +738,33 @@ pub enum AppWindowAction {
 /// What `dsa games` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GamesAction {
-    /// List the installed apps, games first, with whether each keeps its focus.
+    /// List the installed games and the apps the user added, games first, with whether each
+    /// keeps its focus.
     List,
     /// Turn keep focus on (`true`) or off for each app named.
     KeepFocus(bool, Vec<String>),
-    /// Turn keep focus on for every installed app, or off for every app when all are on.
+    /// Turn keep focus on for every app of the list, or off for every one when all are on.
     SelectAll,
+    /// Add each app named to the list.
+    Add(Vec<String>),
+    /// Take each app named off the list; a game cannot be taken off.
+    Remove(Vec<String>),
+    /// List the installed apps that are not on the list, which Add app offers.
+    Addable,
+    /// Print the list, then print it again each time the installed apps change it.
+    Watch,
+}
+
+impl GamesAction {
+    /// The packages the action names, for the actions that take them.
+    fn packages_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            GamesAction::KeepFocus(_, packages)
+            | GamesAction::Add(packages)
+            | GamesAction::Remove(packages) => Some(packages),
+            _ => None,
+        }
+    }
 }
 
 /// A start size as `dsa app-window --start-size` takes it: `auto`, or `<width>x<height>` in
@@ -1203,6 +1233,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "select-all" if command == Some(Command::Games) && games.is_none() => {
                 games = Some(GamesAction::SelectAll);
             }
+            "add" if command == Some(Command::Games) && games.is_none() => {
+                games = Some(GamesAction::Add(Vec::new()));
+            }
+            "remove" if command == Some(Command::Games) && games.is_none() => {
+                games = Some(GamesAction::Remove(Vec::new()));
+            }
+            "addable" if command == Some(Command::Games) && games.is_none() => {
+                games = Some(GamesAction::Addable);
+            }
+            "watch" if command == Some(Command::Games) && games.is_none() => {
+                games = Some(GamesAction::Watch);
+            }
             "keep-focus" if command == Some(Command::Games) && games.is_none() => {
                 let value = args
                     .next()
@@ -1215,7 +1257,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 games = Some(GamesAction::KeepFocus(on, Vec::new()));
             }
             name if command == Some(Command::Games)
-                && matches!(games, Some(GamesAction::KeepFocus(..)))
+                && games
+                    .as_mut()
+                    .is_some_and(|games| games.packages_mut().is_some())
                 && !name.starts_with('-') =>
             {
                 if !is_package_name(name) {
@@ -1224,7 +1268,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                          com.example.chess"
                     ));
                 }
-                if let Some(GamesAction::KeepFocus(_, packages)) = games.as_mut() {
+                if let Some(packages) = games.as_mut().and_then(GamesAction::packages_mut) {
                     packages.push(name.to_string());
                 }
             }
@@ -1896,14 +1940,23 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let apps = (command == Command::Apps).then(|| apps.unwrap_or(AppsAction::List));
     let app_window =
         (command == Command::AppWindow).then(|| app_window.unwrap_or(AppWindowAction::List));
-    if let Some(GamesAction::KeepFocus(_, packages)) = &games {
-        if packages.is_empty() {
+    match &games {
+        Some(GamesAction::KeepFocus(_, packages)) if packages.is_empty() => {
             return Err(
                 "dsa games keep-focus on|off needs the apps' packages; dsa games lists \
                         them"
                     .into(),
             );
         }
+        Some(GamesAction::Add(packages)) if packages.is_empty() => {
+            return Err(
+                "dsa games add needs the apps' packages; dsa games addable lists them".into(),
+            );
+        }
+        Some(GamesAction::Remove(packages)) if packages.is_empty() => {
+            return Err("dsa games remove needs the apps' packages; dsa games lists them".into());
+        }
+        _ => {}
     }
     let games = (command == Command::Games).then(|| games.unwrap_or(GamesAction::List));
     let gamepads = match command {
@@ -2780,6 +2833,7 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
         "keep_focus": app.keep_focus,
+        "in_games_list": app.in_games_list,
         "top_edge_reveal": top_edge_reveal_name(app.top_edge_reveal),
     })
 }
@@ -2947,71 +3001,182 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
     })
 }
 
-/// `dsa games`: the installed apps as the Games page lists them, games first, with whether each
-/// keeps its focus; or turns that on or off for the apps named, or for every app (Select all).
-/// It never starts Android: the list is the one the service keeps.
-fn games(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
-    use dsa_host_core::games::{game_apps, select_all_turns_on, with_keep_focus};
+/// `dsa games`: the Games page's list (the installed games and the apps the user added, games
+/// first) with whether each keeps its focus; or turns that on or off for the apps named, or for
+/// every app of the list (Select all); adds apps to the list or takes them off; lists what Add
+/// app offers; or follows the list as the installed apps change. It never starts Android: the
+/// list is the one the service keeps. What the list holds is worked out in
+/// [`dsa_host_core::games`].
+fn games(
+    invocation: &Invocation,
+    mut client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    use dsa_host_core::games::{
+        addable_apps, game_apps, select_all_turns_on, with_added, with_keep_focus, without,
+    };
     let action = invocation.games.clone().unwrap_or(GamesAction::List);
+    if action == GamesAction::Watch {
+        return watch_games(invocation, client, connector);
+    }
     let installed = client
         .installed_apps()
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     let mut windows = client.app_windows().map_err(|e| e.to_string())?.apps;
-    let turn = |client: &mut HostApiClient,
-                windows: &mut Vec<AppWindowSettings>,
-                packages: &[String],
-                on: bool|
-     -> Result<(), String> {
-        for package in packages {
-            let wanted = with_keep_focus(windows, package, on);
+    let mut save =
+        |wanted: AppWindowSettings, windows: &mut Vec<AppWindowSettings>| -> Result<(), String> {
             *windows = client
                 .set_app_window_settings(&wanted)
                 .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     match action {
-        GamesAction::List => {}
-        GamesAction::KeepFocus(on, packages) => turn(&mut client, &mut windows, &packages, on)?,
+        GamesAction::List | GamesAction::Watch => {}
+        GamesAction::KeepFocus(on, packages) => {
+            for package in &packages {
+                let wanted = with_keep_focus(&installed, &windows, package, on);
+                save(wanted, &mut windows)?;
+            }
+        }
         GamesAction::SelectAll => {
             let list = game_apps(&installed, &windows);
             let on = select_all_turns_on(&list);
-            let packages: Vec<String> = list.into_iter().map(|app| app.package_name).collect();
-            turn(&mut client, &mut windows, &packages, on)?;
+            for app in &list {
+                let wanted = with_keep_focus(&installed, &windows, &app.package_name, on);
+                save(wanted, &mut windows)?;
+            }
+        }
+        GamesAction::Add(packages) => {
+            for package in &packages {
+                let wanted = with_added(&installed, &windows, package)?;
+                save(wanted, &mut windows)?;
+            }
+        }
+        GamesAction::Remove(packages) => {
+            for package in &packages {
+                let wanted = without(&installed, &windows, package)?;
+                save(wanted, &mut windows)?;
+            }
+        }
+        GamesAction::Addable => {
+            let offered = addable_apps(&installed, &windows);
+            return Ok(if invocation.json {
+                games_json(&offered).to_string()
+            } else if offered.is_empty() {
+                "Every installed app is on the list already".to_string()
+            } else {
+                games_text(&offered)
+            });
         }
     }
     let list = game_apps(&installed, &windows);
     Ok(if invocation.json {
-        let apps: Vec<Value> = list
-            .iter()
-            .map(|app| {
-                json!({
-                    "package": app.package_name,
-                    "label": app.label,
-                    "game": app.game,
-                    "keep_focus": app.keep_focus,
-                    "icon_png": base64(&app.icon_png),
-                })
-            })
-            .collect();
-        json!({ "apps": apps }).to_string()
+        games_json(&list).to_string()
     } else if list.is_empty() {
-        "No app is installed in Android yet".to_string()
+        "No game is installed in Android, and no app is added; dsa games add puts one on the list"
+            .to_string()
     } else {
-        list.iter()
-            .map(|app| {
-                format!(
-                    "{} ({}){}: keep focus {}",
-                    app.label,
-                    app.package_name,
-                    if app.game { ", a game" } else { "" },
-                    if app.keep_focus { "on" } else { "off" }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        games_text(&list)
     })
+}
+
+/// `dsa games watch`: prints the list, then prints it again each time the installed apps
+/// change it, as the service tells the watchers of the tasks. The window settings are read
+/// once at the start and again with each change of the installed apps, so an app another
+/// client added in between is listed as it is. Nothing is asked of the service otherwise.
+fn watch_games(
+    invocation: &Invocation,
+    client: HostApiClient,
+    connector: &mut dyn Connector,
+) -> Result<String, String> {
+    use dsa_host_core::games::game_apps;
+    let mut stream = client.watch_tasks().map_err(|e| e.to_string())?;
+    let read_windows = |connector: &mut dyn Connector| -> Result<Vec<AppWindowSettings>, String> {
+        connect(connector, None, false, Duration::from_secs(10))?
+            .app_windows()
+            .map(|windows| windows.apps)
+            .map_err(|e| e.to_string())
+    };
+    let mut installed = stream.current().installed.clone().unwrap_or_default();
+    let mut shown = game_apps(&installed, &read_windows(connector)?);
+    let line = |list: &[dsa_host_core::games::GameApp]| {
+        if invocation.json {
+            games_json(list).to_string()
+        } else if list.is_empty() {
+            "No game is installed in Android, and no app is added".to_string()
+        } else {
+            games_text(list)
+        }
+    };
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if !print_line(&mut out, &line(&shown)) {
+        return Ok(String::new());
+    }
+    loop {
+        match stream.next(Duration::from_secs(60)) {
+            Ok(Some(dsa_host_core::tasks::TaskEvent::Installed(apps))) => {
+                if apps == installed {
+                    continue;
+                }
+                installed = apps;
+                let list = game_apps(&installed, &read_windows(connector)?);
+                if list != shown {
+                    shown = list;
+                    if !print_line(&mut out, &line(&shown)) {
+                        return Ok(String::new());
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => return Err(format!("the watch on the installed apps ended: {e}")),
+        }
+    }
+}
+
+/// What `dsa games --json` prints of `list`.
+fn games_json(list: &[dsa_host_core::games::GameApp]) -> Value {
+    let apps: Vec<Value> = list
+        .iter()
+        .map(|app| {
+            json!({
+                "package": app.package_name,
+                "label": app.label,
+                "game": app.game,
+                "added": app.added,
+                "removable": app.removable(),
+                "keep_focus": app.keep_focus,
+                "icon_png": base64(&app.icon_png),
+            })
+        })
+        .collect();
+    json!({ "apps": apps })
+}
+
+/// What `dsa games` prints of `list`, one app a line.
+fn games_text(list: &[dsa_host_core::games::GameApp]) -> String {
+    list.iter()
+        .map(|app| {
+            format!(
+                "{} ({}){}: keep focus {}",
+                app.label,
+                app.package_name,
+                if app.game {
+                    ", a game"
+                } else if app.added {
+                    ", added"
+                } else {
+                    ""
+                },
+                if app.keep_focus { "on" } else { "off" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
 }
 
 fn background(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
@@ -6417,7 +6582,7 @@ pub fn run_with_starter(
         Command::Apps => return apps(invocation, client, connector),
         Command::Background => return background(invocation, client),
         Command::AppWindow => return app_window(invocation, client),
-        Command::Games => return games(invocation, client),
+        Command::Games => return games(invocation, client, connector),
         Command::Gamepads => {
             let action = invocation
                 .gamepads

@@ -1907,3 +1907,45 @@ msgstr "Большие буферы, которые выделяют ядро и
 
 msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
 msgstr "Данные, которые ядро держит по одной копии на каждое ядро процессора. Их размер задаётся при запуске Android."
+
+msgid "Games"
+msgstr "Игры"
+
+msgid "Game convenience"
+msgstr "Удобство в играх"
+
+msgid "Keep game focus"
+msgstr "Сохранять фокус игры"
+
+msgid "The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."
+msgstr "В списке показаны игры и приложения, добавленные кнопкой «Добавить приложение».\nВключённые ниже приложения продолжают работать, когда вы щёлкаете другое окно, даже игры, которые без фокуса встают на паузу.\nНажатия клавиш и ввод текста по-прежнему идут только в окно, с которым вы работаете."
+
+msgid "Add app"
+msgstr "Добавить приложение"
+
+msgid "Select all"
+msgstr "Выбрать все"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Choose the apps to add"
+msgstr "Выберите приложения для добавления"
+
+msgid "Every installed app is on the list already."
+msgstr "Все установленные приложения уже в списке."
+
+msgid "No app matches the search."
+msgstr "Нет приложений, подходящих под поиск."
+
+msgid "No game is installed in Android. Use Add app to put other apps on the list."
+msgstr "В Android не установлено ни одной игры. Другие приложения можно внести в список кнопкой «Добавить приложение»."
+
+msgid "Game · {0}"
+msgstr "Игра · {0}"
+
+msgid "Added · {0}"
+msgstr "Добавлено · {0}"
+
+msgid "The game settings could not be read or changed"
+msgstr "Не удалось прочитать или изменить настройки игр"
