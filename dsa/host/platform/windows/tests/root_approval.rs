@@ -535,3 +535,313 @@ fn fr35_the_owner_check_answers_only_as_the_session_user() {
     ));
     assert_eq!(answer_of_exit(exit::REFUSED), PromptAnswer::Denied);
 }
+
+/// A platform whose administrator approval is the one the test gives and whose owner check
+/// passes, remembering which of the two it showed.
+struct OnePlatform {
+    admin: std::sync::Mutex<Option<PromptAnswer>>,
+    shown: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl dsa_host_core::root_approval::ApprovalPrompt for OnePlatform {
+    fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+        self.shown.lock().unwrap().push("admin");
+        self.admin
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(PromptAnswer::Denied)
+    }
+
+    fn check_owner(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+        self.shown.lock().unwrap().push("owner");
+        PromptAnswer::Approved
+    }
+}
+
+/// What the core asks after the approval `answer`, for one su call of an app at the ask level.
+fn asked_after(answer: PromptAnswer) -> Vec<&'static str> {
+    use dsa_host_core::root_approval::RootApproval;
+    use dsa_host_core::settings::{MachineSettings, MemorySettings, SettingsStore};
+    let store = Arc::new(MemorySettings::default());
+    store
+        .set_machine(MachineSettings {
+            root_elevation: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .set_root_app(SESSION_USER, "com.example.backup", "ask")
+        .unwrap();
+    let platform = Arc::new(OnePlatform {
+        admin: std::sync::Mutex::new(Some(answer)),
+        shown: std::sync::Mutex::new(Vec::new()),
+    });
+    let approval = RootApproval::new(
+        SESSION_USER,
+        store as Arc<dyn SettingsStore>,
+        Arc::clone(&platform) as Arc<dyn dsa_host_core::root_approval::ApprovalPrompt>,
+        Arc::new(|_: &str| {}),
+    )
+    .with_timeout(Duration::from_secs(5));
+    let decision = approval.decide(
+        &dsa_protocol::control::SuRequest {
+            request_id: 1,
+            package: "com.example.backup".into(),
+            uid: 10_123,
+            command: vec!["id".into()],
+            interactive: false,
+        },
+        None,
+    );
+    assert!(decision.approved, "{}", decision.reason);
+    let shown = platform.shown.lock().unwrap().clone();
+    shown
+}
+
+#[test]
+fn fr35_silent_elevation_asks_the_owner_check() {
+    use dsa_host_windows::root_approval::{
+        admin_approval_with, elevates_without_dialog, silent_elevation,
+    };
+    // `ConsentPromptBehaviorAdmin` 0 elevates an administrator without any dialog; every other
+    // value, and one that cannot be read, shows one.
+    assert!(silent_elevation(Some(0)));
+    for shown in [Some(1), Some(2), Some(3), Some(4), Some(5), None] {
+        assert!(!silent_elevation(shown), "{shown:?}");
+    }
+    assert!(elevates_without_dialog(Some(1), Some(0)));
+    assert!(elevates_without_dialog(Some(0), Some(5)));
+    assert!(!elevates_without_dialog(Some(1), Some(5)));
+    assert!(!elevates_without_dialog(None, None));
+
+    // An administrator's own request, elevated silently: no dialog was shown, so the owner
+    // check is the one check.
+    let pipe = secret();
+    let own = delivered_as(
+        Peer {
+            user: SESSION_USER.into(),
+            administrator: true,
+        },
+        pipe.as_bytes().to_vec(),
+    )
+    .unwrap();
+    let silent = admin_approval_with(
+        &own,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(0)),
+        &named,
+    );
+    assert_eq!(silent.approver, Approver::NoDialog);
+    assert!(silent.needs_owner_check());
+    assert_eq!(
+        asked_after(PromptAnswer::ApprovedBy(silent)),
+        vec!["admin", "owner"]
+    );
+
+    // The same request where UAC asks (the default, 5): the consent click was the one dialog.
+    let asked = admin_approval_with(
+        &own,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(5)),
+        &named,
+    );
+    assert_eq!(
+        asked.approver,
+        Approver::Account(Account::new(SESSION_USER, "PC\\ann"))
+    );
+    assert_eq!(asked_after(PromptAnswer::ApprovedBy(asked)), vec!["admin"]);
+
+    // Another administrator's password typed for a standard user went through a dialog of its
+    // own, so it stays that account's, and the owner check follows as it always does.
+    let other = delivered_as(administrator(), pipe.as_bytes().to_vec()).unwrap();
+    let theirs = admin_approval_with(
+        &other,
+        SESSION_USER,
+        elevates_without_dialog(Some(1), Some(0)),
+        &named,
+    );
+    assert_eq!(theirs.approver_shown(), "PC\\admin (S-1-5-21-1-2-3-500)");
+    assert_eq!(
+        asked_after(PromptAnswer::ApprovedBy(theirs)),
+        vec!["admin", "owner"]
+    );
+}
+
+#[test]
+fn fr35_the_owner_check_takes_the_challenge_and_returns_proof_through_the_pipe() {
+    use dsa_host_core::owner_proof::{CredentialGate, KeyStep, OwnerChallenge, OwnerProof};
+    use dsa_host_windows::root_approval::wait_for_owner_proof;
+    let pipe = secret();
+    let challenge = OwnerChallenge {
+        step: KeyStep::Sign,
+        message: b"the challenge for this request".to_vec(),
+    };
+    let session = || Peer {
+        user: SESSION_USER.into(),
+        administrator: false,
+    };
+
+    // The session user's program says the pipe's name, gets the challenge, and answers it
+    // with the signature Windows Hello made.
+    let (mut listener, connector) = local::pair();
+    let client = {
+        let (mut connector, pipe) = (connector.clone(), pipe.clone());
+        thread::spawn(move || {
+            let mut client = connector.connect_as(session()).unwrap();
+            client.send(pipe.as_bytes()).unwrap();
+            let asked = client.recv(Some(Duration::from_secs(5))).unwrap();
+            let asked = OwnerChallenge::decode(&asked).unwrap();
+            let proof = OwnerProof::Signed {
+                challenge: asked.message,
+                signature: b"signed".to_vec(),
+            };
+            client.send(&proof.encode().unwrap()).unwrap();
+            client.recv(Some(Duration::from_secs(5))).unwrap()
+        })
+    };
+    let mut program = FakeProgram::running();
+    let got = wait_for_owner_proof(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_secs(5),
+        &|peer| peer.user == SESSION_USER,
+        &challenge,
+        &CredentialGate::none(),
+    );
+    assert_eq!(client.join().unwrap(), RECEIVED);
+    assert_eq!(
+        got,
+        Ok(OwnerProof::Signed {
+            challenge: challenge.message.clone(),
+            signature: b"signed".to_vec(),
+        })
+    );
+    drop(connector);
+
+    // Another account never gets the challenge, and a bare "passed" is no proof: both are
+    // ignored until the time runs out.
+    let (mut listener, mut connector) = local::pair();
+    let mut stranger = connector.connect_as(administrator()).unwrap();
+    stranger.send(pipe.as_bytes()).unwrap();
+    let mut own = connector.connect_as(session()).unwrap();
+    own.send(pipe.as_bytes()).unwrap();
+    own.send(b"passed").unwrap();
+    let mut program = FakeProgram::running();
+    let got = wait_for_owner_proof(
+        &mut listener,
+        pipe.as_bytes(),
+        &mut program,
+        Duration::from_millis(400),
+        &|peer| peer.user == SESSION_USER,
+        &challenge,
+        &CredentialGate::none(),
+    );
+    assert_eq!(got, Err(PromptAnswer::TimedOut));
+    assert!(stranger.recv(Some(Duration::from_millis(50))).is_err());
+}
+
+#[test]
+fn fr35_the_owner_check_takes_the_credentials_before_the_key_through_the_pipe() {
+    use dsa_host_core::owner_proof::{
+        CredentialCheck, CredentialGate, Credentials, KeyStep, OwnerKeys, OwnerProof, OwnerProofs,
+        Password,
+    };
+    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_windows::root_approval::wait_for_owner_proof;
+
+    /// The service's checks: ann's password is "right", and every signature verifies.
+    struct Keys;
+    impl OwnerKeys for Keys {
+        fn verify(&self, _public_key: &[u8], _message: &[u8], _signature: &[u8]) -> bool {
+            true
+        }
+        fn check_credentials(&self, _account: &str, credentials: &Credentials) -> CredentialCheck {
+            if credentials.password.as_bytes() == b"right" {
+                CredentialCheck::Passed
+            } else {
+                CredentialCheck::Refused
+            }
+        }
+    }
+    let ann = |password: &str| Credentials {
+        user: "PC\\ann".into(),
+        domain: String::new(),
+        password: Password::new(password.as_bytes().to_vec()),
+    };
+    let session = || Peer {
+        user: SESSION_USER.into(),
+        administrator: false,
+    };
+    let proofs = Arc::new(OwnerProofs::new(
+        Arc::new(Keys),
+        Arc::new(MemorySettings::default()) as Arc<dyn SettingsStore>,
+    ));
+    let request = ApprovalRequest::owner_mode("en");
+    let pipe = secret();
+
+    for (password, answered) in [
+        ("right", CredentialCheck::Passed),
+        ("wrong", CredentialCheck::Refused),
+    ] {
+        let challenge = proofs
+            .issue(
+                SESSION_USER,
+                &request,
+                KeyStep::Create,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        let gate = CredentialGate::new(&proofs, SESSION_USER, &challenge);
+        // The program sends the credentials typed into the prompt, hears whether they passed,
+        // and only then makes the key and sends it.
+        let (mut listener, connector) = local::pair();
+        let client = {
+            let (mut connector, pipe) = (connector.clone(), pipe.clone());
+            let credentials = ann(password).encode_for_gate();
+            thread::spawn(move || {
+                let mut client = connector.connect_as(session()).unwrap();
+                client.send(pipe.as_bytes()).unwrap();
+                let asked = client.recv(Some(Duration::from_secs(5))).unwrap();
+                let asked = dsa_host_core::owner_proof::OwnerChallenge::decode(&asked).unwrap();
+                client.send(&credentials).unwrap();
+                let checked = client.recv(Some(Duration::from_secs(5))).unwrap();
+                let checked = CredentialCheck::decode(&checked).unwrap();
+                if checked == CredentialCheck::Passed {
+                    let proof = OwnerProof::NewKey {
+                        challenge: asked.message,
+                        public_key: b"key".to_vec(),
+                        signature: b"signed".to_vec(),
+                    };
+                    client.send(&proof.encode().unwrap()).unwrap();
+                    client.recv(Some(Duration::from_secs(5))).unwrap();
+                }
+                checked
+            })
+        };
+        let mut program = FakeProgram::running();
+        let got = wait_for_owner_proof(
+            &mut listener,
+            pipe.as_bytes(),
+            &mut program,
+            Duration::from_secs(5),
+            &|peer| peer.user == SESSION_USER,
+            &challenge,
+            &gate,
+        );
+        assert_eq!(client.join().unwrap(), answered);
+        match answered {
+            CredentialCheck::Passed => assert_eq!(
+                got,
+                Ok(OwnerProof::NewKey {
+                    challenge: challenge.message.clone(),
+                    public_key: b"key".to_vec(),
+                    signature: b"signed".to_vec(),
+                })
+            ),
+            _ => assert_eq!(got, Err(PromptAnswer::Denied)),
+        }
+        drop(connector);
+    }
+}

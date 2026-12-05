@@ -1290,6 +1290,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         graphics: GraphicsState::LayeredOnCpu("Microsoft Basic Render Driver".into()),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1480,6 +1481,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         graphics: Default::default(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1519,6 +1521,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         graphics: Default::default(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -4613,6 +4616,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
         graphics: Default::default(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5245,6 +5249,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         graphics: Default::default(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -5280,6 +5285,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         graphics: Default::default(),
         adb_shell_root: String::new(),
         root_approval: String::new(),
+        root_approver_unrecorded: false,
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
@@ -5304,5 +5310,70 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
             .find(|line| line.starts_with("Root: "))
             .expect("a root line");
         assert!(root.starts_with(&format!("Root: {level}")), "{root}");
+    }
+}
+
+#[test]
+fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
+    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
+    let report = |unrecorded: bool| SettingsReport {
+        settings: dsa_host_core::settings::Settings::default(),
+        facts: Default::default(),
+        network: None,
+        adb_auto_connect_state: Default::default(),
+        touch_gestures: Default::default(),
+        graphics: Default::default(),
+        adb_shell_root: String::new(),
+        root_approval: "admin".into(),
+        root_approver_unrecorded: unrecorded,
+        imported_certificates: Vec::new(),
+    };
+    // The notice comes right under the root approval line, with the command that turns the
+    // record on.
+    let text = dsa_cli::describe_settings(&report(true));
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Root approval:"))
+        .expect("a root approval line");
+    assert!(lines[at + 1].contains("polkit"), "{text}");
+    assert!(lines[at + 1].contains(POLKIT_INFO_COMMAND), "{text}");
+    assert_eq!(
+        dsa_cli::settings_json(&report(true))["root_approver_unrecorded"],
+        true
+    );
+    // A polkit that records it, and every other host, says nothing about it.
+    let text = dsa_cli::describe_settings(&report(false));
+    assert!(!text.contains(POLKIT_INFO_COMMAND), "{text}");
+    assert_eq!(
+        dsa_cli::settings_json(&report(false))["root_approver_unrecorded"],
+        false
+    );
+}
+
+#[test]
+fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
+    use dsa_host_core::host_api::SettingsReport;
+    for mode in ["admin", "owner"] {
+        let report = SettingsReport {
+            settings: dsa_host_core::settings::Settings::default(),
+            facts: Default::default(),
+            network: None,
+            adb_auto_connect_state: Default::default(),
+            touch_gestures: Default::default(),
+            graphics: Default::default(),
+            adb_shell_root: String::new(),
+            root_approval: mode.into(),
+            root_approver_unrecorded: false,
+            imported_certificates: Vec::new(),
+        };
+        let text = dsa_cli::describe_settings(&report);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Root approval:"))
+            .expect("a root approval line");
+        assert!(line.contains(mode), "{line}");
+        assert!(!line.contains("  "), "a run of spaces in: {line}");
     }
 }

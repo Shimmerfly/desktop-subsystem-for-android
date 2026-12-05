@@ -3377,6 +3377,7 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     // Set apart from the rest, as one object of every field is past what the json! macro
     // expands.
     settings["root_approval"] = Value::from(report.root_approval.as_str());
+    settings["root_approver_unrecorded"] = Value::from(report.root_approver_unrecorded);
     settings
 }
 
@@ -4241,7 +4242,8 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             match report.root_approval.as_str() {
                 "owner" => "owner (each request asks only that you confirm it is you)",
                 "admin" => {
-                    "admin (each request asks the computer's administrator approval, and that you                      confirm it is you when another account gave it)"
+                    "admin (each request asks the computer's administrator approval, and that you \
+                     confirm it is you when another account gave it)"
                 }
                 _ => "not reported",
             }
@@ -4303,6 +4305,23 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             on_off(settings.app_full_screen.top_edge_reveal)
         ),
     ];
+    // Under the root approval line: this computer's polkit keeps no record of the approving
+    // administrator, and how to turn the record on.
+    if report.root_approver_unrecorded {
+        let notice = format!(
+            "  {}",
+            dsa_host_core::ui_text::root_approval::approver_unrecorded_notice(
+                dsa_host_core::ui_language::UiLanguage::English
+            )
+        );
+        match lines
+            .iter()
+            .position(|line| line.starts_with("Root approval:"))
+        {
+            Some(at) => lines.insert(at + 1, notice),
+            None => lines.push(notice),
+        }
+    }
     // Only Windows 11 has such gestures. Hidden where the window manager found none, as the
     // settings app hides it.
     let has_gestures = match report.touch_gestures {

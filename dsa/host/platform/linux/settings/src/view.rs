@@ -1060,6 +1060,21 @@ pub fn root_log_text(log_dir: Option<&str>) -> String {
     }
 }
 
+/// The root item's notice when this computer's polkit keeps no record of the administrator who
+/// approved a root request: its title, and what is missing with the command that turns the
+/// record on. `None` when the service did not say so.
+pub fn root_record_notice(unrecorded: bool) -> Option<(String, String)> {
+    unrecorded.then(|| {
+        (
+            tr("polkit does not record the approving administrator"),
+            trf(
+                "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}",
+                &[dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND],
+            ),
+        )
+    })
+}
+
 /// Why Android refused to uninstall an app, in words.
 pub fn uninstall_reason(status: &str) -> String {
     tr(match status {

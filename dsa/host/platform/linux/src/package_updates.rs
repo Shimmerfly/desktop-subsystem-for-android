@@ -311,6 +311,12 @@ impl SettingsStore for ChannelFollowingSettings {
     ) -> Result<(), String> {
         self.inner.set_root_approval(user, mode)
     }
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.root_owner_key(user)
+    }
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        self.inner.set_root_owner_key(user, key)
+    }
 }
 
 #[cfg(test)]

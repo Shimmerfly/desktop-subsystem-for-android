@@ -192,9 +192,9 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Networking",
     "Networking_Sockets",
-    # The owner check of a root request: Windows Hello (UserConsentVerifier), shown over the
-    # app's own window program through IUserConsentVerifierInterop.
-    "Security_Credentials_UI",
+    # The owner check of a root request: the account's Windows Hello key
+    # (KeyCredentialManager), which signs the service's challenge.
+    "Security_Credentials",
 ] }
 
 [build-dependencies]

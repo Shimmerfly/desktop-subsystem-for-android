@@ -274,6 +274,16 @@ Android 自身の一部が要求した場合は、プロンプトにその名前
 すべての要求は、アプリ、時刻、コマンド、承認されたかどうかとともにサービスのログに残ります。
 この機能をオフにすると、再起動なしで、すべてのアプリから一度に `su` が見えなくなります。
 
+### Linux の場合 (未リリース)
+
+Linux では、polkit が管理者のパスワードを求めます。polkit はどの管理者が承認したかを DSA に伝えないため、承認した管理者はシステム ログにある polkit 自身の行にしか出ません。polkit 126 より後の版はこの行を INFO レベルで書きますが、polkit は既定でこのレベルを残さないため、承認した管理者の記録が残りません。DSA がこのような polkit を見つけると、DSA Settings の **Root access** 項目と `dsa settings` がそのことを伝えます。記録を残すには、polkit のログ レベルを INFO に下げてください。
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+polkit が再起動するまで有効です。その後は `journalctl -t polkitd` で行を確認できます。
+
 ---
 
 Android は Google LLC の商標です。

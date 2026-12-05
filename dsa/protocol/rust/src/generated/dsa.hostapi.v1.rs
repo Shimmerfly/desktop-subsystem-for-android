@@ -2527,6 +2527,13 @@ pub struct Settings {
     /// cannot change it here: SetRootApproval sets it.
     #[prost(string, tag = "48")]
     pub root_approval: ::prost::alloc::string::String,
+    /// Whether the computer's authorization service, at its default settings, keeps no record
+    /// of which administrator approved a root request, so a client says so and how to turn the
+    /// record on. Only a Linux service sets it: polkit after version 126 logs the authenticated
+    /// account at the INFO level, below its default threshold. The service reads polkit's
+    /// version when it starts and again when polkit is upgraded. A client cannot change it.
+    #[prost(bool, tag = "49")]
+    pub root_approver_unrecorded: bool,
     /// Whether the caller's Android restarts by itself into an Android image the service has
     /// downloaded: at once while no app window is open (Dozing), and otherwise after the user's
     /// desktop asks, or once every window is closed and Android dozes. On unless the user turned

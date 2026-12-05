@@ -30,14 +30,27 @@
 //! With UAC turned off, Windows shows no prompt. A user who is not one of the computer's
 //! administrators is refused ([`exit::NOT_ADMINISTRATOR`]); for an administrator the program
 //! delivers the approval saying no dialog was shown ([`NO_DIALOG`]), and the owner check is the
-//! one check.
+//! one check. UAC set to elevate administrators without asking (`ConsentPromptBehaviorAdmin`
+//! 0) shows no prompt either: the service reads both policy values from the registry itself
+//! at each request ([`elevates_without_dialog`]), and reports the session user's own silent
+//! elevation as no dialog too ([`admin_approval_with`]), so root never opens with no check.
 //!
 //! The owner check ([`OWNER_ARGUMENT`]) runs the app's window program in the user's session as
-//! the user: it asks Windows Hello (`UserConsentVerifier`, over a window of its own that carries
-//! the app's name and icon), and when Hello is not set up for the account, the account's own
-//! Windows credential prompt, whose password it checks with Windows and whose account must be
-//! the one it runs as. Its pass comes back through a pipe only SYSTEM and the session user may
-//! open, from a client Windows says is the session user.
+//! the user, over a window of its own that carries the app's name, icon and what it asks. A
+//! "passed" from that program would prove nothing, as any program in the same unlocked session
+//! could send one, so it answers the service's challenge with proof instead
+//! ([`wait_for_owner_proof`]), which the core verifies ([`WindowsOwnerKeys`]):
+//! - Windows Hello signs the challenge with the account's DSA key (`KeyCredentialManager`,
+//!   named [`OWNER_KEY_NAME`]), made through Hello at the account's first owner check; the
+//!   service keeps its public key and checks the signature itself (RSA, SHA-256, through
+//!   CNG). A key Hello no longer has, or one that no longer verifies, is replaced only after
+//!   the account's credentials are checked;
+//! - without Hello, the account's own Windows credential prompt (CredUI) hands what was typed
+//!   to the service, which checks it with `LogonUserW`, requires the account to be the session
+//!   user's, and wipes it. Nothing is stored or logged.
+//!
+//! The challenge and the proof go through a pipe only SYSTEM and the session user may open,
+//! from a client Windows says is the session user.
 //!
 //! A prompt nobody answers in time is ended, and the request times out. The UAC dialog itself
 //! belongs to Windows and may stay open; answering it after that runs nothing, as the pipe is
@@ -50,11 +63,10 @@
 //! the user's session ([`SCREEN_READER_ARGUMENT`]), which answers with its exit code.
 //!
 //! Both prompts can be used with a screen reader and the keyboard alone. The UAC dialog is
-//! Windows' own, which Narrator reads on the secure desktop. The program's own dialog is a
-//! standard message box: a screen reader reads its caption and text as it opens, its buttons
-//! are named Yes and No, the keyboard focus starts on No, so a stray Enter refuses rather than
-//! approves, and its text says how long it has as a fixed sentence, with no countdown that
-//! would be read out again and again.
+//! Windows' own, which Narrator reads on the secure desktop. The owner check's dialogs
+//! (Windows Hello, the credential prompt) are Windows' own too, and their text says how long
+//! the request has as a fixed sentence, with no countdown that would be read out again and
+//! again.
 //!
 //! [`wait_for_answer`] and the argument and exit code handling are platform neutral, so they are
 //! tested without a real prompt.
@@ -62,6 +74,9 @@
 use dsa_host_core::hex::encode as hex;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::owner_proof::{
+    CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerProof,
+};
 use dsa_host_core::root_approval::{
     Account, AdminApproval, ApprovalRequest, Approver, PromptAnswer, PromptIcon,
 };
@@ -452,6 +467,107 @@ pub fn wait_for_delivery(
     }
 }
 
+/// Waits at most `timeout` for the owner check's proof on `listener`, from a client `accepted`
+/// admits (the session user): the client says `secret` (the pipe's name), the service answers
+/// with `challenge`, and the client sends its proof once the account's owner has passed
+/// Windows Hello or the credential prompt. The proof is only read here; the core verifies it.
+/// The frame it came in is wiped, as it may hold a password. The program's exit before that
+/// says why there is no proof. A client that is not admitted, says something else first, or
+/// sends no proof the core can read, is ignored.
+///
+/// In a round that makes a key, the client first sends the credentials typed into the
+/// account's credential prompt. They go to `gate`, which has the core check them, and the
+/// client is told the result before it has Windows Hello make the key. Credentials that do
+/// not pass end the owner check here.
+pub fn wait_for_owner_proof(
+    listener: &mut dyn LocalListener,
+    secret: &[u8],
+    helper: &mut dyn PromptProcess,
+    timeout: Duration,
+    accepted: &dyn Fn(&dsa_transport::local::Peer) -> bool,
+    challenge: &OwnerChallenge,
+    gate: &CredentialGate,
+) -> Result<OwnerProof, PromptAnswer> {
+    let deadline = Instant::now() + timeout;
+    if let Err(why) = helper.close_on_exit(listener.closer()) {
+        helper.end();
+        return Err(PromptAnswer::Unavailable(format!(
+            "the owner check program's end cannot be followed: {why}"
+        )));
+    }
+    // Whether the account's credentials passed the gate on a connection; the round is then
+    // that connection's alone.
+    let mut gate_passed = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            helper.end();
+            return Err(PromptAnswer::TimedOut);
+        }
+        match listener.accept(Some(left)) {
+            Ok((mut connection, peer)) => {
+                if gate_passed || !accepted(&peer) {
+                    continue;
+                }
+                let said = connection.recv(Some(left.min(ANSWER_READ)));
+                if !matches!(said, Ok(ref frame) if frame == secret) {
+                    continue;
+                }
+                if connection.send(&challenge.encode()).is_err() {
+                    continue;
+                }
+                // The person answers Windows Hello or the credential prompt meanwhile.
+                let left = deadline.saturating_duration_since(Instant::now());
+                let Ok(mut frame) = connection.recv(Some(left)) else {
+                    continue;
+                };
+                if let Some(credentials) = Credentials::decode_for_gate(&frame) {
+                    dsa_host_core::owner_proof::wipe(&mut frame);
+                    let check = gate.check(credentials);
+                    if connection.send(&check.encode()).is_err() {
+                        continue;
+                    }
+                    if check != CredentialCheck::Passed {
+                        return Err(check.answer());
+                    }
+                    // Windows Hello makes the key now, and the proof follows on this same
+                    // connection. No other client may finish the round: without this one's
+                    // proof, it ends by the program's exit or the time.
+                    gate_passed = true;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let Ok(next) = connection.recv(Some(left)) else {
+                        continue;
+                    };
+                    frame = next;
+                }
+                let proof = OwnerProof::decode(&frame);
+                dsa_host_core::owner_proof::wipe(&mut frame);
+                if let Some(proof) = proof {
+                    let _ = connection.send(RECEIVED);
+                    return Ok(proof);
+                }
+                continue;
+            }
+            Err(TransportError::Timeout) => {}
+            // The program ended, which closed the listener.
+            Err(TransportError::Closed) if helper.exit_code().is_some() => {}
+            Err(error) => {
+                helper.end();
+                return Err(PromptAnswer::Unavailable(format!(
+                    "the owner check's pipe failed: {error}"
+                )));
+            }
+        }
+        if let Some(code) = helper.exit_code() {
+            return Err(answer_of_exit(code));
+        }
+    }
+}
+
+/// The name of the Windows Hello key of an account's owner check. Windows keeps Hello keys
+/// per account, so one name serves every account.
+pub const OWNER_KEY_NAME: &str = "Desktop Subsystem for Android root owner check";
+
 /// The administrator approval `delivered` gave, for Android of the account with SID
 /// `session_sid`: the account the elevated copy ran as, or no dialog at all. `name_of` names a
 /// SID for the log. The core decides from it whether the owner check follows.
@@ -460,7 +576,23 @@ pub fn admin_approval(
     session_sid: &str,
     name_of: &dyn Fn(&str) -> String,
 ) -> AdminApproval {
-    let approver = if delivered.no_dialog {
+    admin_approval_with(delivered, session_sid, false, name_of)
+}
+
+/// [`admin_approval`] on a computer whose policy, as the service read it for this request,
+/// elevates an administrator without any dialog when `without_dialog` is set
+/// ([`elevates_without_dialog`]). The session user's own elevation then showed nothing, so it
+/// is reported as no dialog and the owner check becomes the one check. Another account's
+/// elevation (an administrator's password typed for a standard user) went through a dialog
+/// of its own and stays that account's.
+pub fn admin_approval_with(
+    delivered: &Delivered,
+    session_sid: &str,
+    without_dialog: bool,
+    name_of: &dyn Fn(&str) -> String,
+) -> AdminApproval {
+    let silent = without_dialog && delivered.sid == session_sid;
+    let approver = if delivered.no_dialog || silent {
         Approver::NoDialog
     } else {
         Approver::Account(Account::new(&delivered.sid, &name_of(&delivered.sid)))
@@ -477,6 +609,24 @@ pub fn uac_on(enable_lua: Option<u32>) -> bool {
     enable_lua != Some(0)
 }
 
+/// Whether User Account Control elevates an administrator without asking, from the
+/// `ConsentPromptBehaviorAdmin` policy value as the registry holds it (`None` when it cannot
+/// be read). 0 is "Elevate without prompting": no dialog appears at all. Every other value
+/// shows one, and so does a value that cannot be read, as Windows asks by default.
+pub fn silent_elevation(consent_prompt_behavior_admin: Option<u32>) -> bool {
+    consent_prompt_behavior_admin == Some(0)
+}
+
+/// Whether an administrator's elevation on this computer shows no dialog: User Account
+/// Control is off, or it elevates administrators without asking. Both values are read from
+/// the registry at each request.
+pub fn elevates_without_dialog(
+    enable_lua: Option<u32>,
+    consent_prompt_behavior_admin: Option<u32>,
+) -> bool {
+    !uac_on(enable_lua) || silent_elevation(consent_prompt_behavior_admin)
+}
+
 /// The security descriptor of the owner check's pipe: only SYSTEM and the account with SID
 /// `sid` may open it.
 pub fn owner_pipe_sddl(sid: &str) -> String {
@@ -484,13 +634,16 @@ pub fn owner_pipe_sddl(sid: &str) -> String {
 }
 
 #[cfg(windows)]
-pub use self::os::{run_helper, screen_reader_running, UacPrompt};
+pub use self::os::{run_helper, screen_reader_running, UacPrompt, WindowsOwnerKeys};
 
 #[cfg(windows)]
 mod os {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use dsa_host_core::owner_proof::{
+        CredentialCheck, CredentialGate, Credentials, OwnerChallenge, OwnerKeys, OwnerProof,
+    };
     use dsa_host_core::root_approval::{
         Account, ApprovalPrompt, ApprovalRequest, PromptAnswer, Purpose,
     };
@@ -501,10 +654,10 @@ mod os {
     };
 
     use super::{
-        admin_approval, approval_arguments, exit, helper_mode, owner_arguments, owner_pipe_sddl,
-        pipe_name, prompt_program, screen_reader_of_exit, uac_on, wait_for_delivery, AskedWords,
-        HelperMode, PromptProcess, APPROVAL_PIPE_SDDL, APPROVED_ARGUMENT, NO_DIALOG, RECEIVED,
-        SCREEN_READER_ARGUMENT,
+        admin_approval_with, approval_arguments, elevates_without_dialog, exit, helper_mode,
+        owner_arguments, owner_pipe_sddl, pipe_name, prompt_program, screen_reader_of_exit, uac_on,
+        wait_for_delivery, wait_for_owner_proof, AskedWords, HelperMode, PromptProcess,
+        APPROVAL_PIPE_SDDL, APPROVED_ARGUMENT, NO_DIALOG, RECEIVED, SCREEN_READER_ARGUMENT,
     };
     use crate::pipe::{token_user_sid, wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
     use crate::stop_event::CloseOnSignal;
@@ -649,22 +802,28 @@ mod os {
         }
     }
 
+    /// A window program started to ask, with the pipe it answers on.
+    struct Started {
+        listener: NamedPipeListener,
+        pipe: String,
+        helper: WindowsProcess,
+        /// The account the program runs as, read from its own token as Windows holds it now.
+        session_sid: String,
+    }
+
     impl UacPrompt {
         /// Starts the program `request` is asked under in the user's session with the arguments
         /// `arguments` makes for a fresh pipe, which `sddl` (made from the session user's SID)
-        /// guards, and waits at most `timeout` for a client `accepted` admits. The session
-        /// user's SID is read from the started program's own token, as Windows holds it now.
-        fn run(
+        /// guards. The session user's SID is read from the started program's own token.
+        fn start(
             &self,
             request: &ApprovalRequest,
-            timeout: Duration,
             sddl: &str,
             arguments: impl Fn(&str) -> String,
-            accepted: &dyn Fn(&dsa_transport::local::Peer, &str) -> bool,
-        ) -> Result<(super::Delivered, String), PromptAnswer> {
+        ) -> Result<Started, PromptAnswer> {
             let secret = dsa_protocol::auth::nonce().map_err(PromptAnswer::Unavailable)?;
             let pipe = pipe_name(&secret);
-            let mut listener = NamedPipeListener::bind(&pipe, sddl).map_err(|error| {
+            let listener = NamedPipeListener::bind(&pipe, sddl).map_err(|error| {
                 PromptAnswer::Unavailable(format!("the approval pipe: {error}"))
             })?;
             let program = self.program(request).map_err(PromptAnswer::Unavailable)?;
@@ -684,14 +843,12 @@ mod os {
                     )));
                 }
             };
-            let delivered = wait_for_delivery(
-                &mut listener,
-                pipe.as_bytes(),
-                &mut helper,
-                timeout,
-                &|peer| accepted(peer, &session_sid),
-            )?;
-            Ok((delivered, session_sid))
+            Ok(Started {
+                listener,
+                pipe,
+                helper,
+                session_sid,
+            })
         }
     }
 
@@ -700,43 +857,235 @@ mod os {
             // The program's own words say how long it has, which is longer while a screen
             // reader runs.
             let words = AskedWords::of(request).within(timeout);
-            let answered = self.run(
-                request,
+            let mut started = match self.start(request, APPROVAL_PIPE_SDDL, |pipe| {
+                approval_arguments(pipe, &words)
+            }) {
+                Ok(started) => started,
+                Err(answer) => return answer,
+            };
+            let delivered = wait_for_delivery(
+                &mut started.listener,
+                started.pipe.as_bytes(),
+                &mut started.helper,
                 timeout,
-                APPROVAL_PIPE_SDDL,
-                |pipe| approval_arguments(pipe, &words),
-                &|peer, _| peer.administrator,
+                &|peer| peer.administrator,
             );
-            match answered {
-                Ok((delivered, session_sid)) => PromptAnswer::ApprovedBy(admin_approval(
+            match delivered {
+                // The policy is read now, for this request: an administrator who changed it a
+                // moment ago is asked by the rule that holds when the answer arrives.
+                Ok(delivered) => PromptAnswer::ApprovedBy(admin_approval_with(
                     &delivered,
-                    &session_sid,
+                    &started.session_sid,
+                    elevates_without_dialog(
+                        policy_value("EnableLUA"),
+                        policy_value("ConsentPromptBehaviorAdmin"),
+                    ),
                     &account_name,
                 )),
                 Err(answer) => answer,
             }
         }
 
-        fn check_owner(&self, request: &ApprovalRequest, timeout: Duration) -> PromptAnswer {
+        /// The owner check, as proof the service verifies: the app's window program, started
+        /// in the user's session, has Windows Hello sign `challenge` with the account's key
+        /// (or make the key), or shows the account's credential prompt and hands over what was
+        /// typed. Only the account Android belongs to can answer: the pipe admits only that
+        /// account and SYSTEM, and the client has to be the account the program runs as. In a
+        /// round that makes a key, the program shows the credential prompt first and the
+        /// service checks what was typed through `gate` before Hello makes the key.
+        fn prove_owner(
+            &self,
+            request: &ApprovalRequest,
+            challenge: &OwnerChallenge,
+            gate: &CredentialGate,
+            timeout: Duration,
+        ) -> OwnerProof {
             let words = AskedWords::of(request).within(timeout);
-            // Only the account Android belongs to can pass: its pipe admits only that account
-            // and SYSTEM, and the client has to be the account the program was started as.
-            let answered = self.run(
-                request,
+            let mut started = match self.start(request, &owner_pipe_sddl(&self.sid), |pipe| {
+                owner_arguments(pipe, &words)
+            }) {
+                Ok(started) => started,
+                Err(answer) => return OwnerProof::Failed(answer),
+            };
+            let session_sid = started.session_sid.clone();
+            let proof = wait_for_owner_proof(
+                &mut started.listener,
+                started.pipe.as_bytes(),
+                &mut started.helper,
                 timeout,
-                &owner_pipe_sddl(&self.sid),
-                |pipe| owner_arguments(pipe, &words),
-                &|peer, session_sid| peer.user == session_sid && peer.user == self.sid,
+                &|peer| peer.user == session_sid && peer.user == self.sid,
+                challenge,
+                gate,
             );
-            match answered {
-                Ok((delivered, _)) if !delivered.no_dialog => PromptAnswer::Approved,
-                Ok(_) => PromptAnswer::Denied,
-                Err(answer) => answer,
-            }
+            proof.unwrap_or_else(OwnerProof::Failed)
         }
 
         fn owner(&self) -> Option<Account> {
             Some(Account::new(&self.sid, &account_name(&self.sid)))
+        }
+    }
+
+    /// The owner check's key operations in the service: a Windows Hello signature checked
+    /// against the account's registered public key, and an account's credentials checked with
+    /// Windows' own logon.
+    pub struct WindowsOwnerKeys;
+
+    impl OwnerKeys for WindowsOwnerKeys {
+        fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+            verify_hello_signature(public_key, message, signature)
+        }
+
+        fn check_credentials(&self, account: &str, credentials: &Credentials) -> CredentialCheck {
+            check_logon(account, credentials)
+        }
+    }
+
+    /// Whether `signature` is the Windows Hello key `public_key`'s signature of `message`.
+    /// Hello keys are RSA, their public part an X.509 SubjectPublicKeyInfo, and they sign with
+    /// RSASSA-PKCS1-v1_5 over SHA-256.
+    fn verify_hello_signature(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptDestroyKey, BCryptHash, BCryptVerifySignature, CryptDecodeObjectEx,
+            CryptImportPublicKeyInfoEx2, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1,
+            BCRYPT_PKCS1_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, BCRYPT_SHA256_ALG_HANDLE,
+            CERT_PUBLIC_KEY_INFO, CRYPT_DECODE_ALLOC_FLAG, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+            X509_PUBLIC_KEY_INFO,
+        };
+        let (Ok(key_len), Ok(message_len), Ok(signature_len)) = (
+            u32::try_from(public_key.len()),
+            u32::try_from(message.len()),
+            u32::try_from(signature.len()),
+        ) else {
+            return false;
+        };
+        let mut info: *mut CERT_PUBLIC_KEY_INFO = std::ptr::null_mut();
+        let mut info_len = 0u32;
+        // SAFETY: the key's bytes, of their length; Windows allocates the decoded structure,
+        // freed below.
+        let decoded = unsafe {
+            CryptDecodeObjectEx(
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                X509_PUBLIC_KEY_INFO,
+                public_key.as_ptr(),
+                key_len,
+                CRYPT_DECODE_ALLOC_FLAG,
+                std::ptr::null(),
+                (&mut info as *mut *mut CERT_PUBLIC_KEY_INFO).cast(),
+                &mut info_len,
+            )
+        } != 0;
+        if !decoded || info.is_null() {
+            return false;
+        }
+        let mut key: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
+        // SAFETY: the structure decoded above; the key handle is destroyed below.
+        let imported = unsafe {
+            CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, info, 0, std::ptr::null(), &mut key)
+        } != 0;
+        // SAFETY: the structure CryptDecodeObjectEx allocated, freed once.
+        unsafe { LocalFree(info as HLOCAL) };
+        if !imported || key.is_null() {
+            return false;
+        }
+        let mut hash = [0u8; 32];
+        // SAFETY: the SHA-256 pseudo-handle, the message of its length and a buffer of 32 bytes.
+        let hashed = unsafe {
+            BCryptHash(
+                BCRYPT_SHA256_ALG_HANDLE,
+                std::ptr::null(),
+                0,
+                message.as_ptr(),
+                message_len,
+                hash.as_mut_ptr(),
+                hash.len() as u32,
+            )
+        } == 0;
+        let padding = BCRYPT_PKCS1_PADDING_INFO {
+            pszAlgId: BCRYPT_SHA256_ALGORITHM,
+        };
+        // SAFETY: the imported key, its padding, the hash and the signature of their lengths.
+        let verified = hashed
+            && unsafe {
+                BCryptVerifySignature(
+                    key,
+                    (&padding as *const BCRYPT_PKCS1_PADDING_INFO).cast(),
+                    hash.as_ptr(),
+                    hash.len() as u32,
+                    signature.as_ptr(),
+                    signature_len,
+                    BCRYPT_PAD_PKCS1,
+                )
+            } == 0;
+        // SAFETY: the key imported above, destroyed once.
+        unsafe { BCryptDestroyKey(key) };
+        verified
+    }
+
+    /// Checks `credentials` with Windows' own logon, in the service, and whether they are the
+    /// account with SID `account`'s. The password is copied only into a buffer this function
+    /// wipes before it returns.
+    fn check_logon(account: &str, credentials: &Credentials) -> CredentialCheck {
+        use windows_sys::Win32::Security::Credentials::CredUIParseUserNameW;
+        use windows_sys::Win32::Security::{
+            LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+        };
+        let Ok(typed) = std::str::from_utf8(credentials.password.as_bytes()) else {
+            return CredentialCheck::Refused;
+        };
+        let mut password: Vec<u16> = typed.encode_utf16().chain(std::iter::once(0)).collect();
+        let user = wide(&credentials.user);
+        let given_domain = wide(&credentials.domain);
+        // "DOMAIN\name" or "name@domain" as the person typed it, split as Windows splits it,
+        // unless the credential prompt gave the domain apart.
+        let mut name = [0u16; 514];
+        let mut realm = [0u16; 256];
+        // SAFETY: a NUL-terminated name and buffers of the sizes given.
+        let parsed = credentials.domain.is_empty()
+            && unsafe {
+                CredUIParseUserNameW(
+                    user.as_ptr(),
+                    name.as_mut_ptr(),
+                    514,
+                    realm.as_mut_ptr(),
+                    256,
+                )
+            } == 0;
+        let (account_name, domain) = if parsed && realm[0] != 0 {
+            (name.as_ptr(), realm.as_ptr())
+        } else if !credentials.domain.is_empty() {
+            (user.as_ptr(), given_domain.as_ptr())
+        } else {
+            (user.as_ptr(), std::ptr::null())
+        };
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: NUL-terminated strings; the token is closed by OwnedHandle.
+        let logged_on = unsafe {
+            LogonUserW(
+                account_name,
+                domain,
+                password.as_ptr(),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        } != 0;
+        for unit in password.iter_mut() {
+            // A volatile write, so the wipe is not optimised away.
+            // SAFETY: a valid element of the buffer.
+            unsafe { std::ptr::write_volatile(unit, 0) };
+        }
+        if !logged_on {
+            return CredentialCheck::Refused;
+        }
+        let token = OwnedHandle(token);
+        match token_user_sid(&token) {
+            Ok(theirs) if theirs == account => CredentialCheck::Passed,
+            // Right credentials, but another account's: they do not say the owner is here.
+            Ok(_) => CredentialCheck::Refused,
+            Err(error) => {
+                CredentialCheck::Unavailable(format!("the account cannot be compared: {error}"))
+            }
         }
     }
 
@@ -847,19 +1196,11 @@ mod os {
                     deliver(&pipe, &said)
                 }
             }
-            HelperMode::Owner { pipe, words } => match owner_check::verify(&words) {
-                owner_check::Checked::Passed => deliver(&pipe, pipe.as_bytes()),
-                owner_check::Checked::Refused => exit::REFUSED,
-                owner_check::Checked::Unavailable(why) => {
-                    eprintln!("root: the owner check could not be shown: {why}");
-                    exit::OWNER_CHECK_UNAVAILABLE
-                }
-            },
+            HelperMode::Owner { pipe, words } => owner_check::prove(&pipe, &words),
         })
     }
 
-    /// Sends `said` to the service on `pipe`: the approval, as the elevated copy, or the owner
-    /// check's pass.
+    /// Sends `said` to the service on `pipe`: the approval, as the elevated copy.
     fn deliver(pipe: &str, said: &[u8]) -> u32 {
         let mut connector = NamedPipeConnector {
             name: pipe.to_string(),
@@ -879,17 +1220,17 @@ mod os {
     /// Whether UAC is on: `EnableLUA` is not 0. On when it cannot be read, as Windows has it by
     /// default.
     fn uac_enabled() -> bool {
-        uac_on(enable_lua())
+        uac_on(policy_value("EnableLUA"))
     }
 
-    /// The `EnableLUA` policy value as the registry holds it now, or `None` when it cannot be
-    /// read.
-    fn enable_lua() -> Option<u32> {
+    /// The User Account Control policy value `name` (`EnableLUA`, `ConsentPromptBehaviorAdmin`)
+    /// as the registry holds it now, or `None` when it cannot be read.
+    fn policy_value(name: &str) -> Option<u32> {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
         };
         let key = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System");
-        let value = wide("EnableLUA");
+        let value = wide(name);
         let mut data = 0u32;
         let mut size = std::mem::size_of::<u32>() as u32;
         // SAFETY: NUL-terminated names and a DWORD buffer of the size given.
@@ -959,73 +1300,354 @@ mod os {
         code
     }
 
-    /// The owner check the window program runs in the user's session, as the user: Windows
-    /// Hello, or the account's own Windows credential prompt when Hello is not set up for it.
+    /// The owner check the window program runs in the user's session, as the user. It takes the
+    /// service's challenge over the pipe and answers it with proof the service verifies itself:
+    /// Windows Hello signs the challenge with the account's DSA key (made through Hello at the
+    /// account's first check), or, for an account without Hello, the account's own Windows
+    /// credential prompt hands over what was typed for the service to check with Windows. The
+    /// key is made only after the account's credentials, typed into that same prompt, passed
+    /// the service's check. This program decides nothing: a "passed" from it would prove
+    /// nothing, so it sends none.
     mod owner_check {
-        use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE, HWND};
+        use dsa_host_core::owner_proof::{
+            CredentialCheck, Credentials, KeyStep, OwnerChallenge, OwnerProof, Password,
+        };
+        use dsa_transport::Connector;
+        use windows::core::HSTRING;
+        use windows::Security::Credentials::{
+            KeyCredential, KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
+        };
+        use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
+        use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
+        use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND};
 
-        use super::{owner_check_text_for, wide, AskedWords, OwnedHandle};
+        use super::{
+            exit, owner_check_text_for, wide, AskedWords, NamedPipeConnector, DELIVER_WAIT,
+            RECEIVED,
+        };
+        use crate::root_approval::OWNER_KEY_NAME;
 
-        /// How the owner check ended.
-        pub(super) enum Checked {
-            Passed,
+        /// Why the owner check gives no proof.
+        enum Ended {
+            /// The person refused or dismissed it.
             Refused,
+            /// It could not be shown; the detail says why.
             Unavailable(String),
         }
 
-        /// Asks the account's owner to confirm it is them, over a window of this program that
-        /// carries the app's name and icon, so Windows names the app the check is for.
-        pub(super) fn verify(words: &AskedWords) -> Checked {
+        /// A key Windows Hello made: its public key, and its signature of the challenge.
+        type NewKey = (Vec<u8>, Vec<u8>);
+
+        /// What Windows Hello did with a request.
+        enum Hello<T> {
+            Done(T),
+            /// The person chose their password instead of Hello.
+            PrefersPassword,
+        }
+
+        /// Answers the service's challenge on `pipe`, with `words` saying who asks and what it
+        /// runs, and returns the program's exit code.
+        pub(super) fn prove(pipe: &str, words: &AskedWords) -> u32 {
+            let mut connector = NamedPipeConnector {
+                name: pipe.to_string(),
+            };
+            let Ok(mut connection) = connector.connect(DELIVER_WAIT) else {
+                return exit::NOT_DELIVERED;
+            };
+            if connection.send(pipe.as_bytes()).is_err() {
+                return exit::NOT_DELIVERED;
+            }
+            let challenge = connection
+                .recv(Some(DELIVER_WAIT))
+                .ok()
+                .and_then(|frame| OwnerChallenge::decode(&frame));
+            let Some(challenge) = challenge else {
+                return exit::NOT_DELIVERED;
+            };
+            // The service checks the credentials of a round that makes a key before the key is
+            // made, and says whether they passed.
+            let mut gate = |given: Credentials| -> Result<CredentialCheck, Ended> {
+                let mut frame = given.encode_for_gate();
+                drop(given);
+                let sent = connection.send(&frame);
+                dsa_host_core::owner_proof::wipe(&mut frame);
+                let closed = |_| Ended::Unavailable("the service's pipe closed".to_string());
+                sent.map_err(closed)?;
+                // The service answers once Windows has checked them, or closes the pipe.
+                let answer = connection.recv(None).map_err(closed)?;
+                CredentialCheck::decode(&answer).ok_or_else(|| {
+                    Ended::Unavailable("the service answered the credentials unreadably".into())
+                })
+            };
+            let proof = match answer(&challenge, words, &mut gate) {
+                Ok(proof) => proof,
+                Err(Ended::Refused) => return exit::REFUSED,
+                Err(Ended::Unavailable(why)) => {
+                    eprintln!("root: the owner check could not be shown: {why}");
+                    return exit::OWNER_CHECK_UNAVAILABLE;
+                }
+            };
+            let Some(mut frame) = proof.encode() else {
+                return exit::FAILED;
+            };
+            // The password, if any, is wiped with the proof here and with the frame below.
+            drop(proof);
+            let sent = connection.send(&frame);
+            dsa_host_core::owner_proof::wipe(&mut frame);
+            if sent.is_err() {
+                return exit::NOT_DELIVERED;
+            }
+            match connection.recv(Some(DELIVER_WAIT)) {
+                Ok(answer) if answer == RECEIVED => exit::APPROVED,
+                _ => exit::NOT_DELIVERED,
+            }
+        }
+
+        /// The proof for `challenge`, asked of the person over a window of this program that
+        /// carries the app's name, icon and the sentence of what it asks, as Windows Hello's
+        /// own dialog has no words of the app's. A round that makes a key shows the account's
+        /// credential prompt first and hands what was typed to `gate`, the service's check;
+        /// Windows Hello makes the key only once they passed.
+        fn answer(
+            challenge: &OwnerChallenge,
+            words: &AskedWords,
+            gate: &mut dyn FnMut(Credentials) -> Result<CredentialCheck, Ended>,
+        ) -> Result<OwnerProof, Ended> {
             let message = owner_check_text_for(words);
             let caption = match words.label.trim() {
                 "" => "Desktop Subsystem for Android".to_string(),
                 label => label.to_string(),
             };
-            let window = match OwnerWindow::new(&caption) {
-                Ok(window) => window,
-                Err(why) => return Checked::Unavailable(why),
+            let window = OwnerWindow::new(&caption, &message).map_err(Ended::Unavailable)?;
+            let asked = challenge.message.clone();
+            let credentials_only = |window: HWND| -> Result<OwnerProof, Ended> {
+                Ok(OwnerProof::Credentials {
+                    challenge: asked.clone(),
+                    credentials: credentials(window, &caption, &message)?,
+                })
             };
-            match hello(window.0, &message) {
-                Some(checked) => checked,
-                None => credentials(window.0, &caption, &message),
+            if !hello_supported() {
+                return credentials_only(window.0);
+            }
+            match challenge.step {
+                KeyStep::Sign => {
+                    let Some(key) = open_key()? else {
+                        return Ok(OwnerProof::KeyMissing {
+                            challenge: asked.clone(),
+                        });
+                    };
+                    match sign(&key, &asked)? {
+                        Hello::Done(signature) => Ok(OwnerProof::Signed {
+                            challenge: asked.clone(),
+                            signature,
+                        }),
+                        Hello::PrefersPassword => credentials_only(window.0),
+                    }
+                }
+                // The account's first key, or a new one after the key no longer verified: the
+                // account's credentials first, checked by the service, then the key.
+                KeyStep::Create | KeyStep::Replace => {
+                    let given = credentials(window.0, &caption, &message)?;
+                    match gate(given)? {
+                        CredentialCheck::Passed => {}
+                        CredentialCheck::Refused => return Err(Ended::Refused),
+                        CredentialCheck::Unavailable(why) => return Err(Ended::Unavailable(why)),
+                    }
+                    match new_key(&asked)? {
+                        Hello::Done((public_key, signature)) => Ok(OwnerProof::NewKey {
+                            challenge: asked.clone(),
+                            public_key,
+                            signature,
+                        }),
+                        // The credentials that passed are the proof; nothing is typed twice.
+                        Hello::PrefersPassword => Ok(OwnerProof::CredentialsChecked {
+                            challenge: asked.clone(),
+                        }),
+                    }
+                }
             }
         }
 
-        /// A small window of this program, in front, with the app's name and icon, that the
-        /// owner check's dialog belongs to. Taken down when dropped.
-        struct OwnerWindow(HWND);
+        fn hello_error(error: windows::core::Error) -> Ended {
+            Ended::Unavailable(format!("Windows Hello: {error}"))
+        }
+
+        /// What a Hello `status` means; `Ok(None)` for a key that is not there.
+        fn hello_status(status: KeyCredentialStatus) -> Result<Option<Hello<()>>, Ended> {
+            if status == KeyCredentialStatus::Success {
+                Ok(Some(Hello::Done(())))
+            } else if status == KeyCredentialStatus::NotFound {
+                Ok(None)
+            } else if status == KeyCredentialStatus::UserPrefersPassword {
+                Ok(Some(Hello::PrefersPassword))
+            } else if status == KeyCredentialStatus::UserCanceled {
+                Err(Ended::Refused)
+            } else if status == KeyCredentialStatus::SecurityDeviceLocked {
+                Err(Ended::Unavailable(
+                    "Windows Hello is locked after too many tries".to_string(),
+                ))
+            } else {
+                Err(Ended::Unavailable(format!(
+                    "Windows Hello answered with status {}",
+                    status.0
+                )))
+            }
+        }
+
+        /// Whether Windows Hello is set up for this account. No when Windows cannot say, and
+        /// the credential prompt asks instead.
+        fn hello_supported() -> bool {
+            match finish(KeyCredentialManager::IsSupportedAsync()) {
+                Ok(supported) => supported,
+                Err(Ended::Unavailable(why)) => {
+                    eprintln!(
+                        "root: Windows Hello cannot be asked, so the credential prompt asks: {why}"
+                    );
+                    false
+                }
+                Err(Ended::Refused) => false,
+            }
+        }
+
+        /// The account's DSA key, or `None` when Windows Hello no longer has it.
+        fn open_key() -> Result<Option<KeyCredential>, Ended> {
+            let found = finish(KeyCredentialManager::OpenAsync(&HSTRING::from(
+                OWNER_KEY_NAME,
+            )))?;
+            match hello_status(found.Status().map_err(hello_error)?)? {
+                None => Ok(None),
+                Some(_) => found.Credential().map(Some).map_err(hello_error),
+            }
+        }
+
+        /// Makes the account's DSA key through Windows Hello, replacing any old one, and has it
+        /// sign `message`: its public key and the signature.
+        fn new_key(message: &[u8]) -> Result<Hello<NewKey>, Ended> {
+            let made = finish(KeyCredentialManager::RequestCreateAsync(
+                &HSTRING::from(OWNER_KEY_NAME),
+                KeyCredentialCreationOption::ReplaceExisting,
+            ))?;
+            match hello_status(made.Status().map_err(hello_error)?)? {
+                Some(Hello::Done(())) => {}
+                Some(Hello::PrefersPassword) => return Ok(Hello::PrefersPassword),
+                None => return Err(Ended::Unavailable("Windows Hello made no key".to_string())),
+            }
+            let key = made.Credential().map_err(hello_error)?;
+            let public_key = bytes_of(
+                &key.RetrievePublicKeyWithDefaultBlobType()
+                    .map_err(hello_error)?,
+            )?;
+            Ok(match sign(&key, message)? {
+                Hello::Done(signature) => Hello::Done((public_key, signature)),
+                Hello::PrefersPassword => Hello::PrefersPassword,
+            })
+        }
+
+        /// Has Windows Hello sign `message` with `key`, which asks the person first.
+        fn sign(key: &KeyCredential, message: &[u8]) -> Result<Hello<Vec<u8>>, Ended> {
+            let writer = DataWriter::new().map_err(hello_error)?;
+            writer.WriteBytes(message).map_err(hello_error)?;
+            let data = writer.DetachBuffer().map_err(hello_error)?;
+            let signed = finish(key.RequestSignAsync(&data))?;
+            match hello_status(signed.Status().map_err(hello_error)?)? {
+                Some(Hello::Done(())) => Ok(Hello::Done(bytes_of(
+                    &signed.Result().map_err(hello_error)?,
+                )?)),
+                Some(Hello::PrefersPassword) => Ok(Hello::PrefersPassword),
+                None => Ok(Hello::PrefersPassword),
+            }
+        }
+
+        fn bytes_of(buffer: &IBuffer) -> Result<Vec<u8>, Ended> {
+            let length = buffer.Length().map_err(hello_error)?;
+            let reader = DataReader::FromBuffer(buffer).map_err(hello_error)?;
+            let mut bytes = vec![0u8; length as usize];
+            reader.ReadBytes(&mut bytes).map_err(hello_error)?;
+            Ok(bytes)
+        }
+
+        /// Waits for `operation` while this thread handles its window's messages, so the
+        /// window with the app's name stays drawn; Windows' completion of the operation ends
+        /// the wait, with no polling.
+        fn finish<T: windows_core::RuntimeType + 'static>(
+            operation: windows::core::Result<IAsyncOperation<T>>,
+        ) -> Result<T, Ended> {
+            use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_QUIT,
+            };
+            let operation = operation.map_err(hello_error)?;
+            // SAFETY: a plain query.
+            let thread = unsafe { GetCurrentThreadId() };
+            let done = AsyncOperationCompletedHandler::<T>::new(move |_, _| {
+                // SAFETY: a message to this program's own thread, which ends its loop below.
+                unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+                Ok(())
+            });
+            operation.SetCompleted(&done).map_err(hello_error)?;
+            loop {
+                // SAFETY: plain data, zero is its documented initial state.
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                // SAFETY: a message for any window of this thread; it waits without polling.
+                if unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } <= 0 {
+                    break;
+                }
+                // SAFETY: the message just taken.
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            operation.GetResults().map_err(hello_error)
+        }
+
+        /// A window of this program, in front, with the app's name and icon in its title bar
+        /// and the owner check's sentence in it, that the owner check's dialogs belong to.
+        /// Taken down when dropped.
+        struct OwnerWindow(HWND, Option<windows_sys::Win32::Graphics::Gdi::HFONT>);
 
         impl OwnerWindow {
-            fn new(caption: &str) -> Result<OwnerWindow, String> {
+            fn new(caption: &str, message: &str) -> Result<OwnerWindow, String> {
+                use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, HFONT};
                 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+                use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
                 use windows_sys::Win32::UI::WindowsAndMessaging::{
-                    CreateWindowExW, GetSystemMetrics, LoadIconW, SendMessageW,
-                    SetForegroundWindow, ICON_BIG, ICON_SMALL, SM_CXSCREEN, SM_CYSCREEN,
-                    WM_SETICON, WS_POPUP, WS_VISIBLE,
+                    CreateWindowExW, GetClientRect, GetSystemMetrics, LoadIconW, SendMessageW,
+                    SetForegroundWindow, SystemParametersInfoW, ICON_BIG, ICON_SMALL,
+                    NONCLIENTMETRICSW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS,
+                    WM_SETFONT, WM_SETICON, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP,
+                    WS_VISIBLE,
                 };
-                let class = wide("STATIC");
+                // The dialog class, so the window has a dialog's background and draws no text
+                // of its own; the sentence is a static control in it.
+                let class = wide("#32770");
+                let static_class = wide("STATIC");
                 let title = wide(caption);
+                let text = wide(message);
                 // SAFETY: this program's own module.
                 let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-                // SAFETY: plain metrics queries.
-                let (x, y) = unsafe {
+                // SAFETY: plain queries.
+                let (dpi, screen_x, screen_y) = unsafe {
                     (
-                        GetSystemMetrics(SM_CXSCREEN) / 2,
-                        GetSystemMetrics(SM_CYSCREEN) / 2,
+                        GetDpiForSystem().max(96) as i32,
+                        GetSystemMetrics(SM_CXSCREEN),
+                        GetSystemMetrics(SM_CYSCREEN),
                     )
                 };
+                let scaled = |n: i32| n * dpi / 96;
+                let (width, height) = (scaled(460), scaled(170));
                 // SAFETY: a system window class and NUL-terminated strings that outlive the
                 // call; the window is destroyed when dropped.
                 let window = unsafe {
                     CreateWindowExW(
-                        0,
+                        WS_EX_TOPMOST,
                         class.as_ptr(),
                         title.as_ptr(),
-                        WS_POPUP | WS_VISIBLE,
-                        x,
-                        y,
-                        1,
-                        1,
+                        WS_POPUP | WS_CAPTION | WS_VISIBLE,
+                        (screen_x - width) / 2,
+                        (screen_y - height) / 2,
+                        width,
+                        height,
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         module,
@@ -1038,6 +1660,53 @@ mod os {
                         std::io::Error::last_os_error()
                     ));
                 }
+                // SAFETY: plain data, zero is its documented initial state.
+                let mut client: windows_sys::Win32::Foundation::RECT =
+                    unsafe { std::mem::zeroed() };
+                // SAFETY: the window made above and a RECT to fill.
+                unsafe { GetClientRect(window, &mut client) };
+                let margin = scaled(16);
+                // SAFETY: the window made above as parent, and strings that outlive the call.
+                let sentence = unsafe {
+                    CreateWindowExW(
+                        0,
+                        static_class.as_ptr(),
+                        text.as_ptr(),
+                        WS_CHILD | WS_VISIBLE,
+                        margin,
+                        margin,
+                        (client.right - 2 * margin).max(1),
+                        (client.bottom - 2 * margin).max(1),
+                        window,
+                        std::ptr::null_mut(),
+                        module,
+                        std::ptr::null(),
+                    )
+                };
+                // The sentence in the font Windows uses for its own messages.
+                // SAFETY: plain data, zero is its documented initial state.
+                let mut metrics: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+                metrics.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+                // SAFETY: a get action that fills the structure of the size given.
+                let read = unsafe {
+                    SystemParametersInfoW(
+                        SPI_GETNONCLIENTMETRICS,
+                        metrics.cbSize,
+                        (&mut metrics as *mut NONCLIENTMETRICSW).cast(),
+                        0,
+                    )
+                } != 0;
+                let font: Option<HFONT> = if read && !sentence.is_null() {
+                    // SAFETY: the font Windows described; deleted when the window is dropped.
+                    let font = unsafe { CreateFontIndirectW(&metrics.lfMessageFont) };
+                    if !font.is_null() {
+                        // SAFETY: the static control made above and the font made here.
+                        unsafe { SendMessageW(sentence, WM_SETFONT, font as usize, 1) };
+                    }
+                    Some(font).filter(|font| !font.is_null())
+                } else {
+                    None
+                };
                 // The icon group by its resource number, as MAKEINTRESOURCE gives it: the app's,
                 // as this program is the app's window program.
                 let icon_name = dsa_exe_resources::ICON_GROUP_ID as usize as *const u16;
@@ -1052,113 +1721,30 @@ mod os {
                 }
                 // SAFETY: the same window.
                 unsafe { SetForegroundWindow(window) };
-                Ok(OwnerWindow(window))
+                Ok(OwnerWindow(window, font))
             }
         }
 
         impl Drop for OwnerWindow {
             fn drop(&mut self) {
+                use windows_sys::Win32::Graphics::Gdi::DeleteObject;
                 use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
-                // SAFETY: a window this thread made, destroyed once.
+                // SAFETY: a window this thread made, destroyed once with its static control.
                 unsafe { DestroyWindow(self.0) };
+                if let Some(font) = self.1 {
+                    // SAFETY: the font made for the window, no longer used by it.
+                    unsafe { DeleteObject(font) };
+                }
             }
         }
 
-        /// Asks Windows Hello over `window`. `None` when Hello is not set up for the account
-        /// (or not on this computer), and the credential prompt asks instead. The answer is
-        /// waited for while this thread handles its window's messages; Windows' completion of
-        /// the request ends the wait.
-        fn hello(window: HWND, message: &str) -> Option<Checked> {
-            use windows::core::HSTRING;
-            use windows::Security::Credentials::UI::{
-                UserConsentVerificationResult as Verification, UserConsentVerifier,
-                UserConsentVerifierAvailability,
-            };
-            use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
-            use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
-            use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_QUIT,
-            };
-            let available = UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join());
-            match available {
-                Ok(available) if available == UserConsentVerifierAvailability::Available => {}
-                Ok(_) => return None,
-                Err(error) => {
-                    eprintln!("root: Windows Hello cannot be asked, so the credential prompt asks: {error}");
-                    return None;
-                }
-            }
-            let interop = match windows::core::factory::<
-                UserConsentVerifier,
-                IUserConsentVerifierInterop,
-            >() {
-                Ok(interop) => interop,
-                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
-            };
-            // SAFETY: a window of this thread, and a message that outlives the call.
-            let asked: windows::core::Result<IAsyncOperation<Verification>> = unsafe {
-                interop.RequestVerificationForWindowAsync(
-                    windows::Win32::Foundation::HWND(window),
-                    &HSTRING::from(message),
-                )
-            };
-            let operation = match asked {
-                Ok(operation) => operation,
-                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
-            };
-            // SAFETY: a plain query.
-            let thread = unsafe { GetCurrentThreadId() };
-            let done = AsyncOperationCompletedHandler::new(move |_, _| {
-                // SAFETY: a message to this program's own thread, which ends its loop below.
-                unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
-                Ok(())
-            });
-            if let Err(error) = operation.SetCompleted(&done) {
-                return Some(Checked::Unavailable(format!("Windows Hello: {error}")));
-            }
-            loop {
-                // SAFETY: plain data, zero is its documented initial state.
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
-                // SAFETY: a message for any window of this thread; it waits without polling.
-                if unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } <= 0 {
-                    break;
-                }
-                // SAFETY: the message just taken.
-                unsafe {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            let result = match operation.GetResults() {
-                Ok(result) => result,
-                Err(error) => return Some(Checked::Unavailable(format!("Windows Hello: {error}"))),
-            };
-            if result == Verification::Verified {
-                Some(Checked::Passed)
-            } else if result == Verification::NotConfiguredForUser
-                || result == Verification::DeviceNotPresent
-                || result == Verification::DisabledByPolicy
-            {
-                None
-            } else if result == Verification::DeviceBusy {
-                Some(Checked::Unavailable("Windows Hello is busy".to_string()))
-            } else {
-                // Cancelled, or too many tries.
-                Some(Checked::Refused)
-            }
-        }
-
-        /// Asks the account's own Windows credentials, as Windows' credential prompt shows them
-        /// for the signed-in account, checks them with Windows, and passes only when they are
-        /// this program's own account's.
-        fn credentials(window: HWND, caption: &str, message: &str) -> Checked {
+        /// Asks the account's own Windows credentials in Windows' credential prompt, over
+        /// `window`, and returns what was typed, for the service to check. Nothing here checks
+        /// them; the password's copies are wiped.
+        fn credentials(window: HWND, caption: &str, message: &str) -> Result<Credentials, Ended> {
             use windows_sys::Win32::Security::Credentials::{
-                CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
-                CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW,
-            };
-            use windows_sys::Win32::Security::{
-                LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+                CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
+                CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW, CRED_PACK_PROTECTED_CREDENTIALS,
             };
             use windows_sys::Win32::System::Com::CoTaskMemFree;
             let caption = wide(caption);
@@ -1189,23 +1775,24 @@ mod os {
                 )
             };
             if status == ERROR_CANCELLED {
-                return Checked::Refused;
+                return Err(Ended::Refused);
             }
             if status != 0 {
-                return Checked::Unavailable(format!(
+                return Err(Ended::Unavailable(format!(
                     "the credential prompt failed: {}",
                     std::io::Error::from_raw_os_error(status as i32)
-                ));
+                )));
             }
             let mut user = [0u16; 514];
             let mut domain = [0u16; 256];
             let mut password = [0u16; 512];
             let (mut user_len, mut domain_len, mut password_len) = (514u32, 256u32, 512u32);
             // SAFETY: the buffer the prompt gave, of its size, and output buffers of the sizes
-            // given.
+            // given. The protected password is decrypted here, in the account's own session,
+            // as only this account can.
             let unpacked = unsafe {
                 CredUnPackAuthenticationBufferW(
-                    0,
+                    CRED_PACK_PROTECTED_CREDENTIALS,
                     buffer,
                     size,
                     user.as_mut_ptr(),
@@ -1221,62 +1808,39 @@ mod os {
                 std::ptr::write_bytes(buffer.cast::<u8>(), 0, size as usize);
                 CoTaskMemFree(buffer);
             }
-            if !unpacked {
-                clear(&mut password);
-                return Checked::Unavailable("the credentials could not be read".to_string());
-            }
-            // "DOMAIN\name" or "name@domain" as the person typed it, split as Windows splits it.
-            let mut name = [0u16; 514];
-            let mut realm = [0u16; 256];
-            // SAFETY: a NUL-terminated name and buffers of the sizes given.
-            let parsed = unsafe {
-                CredUIParseUserNameW(
-                    user.as_ptr(),
-                    name.as_mut_ptr(),
-                    514,
-                    realm.as_mut_ptr(),
-                    256,
-                )
-            } == 0;
-            let (account, realm_ptr) = if parsed && realm[0] != 0 {
-                (name.as_ptr(), realm.as_ptr())
-            } else {
-                (user.as_ptr(), std::ptr::null())
+            let text_of = |buffer: &[u16]| {
+                let end = buffer
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(buffer.len());
+                String::from_utf16_lossy(&buffer[..end])
             };
-            let mut token: HANDLE = std::ptr::null_mut();
-            // SAFETY: NUL-terminated strings; the token is closed by OwnedHandle.
-            let logged_on = unsafe {
-                LogonUserW(
-                    account,
-                    realm_ptr,
-                    password.as_ptr(),
-                    LOGON32_LOGON_INTERACTIVE,
-                    LOGON32_PROVIDER_DEFAULT,
-                    &mut token,
-                )
-            } != 0;
-            clear(&mut password);
-            if !logged_on {
-                return Checked::Refused;
-            }
-            let token = OwnedHandle(token);
-            let theirs = crate::pipe::token_user_sid(&token);
-            let mine = crate::pipe::current_user_sid();
-            match (theirs, mine) {
-                (Ok(theirs), Ok(mine)) if theirs == mine => Checked::Passed,
-                (Ok(_), Ok(_)) => Checked::Refused,
-                (Err(error), _) | (_, Err(error)) => {
-                    Checked::Unavailable(format!("the account cannot be compared: {error}"))
+            let given = unpacked.then(|| {
+                let end = password
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(password.len());
+                // UTF-8 into a buffer that never grows, so no copy of the password is left
+                // behind in memory a reallocation freed. One UTF-16 unit is at most 3 bytes.
+                let mut typed = Vec::with_capacity(end * 3);
+                for unit in char::decode_utf16(password[..end].iter().copied()) {
+                    let mut utf8 = [0u8; 4];
+                    let unit = unit.unwrap_or(char::REPLACEMENT_CHARACTER);
+                    typed.extend_from_slice(unit.encode_utf8(&mut utf8).as_bytes());
+                    dsa_host_core::owner_proof::wipe(&mut utf8);
                 }
-            }
-        }
-
-        /// Overwrites a password buffer so it does not stay in memory.
-        fn clear(buffer: &mut [u16]) {
-            for unit in buffer.iter_mut() {
-                // SAFETY: a valid element of the buffer; volatile so the write is kept.
+                Credentials {
+                    user: text_of(&user),
+                    domain: text_of(&domain),
+                    password: Password::new(typed),
+                }
+            });
+            for unit in password.iter_mut() {
+                // A volatile write, so the wipe is not optimised away.
+                // SAFETY: a valid element of the buffer.
                 unsafe { std::ptr::write_volatile(unit, 0) };
             }
+            given.ok_or_else(|| Ended::Unavailable("the credentials could not be read".to_string()))
         }
     }
 }

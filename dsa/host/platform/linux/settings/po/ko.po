@@ -2045,3 +2045,9 @@ msgstr "관리자(기본)"
 
 msgid "Only you"
 msgstr "본인만"
+
+msgid "polkit does not record the approving administrator"
+msgstr "polkit이 승인한 관리자를 기록하지 않음"
+
+msgid "This PC's polkit does not record which administrator approved a root request. To record it, lower polkit's log level to INFO, which holds until polkit restarts: {0}"
+msgstr "이 PC의 polkit은 루트 요청을 승인한 관리자를 기록하지 않습니다. 기록하려면 polkit의 로그 수준을 INFO로 낮추세요. polkit이 다시 시작할 때까지 유지됩니다: {0}"

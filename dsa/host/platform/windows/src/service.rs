@@ -627,14 +627,20 @@ pub fn create_user_android(
     // administrator through UAC under the app's own name and icon; each decision goes to this
     // log. While a screen reader runs in the user's session the prompt has longer, as hearing
     // it read out takes longer than reading it; that is asked as each prompt opens.
+    // The owner check runs in the user's session, so the service takes it only as proof it
+    // verifies itself: a Windows Hello signature of its challenge, checked against the
+    // account's public key kept in the service's settings, or the account's credentials,
+    // checked with Windows' logon.
     let reader_sid = sid.to_string();
+    let root_store = settings_store(config);
     session.set_root_approval(Arc::new(
         dsa_host_core::root_approval::RootApproval::new(
             sid,
-            settings_store(config),
+            Arc::clone(&root_store),
             Arc::new(crate::root_approval::UacPrompt::new(sid)),
             dsa_host_core::root_approval::service_log(),
         )
+        .with_owner_keys(Arc::new(crate::root_approval::WindowsOwnerKeys), root_store)
         .with_screen_reader(Arc::new(move || {
             crate::root_approval::screen_reader_running(&reader_sid)
         })),

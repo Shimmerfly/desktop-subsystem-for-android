@@ -174,6 +174,7 @@ pub mod log_file;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
+pub mod owner_proof;
 pub mod passkeys;
 pub mod percent;
 pub mod pin_questions;

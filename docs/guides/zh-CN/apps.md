@@ -338,6 +338,16 @@ DSA 以类似 Linux 电脑上 `sudo` 的方式提供 root：
 每个请求都会记录在服务日志中，包括应用、时间、命令以及是否获得批准。
 关闭此功能后，所有应用都会立即看不到 `su`，无需重启。
 
+### 在 Linux 上（尚未发布）
+
+在 Linux 上，polkit 会询问管理员的密码。polkit 不会告诉 DSA 是哪位管理员批准的，因此只有 polkit 自己写在系统日志中的那一行会写出该管理员。polkit 126 之后的版本以 INFO 级别写入这一行，而 polkit 默认不保留这个级别，因此不会留下批准的管理员的记录。DSA 发现这样的 polkit 时，DSA Settings 中的 **Root access** 项和 `dsa settings` 会说明这一点。要保留记录，请将 polkit 的日志级别降低到 INFO：
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+此设置在 polkit 重新启动前有效。之后可以在 `journalctl -t polkitd` 中看到这些行。
+
 ---
 
 Android 是 Google LLC 的商标。

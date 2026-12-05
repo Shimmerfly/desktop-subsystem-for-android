@@ -317,6 +317,21 @@ a solicitação lista todos eles.
 Cada pedido fica registrado no log do serviço, com o app, o horário, o comando e se foi
 aprovado. Desativar o recurso esconde o `su` de todos os apps de uma vez, sem reiniciar.
 
+### No Linux (ainda não lançado)
+
+No Linux, o polkit pede a senha de um administrador. O polkit não diz ao DSA qual administrador
+aprovou, então só a linha do próprio polkit no log do sistema o nomeia. As versões do polkit depois
+da 126 escrevem essa linha no nível INFO, que o polkit omite por padrão, e assim não fica registro
+do administrador que aprovou. Quando o DSA encontra um polkit assim, o item **Root access** do DSA
+Settings e o `dsa settings` avisam. Para manter o registro, reduza o nível de log do polkit para
+INFO:
+
+```sh
+sudo busctl set-property org.freedesktop.PolicyKit1 /org/freedesktop/LogControl1 org.freedesktop.LogControl1 LogLevel s info
+```
+
+Isso vale até o polkit reiniciar. As linhas ficam então em `journalctl -t polkitd`.
+
 ---
 
 Android é uma marca registrada da Google LLC. Windows é uma marca registrada do grupo de

@@ -32,6 +32,12 @@
 //! turning the whole feature off stops every approval at once, while turning it on applies only
 //! from the next start, as the guest's su is set up at boot.
 //!
+//! Where the owner check runs outside the process that decides (Windows: the app's window
+//! program in the user's session), its "passed" proves nothing, as another program in the same
+//! unlocked session could say it too. There the service takes the owner check only as proof
+//! it verifies itself ([`RootApproval::with_owner_keys`], [`crate::owner_proof`]): a signature
+//! by the account's key of a challenge made for the request, or the account's credentials.
+//!
 //! The prompt is the only part that names a host OS API, so everything here runs and is
 //! tested on every platform with a fake prompt.
 
@@ -45,6 +51,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsa_protocol::control;
 
+use crate::owner_proof::{
+    CredentialGate, KeyStep, OwnerChallenge, OwnerKeys, OwnerProof, OwnerProofs, Verdict,
+};
 use crate::resize_trace::utc_stamp;
 use crate::root_elevation::{AppLevel, Decision, DecisionDenied, Level, Policy};
 use crate::root_requester::{
@@ -1003,6 +1012,29 @@ pub trait ApprovalPrompt: Send + Sync {
         let _ = request;
     }
 
+    /// The owner check as proof ([`crate::owner_proof`]): asks the account's owner to confirm
+    /// it is them, as [`Self::check_owner`] does, and answers `challenge` with the account's
+    /// key or credentials, within `timeout`. Asked instead of [`Self::check_owner`] when the
+    /// service verifies the owner check itself ([`RootApproval::with_owner_keys`]). A platform
+    /// that only answers [`Self::check_owner`] gives no proof, and that bare answer is refused.
+    ///
+    /// A round that makes a key ([`KeyStep::Create`], [`KeyStep::Replace`]) asks the account's
+    /// credentials first and hands them to `gate`, and makes the key only once the gate
+    /// passed them, so the person sees the credential prompt before the key's own dialog.
+    fn prove_owner(
+        &self,
+        request: &ApprovalRequest,
+        challenge: &OwnerChallenge,
+        gate: &CredentialGate,
+        timeout: Duration,
+    ) -> OwnerProof {
+        let _ = (challenge, gate);
+        match self.check_owner(request, timeout) {
+            PromptAnswer::Approved => OwnerProof::Passed,
+            other => OwnerProof::Failed(other),
+        }
+    }
+
     /// The account Android belongs to, as the OS says now, for the log. `None` when the
     /// platform cannot say, and the log names the session's user as the service knows it.
     fn owner(&self) -> Option<Account> {
@@ -1311,6 +1343,47 @@ pub fn ask_step(
     }
 }
 
+/// Asks `prompt` for the owner check of `request` as proof answering `challenge`, with the
+/// round's credential `gate`, on a thread of its own, and waits at most `timeout`, as
+/// [`ask_step`] does: a check that does not answer in time is withdrawn and has timed out; one
+/// whose thread panics could not be shown.
+pub fn ask_proof(
+    prompt: &Arc<dyn ApprovalPrompt>,
+    request: &ApprovalRequest,
+    challenge: &OwnerChallenge,
+    gate: CredentialGate,
+    timeout: Duration,
+) -> OwnerProof {
+    let (tx, rx) = mpsc::channel();
+    let (asked, question, sent) = (Arc::clone(prompt), request.clone(), challenge.clone());
+    let spawned = thread::Builder::new()
+        .name("dsa-owner-check".into())
+        .spawn(move || {
+            let _ = tx.send(asked.prove_owner(&question, &sent, &gate, timeout));
+        });
+    if let Err(why) = spawned {
+        return OwnerProof::Failed(PromptAnswer::Unavailable(format!(
+            "no thread for the owner check: {why}"
+        )));
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(proof) => proof,
+        Err(RecvTimeoutError::Timeout) => {
+            prompt.withdraw_owner_check(request);
+            OwnerProof::Failed(PromptAnswer::TimedOut)
+        }
+        Err(RecvTimeoutError::Disconnected) => OwnerProof::Failed(PromptAnswer::Unavailable(
+            "the owner check ended without an answer".to_string(),
+        )),
+    }
+}
+
+/// Why the owner check did not pass: how it ended, or why its answer was no proof.
+enum OwnerRefusal {
+    Ended(Outcome),
+    NoProof(String),
+}
+
 /// Who approved a request that passed the procedure, for the log.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Approvers {
@@ -1372,6 +1445,10 @@ pub struct RootApproval {
     /// The account's approval mode, read at each request.
     mode: ModeSource,
     prompt: Arc<dyn ApprovalPrompt>,
+    /// The rules that make the owner check proof the service verifies itself, where the
+    /// platform's check runs outside the deciding process; `None` where the platform asks the
+    /// system's own authority directly, whose answer is already verified.
+    owner_proofs: Option<Arc<OwnerProofs>>,
     log: LogLine,
     /// A fixed time for every prompt, which tests set; `None` picks it by [`prompt_timeout`].
     timeout: Option<Duration>,
@@ -1416,6 +1493,7 @@ impl RootApproval {
             levels,
             mode: Arc::new(ApprovalMode::default),
             prompt,
+            owner_proofs: None,
             log,
             timeout: None,
             screen_reader: None,
@@ -1427,6 +1505,20 @@ impl RootApproval {
         };
         approval.restart();
         approval
+    }
+
+    /// Takes the owner check only as proof this service verifies itself
+    /// ([`crate::owner_proof`]): a signature by the account's key of a challenge made for the
+    /// request, or the account's credentials, checked with `keys`, the platform's key
+    /// operations. The accounts' public keys are kept in `store`. A bare answer that the check
+    /// passed is then refused.
+    pub fn with_owner_keys(
+        mut self,
+        keys: Arc<dyn OwnerKeys>,
+        store: Arc<dyn SettingsStore>,
+    ) -> RootApproval {
+        self.owner_proofs = Some(Arc::new(OwnerProofs::new(keys, store)));
+        self
     }
 
     /// Gives every prompt `timeout`, whether or not a screen reader runs, instead of the time
@@ -1684,17 +1776,28 @@ impl RootApproval {
             (outcome.reason_for(step), outcome.how_for(step, timeout))
         };
         let owner_check = |approvers: &mut Approvers, how: String| {
-            let left = left();
-            if left.is_zero() {
+            if left().is_zero() {
                 return Err(timed_out(Step::Owner));
             }
-            let outcome = Outcome::of(ask_step(&self.prompt, request, left, Step::Owner));
-            if outcome != Outcome::Approved {
-                let refused = outcome.owner_how(timeout);
-                return Err((outcome.owner_reason(), joined(&how, &refused)));
+            match self.owner_check(request, deadline) {
+                Ok(proof) => {
+                    approvers.owner = self.owner_shown();
+                    let passed = Outcome::Approved.owner_how(timeout);
+                    let passed = match proof {
+                        Some(proof) => format!("{passed} ({proof})"),
+                        None => passed,
+                    };
+                    Ok(joined(&how, &passed))
+                }
+                Err(OwnerRefusal::Ended(outcome)) => {
+                    let refused = outcome.owner_how(timeout);
+                    Err((outcome.owner_reason(), joined(&how, &refused)))
+                }
+                Err(OwnerRefusal::NoProof(why)) => Err((
+                    Outcome::Denied.owner_reason(),
+                    joined(&how, &format!("refused: {why}")),
+                )),
             }
-            approvers.owner = self.owner_shown();
-            Ok(joined(&how, &outcome.owner_how(timeout)))
         };
         if mode == ApprovalMode::Owner {
             return owner_check(approvers, String::new());
@@ -1725,6 +1828,51 @@ impl RootApproval {
                 } else {
                     Ok(how)
                 }
+            }
+        }
+    }
+
+    /// The owner check of `request`, within `deadline`. Where the service verifies it itself
+    /// ([`Self::with_owner_keys`]), it takes proof: a fresh challenge for the account's key, and
+    /// when the key no longer verifies, one more round that checks the account's credentials
+    /// and replaces the key. The account's first key, too, is made only after its credentials
+    /// passed the round's gate. `Ok` says how the owner proved it, when by proof.
+    fn owner_check(
+        &self,
+        request: &ApprovalRequest,
+        deadline: Instant,
+    ) -> Result<Option<String>, OwnerRefusal> {
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let Some(proofs) = &self.owner_proofs else {
+            // The platform asked the system's own authority directly: its answer is verified.
+            let outcome = Outcome::of(ask_step(&self.prompt, request, left(), Step::Owner));
+            return match outcome {
+                Outcome::Approved => Ok(None),
+                other => Err(OwnerRefusal::Ended(other)),
+            };
+        };
+        let unavailable = |why: String| OwnerRefusal::Ended(Outcome::Unavailable(why));
+        let mut step = proofs.first_step(&self.user).map_err(unavailable)?;
+        loop {
+            let left = left();
+            if left.is_zero() {
+                return Err(OwnerRefusal::Ended(Outcome::TimedOut));
+            }
+            let challenge = proofs
+                .issue(&self.user, request, step, deadline)
+                .map_err(unavailable)?;
+            let gate = CredentialGate::new(proofs, &self.user, &challenge);
+            let proof = ask_proof(&self.prompt, request, &challenge, gate, left);
+            match proofs.verify(&self.user, &challenge, proof) {
+                Verdict::Passed(how) => return Ok(Some(how)),
+                Verdict::Replace if step == KeyStep::Sign => step = KeyStep::Replace,
+                Verdict::Replace => {
+                    return Err(OwnerRefusal::NoProof(
+                        "the owner check's key does not verify".to_string(),
+                    ))
+                }
+                Verdict::Refused(why) => return Err(OwnerRefusal::NoProof(why)),
+                Verdict::Failed(answer) => return Err(OwnerRefusal::Ended(Outcome::of(answer))),
             }
         }
     }

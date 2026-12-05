@@ -540,13 +540,38 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, mode);
         Err("this service keeps no root approval mode".into())
     }
+    /// The public key of `user`'s owner check (the account's own key, which only its owner can
+    /// have sign), as it was registered at the account's first owner check; `None` before
+    /// that.
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        let _ = user;
+        Ok(None)
+    }
+    /// Registers the public key of `user`'s owner check, or forgets it with `None`.
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let _ = (user, key);
+        Err("this service keeps no owner check keys".into())
+    }
 }
 
-/// An account's stored root approval mode, kept per user in
-/// `<dir>/users/<user>.root-approval.json` while it is not the default.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An account's stored root approval state, kept per user in
+/// `<dir>/users/<user>.root-approval.json` while it is not the default: the approval mode, and
+/// the public key of the account's owner check once it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct RootApprovalFile {
     mode: String,
+    /// The owner check's public key, as hex; empty until the account's first owner check.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    owner_key: String,
+}
+
+impl RootApprovalFile {
+    /// Whether the file says nothing beyond the defaults, so it need not be kept.
+    fn is_default(&self) -> bool {
+        self.owner_key.is_empty()
+            && crate::root_approval::ApprovalMode::from_code(&self.mode)
+                .is_none_or(|mode| mode == crate::root_approval::ApprovalMode::Admin)
+    }
 }
 
 /// One app's stored root elevation level: the package and its level ("off", "ask" or
@@ -1003,20 +1028,53 @@ impl SettingsStore for FileSettings {
     ) -> Result<(), String> {
         let file = self.root_approval_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        if mode == crate::root_approval::ApprovalMode::Admin {
-            return match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            };
-        }
-        write_json(
-            &file,
-            &RootApprovalFile {
-                mode: mode.code().to_string(),
-            },
-        )
+        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
+        stored.mode = mode.code().to_string();
+        keep_root_approval_file(&file, &stored)
     }
+
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stored) = read_json::<RootApprovalFile>(&file)? else {
+            return Ok(None);
+        };
+        if stored.owner_key.is_empty() {
+            return Ok(None);
+        }
+        crate::hex::decode(&stored.owner_key)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "{} holds an owner check key that is not hex",
+                    file.display()
+                )
+            })
+    }
+
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let file = self.root_approval_file(user)?;
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
+        if stored.mode.is_empty() {
+            stored.mode = crate::root_approval::ApprovalMode::Admin.code().to_string();
+        }
+        stored.owner_key = key.map(crate::hex::encode).unwrap_or_default();
+        keep_root_approval_file(&file, &stored)
+    }
+}
+
+/// Writes an account's root approval state to `file`, or removes the file when the state is
+/// all defaults.
+fn keep_root_approval_file(file: &Path, stored: &RootApprovalFile) -> Result<(), String> {
+    if stored.is_default() {
+        return match std::fs::remove_file(file) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("removing {}: {e}", file.display())),
+        };
+    }
+    write_json(file, stored)
 }
 
 /// Sets `package`'s level among `apps`. The adb shell item is kept only while it differs from
@@ -1049,6 +1107,7 @@ pub struct MemorySettings {
     widevine: Mutex<std::collections::HashMap<String, WidevinePackage>>,
     root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
     root_approval: Mutex<std::collections::HashMap<String, crate::root_approval::ApprovalMode>>,
+    root_owner_keys: Mutex<std::collections::HashMap<String, Vec<u8>>>,
 }
 
 impl SettingsStore for MemorySettings {
@@ -1247,6 +1306,27 @@ impl SettingsStore for MemorySettings {
         } else {
             all.insert(user.to_string(), mode);
         }
+        Ok(())
+    }
+
+    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .root_owner_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .cloned())
+    }
+
+    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
+        let mut all = self
+            .root_owner_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match key {
+            Some(key) => all.insert(user.to_string(), key.to_vec()),
+            None => all.remove(user),
+        };
         Ok(())
     }
 }

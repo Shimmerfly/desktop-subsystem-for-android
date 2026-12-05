@@ -482,6 +482,9 @@ struct Switches {
     root_elevation: Switch,
     root_approval: Combo,
     root_restart: adw::ActionRow,
+    /// Says this computer's polkit keeps no record of the approving administrator, and how
+    /// to turn the record on; shown only when the service says so.
+    root_record: adw::ActionRow,
     root_log: adw::ActionRow,
     /// Root elevation as the page first read it, to tell when a change waits for the next
     /// start of Android.
@@ -743,6 +746,12 @@ Switching to Only you needs an administrator's approval once; switching back nee
     );
     root_restart.set_visible(false);
     root_group.add(&root_restart);
+    // Shown when the service read from polkit that it keeps no record of the approving
+    // administrator; the subtitle has the command that turns the record on, to copy.
+    let root_record = action_row("", "");
+    root_record.set_subtitle_selectable(true);
+    root_record.set_visible(false);
+    root_group.add(&root_record);
     let root_log = link_row(
         &tr("Where requests are recorded"),
         &view::root_log_text(None),
@@ -868,6 +877,7 @@ Switching to Only you needs an administrator's approval once; switching back nee
         root_elevation,
         root_approval,
         root_restart,
+        root_record,
         root_log,
         root_at_start: Cell::new(None),
     });
@@ -1506,6 +1516,14 @@ fn apply(s: &Switches, now: &Settings) {
         s.root_at_start.get(),
         now.root_elevation,
     ));
+    match view::root_record_notice(now.root_approver_unrecorded) {
+        Some((title, subtitle)) => {
+            s.root_record.set_title(&title);
+            s.root_record.set_subtitle(&subtitle);
+            s.root_record.set_visible(true);
+        }
+        None => s.root_record.set_visible(false),
+    }
     s.root_log
         .set_subtitle(&view::root_log_text(now.log_dir.as_deref()));
 }

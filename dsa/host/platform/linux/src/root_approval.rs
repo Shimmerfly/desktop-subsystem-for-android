@@ -513,6 +513,12 @@ impl<A: Authority> ApprovalPrompt for PolkitPrompt<A> {
         self.authority.cancel(&cancellation_id(self.uid, request));
     }
 
+    /// The owner check is polkit's `auth_self`, which the service asks of polkitd itself over
+    /// the system bus. polkitd has its agent authenticate the session's user and answers the
+    /// service directly, so its answer is already verified: no program in the user's session
+    /// can stand in for it. That is why the Linux host needs no key and no challenge of its own
+    /// (the core's owner proofs stay off here), unlike Windows and macOS, whose owner checks
+    /// run outside the deciding process or through a key store.
     fn check_owner(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
         let session = match self.session() {
             Ok(session) => session,

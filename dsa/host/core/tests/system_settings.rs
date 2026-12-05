@@ -1235,3 +1235,43 @@ fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_gam
     battery(&mut changes, 20);
     host.end();
 }
+
+#[test]
+fn fr35_the_settings_say_when_polkit_does_not_record_the_approving_admin() {
+    use dsa_host_core::ui_language::UiLanguage;
+    use dsa_host_core::ui_text::root_approval::{
+        approver_unrecorded_notice, approver_unrecorded_words, POLKIT_INFO_COMMAND,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let android = Arc::new(Following::default());
+    let unrecorded = Arc::new(AtomicBool::new(true));
+    let (listener, mut connector) = local::pair();
+    let androids = Arc::new(PerUser::new(move |_: &str| {
+        Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
+    }));
+    let read = Arc::clone(&unrecorded);
+    let service = HostApiService::new(androids, "test service")
+        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
+        .with_approver_record(Arc::new(move || read.load(Ordering::Relaxed)));
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    // A polkit after 126: the settings say the approver goes unrecorded.
+    assert!(client.settings().unwrap().root_approver_unrecorded);
+    // polkit was upgraded or its version read again: the next read says what holds now.
+    unrecorded.store(false, Ordering::Relaxed);
+    assert!(!client.settings().unwrap().root_approver_unrecorded);
+
+    // The notice says what is missing and how to turn the record on, in every language.
+    let dash = char::from_u32(0x2014).unwrap();
+    for language in UiLanguage::ALL {
+        let words = approver_unrecorded_words(language);
+        assert!(words.contains("{command}"), "{language:?}");
+        assert!(words.contains("polkit"), "{language:?}");
+        assert!(words.contains("INFO"), "{language:?}");
+        let notice = approver_unrecorded_notice(language);
+        assert!(notice.contains(POLKIT_INFO_COMMAND), "{language:?}");
+        assert!(!notice.contains('{'), "{language:?}: {notice}");
+        assert!(!notice.contains(dash), "{language:?}: {notice}");
+    }
+    assert!(POLKIT_INFO_COMMAND.contains("LogLevel s info"));
+}
