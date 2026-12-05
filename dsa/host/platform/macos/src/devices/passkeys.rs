@@ -16,9 +16,8 @@
 //! Which ceremonies the Mac can perform, and what its outcome means, are the plain rules of
 //! [`super::passkey_ceremonies`].
 
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use dsa_host_core::passkeys::follower::Cancel;
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
@@ -27,7 +26,7 @@ use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, Sel};
 use objc2::sel;
 
-use super::passkey_ceremonies::{mac_client_data, result_of, MacClientData, MacOutcome};
+use super::passkey_ceremonies::{await_prompt, mac_client_data, MacClientData, MacOutcome};
 use crate::objc::{
     bytes_of, class, ns_data, ns_string, on_main, string_of, CGPoint, CGRect, CGSize,
 };
@@ -45,9 +44,6 @@ const SAME_ORIGIN_WITH_ANCESTORS: isize = 2;
 /// `NSWindowStyleMaskTitled | NSWindowStyleMaskClosable`, `NSBackingStoreBuffered`.
 const STYLE: usize = 1 | 2;
 const BACKING_BUFFERED: usize = 2;
-
-/// How long a canceled prompt may take to say it ended.
-const CANCEL_WAIT: Duration = Duration::from_secs(5);
 
 /// A ceremony under way: its controller and window (owned, as raw pointers, so the list can
 /// be shared), and where its outcome goes.
@@ -465,30 +461,12 @@ pub fn perform(id: u64, ceremony: Ceremony, withdrawal: &Cancel) -> CeremonyResu
         Ok(Err(refused)) => return refused,
         Err(_) => return CeremonyResult::Failed("the passkey prompt could not start".into()),
     }
-    // A withdrawal cancels the prompt from the thread that withdraws it, and the prompt's end
-    // is the outcome waited for below: nothing here looks at the request on a timer.
-    if !withdrawal.while_running(Box::new(move || cancel(id))) {
-        cancel(id);
-    }
-    let canceled =
-        || CeremonyResult::Canceled("the request was withdrawn or its time ran out".into());
-    let result = match outcome.recv_timeout(ceremony.wait()) {
-        // The prompt ended because it was canceled here.
-        Ok(MacOutcome::Error { .. }) if withdrawal.is_withdrawn() => canceled(),
-        Ok(outcome) => result_of(&ceremony, outcome),
-        Err(RecvTimeoutError::Disconnected) => {
-            CeremonyResult::Failed("the passkey prompt went away".into())
-        }
-        Err(RecvTimeoutError::Timeout) => {
-            // The relying party's time ran out: the prompt is canceled and given a while to
-            // say it ended.
-            cancel(id);
-            match outcome.recv_timeout(CANCEL_WAIT) {
-                Ok(MacOutcome::Error { .. }) | Err(_) => canceled(),
-                Ok(outcome) => result_of(&ceremony, outcome),
-            }
-        }
-    };
+    let result = await_prompt(
+        &ceremony,
+        withdrawal,
+        move || cancel(id),
+        |wait| outcome.recv_timeout(wait),
+    );
     finish(id);
     result
 }
