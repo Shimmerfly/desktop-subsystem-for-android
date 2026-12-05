@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -1028,10 +1027,6 @@ fn offer_image(offer: &crate::model::WidgetOffer) -> gtk::Image {
     png_image(&[], if themed { &icon } else { "view-grid-symbolic" }, 48)
 }
 
-/// How long the watch of the placed widgets waits before it starts again after it ended, as
-/// it does when Android stops.
-const WIDGETS_RETRY: Duration = Duration::from_secs(5);
-
 /// The widgets on the desktop and the ones the apps offer. While the page is shown it watches
 /// the placed widgets, so one placed, moved, resized or removed elsewhere (its own menu on the
 /// desktop, `dsa`) shows here at once.
@@ -1197,95 +1192,97 @@ pub fn widgets(ctx: &Shared) -> gtk::Widget {
 }
 
 /// The watch of the placed widgets while `root` is shown: each change reported reads the page
-/// again, and a watch that ends starts again after [`WIDGETS_RETRY`].
+/// again as it comes (a worker waits for the next line). A watch that ends, as it does when
+/// Android stops, starts again when the service's watch of the status says a status (the
+/// service listens again, or Android's state changed), not on a timer.
 fn watch_widgets(root: &gtk::Box, reload: Hook) {
-    type Watching = Option<(
-        std::process::Child,
-        std::sync::mpsc::Receiver<Result<String, crate::api::Failure>>,
-    )>;
-    let watching: Rc<RefCell<Watching>> = Rc::default();
-    let retry_at: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
-    let start = {
-        let watching = watching.clone();
+    let watching: Rc<RefCell<Option<std::process::Child>>> = Rc::default();
+    // Each watch has its own number; a page left or a watch replaced ends the old one's lines.
+    let current = Rc::new(Cell::new(0u64));
+    // A watch ended on its own and waits for the next status.
+    let waiting = Rc::new(Cell::new(false));
+    let start: Rc<dyn Fn()> = {
+        let (watching, current, waiting) = (watching.clone(), current.clone(), waiting.clone());
         Rc::new(move || {
             if watching.borrow().is_some() {
                 return;
             }
+            waiting.set(false);
             let (sender, lines) = std::sync::mpsc::channel();
             let args: Vec<String> = crate::model::WIDGETS_WATCH
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect();
-            if let Ok(child) = crate::api::spawn_lines(&args, sender) {
-                *watching.borrow_mut() = Some((child, lines));
-            }
-        })
-    };
-    let stop = {
-        let watching = watching.clone();
-        Rc::new(move || {
-            if let Some((mut child, _)) = watching.borrow_mut().take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        })
-    };
-    {
-        let start = start.clone();
-        root.connect_map(move |_| start());
-    }
-    {
-        let stop = stop.clone();
-        root.connect_unmap(move |_| stop());
-    }
-    let root_weak = root.downgrade();
-    glib::timeout_add_local(Duration::from_millis(500), move || {
-        let Some(root) = root_weak.upgrade() else {
-            stop();
-            return glib::ControlFlow::Break;
-        };
-        let mut changed = false;
-        let mut ended = false;
-        if let Some((_, lines)) = watching.borrow().as_ref() {
-            loop {
-                match lines.try_recv() {
+            let Ok(child) = crate::api::spawn_lines(&args, sender) else {
+                waiting.set(true);
+                return;
+            };
+            *watching.borrow_mut() = Some(child);
+            let number = current.get().wrapping_add(1);
+            current.set(number);
+            let reload = reload.clone();
+            let (still, ended_current) = (current.clone(), current.clone());
+            let (watching, waiting) = (watching.clone(), waiting.clone());
+            on_batches(
+                lines,
+                move |batch| {
+                    if still.get() != number {
+                        return false;
+                    }
                     // The first line lists the widgets the page has just read.
-                    Ok(Ok(line)) => {
-                        changed |= matches!(
-                            crate::model::WidgetChange::read(&line),
+                    let changed = batch.iter().any(|line| {
+                        matches!(
+                            line.as_ref()
+                                .ok()
+                                .and_then(|line| crate::model::WidgetChange::read(line)),
                             Some(
                                 crate::model::WidgetChange::Placed(_)
                                     | crate::model::WidgetChange::Removed(_)
                             )
                         )
+                    });
+                    if changed {
+                        if let Some(reload) = reload.borrow().clone() {
+                            reload();
+                        }
                     }
-                    Ok(Err(_)) => {}
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        ended = true;
-                        break;
+                    true
+                },
+                move || {
+                    if ended_current.get() == number {
+                        if let Some(mut child) = watching.borrow_mut().take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                        waiting.set(true);
                     }
-                }
+                },
+            );
+        })
+    };
+    let stop = {
+        let (watching, current, waiting) = (watching.clone(), current.clone(), waiting.clone());
+        move || {
+            current.set(current.get().wrapping_add(1));
+            waiting.set(false);
+            if let Some(mut child) = watching.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
-        if ended {
-            stop();
-            retry_at.set(Some(std::time::Instant::now() + WIDGETS_RETRY));
+    };
+    {
+        let start = start.clone();
+        root.connect_map(move |_| start());
+    }
+    root.connect_unmap(move |_| stop());
+    let shown = root.downgrade();
+    follow_status(root, move |news| {
+        if matches!(news, News::Status(_))
+            && waiting.get()
+            && shown.upgrade().is_some_and(|root| root.is_mapped())
+        {
+            start();
         }
-        if root.is_mapped() && watching.borrow().is_none() {
-            match retry_at.get() {
-                Some(at) if std::time::Instant::now() < at => {}
-                _ => {
-                    retry_at.set(None);
-                    start();
-                }
-            }
-        }
-        if changed {
-            if let Some(reload) = reload.borrow().clone() {
-                reload();
-            }
-        }
-        glib::ControlFlow::Continue
     });
 }

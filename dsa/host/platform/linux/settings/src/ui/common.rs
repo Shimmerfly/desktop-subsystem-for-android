@@ -743,3 +743,37 @@ pub fn live(widget: &impl IsA<gtk::Widget>, tick: Rc<dyn Fn()>) {
         update(widget);
     });
 }
+
+/// Hands what `items` carries to `batch` on the main thread as it comes. A worker waits for
+/// the next item, so nothing is looked at while nothing comes, and `batch` gets it with
+/// everything queued behind it: a busy source costs one call per wake, not one per item.
+/// `batch` returns false to stop listening. When every sender is gone, `ended` runs.
+pub fn on_batches<T: Send + 'static>(
+    items: std::sync::mpsc::Receiver<T>,
+    batch: impl Fn(Vec<T>) -> bool + 'static,
+    ended: impl FnOnce() + 'static,
+) {
+    glib::spawn_future_local(async move {
+        let mut items = items;
+        loop {
+            let waited = gio::spawn_blocking(move || {
+                let first = items.recv();
+                (items, first)
+            })
+            .await;
+            let Ok((back, first)) = waited else {
+                return;
+            };
+            items = back;
+            let Ok(first) = first else {
+                ended();
+                return;
+            };
+            let mut all = vec![first];
+            all.extend(items.try_iter());
+            if !batch(all) {
+                return;
+            }
+        }
+    });
+}
