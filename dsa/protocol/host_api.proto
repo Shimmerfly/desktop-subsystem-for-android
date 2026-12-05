@@ -549,6 +549,43 @@ message LanguageServiceFrame {
 // connection lasts across restarts of the Android.
 message ServeBluetooth {}
 
+// The sensor buffer lender (Linux): a socket of its own beside the local API's
+// (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
+// IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
+// and setting a buffer up (its scan elements, its trigger, its rate, turning it on) needs root,
+// while the user's device lender runs as the user. So the service sets it up and hands the
+// device node over, open for reading, and the user's lender waits on it.
+//
+// After the handshake the client sends OpenSensorBuffer. The service answers
+// SensorBufferOpened, with the device node's descriptor on that frame, or SensorBufferRefused,
+// and then closes the connection. After SensorBufferOpened the client may send
+// SetSensorBufferRate, which the service does not answer. When the connection ends the service
+// turns the buffer off, so the sensor powers down.
+message OpenSensorBuffer {
+  // The device's folder under /sys/bus/iio/devices: "iio:device" and its number.
+  string device = 1;
+  // The scan elements to capture, by their names without "_en", such as "in_magn_x". Every
+  // other scan element of the device is turned off.
+  repeated string channels = 2;
+  // About how often a sample is wanted, in microseconds, for a device with a sampling
+  // frequency; 0 leaves the device's own.
+  uint32 interval_us = 3;
+}
+
+// The buffer is on; this frame carries the device node's descriptor.
+message SensorBufferOpened {}
+
+// Why the buffer was not lent: the device has no buffer, another program uses it, or it
+// refused to start. A sentence a person can act on.
+message SensorBufferRefused {
+  string detail = 1;
+}
+
+// A new rate for the lent buffer, as OpenSensorBuffer's interval_us.
+message SetSensorBufferRate {
+  uint32 interval_us = 1;
+}
+
 // One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
 // serves Bluetooth. The service checks each one the client sends is a message the host sends
 // and passes it on unchanged, so the messages are defined once, where the Android reads them.
@@ -3517,5 +3554,9 @@ message Envelope {
     PasskeyCeremonyWithdrawn passkey_ceremony_withdrawn = 641;
     AppAudio app_audio = 660;
     BluetoothServiceFrame bluetooth_service_frame = 800;
+    OpenSensorBuffer open_sensor_buffer = 820;
+    SensorBufferOpened sensor_buffer_opened = 821;
+    SensorBufferRefused sensor_buffer_refused = 822;
+    SetSensorBufferRate set_sensor_buffer_rate = 823;
   }
 }
