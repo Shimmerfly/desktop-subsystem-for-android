@@ -179,6 +179,7 @@ pub mod power;
 pub mod power_hints;
 pub mod print;
 pub mod print_follower;
+pub mod print_region;
 pub mod queue;
 pub mod render_gpu;
 pub mod renderer;

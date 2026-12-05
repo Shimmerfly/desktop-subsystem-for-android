@@ -177,6 +177,7 @@ fn config() -> MacVmConfig {
         console_log: None,
         network: true,
         mac_address: Some(mac_address_for("uid:501")),
+        print_memory: None,
         listen_ports: vec![5000],
     }
 }

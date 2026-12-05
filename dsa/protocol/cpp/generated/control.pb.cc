@@ -3334,20 +3334,26 @@ struct DiagnosticsDoneDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DiagnosticsDoneDefaultTypeInternal _DiagnosticsDone_default_instance_;
+PROTOBUF_CONSTEXPR PrintPageRange::PrintPageRange(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.first_)*/0u
+  , /*decltype(_impl_.last_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct PrintPageRangeDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR PrintPageRangeDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~PrintPageRangeDefaultTypeInternal() {}
+  union {
+    PrintPageRange _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintPageRangeDefaultTypeInternal _PrintPageRange_default_instance_;
 PROTOBUF_CONSTEXPR PrintJob::PrintJob(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.app_label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.document_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.job_id_)*/0u
-  , /*decltype(_impl_.page_count_)*/0u
-  , /*decltype(_impl_.size_)*/uint64_t{0u}
-  , /*decltype(_impl_.copies_)*/0u
-  , /*decltype(_impl_.color_)*/false
-  , /*decltype(_impl_.duplex_)*/false
-  , /*decltype(_impl_.landscape_)*/false
-  , /*decltype(_impl_.media_width_mils_)*/0u
-  , /*decltype(_impl_.media_height_mils_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct PrintJobDefaultTypeInternal {
   PROTOBUF_CONSTEXPR PrintJobDefaultTypeInternal()
@@ -3358,11 +3364,55 @@ struct PrintJobDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintJobDefaultTypeInternal _PrintJob_default_instance_;
+PROTOBUF_CONSTEXPR PrintLayout::PrintLayout(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.pages_)*/{}
+  , /*decltype(_impl_.job_id_)*/0u
+  , /*decltype(_impl_.layout_id_)*/0u
+  , /*decltype(_impl_.media_width_mils_)*/0u
+  , /*decltype(_impl_.media_height_mils_)*/0u
+  , /*decltype(_impl_.landscape_)*/false
+  , /*decltype(_impl_.color_)*/false
+  , /*decltype(_impl_.preview_)*/false
+  , /*decltype(_impl_.duplex_)*/0
+  , /*decltype(_impl_.region_id_)*/uint64_t{0u}
+  , /*decltype(_impl_.slot_offset_)*/uint64_t{0u}
+  , /*decltype(_impl_.slot_length_)*/uint64_t{0u}
+  , /*decltype(_impl_.dpi_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct PrintLayoutDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR PrintLayoutDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~PrintLayoutDefaultTypeInternal() {}
+  union {
+    PrintLayout _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintLayoutDefaultTypeInternal _PrintLayout_default_instance_;
+PROTOBUF_CONSTEXPR PrintDocument::PrintDocument(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.written_)*/{}
+  , /*decltype(_impl_.job_id_)*/0u
+  , /*decltype(_impl_.layout_id_)*/0u
+  , /*decltype(_impl_.size_)*/uint64_t{0u}
+  , /*decltype(_impl_.page_count_)*/0u
+  , /*decltype(_impl_.in_slot_)*/false
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct PrintDocumentDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR PrintDocumentDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~PrintDocumentDefaultTypeInternal() {}
+  union {
+    PrintDocument _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintDocumentDefaultTypeInternal _PrintDocument_default_instance_;
 PROTOBUF_CONSTEXPR PrintJobChunk::PrintJobChunk(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.data_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.offset_)*/uint64_t{0u}
   , /*decltype(_impl_.job_id_)*/0u
+  , /*decltype(_impl_.layout_id_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct PrintJobChunkDefaultTypeInternal {
   PROTOBUF_CONSTEXPR PrintJobChunkDefaultTypeInternal()
@@ -3373,6 +3423,21 @@ struct PrintJobChunkDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintJobChunkDefaultTypeInternal _PrintJobChunk_default_instance_;
+PROTOBUF_CONSTEXPR PrintLayoutFailed::PrintLayoutFailed(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.message_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.job_id_)*/0u
+  , /*decltype(_impl_.layout_id_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct PrintLayoutFailedDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR PrintLayoutFailedDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~PrintLayoutFailedDefaultTypeInternal() {}
+  union {
+    PrintLayoutFailed _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintLayoutFailedDefaultTypeInternal _PrintLayoutFailed_default_instance_;
 PROTOBUF_CONSTEXPR PrintJobCancel::PrintJobCancel(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.job_id_)*/0u
@@ -6592,6 +6657,61 @@ bool PrintOutcome_Parse(
       PrintOutcome_entries, 4, name, &int_value);
   if (success) {
     *value = static_cast<PrintOutcome>(int_value);
+  }
+  return success;
+}
+bool PrintDuplex_IsValid(int value) {
+  switch (value) {
+    case 0:
+    case 1:
+    case 2:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> PrintDuplex_strings[3] = {};
+
+static const char PrintDuplex_names[] =
+  "PRINT_DUPLEX_LONG_EDGE"
+  "PRINT_DUPLEX_NONE"
+  "PRINT_DUPLEX_SHORT_EDGE";
+
+static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry PrintDuplex_entries[] = {
+  { {PrintDuplex_names + 0, 22}, 1 },
+  { {PrintDuplex_names + 22, 17}, 0 },
+  { {PrintDuplex_names + 39, 23}, 2 },
+};
+
+static const int PrintDuplex_entries_by_number[] = {
+  1, // 0 -> PRINT_DUPLEX_NONE
+  0, // 1 -> PRINT_DUPLEX_LONG_EDGE
+  2, // 2 -> PRINT_DUPLEX_SHORT_EDGE
+};
+
+const std::string& PrintDuplex_Name(
+    PrintDuplex value) {
+  static const bool dummy =
+      ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
+          PrintDuplex_entries,
+          PrintDuplex_entries_by_number,
+          3, PrintDuplex_strings);
+  (void) dummy;
+  int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
+      PrintDuplex_entries,
+      PrintDuplex_entries_by_number,
+      3, value);
+  return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
+                     PrintDuplex_strings[idx].get();
+}
+bool PrintDuplex_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PrintDuplex* value) {
+  int int_value;
+  bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
+      PrintDuplex_entries, 3, name, &int_value);
+  if (success) {
+    *value = static_cast<PrintDuplex>(int_value);
   }
   return success;
 }
@@ -66230,6 +66350,219 @@ std::string DiagnosticsDone::GetTypeName() const {
 
 // ===================================================================
 
+class PrintPageRange::_Internal {
+ public:
+};
+
+PrintPageRange::PrintPageRange(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.PrintPageRange)
+}
+PrintPageRange::PrintPageRange(const PrintPageRange& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  PrintPageRange* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.first_){}
+    , decltype(_impl_.last_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.first_, &from._impl_.first_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.last_) -
+    reinterpret_cast<char*>(&_impl_.first_)) + sizeof(_impl_.last_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintPageRange)
+}
+
+inline void PrintPageRange::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.first_){0u}
+    , decltype(_impl_.last_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+PrintPageRange::~PrintPageRange() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.PrintPageRange)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void PrintPageRange::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void PrintPageRange::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void PrintPageRange::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.PrintPageRange)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.first_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.last_) -
+      reinterpret_cast<char*>(&_impl_.first_)) + sizeof(_impl_.last_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* PrintPageRange::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint32 first = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.first_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 last = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.last_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* PrintPageRange::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.PrintPageRange)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint32 first = 1;
+  if (this->_internal_first() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_first(), target);
+  }
+
+  // uint32 last = 2;
+  if (this->_internal_last() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_last(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.PrintPageRange)
+  return target;
+}
+
+size_t PrintPageRange::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.PrintPageRange)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // uint32 first = 1;
+  if (this->_internal_first() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_first());
+  }
+
+  // uint32 last = 2;
+  if (this->_internal_last() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_last());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void PrintPageRange::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const PrintPageRange*>(
+      &from));
+}
+
+void PrintPageRange::MergeFrom(const PrintPageRange& from) {
+  PrintPageRange* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.PrintPageRange)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_first() != 0) {
+    _this->_internal_set_first(from._internal_first());
+  }
+  if (from._internal_last() != 0) {
+    _this->_internal_set_last(from._internal_last());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void PrintPageRange::CopyFrom(const PrintPageRange& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.PrintPageRange)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool PrintPageRange::IsInitialized() const {
+  return true;
+}
+
+void PrintPageRange::InternalSwap(PrintPageRange* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PrintPageRange, _impl_.last_)
+      + sizeof(PrintPageRange::_impl_.last_)
+      - PROTOBUF_FIELD_OFFSET(PrintPageRange, _impl_.first_)>(
+          reinterpret_cast<char*>(&_impl_.first_),
+          reinterpret_cast<char*>(&other->_impl_.first_));
+}
+
+std::string PrintPageRange::GetTypeName() const {
+  return "dsa.control.v1.PrintPageRange";
+}
+
+
+// ===================================================================
+
 class PrintJob::_Internal {
  public:
 };
@@ -66248,14 +66581,6 @@ PrintJob::PrintJob(const PrintJob& from)
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.document_name_){}
     , decltype(_impl_.job_id_){}
-    , decltype(_impl_.page_count_){}
-    , decltype(_impl_.size_){}
-    , decltype(_impl_.copies_){}
-    , decltype(_impl_.color_){}
-    , decltype(_impl_.duplex_){}
-    , decltype(_impl_.landscape_){}
-    , decltype(_impl_.media_width_mils_){}
-    , decltype(_impl_.media_height_mils_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -66283,9 +66608,7 @@ PrintJob::PrintJob(const PrintJob& from)
     _this->_impl_.document_name_.Set(from._internal_document_name(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.job_id_, &from._impl_.job_id_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.media_height_mils_) -
-    reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.media_height_mils_));
+  _this->_impl_.job_id_ = from._impl_.job_id_;
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintJob)
 }
 
@@ -66298,14 +66621,6 @@ inline void PrintJob::SharedCtor(
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.document_name_){}
     , decltype(_impl_.job_id_){0u}
-    , decltype(_impl_.page_count_){0u}
-    , decltype(_impl_.size_){uint64_t{0u}}
-    , decltype(_impl_.copies_){0u}
-    , decltype(_impl_.color_){false}
-    , decltype(_impl_.duplex_){false}
-    , decltype(_impl_.landscape_){false}
-    , decltype(_impl_.media_width_mils_){0u}
-    , decltype(_impl_.media_height_mils_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.package_name_.InitDefault();
@@ -66351,9 +66666,7 @@ void PrintJob::Clear() {
   _impl_.package_name_.ClearToEmpty();
   _impl_.app_label_.ClearToEmpty();
   _impl_.document_name_.ClearToEmpty();
-  ::memset(&_impl_.job_id_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.media_height_mils_) -
-      reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.media_height_mils_));
+  _impl_.job_id_ = 0u;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -66398,70 +66711,6 @@ const char* PrintJob::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
-        } else
-          goto handle_unusual;
-        continue;
-      // uint64 size = 5;
-      case 5:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
-          _impl_.size_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // uint32 page_count = 6;
-      case 6:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
-          _impl_.page_count_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // uint32 copies = 7;
-      case 7:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 56)) {
-          _impl_.copies_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // bool color = 8;
-      case 8:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 64)) {
-          _impl_.color_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // bool duplex = 9;
-      case 9:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
-          _impl_.duplex_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // bool landscape = 10;
-      case 10:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 80)) {
-          _impl_.landscape_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // uint32 media_width_mils = 11;
-      case 11:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 88)) {
-          _impl_.media_width_mils_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // uint32 media_height_mils = 12;
-      case 12:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 96)) {
-          _impl_.media_height_mils_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
-          CHK_(ptr);
         } else
           goto handle_unusual;
         continue;
@@ -66530,54 +66779,6 @@ uint8_t* PrintJob::_InternalSerialize(
         4, this->_internal_document_name(), target);
   }
 
-  // uint64 size = 5;
-  if (this->_internal_size() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(5, this->_internal_size(), target);
-  }
-
-  // uint32 page_count = 6;
-  if (this->_internal_page_count() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(6, this->_internal_page_count(), target);
-  }
-
-  // uint32 copies = 7;
-  if (this->_internal_copies() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(7, this->_internal_copies(), target);
-  }
-
-  // bool color = 8;
-  if (this->_internal_color() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteBoolToArray(8, this->_internal_color(), target);
-  }
-
-  // bool duplex = 9;
-  if (this->_internal_duplex() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteBoolToArray(9, this->_internal_duplex(), target);
-  }
-
-  // bool landscape = 10;
-  if (this->_internal_landscape() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteBoolToArray(10, this->_internal_landscape(), target);
-  }
-
-  // uint32 media_width_mils = 11;
-  if (this->_internal_media_width_mils() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(11, this->_internal_media_width_mils(), target);
-  }
-
-  // uint32 media_height_mils = 12;
-  if (this->_internal_media_height_mils() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(12, this->_internal_media_height_mils(), target);
-  }
-
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -66620,46 +66821,6 @@ size_t PrintJob::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_job_id());
   }
 
-  // uint32 page_count = 6;
-  if (this->_internal_page_count() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_page_count());
-  }
-
-  // uint64 size = 5;
-  if (this->_internal_size() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_size());
-  }
-
-  // uint32 copies = 7;
-  if (this->_internal_copies() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_copies());
-  }
-
-  // bool color = 8;
-  if (this->_internal_color() != 0) {
-    total_size += 1 + 1;
-  }
-
-  // bool duplex = 9;
-  if (this->_internal_duplex() != 0) {
-    total_size += 1 + 1;
-  }
-
-  // bool landscape = 10;
-  if (this->_internal_landscape() != 0) {
-    total_size += 1 + 1;
-  }
-
-  // uint32 media_width_mils = 11;
-  if (this->_internal_media_width_mils() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_media_width_mils());
-  }
-
-  // uint32 media_height_mils = 12;
-  if (this->_internal_media_height_mils() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_media_height_mils());
-  }
-
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -66693,30 +66854,6 @@ void PrintJob::MergeFrom(const PrintJob& from) {
   if (from._internal_job_id() != 0) {
     _this->_internal_set_job_id(from._internal_job_id());
   }
-  if (from._internal_page_count() != 0) {
-    _this->_internal_set_page_count(from._internal_page_count());
-  }
-  if (from._internal_size() != 0) {
-    _this->_internal_set_size(from._internal_size());
-  }
-  if (from._internal_copies() != 0) {
-    _this->_internal_set_copies(from._internal_copies());
-  }
-  if (from._internal_color() != 0) {
-    _this->_internal_set_color(from._internal_color());
-  }
-  if (from._internal_duplex() != 0) {
-    _this->_internal_set_duplex(from._internal_duplex());
-  }
-  if (from._internal_landscape() != 0) {
-    _this->_internal_set_landscape(from._internal_landscape());
-  }
-  if (from._internal_media_width_mils() != 0) {
-    _this->_internal_set_media_width_mils(from._internal_media_width_mils());
-  }
-  if (from._internal_media_height_mils() != 0) {
-    _this->_internal_set_media_height_mils(from._internal_media_height_mils());
-  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -66748,16 +66885,820 @@ void PrintJob::InternalSwap(PrintJob* other) {
       &_impl_.document_name_, lhs_arena,
       &other->_impl_.document_name_, rhs_arena
   );
-  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(PrintJob, _impl_.media_height_mils_)
-      + sizeof(PrintJob::_impl_.media_height_mils_)
-      - PROTOBUF_FIELD_OFFSET(PrintJob, _impl_.job_id_)>(
-          reinterpret_cast<char*>(&_impl_.job_id_),
-          reinterpret_cast<char*>(&other->_impl_.job_id_));
+  swap(_impl_.job_id_, other->_impl_.job_id_);
 }
 
 std::string PrintJob::GetTypeName() const {
   return "dsa.control.v1.PrintJob";
+}
+
+
+// ===================================================================
+
+class PrintLayout::_Internal {
+ public:
+};
+
+PrintLayout::PrintLayout(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.PrintLayout)
+}
+PrintLayout::PrintLayout(const PrintLayout& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  PrintLayout* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.pages_){from._impl_.pages_}
+    , decltype(_impl_.job_id_){}
+    , decltype(_impl_.layout_id_){}
+    , decltype(_impl_.media_width_mils_){}
+    , decltype(_impl_.media_height_mils_){}
+    , decltype(_impl_.landscape_){}
+    , decltype(_impl_.color_){}
+    , decltype(_impl_.preview_){}
+    , decltype(_impl_.duplex_){}
+    , decltype(_impl_.region_id_){}
+    , decltype(_impl_.slot_offset_){}
+    , decltype(_impl_.slot_length_){}
+    , decltype(_impl_.dpi_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.job_id_, &from._impl_.job_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.dpi_) -
+    reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.dpi_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintLayout)
+}
+
+inline void PrintLayout::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.pages_){arena}
+    , decltype(_impl_.job_id_){0u}
+    , decltype(_impl_.layout_id_){0u}
+    , decltype(_impl_.media_width_mils_){0u}
+    , decltype(_impl_.media_height_mils_){0u}
+    , decltype(_impl_.landscape_){false}
+    , decltype(_impl_.color_){false}
+    , decltype(_impl_.preview_){false}
+    , decltype(_impl_.duplex_){0}
+    , decltype(_impl_.region_id_){uint64_t{0u}}
+    , decltype(_impl_.slot_offset_){uint64_t{0u}}
+    , decltype(_impl_.slot_length_){uint64_t{0u}}
+    , decltype(_impl_.dpi_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+PrintLayout::~PrintLayout() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.PrintLayout)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void PrintLayout::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.pages_.~RepeatedPtrField();
+}
+
+void PrintLayout::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void PrintLayout::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.PrintLayout)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.pages_.Clear();
+  ::memset(&_impl_.job_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.dpi_) -
+      reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.dpi_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* PrintLayout::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint32 job_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.job_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 layout_id = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.layout_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 media_width_mils = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.media_width_mils_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 media_height_mils = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          _impl_.media_height_mils_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool landscape = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
+          _impl_.landscape_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool color = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.color_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.PrintDuplex duplex = 7;
+      case 7:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 56)) {
+          uint64_t val = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+          _internal_set_duplex(static_cast<::dsa::control::v1::PrintDuplex>(val));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 dpi = 8;
+      case 8:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 64)) {
+          _impl_.dpi_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool preview = 9;
+      case 9:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
+          _impl_.preview_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // repeated .dsa.control.v1.PrintPageRange pages = 10;
+      case 10:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 82)) {
+          ptr -= 1;
+          do {
+            ptr += 1;
+            ptr = ctx->ParseMessage(_internal_add_pages(), ptr);
+            CHK_(ptr);
+            if (!ctx->DataAvailable(ptr)) break;
+          } while (::PROTOBUF_NAMESPACE_ID::internal::ExpectTag<82>(ptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 region_id = 11;
+      case 11:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 88)) {
+          _impl_.region_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 slot_offset = 12;
+      case 12:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 96)) {
+          _impl_.slot_offset_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 slot_length = 13;
+      case 13:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 104)) {
+          _impl_.slot_length_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* PrintLayout::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.PrintLayout)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_job_id(), target);
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_layout_id(), target);
+  }
+
+  // uint32 media_width_mils = 3;
+  if (this->_internal_media_width_mils() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(3, this->_internal_media_width_mils(), target);
+  }
+
+  // uint32 media_height_mils = 4;
+  if (this->_internal_media_height_mils() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_media_height_mils(), target);
+  }
+
+  // bool landscape = 5;
+  if (this->_internal_landscape() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(5, this->_internal_landscape(), target);
+  }
+
+  // bool color = 6;
+  if (this->_internal_color() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(6, this->_internal_color(), target);
+  }
+
+  // .dsa.control.v1.PrintDuplex duplex = 7;
+  if (this->_internal_duplex() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteEnumToArray(
+      7, this->_internal_duplex(), target);
+  }
+
+  // uint32 dpi = 8;
+  if (this->_internal_dpi() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(8, this->_internal_dpi(), target);
+  }
+
+  // bool preview = 9;
+  if (this->_internal_preview() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(9, this->_internal_preview(), target);
+  }
+
+  // repeated .dsa.control.v1.PrintPageRange pages = 10;
+  for (unsigned i = 0,
+      n = static_cast<unsigned>(this->_internal_pages_size()); i < n; i++) {
+    const auto& repfield = this->_internal_pages(i);
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+        InternalWriteMessage(10, repfield, repfield.GetCachedSize(), target, stream);
+  }
+
+  // uint64 region_id = 11;
+  if (this->_internal_region_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(11, this->_internal_region_id(), target);
+  }
+
+  // uint64 slot_offset = 12;
+  if (this->_internal_slot_offset() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(12, this->_internal_slot_offset(), target);
+  }
+
+  // uint64 slot_length = 13;
+  if (this->_internal_slot_length() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(13, this->_internal_slot_length(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.PrintLayout)
+  return target;
+}
+
+size_t PrintLayout::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.PrintLayout)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // repeated .dsa.control.v1.PrintPageRange pages = 10;
+  total_size += 1UL * this->_internal_pages_size();
+  for (const auto& msg : this->_impl_.pages_) {
+    total_size +=
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(msg);
+  }
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_job_id());
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_layout_id());
+  }
+
+  // uint32 media_width_mils = 3;
+  if (this->_internal_media_width_mils() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_media_width_mils());
+  }
+
+  // uint32 media_height_mils = 4;
+  if (this->_internal_media_height_mils() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_media_height_mils());
+  }
+
+  // bool landscape = 5;
+  if (this->_internal_landscape() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // bool color = 6;
+  if (this->_internal_color() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // bool preview = 9;
+  if (this->_internal_preview() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // .dsa.control.v1.PrintDuplex duplex = 7;
+  if (this->_internal_duplex() != 0) {
+    total_size += 1 +
+      ::_pbi::WireFormatLite::EnumSize(this->_internal_duplex());
+  }
+
+  // uint64 region_id = 11;
+  if (this->_internal_region_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_region_id());
+  }
+
+  // uint64 slot_offset = 12;
+  if (this->_internal_slot_offset() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_slot_offset());
+  }
+
+  // uint64 slot_length = 13;
+  if (this->_internal_slot_length() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_slot_length());
+  }
+
+  // uint32 dpi = 8;
+  if (this->_internal_dpi() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_dpi());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void PrintLayout::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const PrintLayout*>(
+      &from));
+}
+
+void PrintLayout::MergeFrom(const PrintLayout& from) {
+  PrintLayout* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.PrintLayout)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_impl_.pages_.MergeFrom(from._impl_.pages_);
+  if (from._internal_job_id() != 0) {
+    _this->_internal_set_job_id(from._internal_job_id());
+  }
+  if (from._internal_layout_id() != 0) {
+    _this->_internal_set_layout_id(from._internal_layout_id());
+  }
+  if (from._internal_media_width_mils() != 0) {
+    _this->_internal_set_media_width_mils(from._internal_media_width_mils());
+  }
+  if (from._internal_media_height_mils() != 0) {
+    _this->_internal_set_media_height_mils(from._internal_media_height_mils());
+  }
+  if (from._internal_landscape() != 0) {
+    _this->_internal_set_landscape(from._internal_landscape());
+  }
+  if (from._internal_color() != 0) {
+    _this->_internal_set_color(from._internal_color());
+  }
+  if (from._internal_preview() != 0) {
+    _this->_internal_set_preview(from._internal_preview());
+  }
+  if (from._internal_duplex() != 0) {
+    _this->_internal_set_duplex(from._internal_duplex());
+  }
+  if (from._internal_region_id() != 0) {
+    _this->_internal_set_region_id(from._internal_region_id());
+  }
+  if (from._internal_slot_offset() != 0) {
+    _this->_internal_set_slot_offset(from._internal_slot_offset());
+  }
+  if (from._internal_slot_length() != 0) {
+    _this->_internal_set_slot_length(from._internal_slot_length());
+  }
+  if (from._internal_dpi() != 0) {
+    _this->_internal_set_dpi(from._internal_dpi());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void PrintLayout::CopyFrom(const PrintLayout& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.PrintLayout)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool PrintLayout::IsInitialized() const {
+  return true;
+}
+
+void PrintLayout::InternalSwap(PrintLayout* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  _impl_.pages_.InternalSwap(&other->_impl_.pages_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PrintLayout, _impl_.dpi_)
+      + sizeof(PrintLayout::_impl_.dpi_)
+      - PROTOBUF_FIELD_OFFSET(PrintLayout, _impl_.job_id_)>(
+          reinterpret_cast<char*>(&_impl_.job_id_),
+          reinterpret_cast<char*>(&other->_impl_.job_id_));
+}
+
+std::string PrintLayout::GetTypeName() const {
+  return "dsa.control.v1.PrintLayout";
+}
+
+
+// ===================================================================
+
+class PrintDocument::_Internal {
+ public:
+};
+
+PrintDocument::PrintDocument(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.PrintDocument)
+}
+PrintDocument::PrintDocument(const PrintDocument& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  PrintDocument* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.written_){from._impl_.written_}
+    , decltype(_impl_.job_id_){}
+    , decltype(_impl_.layout_id_){}
+    , decltype(_impl_.size_){}
+    , decltype(_impl_.page_count_){}
+    , decltype(_impl_.in_slot_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.job_id_, &from._impl_.job_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.in_slot_) -
+    reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.in_slot_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintDocument)
+}
+
+inline void PrintDocument::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.written_){arena}
+    , decltype(_impl_.job_id_){0u}
+    , decltype(_impl_.layout_id_){0u}
+    , decltype(_impl_.size_){uint64_t{0u}}
+    , decltype(_impl_.page_count_){0u}
+    , decltype(_impl_.in_slot_){false}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+PrintDocument::~PrintDocument() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.PrintDocument)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void PrintDocument::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.written_.~RepeatedPtrField();
+}
+
+void PrintDocument::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void PrintDocument::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.PrintDocument)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.written_.Clear();
+  ::memset(&_impl_.job_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.in_slot_) -
+      reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.in_slot_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* PrintDocument::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint32 job_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.job_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 layout_id = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.layout_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 size = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.size_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 page_count = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          _impl_.page_count_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // repeated .dsa.control.v1.PrintPageRange written = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 42)) {
+          ptr -= 1;
+          do {
+            ptr += 1;
+            ptr = ctx->ParseMessage(_internal_add_written(), ptr);
+            CHK_(ptr);
+            if (!ctx->DataAvailable(ptr)) break;
+          } while (::PROTOBUF_NAMESPACE_ID::internal::ExpectTag<42>(ptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // bool in_slot = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.in_slot_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* PrintDocument::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.PrintDocument)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_job_id(), target);
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_layout_id(), target);
+  }
+
+  // uint64 size = 3;
+  if (this->_internal_size() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(3, this->_internal_size(), target);
+  }
+
+  // uint32 page_count = 4;
+  if (this->_internal_page_count() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_page_count(), target);
+  }
+
+  // repeated .dsa.control.v1.PrintPageRange written = 5;
+  for (unsigned i = 0,
+      n = static_cast<unsigned>(this->_internal_written_size()); i < n; i++) {
+    const auto& repfield = this->_internal_written(i);
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+        InternalWriteMessage(5, repfield, repfield.GetCachedSize(), target, stream);
+  }
+
+  // bool in_slot = 6;
+  if (this->_internal_in_slot() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(6, this->_internal_in_slot(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.PrintDocument)
+  return target;
+}
+
+size_t PrintDocument::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.PrintDocument)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // repeated .dsa.control.v1.PrintPageRange written = 5;
+  total_size += 1UL * this->_internal_written_size();
+  for (const auto& msg : this->_impl_.written_) {
+    total_size +=
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(msg);
+  }
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_job_id());
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_layout_id());
+  }
+
+  // uint64 size = 3;
+  if (this->_internal_size() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_size());
+  }
+
+  // uint32 page_count = 4;
+  if (this->_internal_page_count() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_page_count());
+  }
+
+  // bool in_slot = 6;
+  if (this->_internal_in_slot() != 0) {
+    total_size += 1 + 1;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void PrintDocument::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const PrintDocument*>(
+      &from));
+}
+
+void PrintDocument::MergeFrom(const PrintDocument& from) {
+  PrintDocument* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.PrintDocument)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_impl_.written_.MergeFrom(from._impl_.written_);
+  if (from._internal_job_id() != 0) {
+    _this->_internal_set_job_id(from._internal_job_id());
+  }
+  if (from._internal_layout_id() != 0) {
+    _this->_internal_set_layout_id(from._internal_layout_id());
+  }
+  if (from._internal_size() != 0) {
+    _this->_internal_set_size(from._internal_size());
+  }
+  if (from._internal_page_count() != 0) {
+    _this->_internal_set_page_count(from._internal_page_count());
+  }
+  if (from._internal_in_slot() != 0) {
+    _this->_internal_set_in_slot(from._internal_in_slot());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void PrintDocument::CopyFrom(const PrintDocument& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.PrintDocument)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool PrintDocument::IsInitialized() const {
+  return true;
+}
+
+void PrintDocument::InternalSwap(PrintDocument* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  _impl_.written_.InternalSwap(&other->_impl_.written_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PrintDocument, _impl_.in_slot_)
+      + sizeof(PrintDocument::_impl_.in_slot_)
+      - PROTOBUF_FIELD_OFFSET(PrintDocument, _impl_.job_id_)>(
+          reinterpret_cast<char*>(&_impl_.job_id_),
+          reinterpret_cast<char*>(&other->_impl_.job_id_));
+}
+
+std::string PrintDocument::GetTypeName() const {
+  return "dsa.control.v1.PrintDocument";
 }
 
 
@@ -66780,6 +67721,7 @@ PrintJobChunk::PrintJobChunk(const PrintJobChunk& from)
       decltype(_impl_.data_){}
     , decltype(_impl_.offset_){}
     , decltype(_impl_.job_id_){}
+    , decltype(_impl_.layout_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -66792,8 +67734,8 @@ PrintJobChunk::PrintJobChunk(const PrintJobChunk& from)
       _this->GetArenaForAllocation());
   }
   ::memcpy(&_impl_.offset_, &from._impl_.offset_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.job_id_) -
-    reinterpret_cast<char*>(&_impl_.offset_)) + sizeof(_impl_.job_id_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.layout_id_) -
+    reinterpret_cast<char*>(&_impl_.offset_)) + sizeof(_impl_.layout_id_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintJobChunk)
 }
 
@@ -66805,6 +67747,7 @@ inline void PrintJobChunk::SharedCtor(
       decltype(_impl_.data_){}
     , decltype(_impl_.offset_){uint64_t{0u}}
     , decltype(_impl_.job_id_){0u}
+    , decltype(_impl_.layout_id_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.data_.InitDefault();
@@ -66839,8 +67782,8 @@ void PrintJobChunk::Clear() {
 
   _impl_.data_.ClearToEmpty();
   ::memset(&_impl_.offset_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.job_id_) -
-      reinterpret_cast<char*>(&_impl_.offset_)) + sizeof(_impl_.job_id_));
+      reinterpret_cast<char*>(&_impl_.layout_id_) -
+      reinterpret_cast<char*>(&_impl_.offset_)) + sizeof(_impl_.layout_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -66871,6 +67814,14 @@ const char* PrintJobChunk::_InternalParse(const char* ptr, ::_pbi::ParseContext*
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
           auto str = _internal_mutable_data();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 layout_id = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          _impl_.layout_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -66922,6 +67873,12 @@ uint8_t* PrintJobChunk::_InternalSerialize(
         3, this->_internal_data(), target);
   }
 
+  // uint32 layout_id = 4;
+  if (this->_internal_layout_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_layout_id(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -66955,6 +67912,11 @@ size_t PrintJobChunk::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_job_id());
   }
 
+  // uint32 layout_id = 4;
+  if (this->_internal_layout_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_layout_id());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -66985,6 +67947,9 @@ void PrintJobChunk::MergeFrom(const PrintJobChunk& from) {
   if (from._internal_job_id() != 0) {
     _this->_internal_set_job_id(from._internal_job_id());
   }
+  if (from._internal_layout_id() != 0) {
+    _this->_internal_set_layout_id(from._internal_layout_id());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -67009,8 +67974,8 @@ void PrintJobChunk::InternalSwap(PrintJobChunk* other) {
       &other->_impl_.data_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(PrintJobChunk, _impl_.job_id_)
-      + sizeof(PrintJobChunk::_impl_.job_id_)
+      PROTOBUF_FIELD_OFFSET(PrintJobChunk, _impl_.layout_id_)
+      + sizeof(PrintJobChunk::_impl_.layout_id_)
       - PROTOBUF_FIELD_OFFSET(PrintJobChunk, _impl_.offset_)>(
           reinterpret_cast<char*>(&_impl_.offset_),
           reinterpret_cast<char*>(&other->_impl_.offset_));
@@ -67018,6 +67983,271 @@ void PrintJobChunk::InternalSwap(PrintJobChunk* other) {
 
 std::string PrintJobChunk::GetTypeName() const {
   return "dsa.control.v1.PrintJobChunk";
+}
+
+
+// ===================================================================
+
+class PrintLayoutFailed::_Internal {
+ public:
+};
+
+PrintLayoutFailed::PrintLayoutFailed(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.PrintLayoutFailed)
+}
+PrintLayoutFailed::PrintLayoutFailed(const PrintLayoutFailed& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  PrintLayoutFailed* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.message_){}
+    , decltype(_impl_.job_id_){}
+    , decltype(_impl_.layout_id_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.message_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.message_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_message().empty()) {
+    _this->_impl_.message_.Set(from._internal_message(), 
+      _this->GetArenaForAllocation());
+  }
+  ::memcpy(&_impl_.job_id_, &from._impl_.job_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.layout_id_) -
+    reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.layout_id_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PrintLayoutFailed)
+}
+
+inline void PrintLayoutFailed::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.message_){}
+    , decltype(_impl_.job_id_){0u}
+    , decltype(_impl_.layout_id_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.message_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.message_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+PrintLayoutFailed::~PrintLayoutFailed() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.PrintLayoutFailed)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void PrintLayoutFailed::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.message_.Destroy();
+}
+
+void PrintLayoutFailed::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void PrintLayoutFailed::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.PrintLayoutFailed)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.message_.ClearToEmpty();
+  ::memset(&_impl_.job_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.layout_id_) -
+      reinterpret_cast<char*>(&_impl_.job_id_)) + sizeof(_impl_.layout_id_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* PrintLayoutFailed::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint32 job_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.job_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 layout_id = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.layout_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // string message = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
+          auto str = _internal_mutable_message();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* PrintLayoutFailed::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.PrintLayoutFailed)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_job_id(), target);
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_layout_id(), target);
+  }
+
+  // string message = 3;
+  if (!this->_internal_message().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_message().data(), static_cast<int>(this->_internal_message().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.PrintLayoutFailed.message");
+    target = stream->WriteStringMaybeAliased(
+        3, this->_internal_message(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.PrintLayoutFailed)
+  return target;
+}
+
+size_t PrintLayoutFailed::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.PrintLayoutFailed)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string message = 3;
+  if (!this->_internal_message().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_message());
+  }
+
+  // uint32 job_id = 1;
+  if (this->_internal_job_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_job_id());
+  }
+
+  // uint32 layout_id = 2;
+  if (this->_internal_layout_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_layout_id());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void PrintLayoutFailed::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const PrintLayoutFailed*>(
+      &from));
+}
+
+void PrintLayoutFailed::MergeFrom(const PrintLayoutFailed& from) {
+  PrintLayoutFailed* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.PrintLayoutFailed)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_message().empty()) {
+    _this->_internal_set_message(from._internal_message());
+  }
+  if (from._internal_job_id() != 0) {
+    _this->_internal_set_job_id(from._internal_job_id());
+  }
+  if (from._internal_layout_id() != 0) {
+    _this->_internal_set_layout_id(from._internal_layout_id());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void PrintLayoutFailed::CopyFrom(const PrintLayoutFailed& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.PrintLayoutFailed)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool PrintLayoutFailed::IsInitialized() const {
+  return true;
+}
+
+void PrintLayoutFailed::InternalSwap(PrintLayoutFailed* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.message_, lhs_arena,
+      &other->_impl_.message_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PrintLayoutFailed, _impl_.layout_id_)
+      + sizeof(PrintLayoutFailed::_impl_.layout_id_)
+      - PROTOBUF_FIELD_OFFSET(PrintLayoutFailed, _impl_.job_id_)>(
+          reinterpret_cast<char*>(&_impl_.job_id_),
+          reinterpret_cast<char*>(&other->_impl_.job_id_));
+}
+
+std::string PrintLayoutFailed::GetTypeName() const {
+  return "dsa.control.v1.PrintLayoutFailed";
 }
 
 
@@ -81879,6 +83109,9 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::PrintJobChunk& print_job_chunk(const Envelope* msg);
   static const ::dsa::control::v1::PrintJobCancel& print_job_cancel(const Envelope* msg);
   static const ::dsa::control::v1::PrintJobResult& print_job_result(const Envelope* msg);
+  static const ::dsa::control::v1::PrintLayout& print_layout(const Envelope* msg);
+  static const ::dsa::control::v1::PrintDocument& print_document(const Envelope* msg);
+  static const ::dsa::control::v1::PrintLayoutFailed& print_layout_failed(const Envelope* msg);
   static const ::dsa::control::v1::GuestMemoryPressure& guest_memory_pressure(const Envelope* msg);
   static const ::dsa::control::v1::LocationRequest& location_request(const Envelope* msg);
   static const ::dsa::control::v1::LocationStatus& location_status(const Envelope* msg);
@@ -82507,6 +83740,18 @@ Envelope::_Internal::print_job_cancel(const Envelope* msg) {
 const ::dsa::control::v1::PrintJobResult&
 Envelope::_Internal::print_job_result(const Envelope* msg) {
   return *msg->_impl_.body_.print_job_result_;
+}
+const ::dsa::control::v1::PrintLayout&
+Envelope::_Internal::print_layout(const Envelope* msg) {
+  return *msg->_impl_.body_.print_layout_;
+}
+const ::dsa::control::v1::PrintDocument&
+Envelope::_Internal::print_document(const Envelope* msg) {
+  return *msg->_impl_.body_.print_document_;
+}
+const ::dsa::control::v1::PrintLayoutFailed&
+Envelope::_Internal::print_layout_failed(const Envelope* msg) {
+  return *msg->_impl_.body_.print_layout_failed_;
 }
 const ::dsa::control::v1::GuestMemoryPressure&
 Envelope::_Internal::guest_memory_pressure(const Envelope* msg) {
@@ -84885,6 +86130,51 @@ void Envelope::set_allocated_print_job_result(::dsa::control::v1::PrintJobResult
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.print_job_result)
 }
+void Envelope::set_allocated_print_layout(::dsa::control::v1::PrintLayout* print_layout) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (print_layout) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(print_layout);
+    if (message_arena != submessage_arena) {
+      print_layout = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, print_layout, submessage_arena);
+    }
+    set_has_print_layout();
+    _impl_.body_.print_layout_ = print_layout;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.print_layout)
+}
+void Envelope::set_allocated_print_document(::dsa::control::v1::PrintDocument* print_document) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (print_document) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(print_document);
+    if (message_arena != submessage_arena) {
+      print_document = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, print_document, submessage_arena);
+    }
+    set_has_print_document();
+    _impl_.body_.print_document_ = print_document;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.print_document)
+}
+void Envelope::set_allocated_print_layout_failed(::dsa::control::v1::PrintLayoutFailed* print_layout_failed) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (print_layout_failed) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(print_layout_failed);
+    if (message_arena != submessage_arena) {
+      print_layout_failed = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, print_layout_failed, submessage_arena);
+    }
+    set_has_print_layout_failed();
+    _impl_.body_.print_layout_failed_ = print_layout_failed;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.print_layout_failed)
+}
 void Envelope::set_allocated_guest_memory_pressure(::dsa::control::v1::GuestMemoryPressure* guest_memory_pressure) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
   clear_body();
@@ -87102,6 +88392,21 @@ Envelope::Envelope(const Envelope& from)
           from._internal_print_job_result());
       break;
     }
+    case kPrintLayout: {
+      _this->_internal_mutable_print_layout()->::dsa::control::v1::PrintLayout::MergeFrom(
+          from._internal_print_layout());
+      break;
+    }
+    case kPrintDocument: {
+      _this->_internal_mutable_print_document()->::dsa::control::v1::PrintDocument::MergeFrom(
+          from._internal_print_document());
+      break;
+    }
+    case kPrintLayoutFailed: {
+      _this->_internal_mutable_print_layout_failed()->::dsa::control::v1::PrintLayoutFailed::MergeFrom(
+          from._internal_print_layout_failed());
+      break;
+    }
     case kGuestMemoryPressure: {
       _this->_internal_mutable_guest_memory_pressure()->::dsa::control::v1::GuestMemoryPressure::MergeFrom(
           from._internal_guest_memory_pressure());
@@ -88442,6 +89747,24 @@ void Envelope::clear_body() {
     case kPrintJobResult: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.print_job_result_;
+      }
+      break;
+    }
+    case kPrintLayout: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.print_layout_;
+      }
+      break;
+    }
+    case kPrintDocument: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.print_document_;
+      }
+      break;
+    }
+    case kPrintLayoutFailed: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.print_layout_failed_;
       }
       break;
     }
@@ -90035,6 +91358,30 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
       case 223:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 250)) {
           ptr = ctx->ParseMessage(_internal_mutable_print_job_result(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.PrintLayout print_layout = 224;
+      case 224:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 2)) {
+          ptr = ctx->ParseMessage(_internal_mutable_print_layout(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.PrintDocument print_document = 225;
+      case 225:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          ptr = ctx->ParseMessage(_internal_mutable_print_document(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+      case 226:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          ptr = ctx->ParseMessage(_internal_mutable_print_layout_failed(), ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -91821,6 +93168,27 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::print_job_result(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.PrintLayout print_layout = 224;
+  if (_internal_has_print_layout()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(224, _Internal::print_layout(this),
+        _Internal::print_layout(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.PrintDocument print_document = 225;
+  if (_internal_has_print_document()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(225, _Internal::print_document(this),
+        _Internal::print_document(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+  if (_internal_has_print_layout_failed()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(226, _Internal::print_layout_failed(this),
+        _Internal::print_layout_failed(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.SensorList sensor_list = 240;
   if (_internal_has_sensor_list()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -93560,6 +94928,27 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.print_job_result_);
       break;
     }
+    // .dsa.control.v1.PrintLayout print_layout = 224;
+    case kPrintLayout: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.print_layout_);
+      break;
+    }
+    // .dsa.control.v1.PrintDocument print_document = 225;
+    case kPrintDocument: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.print_document_);
+      break;
+    }
+    // .dsa.control.v1.PrintLayoutFailed print_layout_failed = 226;
+    case kPrintLayoutFailed: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.print_layout_failed_);
+      break;
+    }
     // .dsa.control.v1.GuestMemoryPressure guest_memory_pressure = 141;
     case kGuestMemoryPressure: {
       total_size += 2 +
@@ -94962,6 +96351,21 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_print_job_result());
       break;
     }
+    case kPrintLayout: {
+      _this->_internal_mutable_print_layout()->::dsa::control::v1::PrintLayout::MergeFrom(
+          from._internal_print_layout());
+      break;
+    }
+    case kPrintDocument: {
+      _this->_internal_mutable_print_document()->::dsa::control::v1::PrintDocument::MergeFrom(
+          from._internal_print_document());
+      break;
+    }
+    case kPrintLayoutFailed: {
+      _this->_internal_mutable_print_layout_failed()->::dsa::control::v1::PrintLayoutFailed::MergeFrom(
+          from._internal_print_layout_failed());
+      break;
+    }
     case kGuestMemoryPressure: {
       _this->_internal_mutable_guest_memory_pressure()->::dsa::control::v1::GuestMemoryPressure::MergeFrom(
           from._internal_guest_memory_pressure());
@@ -96352,13 +97756,29 @@ template<> PROTOBUF_NOINLINE ::dsa::control::v1::DiagnosticsDone*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DiagnosticsDone >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::DiagnosticsDone >(arena);
 }
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintPageRange*
+Arena::CreateMaybeMessage< ::dsa::control::v1::PrintPageRange >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::PrintPageRange >(arena);
+}
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintJob*
 Arena::CreateMaybeMessage< ::dsa::control::v1::PrintJob >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::PrintJob >(arena);
 }
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintLayout*
+Arena::CreateMaybeMessage< ::dsa::control::v1::PrintLayout >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::PrintLayout >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintDocument*
+Arena::CreateMaybeMessage< ::dsa::control::v1::PrintDocument >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::PrintDocument >(arena);
+}
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintJobChunk*
 Arena::CreateMaybeMessage< ::dsa::control::v1::PrintJobChunk >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::PrintJobChunk >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintLayoutFailed*
+Arena::CreateMaybeMessage< ::dsa::control::v1::PrintLayoutFailed >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::PrintLayoutFailed >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::PrintJobCancel*
 Arena::CreateMaybeMessage< ::dsa::control::v1::PrintJobCancel >(Arena* arena) {

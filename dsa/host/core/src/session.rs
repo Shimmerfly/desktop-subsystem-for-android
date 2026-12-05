@@ -104,11 +104,13 @@
 //! a small ring in memory ([`crate::guest_log`]). A one-off dump ([`Session::dump_log`]) and
 //! the guest's diagnostics ([`Session::collect_diagnostics`]) come the same way.
 //!
-//! The documents apps in the guest print come from the agent's print service in pieces, are
-//! put together and checked ([`crate::print`]), and go whole to one
-//! [`Session::watch_print_jobs`] watcher, which prints them on the host. Its outcome
-//! ([`Session::print_result`]) goes back to the guest. A job canceled in the guest, or one the
-//! guest's agent no longer has because it went away, is withdrawn from the watcher.
+//! A print job an app in the guest starts goes to one [`Session::watch_print_jobs`] watcher,
+//! which opens the host's print dialog for it. The dialog asks for the app's document as the
+//! user's choices change ([`Session::lay_out_print_job`]); each document comes from the agent
+//! in pieces, is put together and checked ([`crate::print`]), and goes to the same watcher.
+//! Its outcome ([`Session::print_result`]) goes back to the guest. A job canceled in the
+//! guest, or one the guest's agent no longer has because it went away, is withdrawn from the
+//! watcher.
 //!
 //! The requests of the agent's text-to-speech engine, speech recognition service and spell
 //! checker go to the first [`Session::serve_language`] client, which answers them with the
@@ -171,7 +173,7 @@ use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
 use crate::power::PowerState;
 use crate::power_hints::PowerHint;
-use crate::print::{self, PrintEvent, PrintJob, PrintOutcome};
+use crate::print::{self, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use crate::root_approval::RootApproval;
 use crate::root_elevation::{AppLevel, Level};
 use crate::share::{ShareOutcome, ShareRequest};
@@ -528,6 +530,14 @@ pub trait GuestLauncher: Send + 'static {
         Vec::new()
     }
 
+    /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
+    /// PDFs apps print (`crate::print_region`), through which the session lends each print
+    /// layout a slot. None by default, and for a launcher whose guest has no such region: the
+    /// documents then come in pieces.
+    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>> {
+        None
+    }
+
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
     /// The session asks before it starts the guest, and about once a second while the guest
@@ -880,7 +890,9 @@ struct Shared {
     notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
     print_watchers: Mutex<Vec<crate::queue::Sender<PrintEvent>>>,
-    /// The guest's print jobs on their way, and those a watcher has.
+    /// Which watcher has each open print job, so its documents reach only that one.
+    print_owners: Mutex<HashMap<u32, crate::queue::Sender<PrintEvent>>>,
+    /// The guest's open print jobs, and the documents arriving for them.
     prints: Mutex<print::Assembler>,
     /// Who answers the address lookups of the guest's apps.
     geocode_watchers: Mutex<Vec<crate::queue::Sender<GeocodeQuery>>>,
@@ -1579,22 +1591,57 @@ impl Shared {
             .retain(|watcher| watcher.send(event).is_ok());
     }
 
-    /// Hands a whole print job to the first watcher still listening, and only to it, so one
-    /// dialog shows for it. False when nobody listens.
-    fn hand_print_job(&self, job: PrintJob) -> bool {
-        let mut delivered = false;
+    /// Hands a print job an app started to the first watcher still listening, and only to it,
+    /// so one dialog shows for it; its documents later go to the same watcher. False when
+    /// nobody listens.
+    fn hand_print_job(&self, request: PrintRequest) -> bool {
+        let job_id = request.job_id;
+        let mut owner = None;
         self.print_watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|watcher| {
-                if delivered {
+                if owner.is_some() {
                     return true;
                 }
-                let sent = watcher.send(PrintEvent::Job(job.clone())).is_ok();
-                delivered = sent;
+                let sent = watcher.send(PrintEvent::Job(request.clone())).is_ok();
+                if sent {
+                    owner = Some(watcher.clone());
+                }
                 sent
             });
-        delivered
+        match owner {
+            Some(owner) => {
+                self.print_owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(job_id, owner);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Passes a document, or a layout the app could not make, to the watcher that has the
+    /// job. False when that watcher is gone.
+    fn tell_print_owner(&self, event: PrintEvent) -> bool {
+        let job_id = event.job_id();
+        let mut owners = self.print_owners.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = owners
+            .get(&job_id)
+            .is_some_and(|owner| owner.send(event).is_ok());
+        if !sent {
+            owners.remove(&job_id);
+        }
+        sent
+    }
+
+    /// The watcher answered the job: its documents are no longer wanted.
+    fn forget_print_owner(&self, job_id: u32) {
+        self.print_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&job_id);
     }
 
     /// Hands a lookup to the first watcher still listening, and only to it. False when nobody
@@ -1617,12 +1664,16 @@ impl Shared {
         handed
     }
 
-    /// Tells every watcher a print job is gone; only the one that has it acts on it.
+    /// Tells the watcher that has a print job that the job is gone, which closes its dialog.
     fn withdraw_print_job(&self, job_id: u32) {
-        self.print_watchers
+        let owner = self
+            .print_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|watcher| watcher.send(PrintEvent::Withdrawn { job_id }).is_ok());
+            .remove(&job_id);
+        if let Some(owner) = owner {
+            let _ = owner.send(PrintEvent::Withdrawn { job_id });
+        }
     }
 
     fn language(&self) -> std::sync::MutexGuard<'_, language::relay::Relay> {
@@ -1734,6 +1785,7 @@ impl Session {
             rumble_watchers: Mutex::new(Vec::new()),
             notification_watchers: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
+            print_owners: Mutex::new(HashMap::new()),
             prints: Mutex::new(print::Assembler::new()),
             geocode_watchers: Mutex::new(Vec::new()),
             share_watchers: Mutex::new(Vec::new()),
@@ -3090,8 +3142,9 @@ impl Session {
         rx
     }
 
-    /// The documents the guest prints from now on, each whole job to one watcher only, and
-    /// each job withdrawn from the guest. The watch lasts across restarts of the guest.
+    /// The print jobs the guest's apps start from now on, each to one watcher only, which opens
+    /// its print dialog; then the documents its layouts make, and the job's withdrawal. The
+    /// watch lasts across restarts of the guest.
     pub fn watch_print_jobs(&self) -> crate::queue::Receiver<PrintEvent> {
         let (tx, rx) = crate::queue::channel();
         self.shared
@@ -3102,10 +3155,45 @@ impl Session {
         rx
     }
 
-    /// Tells the guest what became of a print job a watcher was given, so it ends the job in
-    /// its print spooler the same way. A job the guest no longer has (it was withdrawn) is
-    /// left alone.
+    /// Asks the app that prints the job `job_id` for its document laid out as `layout`; the
+    /// document comes to the watcher that has the job. A job the guest no longer has (it was
+    /// withdrawn) is left alone.
+    pub fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), SessionError> {
+        let message = self
+            .shared
+            .prints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lay_out(job_id, layout_id, layout);
+        let Some(message) = message else {
+            eprintln!("print: a layout of job {job_id} came after Android let go of it");
+            return Ok(());
+        };
+        self.send(dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::PrintLayout(message)),
+        }))
+    }
+
+    /// The watcher reads the job's document for the layout no more, where it lies in the memory
+    /// the guest shares for print documents: its slot may be lent again. A document it no longer
+    /// holds changes nothing.
+    pub fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        self.shared
+            .prints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(job_id, layout_id);
+    }
+
+    /// Tells the guest what became of a print job a watcher was given, so it ends the job with
+    /// the app the same way. A job the guest no longer has (it was withdrawn) is left alone.
     pub fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), SessionError> {
+        self.shared.forget_print_owner(job_id);
         let guest_id = self
             .shared
             .prints
@@ -5552,26 +5640,69 @@ impl Worker {
     fn print_step(&mut self, step: print::Step) {
         match step {
             print::Step::Wait => {}
-            print::Step::Complete(job) => {
-                let job_id = job.job_id;
-                let bytes = job.pdf.len();
-                eprintln!("print: an app sent a document of {bytes} bytes to print");
-                if !self.shared.hand_print_job(job) {
-                    let guest_id = self.prints().answered(job_id);
-                    if let Some(guest_id) = guest_id {
-                        let outcome = PrintOutcome::Failed(
-                            "no desktop session is open to show the print dialog in".into(),
-                        );
-                        self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
-                    }
+            print::Step::Open(request) => {
+                let job_id = request.job_id;
+                eprintln!("print: an app started printing; opening the host's print dialog");
+                if !self.shared.hand_print_job(request) {
+                    self.fail_print_job(
+                        job_id,
+                        "no desktop session is open to show the print dialog in",
+                    );
                 }
             }
-            print::Step::Refuse { guest_id, why } => {
-                eprintln!("print: refused print job {guest_id} from the guest: {why}");
+            print::Step::Document(document) => {
+                let job_id = document.job_id;
+                let bytes = document.pdf.size();
+                let place = if document.pdf.is_shared() {
+                    "in the memory it shares with the host"
+                } else {
+                    "in pieces"
+                };
+                eprintln!(
+                    "print: the app wrote a document of {bytes} bytes for the dialog, {place}"
+                );
+                if !self.shared.tell_print_owner(PrintEvent::Document(document)) {
+                    self.fail_print_job(job_id, "the desktop session that printed it went away");
+                }
+            }
+            print::Step::LayoutFailed {
+                job_id,
+                layout_id,
+                why,
+            } => {
+                eprintln!("print: the app could not lay out job {job_id}: {why}");
+                let event = PrintEvent::LayoutFailed {
+                    job_id,
+                    layout_id,
+                    why,
+                };
+                if !self.shared.tell_print_owner(event) {
+                    self.fail_print_job(job_id, "the desktop session that printed it went away");
+                }
+            }
+            print::Step::Fail {
+                guest_id,
+                job_id,
+                why,
+            } => {
+                eprintln!("print: print job {guest_id} from the guest fails: {why}");
+                if let Some(job_id) = job_id {
+                    self.shared.withdraw_print_job(job_id);
+                }
                 let outcome = PrintOutcome::Failed(why);
                 self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
             }
             print::Step::Withdraw { job_id } => self.shared.withdraw_print_job(job_id),
+        }
+    }
+
+    /// Ends the open print job `job_id` as failed, for `why`, in the guest and on the host.
+    fn fail_print_job(&mut self, job_id: u32, why: &str) {
+        self.shared.withdraw_print_job(job_id);
+        let guest_id = self.prints().answered(job_id);
+        if let Some(guest_id) = guest_id {
+            let outcome = PrintOutcome::Failed(why.into());
+            self.send_body(Body::PrintJobResult(outcome.to_control(guest_id)));
         }
     }
 
@@ -7472,6 +7603,10 @@ impl Worker {
         for region in self.launcher.shared_memory() {
             self.send_body(Body::GuestSharedMemory(region));
         }
+        // The slots of the memory this boot shares for print documents, which each print layout
+        // is lent one of.
+        let region = self.launcher.print_region();
+        self.prints().set_region(region);
         Taken::Connected
     }
 
@@ -8183,8 +8318,16 @@ impl Worker {
                 let step = self.prints().start(job);
                 self.print_step(step);
             }
+            Some(Body::PrintDocument(document)) => {
+                let step = self.prints().document(document);
+                self.print_step(step);
+            }
             Some(Body::PrintJobChunk(chunk)) => {
                 let step = self.prints().chunk(chunk);
+                self.print_step(step);
+            }
+            Some(Body::PrintLayoutFailed(failed)) => {
+                let step = self.prints().layout_failed(failed);
                 self.print_step(step);
             }
             Some(Body::PrintJobCancel(cancel)) => {
@@ -8300,6 +8443,7 @@ impl Worker {
             | Some(Body::ApkChunk(_))
             | Some(Body::CancelInstall(_))
             | Some(Body::PrintJobResult(_))
+            | Some(Body::PrintLayout(_))
             | Some(Body::GeocodeResult(_))
             | Some(Body::ShareResult(_))
             | Some(Body::QueryPackage(_))
@@ -8553,6 +8697,9 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
+        // The guest writes no slot any more: the session lets the print documents' memory go,
+        // so the launcher's section closes with the VM and its commit goes back.
+        self.prints().set_region(None);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());

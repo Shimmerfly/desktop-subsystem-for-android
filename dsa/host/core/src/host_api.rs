@@ -31,10 +31,12 @@
 //! does with one on the host goes back with [`HostApiClient::act_on_notification`], on any
 //! connection.
 //!
-//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) receives the
-//! documents apps in the caller's Android print, each whole job to one watcher only, and prints
-//! them on the host. It says what became of each with [`HostApiClient::report_print_job`], on
-//! any connection, and the service passes that to the caller's Android.
+//! A client that watches print jobs ([`HostApiClient::watch_print_jobs`]) hears each print job
+//! an app in the caller's Android starts, each job to one watcher only, and opens its print
+//! dialog for it. It asks for the app's document with [`HostApiClient::lay_out_print_job`], on
+//! any connection, and the documents come on the watch. It says what became of each job with
+//! [`HostApiClient::report_print_job`], on any connection, and the service passes that to the
+//! caller's Android.
 //!
 //! A client that watches widgets ([`HostApiClient::watch_widgets`]) receives the widgets placed
 //! on the caller's desktop, each with where its window goes, then every frame and change. The
@@ -107,7 +109,10 @@ use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome};
 use crate::notifications::{
     self, Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{self, PrintEvent, PrintJob, PrintOutcome, PrintSettings};
+use crate::print::{
+    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
+    PrintRequest,
+};
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::settings::{Settings, SettingsStore};
@@ -368,10 +373,23 @@ pub trait UserAndroid: Send + Sync {
     fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
         None
     }
-    /// The documents this Android prints from now on. `None` when it does not print on the
-    /// host.
+    /// The print jobs this Android's apps start from now on, and their documents. `None` when
+    /// it does not print on the host.
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         None
+    }
+    /// Asks the app that prints one of this Android's print jobs for its document laid out as
+    /// `layout`.
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        let _ = (job_id, layout_id, layout);
+        Err(TaskRequestError::Failed(
+            "this Android does not print on the host".into(),
+        ))
     }
     /// Tells this Android what became of one of its print jobs.
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -379,6 +397,11 @@ pub trait UserAndroid: Send + Sync {
         Err(TaskRequestError::Failed(
             "this Android does not print on the host".into(),
         ))
+    }
+    /// The client reads a document of one of this Android's print jobs no more, where it lies in
+    /// the memory Android shares for print documents: that memory may carry the next document.
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        let _ = (job_id, layout_id);
     }
     /// The address lookups of this Android's apps from now on. `None` when the host does not
     /// answer them.
@@ -1124,8 +1147,19 @@ impl UserAndroid for Session {
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         Some(Session::watch_print_jobs(self))
     }
+    fn lay_out_print_job(
+        &self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), TaskRequestError> {
+        Session::lay_out_print_job(self, job_id, layout_id, layout).map_err(request_error)
+    }
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
+    }
+    fn release_print_document(&self, job_id: u32, layout_id: u32) {
+        Session::release_print_document(self, job_id, layout_id)
     }
     fn backup(&self) -> Option<Arc<BackupService>> {
         Session::backup(self)
@@ -2193,6 +2227,7 @@ stream_handles!(
     LocationStream,
     GeocodeStream,
     ShareStream,
+    PrintStream,
     LinkStream,
     WidgetStream,
     crate::app_audio::AppAudioStream
@@ -4455,10 +4490,13 @@ impl HostApiService {
     }
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
-    /// it until the client goes away: each job as its offer and its document in pieces, and
-    /// each job withdrawn. The client sends nothing more: anything it sends closes the
-    /// connection, except a frame that cannot be read, which is dropped. A job that cannot be
-    /// sent fails in Android, so it does not wait for an answer that never comes.
+    /// it until the client goes away: each job an app starts as its offer, each document its
+    /// layouts make (in pieces, or as its place in the memory Android shares for print
+    /// documents), each layout the app could not make, and each job withdrawn. The client sends
+    /// nothing more: anything it sends closes the connection, except a frame that cannot be read,
+    /// which is dropped. A job whose offer or document cannot be sent fails in Android, so the app
+    /// does not wait for an answer that never comes. Once the watch ends, every document it gave
+    /// in the shared memory is released: a client that went away reads none of them any more.
     fn watch_print_jobs(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
         let watched = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
@@ -4492,33 +4530,63 @@ impl HostApiService {
         }
         let bell = Bell::new();
         watch.ring(&bell);
+        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
         carry_stream(
             connection,
             peer,
             "watches print jobs",
             bell,
             |out| {
-                pass_on(&watch, |event| match event {
-                    PrintEvent::Job(job) => {
-                        let job_id = job.job_id;
-                        if send_print_job(out, &job) {
-                            return true;
+                pass_on(&watch, |event| {
+                    let job_id = event.job_id();
+                    if let PrintEvent::Document(document) = &event {
+                        if document.pdf.is_shared() {
+                            shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((document.job_id, document.layout_id));
                         }
+                    }
+                    let sent = match event {
+                        PrintEvent::Job(request) => {
+                            out.send(Body::PrintJobOffer(types::PrintJobOffer {
+                                job_id: request.job_id,
+                                package_name: request.package_name,
+                                app_label: request.app_label,
+                                document_name: request.document_name,
+                            }))
+                        }
+                        PrintEvent::Document(document) => send_print_document(out, &document),
+                        PrintEvent::LayoutFailed {
+                            job_id,
+                            layout_id,
+                            why,
+                        } => out.send(Body::PrintJobLayoutFailed(types::PrintJobLayoutFailed {
+                            job_id,
+                            layout_id,
+                            message: why,
+                        })),
+                        PrintEvent::Withdrawn { job_id } => {
+                            return out
+                                .send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
+                        }
+                    };
+                    if !sent {
                         let _ = android.print_result(
                             job_id,
                             &PrintOutcome::Failed(
                                 "the desktop session that was to print it went away".into(),
                             ),
                         );
-                        false
                     }
-                    PrintEvent::Withdrawn { job_id } => {
-                        out.send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
-                    }
+                    sent
                 })
             },
             |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
         );
+        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            android.release_print_document(job_id, layout_id);
+        }
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -4674,6 +4742,36 @@ impl HostApiService {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(_)) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Passes a print dialog's layout to the app of the caller's Android that prints the job.
+    fn lay_out_print_job(&self, peer: &Peer, layout: types::LayOutPrintJob) -> response::Body {
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let (job_id, layout_id) = (layout.job_id, layout.layout_id);
+        match android.lay_out_print_job(job_id, layout_id, &layout_from_wire(layout)) {
+            Ok(()) => response::Body::Done(types::Done {}),
+            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Releases a document the client read in the memory the caller's Android shares for print
+    /// documents. Answered with Done, also for a document it no longer holds.
+    fn release_print_job_document(
+        &self,
+        peer: &Peer,
+        release: types::ReleasePrintJobDocument,
+    ) -> response::Body {
+        match self.androids.android(&peer.user) {
+            Ok(android) => {
+                android.release_print_document(release.job_id, release.layout_id);
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -6286,6 +6384,10 @@ impl HostApiService {
             }
             Some(request::Body::ActOnNotification(act)) => self.act_on_notification(peer, act),
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
+            Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
+            Some(request::Body::ReleasePrintJobDocument(release)) => {
+                self.release_print_job_document(peer, release)
+            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ReportShare(report)) => self.report_share(peer, report),
             Some(request::Body::SetAppVolume(set)) => self.set_app_volume(peer, set),
@@ -6380,6 +6482,8 @@ impl HostApiService {
                         | request::Body::ActOnNotification(_)
                         | request::Body::WatchPrintJobs(_)
                         | request::Body::ReportPrintJob(_)
+                        | request::Body::LayOutPrintJob(_)
+                        | request::Body::ReleasePrintJobDocument(_)
                         | request::Body::ListBackgroundApps(_)
                         | request::Body::WatchBackgroundApps(_)
                         | request::Body::ActOnBackgroundApp(_)
@@ -9775,6 +9879,32 @@ impl HostApiClient {
         }
     }
 
+    /// Asks the app that prints one of the caller's Android's print jobs for its document laid
+    /// out as `layout`. The document comes on the connection that watches print jobs, with
+    /// `layout_id`.
+    pub fn lay_out_print_job(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+        layout: &PrintLayout,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::LayOutPrintJob(layout_to_wire(
+            job_id, layout_id, layout,
+        )))
+    }
+
+    /// Tells the caller's Android that the client reads a document it was given in the memory
+    /// Android shares for print documents no more ([`PrintPdf::InRegion`]).
+    pub fn release_print_job_document(
+        &mut self,
+        job_id: u32,
+        layout_id: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::ReleasePrintJobDocument(
+            types::ReleasePrintJobDocument { job_id, layout_id },
+        ))
+    }
+
     /// Tells the caller's Android what became of one of its print jobs.
     pub fn report_print_job(
         &mut self,
@@ -11033,32 +11163,92 @@ fn frame_to_wire(frame: WidgetFrame) -> Body {
     })
 }
 
-/// Sends a whole print job on a connection that watches them: its offer, then its document
-/// in pieces.
-fn send_print_job(out: &Outbox, job: &PrintJob) -> bool {
-    let offer = types::PrintJobOffer {
-        job_id: job.job_id,
-        package_name: job.package_name.clone(),
-        app_label: job.app_label.clone(),
-        document_name: job.document_name.clone(),
-        size: job.pdf.len() as u64,
-        page_count: job.settings.page_count,
-        copies: job.settings.copies,
-        color: job.settings.color,
-        duplex: job.settings.duplex,
-        landscape: job.settings.landscape,
-        media_width_mils: job.settings.media_width_mils,
-        media_height_mils: job.settings.media_height_mils,
+/// A print layout on the wire, for the job `job_id`.
+fn layout_to_wire(job_id: u32, layout_id: u32, layout: &PrintLayout) -> types::LayOutPrintJob {
+    types::LayOutPrintJob {
+        job_id,
+        layout_id,
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: match layout.duplex {
+            Duplex::None => types::PrintDuplex::None,
+            Duplex::LongEdge => types::PrintDuplex::LongEdge,
+            Duplex::ShortEdge => types::PrintDuplex::ShortEdge,
+        } as i32,
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_to_wire(&layout.pages),
+    }
+}
+
+/// A print layout from the wire.
+fn layout_from_wire(layout: types::LayOutPrintJob) -> PrintLayout {
+    PrintLayout {
+        media_width_mils: layout.media_width_mils,
+        media_height_mils: layout.media_height_mils,
+        landscape: layout.landscape,
+        color: layout.color,
+        duplex: Duplex::from_wire(layout.duplex),
+        dpi: layout.dpi,
+        preview: layout.preview,
+        pages: ranges_from_wire(&layout.pages),
+    }
+}
+
+fn ranges_to_wire(ranges: &[PageRange]) -> Vec<types::PrintPageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| types::PrintPageRange {
+            first: range.first,
+            last: range.last,
+        })
+        .collect()
+}
+
+fn ranges_from_wire(ranges: &[types::PrintPageRange]) -> Vec<PageRange> {
+    ranges
+        .iter()
+        .take(print::MAX_RANGES)
+        .map(|range| PageRange::new(range.first, range.last))
+        .collect()
+}
+
+/// Sends a document on a connection that watches print jobs: its header, then its pieces, or
+/// only its header when it lies in the memory Android shares for print documents, where the
+/// client reads it.
+fn send_print_document(out: &Outbox, document: &PrintDocument) -> bool {
+    let (in_region, region_id, region_offset) = match &document.pdf {
+        PrintPdf::InRegion {
+            region_id, offset, ..
+        } => (true, *region_id, *offset),
+        _ => (false, 0, 0),
     };
-    if !out.send(Body::PrintJobOffer(offer)) {
+    let header = types::PrintJobDocument {
+        job_id: document.job_id,
+        layout_id: document.layout_id,
+        size: document.pdf.size(),
+        page_count: document.page_count,
+        written: ranges_to_wire(&document.written),
+        in_region,
+        region_id,
+        region_offset,
+    };
+    if !out.send(Body::PrintJobDocument(header)) {
         return false;
     }
+    if in_region {
+        return true;
+    }
     let mut offset = 0usize;
-    for piece in job.pdf.chunks(print::PIECE_BYTES) {
+    for piece in document.pdf.chunks(print::PIECE_BYTES) {
         let data = Body::PrintJobData(types::PrintJobData {
-            job_id: job.job_id,
+            job_id: document.job_id,
             offset: offset as u64,
             data: piece.to_vec(),
+            layout_id: document.layout_id,
         });
         if !out.send(data) {
             return false;
@@ -11068,9 +11258,9 @@ fn send_print_job(out: &Outbox, job: &PrintJob) -> bool {
     true
 }
 
-/// A print job whose document is still arriving on a [`PrintStream`].
-struct ArrivingJob {
-    offer: types::PrintJobOffer,
+/// A document whose pieces are still arriving on a [`PrintStream`].
+struct ArrivingDocument {
+    header: types::PrintJobDocument,
     pdf: Vec<u8>,
 }
 
@@ -11078,13 +11268,14 @@ struct ArrivingJob {
 /// [`HostApiClient::watch_print_jobs`].
 pub struct PrintStream {
     connection: Box<dyn Connection>,
-    arriving: Option<ArrivingJob>,
+    arriving: Option<ArrivingDocument>,
 }
 
 impl PrintStream {
-    /// The next whole print job or withdrawal, waiting at most `timeout` for each frame.
-    /// `Ok(None)` means nothing whole came in time; an error means the connection has ended
-    /// or the service sent something that is not a print job.
+    /// The next print job, whole document, failed layout or withdrawal, waiting at most
+    /// `timeout` for each frame ([`UNTIL_CLOSED`] for no limit). `Ok(None)` means nothing whole
+    /// came in time; an error means the connection has ended or the service sent something
+    /// that is not about a print job.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
         loop {
             let frame = match self.connection.recv(wait_limit(timeout)) {
@@ -11092,72 +11283,95 @@ impl PrintStream {
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),
             };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::PrintJobOffer(offer)),
-                }) => {
-                    if offer.size == 0 || offer.size > print::MAX_PRINT_BYTES {
-                        return Err(ClientError::Malformed(format!(
-                            "a print job of {} bytes",
-                            offer.size
-                        )));
-                    }
-                    self.arriving = Some(ArrivingJob {
-                        offer,
-                        pdf: Vec::new(),
-                    });
-                }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobData(piece)),
-                }) => {
-                    let Some(arriving) = self.arriving.as_mut() else {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job that was not offered".into(),
-                        ));
-                    };
-                    let received = arriving.pdf.len() as u64;
-                    let end = received + piece.data.len() as u64;
-                    let in_place = piece.job_id == arriving.offer.job_id
-                        && piece.offset == received
-                        && end <= arriving.offer.size;
-                    if !in_place {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print job out of place".into(),
-                        ));
-                    }
-                    arriving.pdf.extend_from_slice(&piece.data);
-                    if (arriving.pdf.len() as u64) < arriving.offer.size {
-                        continue;
-                    }
-                    let Some(ArrivingJob { offer, pdf }) = self.arriving.take() else {
-                        continue;
-                    };
-                    return Ok(Some(PrintEvent::Job(PrintJob {
+            let body = match decode(&frame) {
+                Ok(Envelope { body: Some(body) }) => body,
+                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
+                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+            };
+            match body {
+                Body::PrintJobOffer(offer) => {
+                    return Ok(Some(PrintEvent::Job(PrintRequest {
                         job_id: offer.job_id,
                         package_name: offer.package_name,
                         app_label: offer.app_label,
                         document_name: offer.document_name,
-                        settings: PrintSettings {
-                            page_count: offer.page_count,
-                            copies: offer.copies.max(1),
-                            color: offer.color,
-                            duplex: offer.duplex,
-                            landscape: offer.landscape,
-                            media_width_mils: offer.media_width_mils,
-                            media_height_mils: offer.media_height_mils,
-                        },
-                        pdf: Arc::new(pdf),
                     })));
                 }
-                Ok(Envelope {
-                    body: Some(Body::PrintJobWithdrawn(withdrawn)),
-                }) => {
+                Body::PrintJobDocument(header) => {
+                    if header.size == 0 || header.size > print::MAX_PRINT_BYTES {
+                        return Err(ClientError::Malformed(format!(
+                            "a print document of {} bytes",
+                            header.size
+                        )));
+                    }
+                    if header.in_region {
+                        // No pieces follow: the client reads it in its own view of the memory.
+                        self.arriving = None;
+                        return Ok(Some(PrintEvent::Document(PrintDocument {
+                            job_id: header.job_id,
+                            layout_id: header.layout_id,
+                            page_count: header.page_count,
+                            written: ranges_from_wire(&header.written),
+                            pdf: PrintPdf::InRegion {
+                                region_id: header.region_id,
+                                offset: header.region_offset,
+                                size: header.size,
+                            },
+                        })));
+                    }
+                    self.arriving = Some(ArrivingDocument {
+                        header,
+                        pdf: Vec::new(),
+                    });
+                }
+                Body::PrintJobData(piece) => {
+                    let Some(arriving) = self.arriving.as_mut() else {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document that was not announced".into(),
+                        ));
+                    };
+                    let received = arriving.pdf.len() as u64;
+                    let end = received + piece.data.len() as u64;
+                    let in_place = piece.job_id == arriving.header.job_id
+                        && piece.layout_id == arriving.header.layout_id
+                        && piece.offset == received
+                        && end <= arriving.header.size;
+                    if !in_place {
+                        return Err(ClientError::Malformed(
+                            "a piece of a print document out of place".into(),
+                        ));
+                    }
+                    if arriving.pdf.is_empty() {
+                        arriving.pdf.reserve_exact(arriving.header.size as usize);
+                    }
+                    arriving.pdf.extend_from_slice(&piece.data);
+                    if (arriving.pdf.len() as u64) < arriving.header.size {
+                        continue;
+                    }
+                    let Some(ArrivingDocument { header, pdf }) = self.arriving.take() else {
+                        continue;
+                    };
+                    return Ok(Some(PrintEvent::Document(PrintDocument {
+                        job_id: header.job_id,
+                        layout_id: header.layout_id,
+                        page_count: header.page_count,
+                        written: ranges_from_wire(&header.written),
+                        pdf: PrintPdf::Bytes(Arc::new(pdf)),
+                    })));
+                }
+                Body::PrintJobLayoutFailed(failed) => {
+                    return Ok(Some(PrintEvent::LayoutFailed {
+                        job_id: failed.job_id,
+                        layout_id: failed.layout_id,
+                        why: failed.message,
+                    }));
+                }
+                Body::PrintJobWithdrawn(withdrawn) => {
                     return Ok(Some(PrintEvent::Withdrawn {
                         job_id: withdrawn.job_id,
                     }));
                 }
-                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
-                Err(error) => return Err(ClientError::Malformed(error.to_string())),
+                _ => return Err(ClientError::Malformed("expected a print job".into())),
             }
         }
     }
