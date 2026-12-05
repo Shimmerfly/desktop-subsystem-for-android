@@ -153,7 +153,7 @@ use crate::disk::space::{self as disk_space, GuestSpace, SpaceFollower};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::{self, ShareHost, Sharing, SharingNow};
 use crate::files::{self, FileAction, FileTransfer};
-use crate::gamepads::{GamepadEvent, GamepadRumble, GamepadTable};
+use crate::gamepads::{GamepadEvent, GamepadRumble, GamepadTable, RumbleSink};
 use crate::gapps::GuestGapps;
 use crate::geocode::{self, GeocodeError, GeocodeErrorKind, GeocodeOutcome, GeocodeQuery};
 use crate::guest_log::{
@@ -797,7 +797,7 @@ struct Shared {
     /// Who hears of the text and the images the guest copies.
     clip_watchers: Mutex<Vec<Sender<clipboard::Clip>>>,
     /// Who plays the rumble effects the guest's apps play on the host's controllers.
-    rumble_watchers: Mutex<Vec<Sender<GamepadRumble>>>,
+    rumble_watchers: Mutex<Vec<RumbleSink>>,
     /// Who hears of the guest's notifications.
     notification_watchers: Mutex<Vec<Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
@@ -1439,12 +1439,12 @@ impl Shared {
         targets
     }
 
-    /// Hands text the guest copied to every clipboard watcher still listening.
+    /// Hands a rumble the guest played to every watcher that still takes them.
     fn publish_rumble(&self, rumble: GamepadRumble) {
         self.rumble_watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|watcher| watcher.send(rumble).is_ok());
+            .retain_mut(|watcher| watcher(rumble));
     }
 
     /// Hands what the guest copied to every clipboard watcher still listening: text to the
@@ -2871,14 +2871,12 @@ impl Session {
 
     /// The rumble effects the guest's apps play on the host's controllers, from now on. The
     /// watch lasts across restarts of the guest.
-    pub fn watch_gamepad_rumble(&self) -> Receiver<GamepadRumble> {
-        let (tx, rx) = mpsc::channel();
+    pub fn watch_gamepad_rumble(&self, sink: RumbleSink) {
         self.shared
             .rumble_watchers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(tx);
-        rx
+            .push(sink);
     }
 
     /// Says that the host is about to sleep (sleep, hibernate or modern standby). A running

@@ -94,6 +94,7 @@ impl HostApiService {
                 &peer.user,
                 HubCommand::Choices(games.controllers_not_in_android.clone()),
             );
+            self.tell_gamepads(&peer.user);
         }
         let (controllers, watched) = self
             .gamepad_hub
@@ -145,7 +146,8 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
-            self.key_map_watchers.tell(&peer.user, &games.key_maps);
+            self.key_map_watchers
+                .tell(&peer.user, &key_maps_frame(&games.key_maps));
         }
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
@@ -154,10 +156,73 @@ impl HostApiService {
 
     /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
     /// them until the client goes away. The changes are sent by whoever makes them
-    /// ([`KeyMapWatchers::tell`]); this thread only waits for the client to leave.
-    pub(super) fn watch_key_maps(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    /// ([`Watchers::tell`]); this thread only waits for the client to leave.
+    pub(super) fn watch_key_maps(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
         let body = self.key_maps(peer, None);
         let watching = matches!(body, response::Body::KeyMaps(_));
+        self.serve_watch(
+            connection,
+            peer,
+            id,
+            body,
+            watching,
+            &self.key_map_watchers,
+            "key maps",
+        );
+    }
+
+    /// Answers WatchGamepadList with the caller's controllers, then hands the connection the
+    /// list each time it changes until the client goes away: when the user's window manager
+    /// tells the service of them, one starts or stops reading them, or the user's choice
+    /// changes. The window manager tells of a change of state alone at most a few dozen times
+    /// a second ([`crate::gamepads::inventory_due`]).
+    pub(super) fn watch_gamepad_list(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let body = self.gamepads(peer, None);
+        let watching = matches!(body, response::Body::Gamepads(_));
+        self.serve_watch(
+            connection,
+            peer,
+            id,
+            body,
+            watching,
+            &self.gamepad_watchers,
+            "controllers",
+        );
+    }
+
+    /// The caller's controllers changed: every connection that watches them hears the list.
+    pub(super) fn tell_gamepads(&self, user: &str) {
+        if !self.gamepad_watchers.watched(user) {
+            return;
+        }
+        let not_in_android = self.controllers_not_in_android(user);
+        let (controllers, watched) = self.gamepad_hub.list(user, &not_in_android);
+        let frame = encode(&Envelope {
+            body: Some(Body::Response(Response {
+                id: 0,
+                body: Some(response::Body::Gamepads(types::Gamepads {
+                    controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
+                    watched,
+                })),
+            })),
+        });
+        self.gamepad_watchers.tell(user, &frame);
+    }
+
+    /// Answers a watch with `body`, then, while `watching`, keeps the connection in `watchers`
+    /// until the client goes away. The changes are sent by whoever makes them; this thread only
+    /// waits for the client to leave.
+    #[allow(clippy::too_many_arguments)]
+    fn serve_watch(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        body: response::Body,
+        watching: bool,
+        watchers: &Watchers,
+        what: &str,
+    ) {
         if send(
             &mut *connection,
             Body::Response(Response {
@@ -173,36 +238,48 @@ impl HostApiService {
         let Some(sender) = connection.try_clone_sender() else {
             eprintln!(
                 "local API: the connection of a client of {} cannot be written from another \
-                 thread, so its key maps are not watched",
+                 thread, so its {what} are not watched",
                 peer.user
             );
             connection.close();
             return;
         };
-        let watch = self.key_map_watchers.join(&peer.user, sender);
+        let watch = watchers.join(&peer.user, sender);
         // The client sends nothing more: whatever comes, or the connection's end, ends it.
         let _ = connection.recv(None);
-        self.key_map_watchers.leave(&peer.user, watch);
+        watchers.leave(&peer.user, watch);
     }
 }
 
-/// The sending half of each connection that watches a user's key maps, by user.
-type Watchers = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
+/// The frame that tells a watch of the key maps that they are `maps` now.
+fn key_maps_frame(maps: &[KeyMap]) -> Vec<u8> {
+    encode(&Envelope {
+        body: Some(Body::Response(Response {
+            id: 0,
+            body: Some(response::Body::KeyMaps(types::KeyMaps {
+                maps: maps.iter().map(KeyMap::to_wire).collect(),
+            })),
+        })),
+    })
+}
 
-/// The connections that watch each user's key maps, each by the sending half of its
-/// connection, so a change goes out from the request that made it at once.
+/// The sending half of each connection that watches something of a user's, by user.
+type ByUser = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
+
+/// The connections that watch something of each user's (the key maps, the controllers), each
+/// by the sending half of its connection, so a change goes out from where it is made at once.
 #[derive(Default)]
-pub(super) struct KeyMapWatchers {
-    users: Mutex<Watchers>,
+pub(super) struct Watchers {
+    users: Mutex<ByUser>,
     next_id: AtomicU64,
 }
 
-impl KeyMapWatchers {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Watchers> {
+impl Watchers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ByUser> {
         self.users.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A connection of `user` watches the key maps from now on: its ID.
+    /// A connection of `user` watches from now on: its ID.
     pub(super) fn join(&self, user: &str, sender: Box<dyn FrameSender>) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.lock()
@@ -223,22 +300,22 @@ impl KeyMapWatchers {
         }
     }
 
-    /// `user`'s key maps changed to `maps`: every connection that watches them hears it. One
-    /// that cannot be written to is dropped.
-    pub(super) fn tell(&self, user: &str, maps: &[KeyMap]) {
+    /// Whether a connection of `user` watches.
+    pub(super) fn watched(&self, user: &str) -> bool {
+        self.lock().contains_key(user)
+    }
+
+    /// Something `user`'s connections watch changed: each hears `frame`. One that cannot be
+    /// written to is dropped.
+    pub(super) fn tell(&self, user: &str, frame: &[u8]) {
         let mut users = self.lock();
         let Some(watchers) = users.get_mut(user) else {
             return;
         };
-        let frame = encode(&Envelope {
-            body: Some(Body::Response(Response {
-                id: 0,
-                body: Some(response::Body::KeyMaps(types::KeyMaps {
-                    maps: maps.iter().map(KeyMap::to_wire).collect(),
-                })),
-            })),
-        });
-        watchers.retain_mut(|(_, sender)| sender.send(&frame).is_ok());
+        watchers.retain_mut(|(_, sender)| sender.send(frame).is_ok());
+        if watchers.is_empty() {
+            users.remove(user);
+        }
     }
 }
 
@@ -261,6 +338,30 @@ impl KeyMapStream {
                     })),
             }) => key_maps_of(body),
             Ok(_) => Err(ClientError::Malformed("expected the key maps".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
+    }
+}
+
+/// A connection that carries the caller's controllers as they change, from
+/// [`HostApiClient::watch_gamepad_list`].
+pub struct GamepadListStream {
+    connection: Box<dyn Connection>,
+}
+
+impl GamepadListStream {
+    /// The controllers once they changed, waiting as long as it takes. An error means the
+    /// connection has ended, and a new watch is needed.
+    pub fn changed(&mut self) -> Result<GamepadList, ClientError> {
+        let frame = self.connection.recv(None).map_err(ClientError::Transport)?;
+        match decode(&frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::Response(Response {
+                        body: Some(body), ..
+                    })),
+            }) => gamepad_list(body),
+            Ok(_) => Err(ClientError::Malformed("expected the controllers".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
     }
@@ -301,6 +402,20 @@ impl HostApiClient {
             weak: u32::from(weak),
             duration_ms,
         }))
+    }
+
+    /// Watches the caller's controllers for the Games page: the list as it is now, and a
+    /// stream that gives it again each time it changes. The connection carries nothing else
+    /// from here on, so the client is used up.
+    pub fn watch_gamepad_list(mut self) -> Result<(GamepadList, GamepadListStream), ClientError> {
+        let body = request::Body::WatchGamepadList(types::WatchGamepadList {});
+        let list = gamepad_list(self.exchange(body, self.timeout)?)?;
+        Ok((
+            list,
+            GamepadListStream {
+                connection: self.connection,
+            },
+        ))
     }
 
     /// The caller's key maps, one for each app that has one.

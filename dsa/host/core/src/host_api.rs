@@ -91,7 +91,7 @@ use crate::device_identity::{
 use crate::diagnostics::HostFile;
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::files::{self, FileAction, FileTransfer};
-use crate::gamepads::{GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
+use crate::gamepads::{GamepadEvent, GamepadInfo, GamepadRumble, GamepadState, RumbleSink};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
@@ -135,7 +135,7 @@ use crate::session::{KeyMintKeyState, RestoreOutcome};
 
 mod games;
 mod host_services;
-pub use games::{GamepadList, GamepadSender, KeyMapStream};
+pub use games::{GamepadList, GamepadListStream, GamepadSender, KeyMapStream};
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -492,10 +492,12 @@ pub trait UserAndroid: Send + Sync {
     fn gamepad(&self, event: GamepadEvent) {
         let _ = event;
     }
-    /// The rumble effects apps in this Android play on the user's controllers, from now on.
-    /// `None` when this Android takes no controllers.
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        None
+    /// Hands `sink` the rumble effects apps in this Android play on the user's controllers,
+    /// from now on, as they are played, until it returns false. False when this Android takes
+    /// no controllers.
+    fn watch_gamepad_rumble(&self, sink: RumbleSink) -> bool {
+        let _ = sink;
+        false
     }
     /// The apps that run in the background in this Android and every change to them.
     /// `None` when it does not report them.
@@ -1053,8 +1055,9 @@ impl UserAndroid for Session {
     fn gamepad(&self, event: GamepadEvent) {
         Session::gamepad(self, event)
     }
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        Some(Session::watch_gamepad_rumble(self))
+    fn watch_gamepad_rumble(&self, sink: RumbleSink) -> bool {
+        Session::watch_gamepad_rumble(self, sink);
+        true
     }
     fn links_in_android(&self, on: bool) {
         Session::links_in_android(self, on)
@@ -2870,7 +2873,9 @@ pub struct HostApiService {
     /// The controllers each user's window manager sees, for the Games page.
     gamepad_hub: crate::gamepads::GamepadHub,
     /// The connections that watch each user's key maps.
-    key_map_watchers: games::KeyMapWatchers,
+    key_map_watchers: games::Watchers,
+    /// The connections that watch each user's controllers for the Games page.
+    gamepad_watchers: games::Watchers,
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -2921,7 +2926,8 @@ impl HostApiService {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
-            key_map_watchers: games::KeyMapWatchers::default(),
+            key_map_watchers: games::Watchers::default(),
+            gamepad_watchers: games::Watchers::default(),
         }
     }
 
@@ -3195,6 +3201,9 @@ impl HostApiService {
             }
             if let Some(request::Body::WatchKeyMaps(_)) = request.body {
                 return self.watch_key_maps(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchGamepadList(_)) = request.body {
+                return self.watch_gamepad_list(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
@@ -3845,73 +3854,97 @@ impl HostApiService {
     /// away. The controllers it connected are disconnected then. What the client sends that is
     /// not a controller change closes the connection; a frame that cannot be read is dropped.
     fn watch_gamepads(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
-            Err(why) => Err(error(ErrorCode::Unavailable, why)),
-            Ok(android) => match android.watch_gamepad_rumble() {
-                Some(rumble) => Ok((android, rumble)),
-                None => Err(error(
-                    ErrorCode::Unavailable,
-                    "this Android takes no game controllers".into(),
-                )),
-            },
+        let refuse = |connection: &mut dyn Connection, why: String| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(error(ErrorCode::Unavailable, why)),
+                }),
+            );
         };
-        let (android, rumble) = match watched {
-            Ok(watched) => watched,
-            Err(body) => {
-                let _ = send(
-                    &mut *connection,
-                    Body::Response(Response {
-                        id,
-                        body: Some(body),
-                    }),
-                );
-                return;
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return refuse(&mut *connection, why),
+        };
+        // What the service sends the window manager from other threads (the user's choices,
+        // the rumble test, the rumble its Android plays) goes through one writer, the moment it
+        // is made, so two frames never mix on the connection.
+        let Some(sender) = connection.try_clone_sender() else {
+            return refuse(
+                &mut *connection,
+                "this connection cannot be written from another thread".into(),
+            );
+        };
+        let writer = Arc::new(Mutex::new(sender));
+        let write = {
+            let writer = Arc::clone(&writer);
+            move |body: Body| {
+                let frame = encode(&Envelope { body: Some(body) });
+                writer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(&frame)
+                    .is_ok()
             }
         };
+        // The controllers this connection gave Android: only their rumble is its to play.
+        let connected: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let gone = Arc::new(AtomicBool::new(false));
+        let sink: RumbleSink = {
+            let (connected, gone, write) =
+                (Arc::clone(&connected), Arc::clone(&gone), write.clone());
+            Box::new(move |effect: GamepadRumble| {
+                if gone.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let carried = connected
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&effect.pad_id);
+                !carried
+                    || write(Body::GamepadRumble(types::GamepadRumble {
+                        pad_id: effect.pad_id,
+                        strong: u32::from(effect.strong),
+                        weak: u32::from(effect.weak),
+                        duration_ms: effect.duration_ms,
+                        key: String::new(),
+                    }))
+            })
+        };
+        if !android.watch_gamepad_rumble(sink) {
+            return refuse(
+                &mut *connection,
+                "this Android takes no game controllers".into(),
+            );
+        }
         let answer = Response {
             id,
             body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_err() {
+            gone.store(true, Ordering::SeqCst);
             return;
         }
         // The window manager hears the user's choices first, before it gives Android any
         // controller the user keeps away from it.
-        let (hub_id, commands) = self.gamepad_hub.join(&peer.user);
+        let hub_id = {
+            let write = write.clone();
+            self.gamepad_hub.join(
+                &peer.user,
+                Box::new(move |command| write(games::hub_frame(command.clone()))),
+            )
+        };
+        self.tell_gamepads(&peer.user);
         let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
             self.controllers_not_in_android(&peer.user),
         ));
-        let mut connected: Vec<u32> = Vec::new();
-        let mut alive = send(&mut *connection, choices).is_ok();
+        let mut alive = write(choices);
+        // The connection is waited on for as long as it takes: what the service sends goes out
+        // from the threads that make it.
         while alive {
-            while let Ok(command) = commands.try_recv() {
-                if send(&mut *connection, games::hub_frame(command)).is_err() {
-                    alive = false;
-                    break;
-                }
-            }
-            while let Ok(effect) = rumble.try_recv() {
-                if !connected.contains(&effect.pad_id) {
-                    continue;
-                }
-                let frame = Body::GamepadRumble(types::GamepadRumble {
-                    pad_id: effect.pad_id,
-                    strong: u32::from(effect.strong),
-                    weak: u32::from(effect.weak),
-                    duration_ms: effect.duration_ms,
-                    key: String::new(),
-                });
-                if send(&mut *connection, frame).is_err() {
-                    alive = false;
-                    break;
-                }
-            }
-            if !alive {
-                break;
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
+            let frame = match connection.recv(None) {
                 Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
                 Err(_) => break,
             };
             match decode(&frame) {
@@ -3928,6 +3961,7 @@ impl HostApiService {
                         .map(crate::gamepads::GamepadReport::from_wire)
                         .collect();
                     self.gamepad_hub.report(&peer.user, list);
+                    self.tell_gamepads(&peer.user);
                 }
                 Ok(Envelope {
                     body: Some(Body::GamepadEvent(event)),
@@ -3935,14 +3969,17 @@ impl HostApiService {
                     let Some(event) = gamepad_from_wire(event) else {
                         continue;
                     };
-                    match &event {
-                        GamepadEvent::Connected(info) if !connected.contains(&info.pad_id) => {
-                            connected.push(info.pad_id)
+                    {
+                        let mut connected = connected.lock().unwrap_or_else(|e| e.into_inner());
+                        match &event {
+                            GamepadEvent::Connected(info) if !connected.contains(&info.pad_id) => {
+                                connected.push(info.pad_id)
+                            }
+                            GamepadEvent::Disconnected { pad_id } => {
+                                connected.retain(|known| known != pad_id)
+                            }
+                            _ => {}
                         }
-                        GamepadEvent::Disconnected { pad_id } => {
-                            connected.retain(|known| known != pad_id)
-                        }
-                        _ => {}
                     }
                     android.gamepad(event);
                 }
@@ -3954,7 +3991,7 @@ impl HostApiService {
                         peer.user
                     );
                     connection.close();
-                    break;
+                    alive = false;
                 }
                 Err(error) => {
                     eprintln!(
@@ -3965,8 +4002,11 @@ impl HostApiService {
                 }
             }
         }
+        gone.store(true, Ordering::SeqCst);
         self.gamepad_hub.leave(&peer.user, hub_id);
+        self.tell_gamepads(&peer.user);
         // The controllers go with the window manager that read them.
+        let connected = std::mem::take(&mut *connected.lock().unwrap_or_else(|e| e.into_inner()));
         for pad_id in connected {
             android.gamepad(GamepadEvent::Disconnected { pad_id });
         }
@@ -6431,6 +6471,7 @@ impl HostApiService {
                         | request::Body::ListKeyMaps(_)
                         | request::Body::SetKeyMap(_)
                         | request::Body::WatchKeyMaps(_)
+                        | request::Body::WatchGamepadList(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())

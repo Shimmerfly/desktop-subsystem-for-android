@@ -8,9 +8,9 @@
 //!
 //! `dsa gamepads` lists every controller the user's window manager sees, whether Android has it
 //! or not, with its key, name, interface, link, battery and its buttons, sticks and triggers
-//! now. `watch` prints the list again each time it changes, one line each, for the Games page's
-//! input test. `android <key> on|off` gives Android the controller or keeps it away; `rumble
-//! <key>` runs its motors for half a second. With `--json`, the list is `watched` (whether a
+//! now. `watch` prints the list again each time the service says it changed, one line each,
+//! for the Games page's input test. `android <key> on|off` gives Android the controller or
+//! keeps it away; `rumble <key>` runs its motors for half a second. With `--json`, the list is `watched` (whether a
 //! window manager reads the controllers) and `controllers`, each with `key`, `name`,
 //! `interface`, `link`, `battery_percent` (null when unknown), `rumble`, `android`, `pad_id`
 //! and `state` (`buttons`, `held`, `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger`,
@@ -21,8 +21,6 @@
 //! and `import` reads one back, for the app the file names. With `--json`, the list is `maps`,
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
 //! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms` and `label`).
-
-use std::time::{Duration, Instant};
 
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
@@ -195,9 +193,6 @@ pub fn gamepads_text(list: &GamepadList, json: bool) -> String {
 /// How long `dsa gamepads rumble` runs the motors.
 const TEST_RUMBLE_MS: u32 = 500;
 
-/// How often `dsa gamepads watch` reads the list.
-const WATCH_EVERY: Duration = Duration::from_millis(40);
-
 pub fn gamepads(
     invocation: &Invocation,
     mut client: HostApiClient,
@@ -217,12 +212,12 @@ pub fn gamepads(
             });
         }
         GamepadsAction::Watch => {
+            // The service sends the list each time it changes; nothing is asked again.
+            let (mut list, mut changes) = client.watch_gamepad_list().map_err(|e| e.to_string())?;
             let stdout = std::io::stdout();
             let mut out = stdout.lock();
             let mut last: Option<String> = None;
             loop {
-                let started = Instant::now();
-                let list = client.gamepads().map_err(|e| e.to_string())?;
                 let line = gamepads_text(&list, invocation.json);
                 if last.as_deref() != Some(line.as_str()) {
                     if !print_line(&mut out, &line) {
@@ -230,7 +225,7 @@ pub fn gamepads(
                     }
                     last = Some(line);
                 }
-                std::thread::sleep(WATCH_EVERY.saturating_sub(started.elapsed()));
+                list = changes.changed().map_err(|e| e.to_string())?;
             }
         }
     }
@@ -380,6 +375,55 @@ mod tests {
         );
         assert!(parse_keymap(&words("on not/a/package")).is_err());
         assert!(parse_keymap(&words("frobnicate")).is_err());
+    }
+
+    #[test]
+    fn fr44_the_list_names_each_controllers_interface_link_and_battery() {
+        use dsa_host_core::gamepads::{GamepadDetails, GamepadInfo, GamepadLink, GamepadState};
+        let pad = GamepadReport {
+            info: GamepadInfo {
+                pad_id: 0,
+                name: "Wireless Controller".into(),
+                vendor_id: 0x054c,
+                product_id: 0x0ce6,
+                rumble: true,
+            },
+            details: GamepadDetails {
+                key: "bluetooth:aa:bb:cc:dd:ee:ff".into(),
+                interface_name: "evdev".into(),
+                link: GamepadLink::Bluetooth,
+                battery_percent: Some(70),
+            },
+            android: true,
+            state: GamepadState {
+                pad_id: 0,
+                buttons: buttons::A,
+                ..GamepadState::default()
+            },
+        };
+        let list = GamepadList {
+            controllers: vec![pad],
+            watched: true,
+        };
+        assert_eq!(
+            gamepads_text(&list, false),
+            "Wireless Controller (bluetooth:aa:bb:cc:dd:ee:ff, evdev bluetooth, battery 70%):              in Android [A]"
+        );
+        let json: Value = serde_json::from_str(&gamepads_text(&list, true)).unwrap();
+        assert_eq!(json["watched"], true);
+        assert_eq!(json["controllers"][0]["interface"], "evdev");
+        assert_eq!(json["controllers"][0]["link"], "bluetooth");
+        assert_eq!(json["controllers"][0]["battery_percent"], 70);
+        assert_eq!(json["controllers"][0]["state"]["held"][0], "A");
+        let unwatched = GamepadList {
+            controllers: Vec::new(),
+            watched: false,
+        };
+        assert!(gamepads_text(&unwatched, false).starts_with("No window manager"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&gamepads_text(&unwatched, true)).unwrap()["watched"],
+            false
+        );
     }
 
     #[test]

@@ -1388,10 +1388,8 @@ impl UserAndroid for WithProgramStatus {
     fn gamepad(&self, event: crate::gamepads::GamepadEvent) {
         self.android.gamepad(event)
     }
-    fn watch_gamepad_rumble(
-        &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::gamepads::GamepadRumble>> {
-        self.android.watch_gamepad_rumble()
+    fn watch_gamepad_rumble(&self, sink: crate::gamepads::RumbleSink) -> bool {
+        self.android.watch_gamepad_rumble(sink)
     }
     fn notification_action(
         &self,

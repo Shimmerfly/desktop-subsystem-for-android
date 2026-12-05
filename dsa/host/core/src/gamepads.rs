@@ -310,10 +310,18 @@ pub enum HubCommand {
     },
 }
 
+/// What hands a window manager's connection a command of the service: false once the
+/// connection is gone.
+pub type HubWriter = Box<dyn FnMut(&HubCommand) -> bool + Send>;
+
+/// What plays the rumble effects of a user's Android on the controllers of one window manager:
+/// false once it no longer takes them.
+pub type RumbleSink = Box<dyn FnMut(GamepadRumble) -> bool + Send>;
+
 #[derive(Default)]
 struct HubUser {
     inventory: Vec<GamepadReport>,
-    watchers: Vec<(u64, Sender<HubCommand>)>,
+    watchers: Vec<(u64, HubWriter)>,
 }
 
 /// The service's view of each user's controllers: the latest list the user's window manager
@@ -326,17 +334,16 @@ pub struct GamepadHub {
 }
 
 impl GamepadHub {
-    /// A window manager of `user` carries the controllers from now on: its ID, and what the
-    /// service sends it.
-    pub fn join(&self, user: &str) -> (u64, Receiver<HubCommand>) {
+    /// A window manager of `user` carries the controllers from now on, and hears the service's
+    /// commands through `writer` the moment they are made: its ID.
+    pub fn join(&self, user: &str, writer: HubWriter) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = std::sync::mpsc::channel();
         self.lock()
             .entry(user.to_string())
             .or_default()
             .watchers
-            .push((id, sender));
-        (id, receiver)
+            .push((id, writer));
+        id
     }
 
     /// The window manager `id` of `user` went away. With the last one, so does the list.
@@ -383,9 +390,7 @@ impl GamepadHub {
         let Some(entry) = users.get_mut(user) else {
             return false;
         };
-        entry
-            .watchers
-            .retain(|(_, sender)| sender.send(command.clone()).is_ok());
+        entry.watchers.retain_mut(|(_, writer)| writer(&command));
         !entry.watchers.is_empty()
     }
 
@@ -1272,7 +1277,11 @@ mod tests {
         let hub = GamepadHub::default();
         assert_eq!(hub.list("alice", &[]), (Vec::new(), false));
         assert!(!hub.send("alice", HubCommand::Choices(Vec::new())));
-        let (id, commands) = hub.join("alice");
+        let (sender, commands) = std::sync::mpsc::channel();
+        let id = hub.join(
+            "alice",
+            Box::new(move |command: &HubCommand| sender.send(command.clone()).is_ok()),
+        );
         hub.report("alice", vec![report(0, "xinput:0"), report(1, "xinput:1")]);
         let (list, watched) = hub.list("alice", &["xinput:1".to_string()]);
         assert!(watched);

@@ -1188,10 +1188,8 @@ impl UserAndroid for UpdatingAndroid {
     fn gamepad(&self, event: crate::gamepads::GamepadEvent) {
         UserAndroid::gamepad(&*self.session, event)
     }
-    fn watch_gamepad_rumble(
-        &self,
-    ) -> Option<std::sync::mpsc::Receiver<crate::gamepads::GamepadRumble>> {
-        UserAndroid::watch_gamepad_rumble(&*self.session)
+    fn watch_gamepad_rumble(&self, sink: crate::gamepads::RumbleSink) -> bool {
+        UserAndroid::watch_gamepad_rumble(&*self.session, sink)
     }
     fn notification_action(
         &self,

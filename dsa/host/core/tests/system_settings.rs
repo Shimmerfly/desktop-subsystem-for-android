@@ -1,7 +1,7 @@
 //! The host's system settings, game controllers and window settings for apps, through the
 //! local API over the in-memory transport.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct Following {
     settings: Mutex<Vec<SystemSettings>>,
     gamepads: Mutex<Vec<GamepadEvent>>,
-    rumble: Mutex<Vec<Sender<GamepadRumble>>>,
+    rumble: Mutex<Vec<dsa_host_core::gamepads::RumbleSink>>,
 }
 
 impl Following {
@@ -44,7 +44,7 @@ impl Following {
         self.rumble
             .lock()
             .unwrap()
-            .retain(|watcher| watcher.send(effect).is_ok());
+            .retain_mut(|watcher| watcher(effect));
     }
 }
 
@@ -88,10 +88,9 @@ impl UserAndroid for Following {
     fn gamepad(&self, event: GamepadEvent) {
         self.gamepads.lock().unwrap().push(event);
     }
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        let (tx, rx) = mpsc::channel();
-        self.rumble.lock().unwrap().push(tx);
-        Some(rx)
+    fn watch_gamepad_rumble(&self, sink: dsa_host_core::gamepads::RumbleSink) -> bool {
+        self.rumble.lock().unwrap().push(sink);
+        true
     }
 }
 
@@ -543,7 +542,7 @@ fn fr30_a_controllers_state_reaches_android_with_the_same_values_while_a_window_
     assert_eq!(android.gamepads(3)[2], GamepadEvent::State(pressed));
 
     // A game rumbles the controller for a moment; the motors stop when it is over.
-    wait_for(|| android.rumble.lock().unwrap().clone(), 1);
+    wait_for(|| vec![(); android.rumble.lock().unwrap().len()], 1);
     android.rumble(GamepadRumble {
         pad_id: 0,
         strong: 50000,
@@ -730,4 +729,57 @@ fn fr44_a_window_that_watches_the_key_maps_hears_each_change_at_once() {
     // A watch that ended takes nothing from the next change.
     drop(changes);
     assert_eq!(settings.set_key_map(&map).unwrap(), vec![map]);
+}
+
+#[test]
+fn fr44_the_games_page_hears_each_change_to_the_controllers_without_asking_again() {
+    use dsa_host_core::gamepads::{GamepadDetails, GamepadLink, GamepadReport};
+    let android = Arc::new(Following::default());
+    let (mut connector, _service) = service(Arc::clone(&android));
+    let page = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    let (now, mut changes) = page.watch_gamepad_list().unwrap();
+    assert!(!now.watched && now.controllers.is_empty());
+
+    // A window manager starts reading the controllers: the page hears it.
+    let mut stream = HostApiClient::connect(&mut connector, "window manager", WAIT)
+        .unwrap()
+        .watch_gamepads()
+        .unwrap();
+    let joined = changes.changed().unwrap();
+    assert!(joined.watched && joined.controllers.is_empty());
+
+    // It tells of a controller plugged in over Bluetooth, with a button held.
+    let report = GamepadReport {
+        info: pad(),
+        details: GamepadDetails {
+            key: "bluetooth:aa:bb:cc:dd:ee:ff".into(),
+            interface_name: "evdev".into(),
+            link: GamepadLink::Bluetooth,
+            battery_percent: Some(80),
+        },
+        android: true,
+        state: GamepadState {
+            pad_id: 0,
+            buttons: buttons::A,
+            ..GamepadState::default()
+        },
+    };
+    stream.report(std::slice::from_ref(&report)).unwrap();
+    let listed = changes.changed().unwrap();
+    assert_eq!(listed.controllers.len(), 1);
+    assert_eq!(listed.controllers[0].details, report.details);
+    assert_eq!(listed.controllers[0].state.buttons, buttons::A);
+    assert!(listed.controllers[0].android);
+
+    // The user keeps it away from Android: the page hears the choice.
+    HostApiClient::connect(&mut connector, "settings", WAIT)
+        .unwrap()
+        .set_gamepad_android("bluetooth:aa:bb:cc:dd:ee:ff", false)
+        .unwrap();
+    assert!(!changes.changed().unwrap().controllers[0].android);
+
+    // The window manager goes: the page hears that nothing reads the controllers now.
+    drop(stream);
+    let gone = changes.changed().unwrap();
+    assert!(!gone.watched && gone.controllers.is_empty());
 }

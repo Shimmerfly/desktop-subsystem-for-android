@@ -6901,7 +6901,8 @@ fn fr30_a_controller_connected_before_the_guest_reaches_it_and_its_rumble_comes_
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.windows_shown(true).unwrap();
-    let rumble = session.watch_gamepad_rumble();
+    let (played, rumble) = std::sync::mpsc::channel();
+    session.watch_gamepad_rumble(Box::new(move |effect| played.send(effect).is_ok()));
     let pad = GamepadInfo {
         pad_id: 1,
         name: "Xbox Controller".into(),
