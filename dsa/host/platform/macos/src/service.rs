@@ -313,7 +313,9 @@ impl Planner {
                 dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
-            }) + &verified.bootconfig()
+            }) + &verified.bootconfig_for_data(&self.user.disk(), &|line| {
+                eprintln!("{}: {line}", self.name)
+            })
                 // The user's adb public key, so developer mode's adb connects without a prompt
                 // the guest cannot show.
                 + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(

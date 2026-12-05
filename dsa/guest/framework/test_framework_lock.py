@@ -1312,9 +1312,9 @@ class KeyMintLockTests(unittest.TestCase):
 
     HOST_KEY = "security/keymint/aidl/default/ta/host_key.rs"
 
-    def _patch(self, project, android):
-        found = [patch for p, patch in framework_lock.patch_files(android) if p == project]
-        self.assertEqual(len(found), 1, f"{android} {project}")
+    def _patch(self, project, android, name=""):
+        found = [patch for p, patch in framework_lock.patch_files(android) if p == project and name in patch.name]
+        self.assertEqual(len(found), 1, f"{android} {project} {name}")
         return found[0].read_text()
 
     def test_fr36_the_build_makes_the_keymint_the_image_takes(self):
@@ -1378,12 +1378,54 @@ class KeyMintLockTests(unittest.TestCase):
         # Android 17's system/keymint asks the device whether a blob's KEK context is outdated
         # and answers KEY_REQUIRES_UPGRADE for it; Android 16's does not, so DSA's patch brings
         # the same code there.
-        patch = self._patch("system/keymint", "android16")
+        patch = self._patch("system/keymint", "android16", "kek-context-is-outdated")
         for text in ("+    fn kek_context_is_outdated(&self, _kek_context: &[u8]) -> Result<bool, Error> {",
                      '+            return Err(km_err!(KeyRequiresUpgrade, "KEK context outdated, request upgrade"));',
                      "+                Ok(result) => (result.keyblob, result.kek_context_is_outdated),"):
             self.assertIn(text, patch)
-        self.assertFalse([p for p, _ in framework_lock.patch_files("android17") if p == "system/keymint"])
+        self.assertFalse([patch for p, patch in framework_lock.patch_files("android17")
+                          if p == "system/keymint" and "kek-context-is-outdated" in patch.name])
+
+    def test_fr36_keys_made_before_signing_are_upgraded_on_both_versions(self):
+        # The first green and locked boot of data made while the images were unsigned (orange,
+        # unlocked) finds every key blob bound to that boot's root of trust. Both versions' TA
+        # then also tries that root of trust, only in a verified and locked boot and only when
+        # the host allows it, and reports a blob that opens so as needing an upgrade.
+        bodies = set()
+        for android in ("android16", "android17"):
+            patch = self._patch("system/keymint", android, "unlocked-boot")
+            for text in ("+    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {\n+        Ok(false)\n",
+                         "+                && info.verified_boot_state == VerifiedBootState::Verified\n",
+                         "+            Some(info) if info.device_boot_locked\n",
+                         "+        if !verified_and_locked || !self.dev.keys.upgrades_unlocked_boot_keys()? {\n"
+                         "+            return Err(error);\n",
+                         "+            verified_boot_key: try_to_vec(&[0u8; 32])?,\n"
+                         "+            device_boot_locked: false,\n"
+                         "+            verified_boot_state: VerifiedBootState::Unverified,\n",
+                         "+                Ok(KeyBlobDecryptionResult { keyblob, slot, kek_context_is_outdated: true })\n",
+                         "+            Err(_) => Err(error),\n"):
+                self.assertIn(text, patch, android)
+            bodies.add(patch[patch.index("\n---\n"):].replace("@@ -443,18 +443,59", "@@ -418,18 +418,59"))
+        # One change for both versions.
+        self.assertEqual(len(bodies), 1)
+        # Android 16's comes after the hook its first patch brings.
+        names = [patch.name for p, patch in framework_lock.patch_files("android16") if p == "system/keymint"]
+        self.assertEqual(len(names), 2)
+        self.assertIn("kek-context-is-outdated", names[0])
+        self.assertIn("unlocked-boot", names[1])
+
+    def test_fr36_keymint_reads_the_hosts_permission_to_upgrade_unlocked_boot_keys(self):
+        for android in ("android16", "android17"):
+            patch = self._patch("hardware/interfaces", android)
+            self.assertIn('+pub const UNLOCKED_BOOT_KEYS_FILE: &str = "/dev/dsa_keymint/upgrade_unlocked_boot_keys";',
+                          patch)
+            self.assertIn("+    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {", patch)
+        channeld = (REPO / "dsa/guest/channeld/src/keymint_key.rs").read_text(encoding="utf-8")
+        self.assertIn('pub const UNLOCKED_BOOT_KEYS_FILE_NAME: &str = "upgrade_unlocked_boot_keys";', channeld)
+        host = (REPO / "dsa/host/core/src/verified_boot/mod.rs").read_text(encoding="utf-8")
+        key = 'pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";'
+        self.assertIn(key, host)
+        self.assertIn(key, channeld)
 
 
 class WorkflowTests(unittest.TestCase):
