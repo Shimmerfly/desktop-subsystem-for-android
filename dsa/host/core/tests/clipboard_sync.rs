@@ -1,8 +1,7 @@
 //! The clipboard loop every host runs in the user's session, against the local API's test
 //! service.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use dsa_host_core::queue;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,9 +56,9 @@ fn png(red: u8) -> Vec<u8> {
 
 struct Running {
     androids: Arc<FakeAndroids>,
-    changes: mpsc::Sender<Clip>,
+    changes: queue::Sender<Clip>,
     set: Arc<Mutex<Vec<Clip>>>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     syncing: Option<thread::JoinHandle<()>>,
     _service: RunningService,
 }
@@ -69,21 +68,21 @@ impl Running {
         let (listener, connector) = local::pair();
         let androids = Arc::new(FakeAndroids::default());
         let service = RunningService::start(Box::new(listener), androids.clone());
-        let (changes, receiver) = mpsc::channel();
+        let (changes, receiver) = queue::channel();
         let set = Arc::new(Mutex::new(Vec::new()));
         let mut host = FakeClipboard {
             clip: first,
             set: Arc::clone(&set),
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        let stop = dsa_transport::Stop::new();
+        let flag = stop.clone();
         let syncing = thread::spawn(move || {
             clipboard::sync(
                 Box::new(connector),
                 "test clipboard",
                 &mut host,
                 receiver,
-                flag,
+                &flag,
                 &|_| {},
             );
         });
@@ -112,7 +111,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(syncing) = self.syncing.take() {
             let _ = syncing.join();
         }

@@ -160,12 +160,7 @@ fn main() -> std::process::ExitCode {
     if ports {
         threads.extend(devices::start_guest_ports(&connect, &user, &stop, &log));
     }
-    threads.extend(devices::start_followers(
-        connect,
-        which,
-        &stop.shared_flag(),
-        &log,
-    ));
+    threads.extend(devices::start_followers(connect, which, &stop, &log));
     eprintln!(
         "dsa-devices {}: running for {}",
         dsa_host_macos::VERSION,

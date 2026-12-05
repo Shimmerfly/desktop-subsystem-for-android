@@ -366,7 +366,7 @@ pub fn run(places: Places, stop: Stop) -> Result<(), String> {
             .map_err(|e| format!("the window manager could not start: {e}"))?
     };
     // The widget panels run until the window manager stops or its manager ends.
-    if let Err(why) = super::widgets::run_main(host_api, stop.shared_flag(), Arc::clone(&done)) {
+    if let Err(why) = super::widgets::run_main(host_api, stop.clone(), Arc::clone(&done)) {
         log(&format!("the widgets are not shown on the desktop: {why}"));
     }
     manager
@@ -471,7 +471,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         news_posted,
         Arc::clone(&launcher),
     );
-    super::clipboard::share(places.host_api.clone(), Arc::clone(&stop));
+    super::clipboard::share(places.host_api.clone(), stop_signal.clone());
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());

@@ -229,14 +229,19 @@ pub fn result_of(ceremony: &Ceremony, outcome: MacOutcome) -> CeremonyResult {
 
 /// Performs the passkey ceremonies of the user's Android until `stop`, reconnecting to the
 /// service whenever the connection ends. Each ceremony runs on a thread of its own.
-pub fn serve(mut connector: Box<dyn Connector>, perform: Perform, stop: Arc<AtomicBool>, log: Log) {
+pub fn serve(
+    mut connector: Box<dyn Connector>,
+    perform: Perform,
+    stop: dsa_transport::Stop,
+    log: Log,
+) {
     let run: PasskeyRun =
         Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel.flag()));
     follow_passkeys(
         &mut *connector,
         &FOLLOWING,
         &run,
-        &stop,
+        stop.flag(),
         &|time| super::wait(&stop, time),
         &log,
     );

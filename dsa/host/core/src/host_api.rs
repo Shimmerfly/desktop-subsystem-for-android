@@ -45,11 +45,11 @@
 //! receives the tree and its changes, and sends actions on its nodes, on the same connection.
 //! The caller's Android reads the task's tree only while such a connection is open.
 
+use crate::queue::{Bell, Receiver};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,7 +61,7 @@ use dsa_protocol::host_api::{
     client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
 };
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Connection, Connector, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
 /// How setting an app's root level went, as [`HostApiClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -193,6 +193,13 @@ pub trait UserAndroid: Send + Sync {
     /// `user`'s desktop was given `alert` to show, so it is not given it again.
     fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
         let _ = (user, alert);
+    }
+    /// Rings `bell` whenever what [`UserAndroid::untold_update_alerts`] says may have changed:
+    /// an alert was raised, or what decides which are told changed. The watch of the user's
+    /// notifications waits on it instead of asking every so often. Nothing rings it for an
+    /// Android that raises no alerts.
+    fn ring_on_update_alerts(&self, bell: &Bell) {
+        let _ = bell;
     }
     /// Lets this Android restart by itself into an Android image downloaded while it runs
     /// (`on`), or leaves the image for its next start, as the user's image auto-restart
@@ -815,7 +822,10 @@ pub trait UserAndroid: Send + Sync {
         None
     }
     /// Asks this Android for everything its log holds now that passes `filter`.
-    fn dump_log(&self, filter: LogFilter) -> Result<Receiver<LogDumpEvent>, TaskRequestError> {
+    fn dump_log(
+        &self,
+        filter: LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
         let _ = filter;
         Err(TaskRequestError::Failed(
             "this Android cannot send its log".into(),
@@ -826,7 +836,9 @@ pub trait UserAndroid: Send + Sync {
         Vec::new()
     }
     /// Asks this Android for its diagnostics.
-    fn collect_diagnostics(&self) -> Result<Receiver<DiagnosticsEvent>, TaskRequestError> {
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
         Err(TaskRequestError::Failed(
             "this Android cannot gather its diagnostics".into(),
         ))
@@ -959,13 +971,18 @@ impl UserAndroid for Session {
     fn log_problem(&self) -> Option<String> {
         Session::log_problem(self)
     }
-    fn dump_log(&self, filter: LogFilter) -> Result<Receiver<LogDumpEvent>, TaskRequestError> {
+    fn dump_log(
+        &self,
+        filter: LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
         Session::dump_log(self, filter).map_err(request_error)
     }
     fn recent_log(&self) -> Vec<LogEntry> {
         Session::recent_log(self)
     }
-    fn collect_diagnostics(&self) -> Result<Receiver<DiagnosticsEvent>, TaskRequestError> {
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
         Session::collect_diagnostics(self).map_err(request_error)
     }
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
@@ -1982,153 +1999,344 @@ fn tasks_from_wire(tasks: types::Tasks) -> TaskList {
     }
 }
 
-/// How often a watching connection looks for its client having gone away while no task
-/// changes.
-const WATCH_POLL: Duration = Duration::from_millis(100);
+/// The sending half of a stream to a client, shared by the thread that sends what the host
+/// has for the client and the thread that answers what the client sends, so their frames
+/// never interleave.
+#[derive(Clone)]
+pub(crate) struct Outbox(Arc<Mutex<Box<dyn FrameSender>>>);
 
-/// How long a connection that carries the clipboard waits for the client before it looks
-/// for text from Android again.
-const CLIPBOARD_POLL: Duration = Duration::from_millis(50);
+impl Outbox {
+    /// Sends `body`. False once the client cannot be reached.
+    pub(crate) fn send(&self, body: Body) -> bool {
+        self.frame(&encode(&Envelope { body: Some(body) }))
+    }
 
-/// How long a connection that serves speech and spelling waits for the client's answers
-/// before it passes on the Android's next requests: a spelling request waits at most this.
-const LANGUAGE_POLL: Duration = Duration::from_millis(10);
+    fn frame(&self, frame: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(frame)
+            .is_ok()
+    }
+}
 
-/// Carries the speech and spelling of `android` between it and the client on `connection`,
-/// until either goes away.
-fn carry_language(
-    connection: &mut dyn Connection,
+/// Carries a stream with a client both ways until either side ends it.
+///
+/// `outbound` runs on a thread of its own, once at the start and again each time `bell` rings
+/// (every queue it reads rings it, [`crate::queue::Receiver::ring`]): it sends what the host
+/// has for the client, and returns false once the stream is over on the host's side, which
+/// closes the connection. This thread waits for the client's frames with no time limit and
+/// hands each to `inbound`, which returns false to end the stream; the client going away ends
+/// it too, and closes the bell, which ends the other thread. Neither thread wakes for anything
+/// else. `what` says what the stream does, for the log.
+pub(crate) fn carry_stream(
+    mut connection: Box<dyn Connection>,
     peer: &Peer,
-    android: &dyn UserAndroid,
-    served: &crate::language::relay::Served,
+    what: &str,
+    bell: Bell,
+    outbound: impl FnMut(&Outbox) -> bool + Send,
+    mut inbound: impl FnMut(Vec<u8>, &Outbox) -> bool,
 ) {
-    loop {
-        loop {
-            match served.requests.try_recv() {
-                Ok(request) => {
-                    let frame = Body::LanguageServiceFrame(types::LanguageServiceFrame {
-                        control: dsa_protocol::encode(&request),
-                    });
-                    if send(connection, frame).is_err() {
+    let split = match (connection.try_clone_sender(), connection.closer()) {
+        (Some(sender), Ok(closer)) => Some((sender, closer)),
+        _ => None,
+    };
+    let Some((sender, closer)) = split else {
+        eprintln!(
+            "local API: the connection of a client of {} that {what} cannot send while it \
+             receives; closing it",
+            peer.user
+        );
+        connection.close();
+        return;
+    };
+    let outbox = Outbox(Arc::new(Mutex::new(sender)));
+    thread::scope(|scope| {
+        let ringing = bell.clone();
+        let sending = outbox.clone();
+        let mut outbound = outbound;
+        let spawned = thread::Builder::new()
+            .name("dsa-host-api-out".into())
+            .spawn_scoped(scope, move || {
+                let mut seen = 0;
+                while outbound(&sending) {
+                    if !ringing.wait(&mut seen) {
                         return;
                     }
                 }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    connection.close();
-                    return;
+                closer.close();
+            });
+        if let Err(why) = spawned {
+            eprintln!(
+                "local API: could not start the thread that sends to a client of {} that {what} \
+                 ({why}); closing its connection",
+                peer.user
+            );
+            return;
+        }
+        loop {
+            match connection.recv(None) {
+                Ok(frame) => {
+                    if !inbound(frame, &outbox) {
+                        break;
+                    }
                 }
+                Err(TransportError::Timeout) => {}
+                Err(_) => break,
             }
         }
-        let frame = match connection.recv(Some(LANGUAGE_POLL)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => continue,
-            Err(_) => return,
-        };
-        let carried = match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::LanguageServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
-            Ok(_) => {
-                eprintln!(
-                    "local API: a client of {} sent something other than speech or spelling on a \
-                     connection that serves them; closing its connection",
-                    peer.user
-                );
-                connection.close();
-                return;
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        match carried {
-            Ok(envelope) => {
-                if let Err(why) = android.language_answer(served.id, envelope) {
-                    eprintln!(
-                        "local API: a client of {} sent what Android did not ask for ({why}); \
-                         closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
+        bell.close();
+    });
+    connection.close();
+}
+
+/// What `outbound` of a stream that only passes on a queue does with it: hands each item to
+/// `send` until the queue is empty (true: wait for more) or ends (false: the stream is over).
+/// `send` returns false when the client cannot be reached.
+pub(crate) fn pass_on<T>(queue: &Receiver<T>, mut send: impl FnMut(T) -> bool) -> bool {
+    loop {
+        match queue.try_recv() {
+            Ok(item) => {
+                if !send(item) {
+                    return false;
                 }
             }
-            Err(why) => eprintln!(
-                "local API: a client of {} sent an unreadable frame on a connection that serves \
-                 speech and spelling ({why}); dropping it",
-                peer.user
-            ),
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
         }
     }
 }
 
-/// How often a connection that serves Bluetooth looks for the Android's next message.
-const BLUETOOTH_POLL: Duration = Duration::from_millis(5);
+/// The time a stream's `next` waits that has no limit: it returns only with what comes, when
+/// the stream ends, or when its closer is used.
+pub const UNTIL_CLOSED: Duration = Duration::MAX;
+
+/// The time limit a client's read passes to the transport: none for [`UNTIL_CLOSED`].
+pub(crate) fn wait_limit(timeout: Duration) -> Option<Duration> {
+    (timeout != UNTIL_CLOSED).then_some(timeout)
+}
+
+/// The sending half of a stream from the service, from its `sender`: one thread sends on it
+/// while another waits in the stream's `next`.
+pub struct StreamSender(Box<dyn FrameSender>);
+
+impl StreamSender {
+    /// Sends `body` on the stream.
+    pub fn send(&mut self, body: Body) -> Result<(), ClientError> {
+        self.0
+            .send(&encode(&Envelope { body: Some(body) }))
+            .map_err(ClientError::Transport)
+    }
+
+    /// Says that the host's clipboard got `clip`, as [`ClipboardStream::send`] and
+    /// [`ClipboardStream::send_image`] do.
+    pub fn send_clip(&mut self, clip: &Clip) -> Result<(), ClientError> {
+        match clip {
+            Clip::Text(text) => self.send(Body::ClipboardText(types::ClipboardText {
+                text: text.clone(),
+            })),
+            Clip::Image(png) => {
+                crate::clipboard::check_image(png).map_err(ClientError::Malformed)?;
+                self.send(Body::ClipboardImage(types::ClipboardImage {
+                    png: png.to_vec(),
+                }))
+            }
+        }
+    }
+
+    /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.
+    pub fn send_language(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
+            control: dsa_protocol::encode(answer),
+        }))
+    }
+
+    /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
+    pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
+        self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+            control: dsa_protocol::encode(message),
+        }))
+    }
+}
+
+/// Gives the client streams the two handles a follower needs to wait in `next` with no time
+/// limit: one that ends the wait from another thread, and one that sends meanwhile.
+macro_rules! stream_handles {
+    ($($stream:ty),*) => {
+        $(impl $stream {
+            /// Ends this stream from another thread: a `next` waiting now returns an error at
+            /// once, and so does every later one.
+            pub fn closer(&self) -> Result<Closer, ClientError> {
+                self.connection.closer().map_err(ClientError::Transport)
+            }
+
+            /// A handle that sends on this stream from another thread while this one waits in
+            /// `next`. An error for a transport that cannot share a connection.
+            pub fn sender(&self) -> Result<StreamSender, ClientError> {
+                self.connection
+                    .try_clone_sender()
+                    .map(StreamSender)
+                    .ok_or_else(|| {
+                        ClientError::Transport(TransportError::Unsupported(
+                            "this connection cannot send while another thread receives".into(),
+                        ))
+                    })
+            }
+        })*
+    };
+}
+
+stream_handles!(
+    ClipboardStream,
+    LanguageServiceStream,
+    BluetoothServiceStream,
+    LocationStream,
+    GeocodeStream,
+    ShareStream,
+    LinkStream,
+    WidgetStream,
+    crate::app_audio::AppAudioStream
+);
+
+/// What `inbound` of a stream the client sends nothing on does with a frame: one that cannot
+/// be read is dropped, anything else closes the connection.
+fn nothing_expected(frame: &[u8], peer: &Peer, what: &str) -> bool {
+    match decode(frame) {
+        Ok(_) => {
+            eprintln!(
+                "local API: a client of {} sent something on a connection that {what}; closing \
+                 its connection",
+                peer.user
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!(
+                "local API: a client of {} sent an unreadable frame on a connection that {what} \
+                 ({error}); dropping it",
+                peer.user
+            );
+            true
+        }
+    }
+}
+
+/// Carries the speech and spelling of `android` between it and the client on `connection`,
+/// until either goes away.
+fn carry_language(
+    connection: Box<dyn Connection>,
+    peer: &Peer,
+    android: &dyn UserAndroid,
+    served: &crate::language::relay::Served,
+) {
+    let bell = Bell::new();
+    served.requests.ring(&bell);
+    carry_stream(
+        connection,
+        peer,
+        "serves speech and spelling",
+        bell,
+        |out| {
+            pass_on(&served.requests, |request| {
+                out.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
+                    control: dsa_protocol::encode(&request),
+                }))
+            })
+        },
+        |frame, _| {
+            let carried = match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::LanguageServiceFrame(frame)),
+                }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+                Ok(_) => {
+                    eprintln!(
+                        "local API: a client of {} sent something other than speech or spelling \
+                         on a connection that serves them; closing its connection",
+                        peer.user
+                    );
+                    return false;
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            match carried {
+                Ok(envelope) => {
+                    if let Err(why) = android.language_answer(served.id, envelope) {
+                        eprintln!(
+                            "local API: a client of {} sent what Android did not ask for \
+                             ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                }
+                Err(why) => eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     serves speech and spelling ({why}); dropping it",
+                    peer.user
+                ),
+            }
+            true
+        },
+    );
+}
 
 /// Carries the Bluetooth of `android` between it and the client on `connection`, until either
 /// goes away.
 fn carry_bluetooth(
-    connection: &mut dyn Connection,
+    connection: Box<dyn Connection>,
     peer: &Peer,
     android: &dyn UserAndroid,
     served: &crate::bluetooth::relay::Served,
 ) {
-    loop {
-        loop {
-            match served.requests.try_recv() {
-                Ok(request) => {
-                    let frame = Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
-                        control: dsa_protocol::encode(&request),
-                    });
-                    if send(connection, frame).is_err() {
-                        return;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    connection.close();
-                    return;
-                }
-            }
-        }
-        let frame = match connection.recv(Some(BLUETOOTH_POLL)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => continue,
-            Err(_) => return,
-        };
-        let carried = match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::BluetoothServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
-            Ok(_) => {
-                eprintln!(
-                    "local API: a client of {} sent something other than Bluetooth on a \
-                     connection that serves it; closing its connection",
-                    peer.user
-                );
-                connection.close();
-                return;
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        match carried {
-            Ok(envelope) => {
-                if let Err(why) = android.bluetooth_answer(served.id, envelope) {
+    let bell = Bell::new();
+    served.requests.ring(&bell);
+    carry_stream(
+        connection,
+        peer,
+        "serves Bluetooth",
+        bell,
+        |out| {
+            pass_on(&served.requests, |request| {
+                out.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
+                    control: dsa_protocol::encode(&request),
+                }))
+            })
+        },
+        |frame, _| {
+            let carried = match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::BluetoothServiceFrame(frame)),
+                }) => dsa_protocol::decode(&frame.control).map_err(|e| e.to_string()),
+                Ok(_) => {
                     eprintln!(
-                        "local API: a client of {} sent a Bluetooth message the host never \
-                         sends ({why}); closing its connection",
+                        "local API: a client of {} sent something other than Bluetooth on a \
+                         connection that serves it; closing its connection",
                         peer.user
                     );
-                    connection.close();
-                    return;
+                    return false;
                 }
+                Err(error) => Err(error.to_string()),
+            };
+            match carried {
+                Ok(envelope) => {
+                    if let Err(why) = android.bluetooth_answer(served.id, envelope) {
+                        eprintln!(
+                            "local API: a client of {} sent a Bluetooth message the host never \
+                             sends ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                }
+                Err(why) => eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     serves Bluetooth ({why}); dropping it",
+                    peer.user
+                ),
             }
-            Err(why) => eprintln!(
-                "local API: a client of {} sent an unreadable frame on a connection that serves \
-                 Bluetooth ({why}); dropping it",
-                peer.user
-            ),
-        }
-    }
+            true
+        },
+    );
 }
 
 /// How long the service waits for the next piece of an APK a client sends. A client reads the
@@ -2142,19 +2350,6 @@ const INSTALL_ANSWER_WAIT: Duration = Duration::from_secs(30 * 60);
 /// How long a client waits for the service to say where the Google apps stand: the service
 /// asks the running Android, and its agent for the device's Android ID.
 const GAPPS_ANSWER_WAIT: Duration = Duration::from_secs(30);
-
-/// How long a connection that carries links waits for its client before it looks for links
-/// again.
-const LINK_POLL: Duration = Duration::from_millis(100);
-
-/// How long a connection that watches an accessibility tree waits for its client's next action
-/// before it looks for news from Android again, on a transport that cannot send from a second
-/// thread. A tree waits at most this long, so a screen reader hears a focus move within it.
-const ACCESSIBILITY_POLL: Duration = Duration::from_millis(5);
-
-/// How long a watch whose trees go out on a thread of their own waits for its client before it
-/// checks that thread is still running. A tree never waits for this: it goes out as it comes.
-const ACCESSIBILITY_END_CHECK: Duration = Duration::from_millis(250);
 
 /// How long the service waits for the next piece of a file a client sends. A client reads
 /// the file before it starts, so a gap this long means it is stuck or gone.
@@ -3096,10 +3291,17 @@ impl HostApiService {
             match listener.accept(None) {
                 Ok((connection, peer)) => {
                     let service = Arc::clone(&self);
+                    // The stop ends the connection's waits too, so a stream it carries ends at
+                    // once rather than with its client.
+                    let closing = connection
+                        .closer()
+                        .ok()
+                        .map(|closer| stop.close_on_stop(closer));
                     let spawned =
                         thread::Builder::new()
                             .name("dsa-host-api".into())
                             .spawn(move || {
+                                let _closing = closing;
                                 let _ =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         service.serve_connection(connection, peer);
@@ -3165,7 +3367,7 @@ impl HostApiService {
             if let Some(request::Body::WatchLog(watch)) = &request.body {
                 let android = self.androids.android(&peer.user);
                 return crate::guest_log_api::serve_watch_log(
-                    connection, android, request.id, watch,
+                    connection, &peer, android, request.id, watch,
                 );
             }
             if let Some(request::Body::CollectDiagnostics(_)) = request.body {
@@ -3297,37 +3499,28 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            match watch.events.recv_timeout(WATCH_POLL) {
-                Ok(event) => {
-                    let pending = std::iter::once(event).chain(watch.events.try_iter());
-                    for event in pending {
-                        let frame = Body::TaskEvent(event_to_wire(event));
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    connection.close();
-                    return;
-                }
-            }
-            match connection.recv(Some(Duration::from_millis(1))) {
-                Err(TransportError::Timeout) => {}
-                Err(_) => return,
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent a frame on a connection that watches \
-                         tasks; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches tasks",
+            bell,
+            |out| {
+                pass_on(&events, |event| {
+                    out.send(Body::TaskEvent(event_to_wire(event)))
+                })
+            },
+            |_, _| {
+                eprintln!(
+                    "local API: a client of {} sent a frame on a connection that watches tasks; \
+                     closing its connection",
+                    peer.user
+                );
+                false
+            },
+        );
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
@@ -3385,138 +3578,73 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        // Android's trees go to the client as they come, on a thread of their own, while this
-        // one waits for the client's actions: a focus move then reaches the screen reader with
-        // no wait at all. A transport that cannot send from a second thread keeps both here,
-        // and the trees wait at most ACCESSIBILITY_POLL.
+        // Android's trees go to the client as they come, on the stream's sending thread, while
+        // this one waits for the client's actions: a focus move then reaches the screen reader
+        // with no wait at all.
         let user = peer.user.clone();
-        let forward = connection.try_clone_sender().map(|sender| {
-            let user = user.clone();
-            let sender = Arc::new(Mutex::new(sender));
-            let updates = std::mem::replace(&mut watch.updates, std::sync::mpsc::channel().1);
-            let ended = Arc::new(AtomicBool::new(false));
-            let forwarder = Arc::clone(&sender);
-            let forwarder_ended = Arc::clone(&ended);
-            let spawned = thread::Builder::new()
-                .name("dsa-accessibility-forward".into())
-                .spawn(move || {
-                    let mut trace = FocusTrace::new();
-                    while let Ok(update) = updates.recv() {
-                        trace_focus(&mut trace, &update, target, &user);
-                        let frame = encode(&Envelope {
-                            body: Some(client_body(update)),
-                        });
-                        let sent = forwarder
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .send(&frame);
-                        if sent.is_err() {
-                            break;
-                        }
-                    }
-                    forwarder_ended.store(true, Ordering::Relaxed);
-                });
-            if let Err(why) = spawned {
-                eprintln!(
-                    "local API: could not start the thread that sends {target}'s accessibility \
-                     tree ({why}); closing the watch"
-                );
-                ended.store(true, Ordering::Relaxed);
-            }
-            (sender, ended)
-        });
+        let updates = std::mem::replace(&mut watch.updates, crate::queue::channel().1);
+        let bell = Bell::new();
+        updates.ring(&bell);
         let mut trace = FocusTrace::new();
-        loop {
-            let wait = match &forward {
-                Some((_, ended)) => {
-                    if ended.load(Ordering::Relaxed) {
-                        connection.close();
-                        return;
+        carry_stream(
+            connection,
+            peer,
+            "watches an accessibility tree",
+            bell,
+            |out| {
+                pass_on(&updates, |update| {
+                    trace_focus(&mut trace, &update, target, &user);
+                    out.send(client_body(update))
+                })
+            },
+            |frame, out| {
+                let action = match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::AccessibilityAction(action)),
+                    }) => ActionRequest::from_host_api(action),
+                    Ok(Envelope {
+                        body: Some(Body::AccessibilityListening(listening)),
+                    }) => {
+                        watch.set_listening(listening.listening);
+                        return true;
                     }
-                    ACCESSIBILITY_END_CHECK
-                }
-                None => {
-                    loop {
-                        let update = match watch.updates.try_recv() {
-                            Ok(update) => update,
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                connection.close();
-                                return;
-                            }
-                        };
-                        trace_focus(&mut trace, &update, target, &user);
-                        if send(&mut *connection, client_body(update)).is_err() {
-                            return;
-                        }
+                    _ => Err("something other than an action arrived".to_string()),
+                };
+                let action = match action {
+                    Ok(action) => action,
+                    Err(why) => {
+                        eprintln!(
+                            "local API: a client of {} broke the accessibility watch of \
+                             {target} ({why}); closing its connection",
+                            peer.user
+                        );
+                        return false;
                     }
-                    ACCESSIBILITY_POLL
-                }
-            };
-            let frame = match connection.recv(Some(wait)) {
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-                Ok(frame) => frame,
-            };
-            let action = match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::AccessibilityAction(action)),
-                }) => ActionRequest::from_host_api(action),
-                Ok(Envelope {
-                    body: Some(Body::AccessibilityListening(listening)),
-                }) => {
-                    watch.set_listening(listening.listening);
-                    continue;
-                }
-                _ => Err("something other than an action arrived".to_string()),
-            };
-            match action {
-                Ok(action) => {
-                    let request_id = action.request_id;
-                    let sent = match target {
-                        AccessibilityTarget::Task(task_id) => {
-                            android.accessibility_action(task_id, &action)
-                        }
-                        AccessibilityTarget::Widget(widget_id) => {
-                            android.widget_accessibility_action(widget_id, &action)
-                        }
-                    };
-                    if let Err(error) = sent {
-                        let why = match error {
-                            TaskRequestError::NotRunning(why) | TaskRequestError::Failed(why) => {
-                                why
-                            }
-                        };
-                        let result = ActionResult {
-                            request_id,
-                            outcome: Err(why),
-                        };
-                        let body = Body::AccessibilityActionResult(result.to_host_api());
-                        // With the trees on their own thread, the answer goes the same way, so
-                        // the two never write to the connection at once.
-                        let replied = match &forward {
-                            Some((sender, _)) => sender
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .send(&encode(&Envelope { body: Some(body) })),
-                            None => send(&mut *connection, body),
-                        };
-                        if replied.is_err() {
-                            return;
-                        }
+                };
+                let request_id = action.request_id;
+                let sent = match target {
+                    AccessibilityTarget::Task(task_id) => {
+                        android.accessibility_action(task_id, &action)
                     }
-                }
-                Err(why) => {
-                    eprintln!(
-                        "local API: a client of {} broke the accessibility watch of \
-                         {target} ({why}); closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+                    AccessibilityTarget::Widget(widget_id) => {
+                        android.widget_accessibility_action(widget_id, &action)
+                    }
+                };
+                let Err(error) = sent else {
+                    return true;
+                };
+                let why = match error {
+                    TaskRequestError::NotRunning(why) | TaskRequestError::Failed(why) => why,
+                };
+                let result = ActionResult {
+                    request_id,
+                    outcome: Err(why),
+                };
+                // The answer goes through the same sender as the trees, so the two never write
+                // to the connection at once.
+                out.send(Body::AccessibilityActionResult(result.to_host_api()))
+            },
+        );
     }
 
     /// Answers a WatchLinks request, then sends each web link the caller's Android opens until
@@ -3551,36 +3679,27 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match links.try_recv() {
-                    Ok(url) => {
-                        if send(&mut *connection, Body::OpenLink(types::OpenLink { url })).is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            match connection.recv(Some(LINK_POLL)) {
-                Err(TransportError::Timeout) => {}
-                Err(_) => return,
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent a frame on a connection that carries \
-                         links; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            }
-        }
+        let bell = Bell::new();
+        links.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries links",
+            bell,
+            |out| {
+                pass_on(&links, |url| {
+                    out.send(Body::OpenLink(types::OpenLink { url }))
+                })
+            },
+            |_, _| {
+                eprintln!(
+                    "local API: a client of {} sent a frame on a connection that carries links; \
+                     closing its connection",
+                    peer.user
+                );
+                false
+            },
+        );
     }
 
     /// Answers an OpenFile request: refuses a file that is too large or badly named, else
@@ -3883,60 +4002,88 @@ impl HostApiService {
         let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
             self.controllers_not_in_android(&peer.user),
         ));
-        let mut connected: Vec<u32> = Vec::new();
-        let mut alive = send(&mut *connection, choices).is_ok();
-        while alive {
-            while let Ok(command) = commands.try_recv() {
-                if send(&mut *connection, games::hub_frame(command)).is_err() {
-                    alive = false;
-                    break;
-                }
+        // The pads this window manager connected, which the rumble thread reads.
+        let connected: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        if send(&mut *connection, choices).is_ok() {
+            let bell = Bell::new();
+            commands.ring(&bell);
+            rumble.ring(&bell);
+            carry_stream(
+                connection,
+                peer,
+                "carries the controllers",
+                bell,
+                |out| {
+                    // A hub that goes away ends nothing: the controllers' own stream goes on.
+                    while let Ok(command) = commands.try_recv() {
+                        if !out.send(games::hub_frame(command)) {
+                            return false;
+                        }
+                    }
+                    while let Ok(effect) = rumble.try_recv() {
+                        let ours = connected
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .contains(&effect.pad_id);
+                        if !ours {
+                            continue;
+                        }
+                        let frame = Body::GamepadRumble(types::GamepadRumble {
+                            pad_id: effect.pad_id,
+                            strong: u32::from(effect.strong),
+                            weak: u32::from(effect.weak),
+                            duration_ms: effect.duration_ms,
+                            key: String::new(),
+                        });
+                        if !out.send(frame) {
+                            return false;
+                        }
+                    }
+                    true
+                },
+                |frame, _| self.gamepad_frame(&frame, peer, &*android, &connected),
+            );
+        }
+        self.gamepad_hub.leave(&peer.user, hub_id);
+        // The controllers go with the window manager that read them.
+        let connected = connected.into_inner().unwrap_or_else(|e| e.into_inner());
+        for pad_id in connected {
+            android.gamepad(GamepadEvent::Disconnected { pad_id });
+        }
+    }
+
+    /// Takes one frame the window manager sent on the connection that carries the
+    /// controllers. False when it closes the connection.
+    fn gamepad_frame(
+        &self,
+        frame: &[u8],
+        peer: &Peer,
+        android: &dyn UserAndroid,
+        connected: &Mutex<Vec<u32>>,
+    ) -> bool {
+        match decode(frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::GamepadEvent(types::GamepadEvent {
+                        event: Some(types::gamepad_event::Event::Inventory(inventory)),
+                    })),
+            }) => {
+                let list = inventory
+                    .controllers
+                    .iter()
+                    .take(crate::gamepads::MAX_PADS * 2)
+                    .map(crate::gamepads::GamepadReport::from_wire)
+                    .collect();
+                self.gamepad_hub.report(&peer.user, list);
             }
-            while let Ok(effect) = rumble.try_recv() {
-                if !connected.contains(&effect.pad_id) {
-                    continue;
-                }
-                let frame = Body::GamepadRumble(types::GamepadRumble {
-                    pad_id: effect.pad_id,
-                    strong: u32::from(effect.strong),
-                    weak: u32::from(effect.weak),
-                    duration_ms: effect.duration_ms,
-                    key: String::new(),
-                });
-                if send(&mut *connection, frame).is_err() {
-                    alive = false;
-                    break;
-                }
-            }
-            if !alive {
-                break;
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => break,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body:
-                        Some(Body::GamepadEvent(types::GamepadEvent {
-                            event: Some(types::gamepad_event::Event::Inventory(inventory)),
-                        })),
-                }) => {
-                    let list = inventory
-                        .controllers
-                        .iter()
-                        .take(crate::gamepads::MAX_PADS * 2)
-                        .map(crate::gamepads::GamepadReport::from_wire)
-                        .collect();
-                    self.gamepad_hub.report(&peer.user, list);
-                }
-                Ok(Envelope {
-                    body: Some(Body::GamepadEvent(event)),
-                }) => {
-                    let Some(event) = gamepad_from_wire(event) else {
-                        continue;
-                    };
+            Ok(Envelope {
+                body: Some(Body::GamepadEvent(event)),
+            }) => {
+                let Some(event) = gamepad_from_wire(event) else {
+                    return true;
+                };
+                {
+                    let mut connected = connected.lock().unwrap_or_else(|e| e.into_inner());
                     match &event {
                         GamepadEvent::Connected(info) if !connected.contains(&info.pad_id) => {
                             connected.push(info.pad_id)
@@ -3946,32 +4093,26 @@ impl HostApiService {
                         }
                         _ => {}
                     }
-                    android.gamepad(event);
                 }
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a controller \
-                         change on a connection that carries the controllers; closing its \
-                         connection",
-                        peer.user
-                    );
-                    connection.close();
-                    break;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the controllers ({error}); dropping it",
-                        peer.user
-                    );
-                }
+                android.gamepad(event);
+            }
+            Ok(_) => {
+                eprintln!(
+                    "local API: a client of {} sent something other than a controller change on \
+                     a connection that carries the controllers; closing its connection",
+                    peer.user
+                );
+                return false;
+            }
+            Err(error) => {
+                eprintln!(
+                    "local API: a client of {} sent an unreadable frame on a connection that \
+                     carries the controllers ({error}); dropping it",
+                    peer.user
+                );
             }
         }
-        self.gamepad_hub.leave(&peer.user, hub_id);
-        // The controllers go with the window manager that read them.
-        for pad_id in connected {
-            android.gamepad(GamepadEvent::Disconnected { pad_id });
-        }
+        true
     }
 
     /// Answers a WatchClipboard request, then passes the text and the images the client copies
@@ -4012,8 +4153,14 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries the clipboard",
+            bell,
+            |out| loop {
                 match watch.try_recv() {
                     Ok(clip) => {
                         let frame = match clip {
@@ -4022,47 +4169,41 @@ impl HostApiService {
                                 Body::ClipboardImage(types::ClipboardImage { png: png.to_vec() })
                             }
                         };
-                        if send(&mut *connection, frame).is_err() {
-                            return;
+                        if !out.send(frame) {
+                            return false;
                         }
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            },
+            |frame, _| {
+                match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::ClipboardText(clip)),
+                    }) => android.host_clipboard(clip.text),
+                    Ok(Envelope {
+                        body: Some(Body::ClipboardImage(image)),
+                    }) => android.host_clipboard_image(image.png),
+                    Ok(_) => {
+                        eprintln!(
+                            "local API: a client of {} sent something other than a clip on a \
+                             connection that carries the clipboard; closing its connection",
+                            peer.user
+                        );
+                        return false;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "local API: a client of {} sent an unreadable frame on a connection \
+                             that carries the clipboard ({error}); dropping it",
+                            peer.user
+                        );
                     }
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::ClipboardText(clip)),
-                }) => android.host_clipboard(clip.text),
-                Ok(Envelope {
-                    body: Some(Body::ClipboardImage(image)),
-                }) => android.host_clipboard_image(image.png),
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a clip on a \
-                         connection that carries the clipboard; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the clipboard ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                true
+            },
+        );
     }
 }
 
@@ -4077,6 +4218,13 @@ impl ClipWatch {
         match self {
             ClipWatch::Text(watch) => watch.try_recv().map(Clip::Text),
             ClipWatch::Clips(watch) => watch.try_recv(),
+        }
+    }
+
+    fn ring(&self, bell: &Bell) {
+        match self {
+            ClipWatch::Text(watch) => watch.ring(bell),
+            ClipWatch::Clips(watch) => watch.ring(bell),
         }
     }
 }
@@ -4118,64 +4266,57 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(wanted) => {
-                        let frame = Body::LocationWanted(wanted.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "carries the location",
+            bell,
+            |out| {
+                pass_on(&watch, |wanted| {
+                    out.send(Body::LocationWanted(wanted.to_host_api()))
+                })
+            },
+            |frame, _| {
+                match decode(&frame) {
+                    Ok(Envelope {
+                        body: Some(Body::LocationFix(fix)),
+                    }) => match Fix::from_host_api(&fix) {
+                        Ok(fix) => android.host_location(LocationEvent::Fix(fix)),
+                        Err(why) => eprintln!(
+                            "local API: dropped a location from a client of {}: {why}",
+                            peer.user
+                        ),
+                    },
+                    Ok(Envelope {
+                        body: Some(Body::LocationStatus(status)),
+                    }) => match LocationEvent::from_host_api_status(&status) {
+                        Ok(event) => android.host_location(event),
+                        Err(why) => eprintln!(
+                            "local API: dropped a location status from a client of {}: {why}",
+                            peer.user
+                        ),
+                    },
+                    Ok(_) => {
+                        eprintln!(
+                            "local API: a client of {} sent something other than a location on \
+                             a connection that carries the location; closing its connection",
+                            peer.user
+                        );
+                        return false;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
+                    Err(error) => {
+                        eprintln!(
+                            "local API: a client of {} sent an unreadable frame on a connection \
+                             that carries the location ({error}); dropping it",
+                            peer.user
+                        );
                     }
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::LocationFix(fix)),
-                }) => match Fix::from_host_api(&fix) {
-                    Ok(fix) => android.host_location(LocationEvent::Fix(fix)),
-                    Err(why) => eprintln!(
-                        "local API: dropped a location from a client of {}: {why}",
-                        peer.user
-                    ),
-                },
-                Ok(Envelope {
-                    body: Some(Body::LocationStatus(status)),
-                }) => match LocationEvent::from_host_api_status(&status) {
-                    Ok(event) => android.host_location(event),
-                    Err(why) => eprintln!(
-                        "local API: dropped a location status from a client of {}: {why}",
-                        peer.user
-                    ),
-                },
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a location on a \
-                         connection that carries the location; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that carries the location ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                true
+            },
+        );
     }
 
     /// Answers a ServeLanguageServices request, then passes the speech and spelling requests
@@ -4211,7 +4352,7 @@ impl HostApiService {
             body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_ok() {
-            carry_language(&mut *connection, peer, &*android, &served);
+            carry_language(connection, peer, &*android, &served);
         }
         android.language_server_gone(served.id);
     }
@@ -4249,7 +4390,7 @@ impl HostApiService {
             body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_ok() {
-            carry_bluetooth(&mut *connection, peer, &*android, &served);
+            carry_bluetooth(connection, peer, &*android, &served);
         }
         android.bluetooth_server_gone(served.id);
     }
@@ -4288,54 +4429,29 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            // The news about updates this user's desktop has not shown yet: raised while it
-            // was not watching, or just now.
-            for alert in android.untold_update_alerts(&peer.user) {
-                let posted = NotificationEvent::Posted(alert.notification());
-                if send(&mut *connection, notification_to_wire(posted)).is_err() {
-                    return;
-                }
-                android.update_alert_told(&peer.user, &alert);
-            }
-            loop {
-                match watch.try_recv() {
-                    Ok(event) => {
-                        if send(&mut *connection, notification_to_wire(event)).is_err() {
-                            return;
-                        }
+        // The news about updates this user's desktop has not shown yet comes with the
+        // notifications: raised while it was not watching, or later, when the update service
+        // rings the bell.
+        let bell = Bell::new();
+        watch.ring(&bell);
+        android.ring_on_update_alerts(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches notifications",
+            bell,
+            |out| {
+                for alert in android.untold_update_alerts(&peer.user) {
+                    let posted = NotificationEvent::Posted(alert.notification());
+                    if !out.send(notification_to_wire(posted)) {
+                        return false;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
+                    android.update_alert_told(&peer.user, &alert);
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         notifications; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches notifications ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                pass_on(&watch, |event| out.send(notification_to_wire(event)))
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches notifications"),
+        );
     }
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
@@ -4374,59 +4490,35 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(PrintEvent::Job(job)) => {
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches print jobs",
+            bell,
+            |out| {
+                pass_on(&watch, |event| match event {
+                    PrintEvent::Job(job) => {
                         let job_id = job.job_id;
-                        if send_print_job(&mut *connection, &job).is_err() {
-                            let _ = android.print_result(
-                                job_id,
-                                &PrintOutcome::Failed(
-                                    "the desktop session that was to print it went away".into(),
-                                ),
-                            );
-                            return;
+                        if send_print_job(out, &job) {
+                            return true;
                         }
+                        let _ = android.print_result(
+                            job_id,
+                            &PrintOutcome::Failed(
+                                "the desktop session that was to print it went away".into(),
+                            ),
+                        );
+                        false
                     }
-                    Ok(PrintEvent::Withdrawn { job_id }) => {
-                        let withdrawn = types::PrintJobWithdrawn { job_id };
-                        let withdrawn = Body::PrintJobWithdrawn(withdrawn);
-                        if send(&mut *connection, withdrawn).is_err() {
-                            return;
-                        }
+                    PrintEvent::Withdrawn { job_id } => {
+                        out.send(Body::PrintJobWithdrawn(types::PrintJobWithdrawn { job_id }))
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         print jobs; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches print jobs ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
+        );
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -4465,32 +4557,29 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(query) => {
-                        let query_id = query.query_id;
-                        let frame = Body::GeocodeQuery(query.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            let outcome: GeocodeOutcome = Err(geocode::GeocodeError::new(
-                                geocode::GeocodeErrorKind::Refused,
-                                "the desktop session that was to look it up went away",
-                            ));
-                            let _ = android.geocode_result(query_id, &outcome);
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches address lookups",
+            bell,
+            |out| {
+                pass_on(&watch, |query| {
+                    let query_id = query.query_id;
+                    if out.send(Body::GeocodeQuery(query.to_host_api())) {
+                        return true;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches address lookups") {
-                return;
-            }
-        }
+                    let outcome: GeocodeOutcome = Err(geocode::GeocodeError::new(
+                        geocode::GeocodeErrorKind::Refused,
+                        "the desktop session that was to look it up went away",
+                    ));
+                    let _ = android.geocode_result(query_id, &outcome);
+                    false
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches address lookups"),
+        );
     }
 
     /// Answers a WatchShares request, then passes what the apps of the client's Android share
@@ -4527,67 +4616,29 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.try_recv() {
-                    Ok(request) => {
-                        let share_id = request.share_id;
-                        let frame = Body::ShareOffer(request.to_host_api());
-                        if send(&mut *connection, frame).is_err() {
-                            let outcome = ShareOutcome::Failed(
-                                "the desktop session that was to share it went away".into(),
-                            );
-                            let _ = android.end_drag(share_id, false);
-                            let _ = android.share_result(share_id, &outcome);
-                            return;
-                        }
+        let bell = Bell::new();
+        watch.ring(&bell);
+        carry_stream(
+            connection,
+            peer,
+            "watches shares",
+            bell,
+            |out| {
+                pass_on(&watch, |request| {
+                    let share_id = request.share_id;
+                    if out.send(Body::ShareOffer(request.to_host_api())) {
+                        return true;
                     }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches shares") {
-                return;
-            }
-        }
-    }
-
-    /// Waits a moment for the client of a watch it sends nothing on. False when the watch is
-    /// over: the connection ended, or the client sent something, which closes it. A frame that
-    /// cannot be read is dropped.
-    fn one_way_watch_continues(
-        &self,
-        connection: &mut dyn Connection,
-        peer: &Peer,
-        what: &str,
-    ) -> bool {
-        let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return true,
-            Err(_) => return false,
-        };
-        match decode(&frame) {
-            Ok(_) => {
-                eprintln!(
-                    "local API: a client of {} sent something on a connection that {what}; \
-                     closing its connection",
-                    peer.user
-                );
-                connection.close();
-                false
-            }
-            Err(error) => {
-                eprintln!(
-                    "local API: a client of {} sent an unreadable frame on a connection that \
-                     {what} ({error}); dropping it",
-                    peer.user
-                );
-                true
-            }
-        }
+                    let outcome = ShareOutcome::Failed(
+                        "the desktop session that was to share it went away".into(),
+                    );
+                    let _ = android.end_drag(share_id, false);
+                    let _ = android.share_result(share_id, &outcome);
+                    false
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches shares"),
+        );
     }
 
     /// Passes what a lookup found to the caller's Android.
@@ -4798,15 +4849,19 @@ impl HostApiService {
                 return;
             }
         }
-        loop {
-            loop {
-                let event = match watch.events.try_recv() {
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches widgets",
+            bell,
+            |out| loop {
+                let event = match events.try_recv() {
                     Ok(event) => event,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
                 };
                 let body = match event {
                     WidgetEvent::Placed(widget) => {
@@ -4828,7 +4883,10 @@ impl HostApiService {
                             self.leave_stack_on_removal(&peer.user, android.as_ref(), widget_id);
                         }
                         if let Err(why) = self.placements.remove(&peer.user, widget_id) {
-                            eprintln!("widgets: the place of removed widget {widget_id} stays kept: {why}");
+                            eprintln!(
+                                "widgets: the place of removed widget {widget_id} stays kept: \
+                                 {why}"
+                            );
                         }
                         Body::WidgetEvent(types::WidgetEvent {
                             body: Some(types::widget_event::Body::Removed(types::WidgetRemoved {
@@ -4845,32 +4903,12 @@ impl HostApiService {
                         continue;
                     }
                 };
-                if send(&mut *connection, body).is_err() {
-                    return;
+                if !out.send(body) {
+                    return false;
                 }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         widgets; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => eprintln!(
-                    "local API: a client of {} sent an unreadable frame on a connection that \
-                     watches widgets ({error}); dropping it",
-                    peer.user
-                ),
-            }
-        }
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches widgets"),
+        );
     }
 
     fn open_app_settings(
@@ -5706,45 +5744,19 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.events.try_recv() {
-                    Ok(event) => {
-                        if send(&mut *connection, background_event_to_wire(event)).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            let frame = match connection.recv(Some(CLIPBOARD_POLL)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => continue,
-                Err(_) => return,
-            };
-            match decode(&frame) {
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something on a connection that watches \
-                         the apps that run in the background; closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame on a connection \
-                         that watches the apps that run in the background ({error}); dropping it",
-                        peer.user
-                    );
-                }
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches the apps that run in the background",
+            bell,
+            |out| pass_on(&events, |event| out.send(background_event_to_wire(event))),
+            |frame, _| {
+                nothing_expected(&frame, peer, "watches the apps that run in the background")
+            },
+        );
     }
 
     /// Answers a WatchAppAudio request with the outputs of the caller's Android's sound now,
@@ -5783,26 +5795,21 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        loop {
-            loop {
-                match watch.events.try_recv() {
-                    Ok(streams) => {
-                        let list = Body::AppAudio(app_audio::streams_to_host_api(&streams));
-                        if send(&mut *connection, list).is_err() {
-                            return;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        connection.close();
-                        return;
-                    }
-                }
-            }
-            if !self.one_way_watch_continues(&mut *connection, peer, "watches its apps' sound") {
-                return;
-            }
-        }
+        let bell = Bell::new();
+        watch.events.ring(&bell);
+        let events = watch.events;
+        carry_stream(
+            connection,
+            peer,
+            "watches its apps' sound",
+            bell,
+            |out| {
+                pass_on(&events, |streams| {
+                    out.send(Body::AppAudio(app_audio::streams_to_host_api(&streams)))
+                })
+            },
+            |frame, _| nothing_expected(&frame, peer, "watches its apps' sound"),
+        );
     }
 
     /// Gives the caller's Android the volume the user set for one of its apps on the host.
@@ -10440,7 +10447,7 @@ impl ClipboardStream {
     /// The next text or image the caller's Android copied, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next_clip(&mut self, timeout: Duration) -> Result<Option<Clip>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10515,7 +10522,7 @@ impl LanguageServiceStream {
     /// The Android's next request, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10553,7 +10560,7 @@ impl BluetoothServiceStream {
     /// The Android's next Bluetooth message, waiting at most `timeout`. `Ok(None)` means none
     /// came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10591,7 +10598,7 @@ impl LocationStream {
     /// The Android's next word on whether it wants the location, waiting at most `timeout`.
     /// `Ok(None)` means none came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Wanted>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10623,7 +10630,7 @@ impl GeocodeStream {
     /// The next lookup, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GeocodeQuery>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10649,7 +10656,7 @@ impl ShareStream {
     /// The next share, checked, waiting at most `timeout`. `Ok(None)` means none came in
     /// time; an error means the connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<ShareRequest>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10676,7 +10683,7 @@ impl AccessibilityStream {
     /// nothing came in time; an error means the connection has ended. A tree that breaks the
     /// rules (too many nodes, say) is an error too, and the stream should be dropped.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<GuestAccessibility>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10734,7 +10741,7 @@ impl LinkStream {
     /// means the connection has ended, and a new one is needed. The link is as the service
     /// sent it: the caller checks it again before opening it.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10763,7 +10770,7 @@ impl BackgroundStream {
     /// error means the connection has ended, and a new watch is needed.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<BackgroundEvent>, ClientError> {
         use types::background_app_event::Body as Event;
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10806,7 +10813,7 @@ impl NotificationStream {
     /// The next change to the notifications, waiting at most `timeout`. `Ok(None)` means none
     /// came in time; an error means the connection has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<NotificationEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -10869,7 +10876,7 @@ impl WidgetStream {
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<WidgetEvent>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -11028,7 +11035,7 @@ fn frame_to_wire(frame: WidgetFrame) -> Body {
 
 /// Sends a whole print job on a connection that watches them: its offer, then its document
 /// in pieces.
-fn send_print_job(connection: &mut dyn Connection, job: &PrintJob) -> Result<(), TransportError> {
+fn send_print_job(out: &Outbox, job: &PrintJob) -> bool {
     let offer = types::PrintJobOffer {
         job_id: job.job_id,
         package_name: job.package_name.clone(),
@@ -11043,20 +11050,22 @@ fn send_print_job(connection: &mut dyn Connection, job: &PrintJob) -> Result<(),
         media_width_mils: job.settings.media_width_mils,
         media_height_mils: job.settings.media_height_mils,
     };
-    send(connection, Body::PrintJobOffer(offer))?;
+    if !out.send(Body::PrintJobOffer(offer)) {
+        return false;
+    }
     let mut offset = 0usize;
     for piece in job.pdf.chunks(print::PIECE_BYTES) {
-        send(
-            connection,
-            Body::PrintJobData(types::PrintJobData {
-                job_id: job.job_id,
-                offset: offset as u64,
-                data: piece.to_vec(),
-            }),
-        )?;
+        let data = Body::PrintJobData(types::PrintJobData {
+            job_id: job.job_id,
+            offset: offset as u64,
+            data: piece.to_vec(),
+        });
+        if !out.send(data) {
+            return false;
+        }
         offset += piece.len();
     }
-    Ok(())
+    true
 }
 
 /// A print job whose document is still arriving on a [`PrintStream`].
@@ -11078,7 +11087,7 @@ impl PrintStream {
     /// or the service sent something that is not a print job.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
         loop {
-            let frame = match self.connection.recv(Some(timeout)) {
+            let frame = match self.connection.recv(wait_limit(timeout)) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),

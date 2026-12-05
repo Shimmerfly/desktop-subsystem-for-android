@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
 use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body};
@@ -601,7 +601,7 @@ pub enum DiagnosticsEvent {
 struct Reader {
     id: u64,
     filter: LogFilter,
-    queue: SyncSender<LogEntry>,
+    queue: crate::queue::SyncSender<LogEntry>,
     /// Records this reader lost since the last one it was given.
     dropped: u64,
 }
@@ -640,14 +640,17 @@ impl LogHub {
 
     /// Adds a reader. Returns its ID, the records of the ring that pass its filter, and where
     /// new ones arrive.
-    pub fn subscribe(&mut self, filter: LogFilter) -> (u64, Vec<LogEntry>, Receiver<LogEntry>) {
+    pub fn subscribe(
+        &mut self,
+        filter: LogFilter,
+    ) -> (u64, Vec<LogEntry>, crate::queue::Receiver<LogEntry>) {
         let history = self
             .ring
             .iter()
             .filter(|e| filter.passes(e))
             .cloned()
             .collect();
-        let (queue, entries) = mpsc::sync_channel(self.queue);
+        let (queue, entries) = crate::queue::sync_channel(self.queue);
         self.next_reader += 1;
         let id = self.next_reader;
         self.readers.push(Reader {
@@ -817,14 +820,14 @@ impl LogHub {
 /// reading its log.
 pub struct LogWatch {
     pub history: Vec<LogEntry>,
-    pub entries: Receiver<LogEntry>,
+    pub entries: crate::queue::Receiver<LogEntry>,
     on_end: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl LogWatch {
     pub fn new(
         history: Vec<LogEntry>,
-        entries: Receiver<LogEntry>,
+        entries: crate::queue::Receiver<LogEntry>,
         on_end: impl FnOnce() + Send + 'static,
     ) -> LogWatch {
         LogWatch {

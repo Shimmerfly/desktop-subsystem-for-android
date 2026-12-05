@@ -7,8 +7,7 @@
 //! Android wants a location ([`dsa_host_core::location::follow`]), and stops it as soon as
 //! Android wants none.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::Sender;
+use dsa_host_core::queue::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +30,7 @@ const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 /// Gives the user's Android the computer's location until `stop` is set.
 pub fn follow(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     // The Windows location service is a WinRT object, used from this thread and its events.

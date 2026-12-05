@@ -448,10 +448,10 @@ impl Compositor {
 
     /// Starts opening the web links the user's Android opens, on a thread of its own that
     /// ends with `stop`.
-    fn start_links(&mut self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_links(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let mut opener = self.link_opener.take()?;
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -547,19 +547,19 @@ impl Compositor {
         // 0. The app window hosts, the watch of the guest's tasks, and the requests to end
         // them.
         let task_windows = self.start_task_windows(&flag);
-        let links_thread = self.start_links(&flag);
-        let clipboard_thread = self.start_clipboard(&flag);
-        let location_thread = self.start_location(&flag);
-        let language_thread = self.start_language(&flag);
-        let bluetooth_thread = self.start_bluetooth(&flag);
+        let links_thread = self.start_links(&stop);
+        let clipboard_thread = self.start_clipboard(&stop);
+        let location_thread = self.start_location(&stop);
+        let language_thread = self.start_language(&stop);
+        let bluetooth_thread = self.start_bluetooth(&stop);
         let notifications_thread = self.start_notifications(&flag);
-        let widgets_thread = self.start_widgets(&flag);
+        let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&flag);
         let video_thread = self.start_video(&stop);
         let print_thread = self.start_print(&flag);
         let passkeys_thread = self.start_passkeys(&flag);
-        let geocode_thread = self.start_geocoding(&flag);
-        let share_thread = self.start_shares(&flag);
+        let geocode_thread = self.start_geocoding(&stop);
+        let share_thread = self.start_shares(&stop);
         let audio_thread = self.start_audio(&stop);
         // The sensors follow the screen's orientation through the settings' hidden window,
         // which hears Windows announce each display change.
@@ -567,7 +567,7 @@ impl Compositor {
         let sensors_thread = self.start_sensors(&stop, screen.clone());
         let camera_thread = self.start_camera(&stop);
         let system_settings_thread = self.start_system_settings(&flag, screen);
-        let gamepads_thread = self.start_gamepads(&flag);
+        let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. Monitor thread that tracks the VM ID and state via the local API.
         let monitor_stop = Arc::clone(&flag);
@@ -913,7 +913,7 @@ impl Compositor {
                 let follower = {
                     let (volumes, stop, log, build) = (
                         Arc::clone(&volumes),
-                        stop.shared_flag(),
+                        stop.clone(),
                         Arc::clone(&log),
                         build.clone(),
                     );
@@ -1024,12 +1024,12 @@ impl Compositor {
     /// Starts carrying the text clipboard between the user and their Android, on a thread of
     /// its own that ends with `stop`. A clipboard that cannot be followed is logged; the rest
     /// of the window manager goes on.
-    fn start_clipboard(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_clipboard(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.share_clipboard {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1084,9 +1084,9 @@ impl Compositor {
 
     /// Starts carrying the user's game controllers to their Android, on a thread of its own
     /// that ends with `stop`.
-    fn start_gamepads(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_gamepads(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1103,12 +1103,12 @@ impl Compositor {
 
     /// Starts giving the user's Android the computer's location, on a thread of its own that
     /// ends with `stop`. Windows' location service runs only while Android wants a location.
-    fn start_location(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_location(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.give_location {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1126,12 +1126,12 @@ impl Compositor {
     /// Starts answering the speech and spelling requests of the user's Android with Windows'
     /// voices, speech recognition and spell checker, on a thread of its own that ends with
     /// `stop`. Each of the three runs on a thread of its own besides.
-    fn start_language(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_language(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.serve_language {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1148,12 +1148,12 @@ impl Compositor {
 
     /// Starts lending the computer's Bluetooth to the user's Android, on a thread of its own
     /// that ends with `stop`. Windows' Bluetooth is used only while Android uses Bluetooth.
-    fn start_bluetooth(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_bluetooth(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.serve_bluetooth {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1171,7 +1171,7 @@ impl Compositor {
     /// Starts showing the widgets of the user's Android on the desktop, on a thread of its own
     /// that ends with `stop`. Windows that cannot open are logged; the rest of the window
     /// manager goes on.
-    fn start_widgets(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_widgets(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.show_widgets {
             return None;
         }
@@ -1180,7 +1180,7 @@ impl Compositor {
         // while a UI Automation client reads a widget's window.
         let trees: widget_automation::TreeConnect =
             Arc::new(Mutex::new((self.local_api_connector)()));
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1271,12 +1271,12 @@ impl Compositor {
 
     /// Starts answering the address lookups of the user's Android, on a thread of its own that
     /// ends with `stop`.
-    fn start_geocoding(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_geocoding(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.host_services {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1293,12 +1293,12 @@ impl Compositor {
 
     /// Starts showing what the apps in the user's Android share with the PC, on a thread of
     /// its own that ends with `stop`. Each share window runs on a thread of its own besides.
-    fn start_shares(&self, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    fn start_shares(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         if !self.host_services {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
@@ -1320,7 +1320,7 @@ impl Compositor {
             return None;
         }
         let connector = (self.local_api_connector)();
-        let stop = Arc::clone(stop);
+        let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()

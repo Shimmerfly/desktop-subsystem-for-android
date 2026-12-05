@@ -6,8 +6,8 @@
 //! installs. The client runs only while Android wants a location
 //! ([`dsa_host_core::location::follow`]) and is stopped as soon as it does not.
 
+use dsa_host_core::queue::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,7 +36,7 @@ const ACCURACY_EXACT: u32 = 8;
 const BUILD: &str = "dsa-devices location";
 
 /// Gives the user's Android the computer's location until `stop` is set.
-pub fn follow(mut connector: Box<dyn Connector>, stop: Arc<AtomicBool>, log: Log) {
+pub fn follow(mut connector: Box<dyn Connector>, stop: dsa_transport::Stop, log: Log) {
     let mut provider = GeoClue::default();
     let log = move |line: &str| log(line);
     location::follow(&mut *connector, BUILD, &mut provider, &stop, &log);

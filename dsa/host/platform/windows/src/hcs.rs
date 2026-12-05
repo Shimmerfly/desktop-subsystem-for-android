@@ -243,11 +243,26 @@ fn run_operation(
     result
 }
 
-/// Set when HCS reports that the VM has exited.
+/// Set when HCS reports that the VM has exited, and who is told then.
 #[derive(Default)]
 struct ExitSignal {
     exited: Mutex<bool>,
     changed: Condvar,
+    /// Told once when the VM exits ([`ComputeSystem::on_exit`]). Taken when the system is
+    /// dropped, so what it holds does not stay with the leaked signal.
+    tell: Mutex<Option<ExitTell>>,
+}
+
+/// What [`ComputeSystem::on_exit`] runs.
+pub type ExitTell = Box<dyn Fn() + Send + Sync>;
+
+impl ExitSignal {
+    fn tell(&self) {
+        let tell = self.tell.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
 }
 
 unsafe extern "system" fn on_event(event: *const HCS_EVENT, context: *const c_void) {
@@ -260,6 +275,7 @@ unsafe extern "system" fn on_event(event: *const HCS_EVENT, context: *const c_vo
         let signal = &*(context as *const ExitSignal);
         *signal.exited.lock().unwrap_or_else(|e| e.into_inner()) = true;
         signal.changed.notify_all();
+        signal.tell();
     }
 }
 
@@ -410,6 +426,15 @@ impl ComputeSystem {
         .map(drop)
     }
 
+    /// Runs `tell` once when the VM exits, on the thread HCS reports it on, or at once when it
+    /// already has. It replaces what was set before.
+    pub fn on_exit(&self, tell: ExitTell) {
+        *self.exit.tell.lock().unwrap_or_else(|e| e.into_inner()) = Some(tell);
+        if *self.exit.exited.lock().unwrap_or_else(|e| e.into_inner()) {
+            self.exit.tell();
+        }
+    }
+
     /// Waits at most `timeout` for the VM to exit. Returns whether it has.
     pub fn wait_exited(&self, timeout: Duration) -> bool {
         let exited = self.exit.exited.lock().unwrap_or_else(|e| e.into_inner());
@@ -452,6 +477,14 @@ impl Drop for ComputeSystem {
     fn drop(&mut self) {
         // SAFETY: closed once.
         unsafe { (self.api.close_compute_system)(self.handle) };
+        // Whoever waits for this VM's exit is let go with it.
+        drop(
+            self.exit
+                .tell
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+        );
     }
 }
 

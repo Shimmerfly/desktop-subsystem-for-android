@@ -16,7 +16,6 @@
 //! The Games page also sees each controller's key, interface, link and battery: XInput's
 //! battery information for an Xbox controller, and Windows.Gaming.Input's for the others.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -254,7 +253,7 @@ impl GamepadSource for XInputPads {
 /// Carries the user's controllers to their Android until `stop` is set.
 pub fn follow(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     // Windows.Gaming.Input is WinRT, used from this thread in the multithreaded apartment.

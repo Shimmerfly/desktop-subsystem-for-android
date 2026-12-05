@@ -67,7 +67,7 @@ const NO_CAPTURE_DEVICES: u32 = 0xC00D_ABE0;
 /// Serves the user's Android with Windows' speech and spelling until `stop` is set.
 pub fn serve(
     mut connector: Box<dyn Connector>,
-    stop: Arc<AtomicBool>,
+    stop: dsa_transport::Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let log: Log = Arc::new(move |line: &str| note(logger.as_deref(), line));
