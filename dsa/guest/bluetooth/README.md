@@ -81,6 +81,11 @@ Over each connection the controller plays the remote device's side of what the s
   middle, which the agent confirms for a device the host paired, and Just Works otherwise; a
   stack without Secure Connections gets legacy Just Works. The stack hears an Encryption Change
   event, or an Encryption Key Refresh Complete event when an encrypted link takes a new key.
+- The cryptography is the platform's BoringSSL (`libcrypto.so`, which every supported image's
+  vendor partition carries): AES-128, AES-CMAC, P-256 key pairs and Diffie-Hellman, and every
+  key, nonce and random value. Only the pairing functions c1, f4, f5 and f6, which the Core
+  specification defines over those, are written here (`src/aes.cpp`,
+  `src/secure_connections.cpp`). The tests link OpenSSL's `libcrypto` in its place.
 - The audio devices the host has connected over BR/EDR (headphones, a headset, a speaker, by
   their Class of Device) are listed to the stack's Bluetooth app in a vendor event
   (`DSA_HOST_AUDIO`, `0xA0`) after each reset and whenever they change, and apps see them

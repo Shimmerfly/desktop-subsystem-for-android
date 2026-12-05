@@ -4640,6 +4640,19 @@ def keymint_library_problems(binary, vendor_names):
             for lib in needed if lib not in LLNDK_LIBRARIES and f"VENDOR/lib64/{lib}" not in vendor_names]
 
 
+def bluetooth_library_problems(binary, vendor_names):
+    """The libraries DSA's Bluetooth HAL needs that neither the vendor partition (by the
+    target_files names in `vendor_names`) nor the LLNDK gives it. It links the platform's
+    BoringSSL (libcrypto.so) for LE pairing, which the vendor partition carries in every supported
+    release; an image whose vendor partition lacked it would have a HAL the linker stops, and
+    Android no Bluetooth."""
+    needed = elf_needed(binary)
+    if needed is None:
+        return ["the Bluetooth HAL is not an ELF file whose libraries can be read"]
+    return [f"the Bluetooth HAL needs {lib}, which the vendor partition does not carry"
+            for lib in needed if lib not in LLNDK_LIBRARIES and f"VENDOR/lib64/{lib}" not in vendor_names]
+
+
 # The dxg graphics path, an experiment that is off unless both ends ask for it: Mesa's drivers
 # over Direct3D 12 (Dozen for Vulkan, the d3d12 Gallium driver for OpenGL ES), which reach the
 # host GPU through the guest kernel's /dev/dxg (Hyper-V GPU paravirtualization) instead of
@@ -7877,6 +7890,12 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     if has_keymint:
         with zipfile.ZipFile(source) as z:
             problems = keymint_library_problems(framework[KEYMINT_BINARY], set(z.namelist()) | set(framework))
+        if problems:
+            raise ValueError("; ".join(problems))
+
+    if has_bluetooth:
+        with zipfile.ZipFile(source) as z:
+            problems = bluetooth_library_problems(bluetooth_payloads["VENDOR/bin/hw/dsa-bluetooth"], z.namelist())
         if problems:
             raise ValueError("; ".join(problems))
 

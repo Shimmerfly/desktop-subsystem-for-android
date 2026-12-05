@@ -4,7 +4,6 @@
 #include "controller.h"
 
 #include <algorithm>
-#include <random>
 
 #include "hci_opcodes.h"
 
@@ -80,14 +79,9 @@ constexpr uint8_t kVersion50 = 0x09;
 constexpr uint16_t kConnectionInterval = 0x0018;
 constexpr uint16_t kSupervisionTimeout = 0x01F4;
 
-std::mt19937_64& random() {
-    static std::mt19937_64 engine{std::random_device{}()};
-    return engine;
-}
-
 Bytes randomBytes(size_t count) {
     Bytes out(count);
-    for (auto& byte : out) byte = static_cast<uint8_t>(random()());
+    secureRandom(out.data(), out.size());
     return out;
 }
 

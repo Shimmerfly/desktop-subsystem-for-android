@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What LE Secure Connections pairing needs (Core specification Vol 3, Part H, 2.2.5 to
-// 2.2.8): AES-CMAC, the functions f4, f5 and f6 built on it, and P-256 Diffie-Hellman. The
-// controller plays a remote central that pairs with the stack when the host says that
-// central's own connection is encrypted, so the stack holds a key of the same strength.
+// 2.2.8). AES-CMAC and P-256 Diffie-Hellman come from the platform's BoringSSL (libcrypto);
+// only the functions f4, f5 and f6, which the specification defines as AES-CMAC over its own
+// message layouts, are written here. The controller plays a remote central that pairs with the
+// stack when the host says that central's own connection is encrypted, so the stack holds a key
+// of the same strength.
 //
 // Every value here is most significant octet first, as the specification prints it; SMP
 // carries them least significant octet first, and the caller turns them around.
@@ -36,6 +38,10 @@ void smpF5(const Key256& w, const Block& n1, const Block& n2, const SmpAddress& 
 // The check value function f6(W, N1, N2, R, IOcap, A1, A2).
 Block smpF6(const Block& w, const Block& n1, const Block& n2, const Block& r,
             const std::array<uint8_t, 3>& ioCap, const SmpAddress& a1, const SmpAddress& a2);
+
+// A new P-256 key pair from the platform's random numbers: the private key and the public
+// key (x, y). False only when libcrypto cannot make one.
+bool p256GenerateKey(Key256& privateKey, Key256& x, Key256& y);
 
 // The P-256 public key (x, y) of `privateKey`. False for a key of 0 or not below the curve's
 // order.

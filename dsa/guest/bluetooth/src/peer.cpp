@@ -10,7 +10,6 @@
 // RFCOMM connection on the host.
 
 #include <algorithm>
-#include <random>
 
 #include "controller.h"
 
@@ -294,12 +293,7 @@ uint8_t fcs(const uint8_t* data, size_t size) {
     return static_cast<uint8_t>(0xFF - crc);
 }
 
-Block randomBlock() {
-    static std::mt19937_64 engine{std::random_device{}()};
-    Block block;
-    for (auto& byte : block) byte = static_cast<uint8_t>(engine());
-    return block;
-}
+Block randomBlock() { return secureRandomArray<16>(); }
 
 }  // namespace
 

@@ -33,6 +33,14 @@ def disabled_angle_features(props):
     return lines[0].split(":") if lines else []
 
 
+def bluetooth_hal(arch):
+    """A dsa-bluetooth for `arch` that links what the real one does: the platform's C libraries
+    and its BoringSSL."""
+    machine = {"x86_64": 62, "arm64": 183}[arch]
+    return KeyMintImageTests._elf(machine, ["libbinder_ndk.so", "libcrypto.so", "liblog.so", "libc.so", "libdl.so"],
+                                  b"dsa-bluetooth")
+
+
 class ImageLayoutTests(unittest.TestCase):
     def test_nfr2_the_cached_process_limit_applies_where_android_17_reads_it(self):
         # Android 17 takes the limit from the device configuration, which the agent sets, and
@@ -2126,11 +2134,14 @@ class ImageLayoutTests(unittest.TestCase):
                     root = Path(tmp)
                     source = root / "target-files.zip"
                     bluetooth = root / "dsa-bluetooth"
-                    bluetooth.write_bytes(b"\x7fELF bluetooth")
+                    hal = bluetooth_hal(arch)
+                    bluetooth.write_bytes(hal)
                     channeld = root / "dsa-channeld"
                     channeld.write_bytes(b"\x7fELF channeld")
                     with zipfile.ZipFile(source, "w") as archive:
                         archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                        # The platform's BoringSSL, which the HAL links for LE pairing.
+                        archive.writestr("VENDOR/lib64/libcrypto.so", b"libcrypto")
                         archive.writestr("VENDOR/apex/com.google.cf.bt.apex", b"apex")
                         archive.writestr("META/apexkeys.txt", 'name="com.google.cf.bt.apex" public_key="a"\n')
                         archive.writestr("META/vendor_filesystem_config.txt",
@@ -2143,7 +2154,7 @@ class ImageLayoutTests(unittest.TestCase):
                         names = archive.namelist()
                         self.assertNotIn("VENDOR/apex/com.google.cf.bt.apex", names)
                         self.assertNotIn("cf.bt", archive.read("META/apexkeys.txt").decode())
-                        self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), b"\x7fELF bluetooth")
+                        self.assertEqual(archive.read("VENDOR/bin/hw/dsa-bluetooth"), hal)
                         rc = archive.read("VENDOR/etc/init/dsa-bluetooth.rc").decode()
                         self.assertIn("service vendor.dsa-bluetooth /vendor/bin/hw/dsa-bluetooth", rc)
                         self.assertIn("interface aidl android.hardware.bluetooth.IBluetoothHci/default", rc)
@@ -2170,6 +2181,30 @@ class ImageLayoutTests(unittest.TestCase):
                             self.assertNotIn(f'<unavailable-feature name="{feature}" />', features)
                         # The other withdrawn features stay withdrawn.
                         self.assertIn('<unavailable-feature name="android.hardware.nfc" />', features)
+
+    def test_fr26_a_bluetooth_hal_needing_a_library_the_vendor_lacks_is_refused(self):
+        # The HAL links the platform's BoringSSL for LE pairing. Every supported release's vendor
+        # partition carries libcrypto.so; one that did not would leave Android a HAL the linker
+        # stops, so the image is not made.
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        for major in supported["supported_majors"]:
+            for arch in ["x86_64", "arm64"]:
+                with self.subTest(android=major, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / "target-files.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                    bluetooth = root / "dsa-bluetooth"
+                    bluetooth.write_bytes(bluetooth_hal(arch))
+                    channeld = root / "dsa-channeld"
+                    channeld.write_bytes(b"\x7fELF channeld")
+                    with self.assertRaisesRegex(ValueError, "needs libcrypto.so"):
+                        make_image.modify(source, root / "modified.zip", channeld=channeld,
+                                          bluetooth_hal=bluetooth, arch=arch)
+        self.assertEqual(make_image.bluetooth_library_problems(bluetooth_hal("x86_64"), ["VENDOR/lib64/libcrypto.so"]),
+                         [])
+        self.assertEqual(make_image.bluetooth_library_problems(b"not an ELF file", []),
+                         ["the Bluetooth HAL is not an ELF file whose libraries can be read"])
 
     def test_fr26_the_bluetooth_hal_needs_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:

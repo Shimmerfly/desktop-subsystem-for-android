@@ -1042,13 +1042,16 @@ Bytes encryptedService() {
 }  // namespace
 
 TEST(fr26_bluetooth_secure_connections_functions_match_the_specifications) {
-    // RFC 4493, 4: AES-CMAC of nothing and of one block.
+    // AES-CMAC of nothing and of one block: RFC 4493 section 4, which the Core specification
+    // repeats as Vol 3, Part H, Appendix D.1 (D.1.1 and D.1.2, checked against the published
+    // text).
     const Block key = hex<16>("2b7e1516 28aed2a6 abf71588 09cf4f3c");
     EXPECT_EQ(aesCmac(key, nullptr, 0), hex<16>("bb1d6929 e9593728 7fa37d12 9b756746"));
     const Block one = hex<16>("6bc1bee2 2e409f96 e93d7e11 7393172a");
     EXPECT_EQ(aesCmac(key, one.data(), one.size()), hex<16>("070a16b4 6b4d4144 f79bdd9d d04a287c"));
 
-    // The Core specification's examples (Vol 3, Part H, appendix D).
+    // The Core specification's sample data, Vol 3, Part H: D.2 for f4, D.3 for f5 (whose SALT
+    // is the one 2.2.7 gives), D.4 for f6.
     const Key256 u = hex<32>("20b003d2 f297be2c 5e2c83a7 e9f9a5b9 eff49111 acf4fddb cc030148 0e359de6");
     const Key256 v = hex<32>("55188b3d 32f6bb9a 900afcfb eed4e72a 59cb9ac2 f19d7cfb 6b4fdd49 f47fc5fd");
     const Block n1 = hex<16>("d5cb8454 d177733e ffffb2ec 712baeab");
@@ -1064,8 +1067,9 @@ TEST(fr26_bluetooth_secure_connections_functions_match_the_specifications) {
     const Block r = hex<16>("12a3343b b453bb54 08da42d2 0c2d0fc8");
     EXPECT_EQ(smpF6(macKey, n1, n2, r, {0x01, 0x01, 0x02}, a1, a2), hex<16>("e3c47398 9cd0e8c5 d26c0b09 da958f61"));
 
-    // P-256: the key 1 is the base point, and the specification's Diffie-Hellman example
-    // (2.3.5.6.1) agrees from both sides.
+    // P-256: the key 1 is the base point (FIPS 186-4, D.1.2.3). The debug key pair of Vol 3,
+    // Part H, 2.3.5.6.1 is key A, and B with A gives the DHKey that D.3 feeds f5, from both
+    // sides.
     Key256 x, y;
     Key256 unit{};
     unit[31] = 1;
@@ -1090,6 +1094,24 @@ TEST(fr26_bluetooth_secure_connections_functions_match_the_specifications) {
     Key256 off = by;
     off[31] ^= 1;
     EXPECT_TRUE(!p256SharedKey(privateA, bx, off, fromA));
+    // A key of 0, or not below the curve's order, is no key.
+    EXPECT_TRUE(!p256PublicKey(Key256{}, x, y));
+    Key256 order = hex<32>("ffffffff 00000000 ffffffff ffffffff bce6faad a7179e84 f3b9cac2 fc632551");
+    EXPECT_TRUE(!p256PublicKey(order, x, y));
+
+    // A new key pair is the platform's: its public key is the one its private key gives, and no
+    // two are alike.
+    Key256 privateC, cx, cy, privateD, dx, dy, checkX, checkY;
+    EXPECT_TRUE(p256GenerateKey(privateC, cx, cy));
+    EXPECT_TRUE(p256GenerateKey(privateD, dx, dy));
+    EXPECT_TRUE(p256PublicKey(privateC, checkX, checkY));
+    EXPECT_TRUE(checkX == cx && checkY == cy);
+    EXPECT_TRUE(privateC != privateD);
+    Key256 fromC, fromD;
+    EXPECT_TRUE(p256SharedKey(privateC, dx, dy, fromC));
+    EXPECT_TRUE(p256SharedKey(privateD, cx, cy, fromD));
+    EXPECT_EQ(fromC, fromD);
+    EXPECT_TRUE(secureRandomArray<16>() != secureRandomArray<16>());
 }
 
 TEST(fr26_a_remote_centrals_encrypted_link_is_encrypted_to_the_stack) {

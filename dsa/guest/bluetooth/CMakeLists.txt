@@ -5,8 +5,9 @@
 # sources into SCRATCH_DIR and generates the binder code into AIDL_GEN_DIR first.
 #
 # It runs in the platform's Bluetooth HAL domain (hal_bluetooth_default) and links nothing but the
-# platform's C libraries (libc, libbinder_ndk, liblog): C++ is the NDK's, linked in
-# statically, as for the hwcomposer.
+# platform's C libraries (libc, libbinder_ndk, liblog) and its BoringSSL (libcrypto, which the
+# vendor partition of every supported image carries) for the cryptography of LE pairing: C++ is
+# the NDK's, linked in statically, as for the hwcomposer.
 
 cmake_minimum_required(VERSION 3.22)
 project(dsa_bluetooth LANGUAGES C CXX)
@@ -66,6 +67,13 @@ set_target_properties(binder_ndk_stub PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/platform-stubs")
 target_compile_options(binder_ndk_stub PRIVATE -Wno-builtin-requires-header -Wno-incompatible-library-redeclaration)
 
+# A link-time libcrypto.so for the platform's BoringSSL, whose headers fetch.sh pins. Only the
+# names matter: on the device the binary loads the vendor partition's libcrypto.so.
+add_library(crypto_stub SHARED libcrypto_stub.c)
+set_target_properties(crypto_stub PROPERTIES
+    OUTPUT_NAME "crypto"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/platform-stubs")
+
 # The HAL's generated binder code, and the control channel's.
 file(GLOB_RECURSE BLUETOOTH_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/bluetooth/*.cpp")
 file(GLOB_RECURSE CHANNEL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/io/*.cpp")
@@ -98,6 +106,7 @@ foreach(target dsa-bluetooth)
         ${BINDER_NDK}/include_platform
         ${PROTOCOL_CPP}
         ${SCRATCH_DIR}/protobuf-21.12/src
+        ${SCRATCH_DIR}/boringssl/src/include
     )
     # Built as the vendor half of the system/vendor split, as the platform builds a vendor
     # HAL: the binder objects carry vendor stability, and those of the VINTF interfaces
@@ -114,4 +123,4 @@ foreach(target dsa-bluetooth)
 endforeach()
 
 target_link_options(dsa-bluetooth PRIVATE -Wl,--gc-sections -Wl,--as-needed -s)
-target_link_libraries(dsa-bluetooth PRIVATE libprotobuf-lite binder_ndk_stub log)
+target_link_libraries(dsa-bluetooth PRIVATE libprotobuf-lite binder_ndk_stub crypto_stub log)

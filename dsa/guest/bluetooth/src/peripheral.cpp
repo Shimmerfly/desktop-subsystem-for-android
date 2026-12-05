@@ -24,7 +24,6 @@
 // the stack once the host says the central has it.
 
 #include <algorithm>
-#include <random>
 
 #include "controller.h"
 #include "hci_opcodes.h"
@@ -153,22 +152,7 @@ uint8_t securityOf(v1::BluetoothLinkSecurity security) {
     }
 }
 
-std::mt19937_64& randomEngine() {
-    static std::mt19937_64 engine{std::random_device{}()};
-    return engine;
-}
-
-Block randomNonce() {
-    Block block;
-    for (auto& byte : block) byte = static_cast<uint8_t>(randomEngine()());
-    return block;
-}
-
-Key256 randomKey() {
-    Key256 key;
-    for (auto& byte : key) byte = static_cast<uint8_t>(randomEngine()());
-    return key;
-}
+Block randomNonce() { return secureRandomArray<16>(); }
 
 // `size` octets as SMP carries them (least significant first), most significant first.
 template <typename Out>
@@ -926,9 +910,10 @@ void Controller::centralSmp(Link& link, const Bytes& pdu, int64_t nowMs) {
             }
             pairing.level = numeric ? kSecurityAuthenticated : kSecurityEncrypted;
             if (pairing.secure) {
-                do {
-                    pairing.privateKey = randomKey();
-                } while (!p256PublicKey(pairing.privateKey, pairing.ownX, pairing.ownY));
+                if (!p256GenerateKey(pairing.privateKey, pairing.ownX, pairing.ownY)) {
+                    failPairing(link, kSmpUnspecifiedReason, nowMs);
+                    return;
+                }
                 Bytes out{kSmpPublicKey};
                 putLeastFirst(out, pairing.ownX);
                 putLeastFirst(out, pairing.ownY);

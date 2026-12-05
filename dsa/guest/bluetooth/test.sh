@@ -5,8 +5,11 @@
 #
 #   dsa/guest/bluetooth/test.sh
 #
-# Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
-# the protoc that generated dsa/protocol/cpp/generated (Debian: libprotobuf-dev).
+# Needs a C++17 compiler, the protobuf-lite headers and library of the same version as
+# the protoc that generated dsa/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
+# libcrypto (Debian: libssl-dev), which stands in for the device's BoringSSL: the HAL calls
+# only functions both declare alike. OpenSSL 3 marks some of them deprecated, which is not a
+# fault here, so their warnings are turned off.
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
 # to the ignored build/ folder beside this script.
 set -euo pipefail
@@ -15,7 +18,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 protocol="$(cd "$here/../../protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
-flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
+flags=(-std=c++17 -Wall -Wextra -Werror -DOPENSSL_SUPPRESS_DEPRECATED -I"$here/src")
 protobuf=()
 if [[ -n "${PROTOBUF_PREFIX:-}" ]]; then
     protobuf+=(-I"$PROTOBUF_PREFIX/include" -L"$PROTOBUF_PREFIX/lib" -Wl,-rpath,"$PROTOBUF_PREFIX/lib")
@@ -43,5 +46,5 @@ mkdir -p "$out"
     "$here/src/controller.cpp" "$here/src/peer.cpp" "$here/src/peripheral.cpp" \
     "$here/src/aes.cpp" "$here/src/secure_connections.cpp" \
     "$here/tests/bluetooth_test.cpp" "$out/control.pb.o" \
-    -lprotobuf-lite -pthread -o "$out/bluetooth_test"
+    -lprotobuf-lite -lcrypto -pthread -o "$out/bluetooth_test"
 "$out/bluetooth_test" "$protocol"

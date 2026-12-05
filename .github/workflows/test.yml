@@ -847,10 +847,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the protobuf runtime
+      # OpenSSL's libcrypto stands in for the guest's BoringSSL in the Bluetooth HAL's tests.
+      - name: Install the protobuf runtime and libcrypto
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libprotobuf-dev g++
+          sudo apt-get install -y --no-install-recommends libprotobuf-dev libssl-dev g++
 
       - name: Test the guest hwcomposer's task rules
         if: ${{ !cancelled() && needs.changes.outputs.hwcomposer == 'true' }}
