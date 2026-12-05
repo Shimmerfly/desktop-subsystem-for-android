@@ -160,6 +160,7 @@ pub mod input;
 pub mod input_relay;
 pub mod input_trace;
 pub mod key_map;
+pub mod key_map_follow;
 pub mod key_map_overlay;
 pub mod key_map_windows;
 pub mod keymint_root;

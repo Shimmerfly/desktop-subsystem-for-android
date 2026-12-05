@@ -135,7 +135,7 @@ use crate::session::{KeyMintKeyState, RestoreOutcome};
 
 mod games;
 mod host_services;
-pub use games::GamepadList;
+pub use games::{GamepadList, KeyMapStream};
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -2869,6 +2869,8 @@ pub struct HostApiService {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// The controllers each user's window manager sees, for the Games page.
     gamepad_hub: crate::gamepads::GamepadHub,
+    /// The connections that watch each user's key maps.
+    key_map_watchers: games::KeyMapWatchers,
 }
 
 /// Says what the build of the image a user's Android starts from is, by user.
@@ -2919,6 +2921,7 @@ impl HostApiService {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
+            key_map_watchers: games::KeyMapWatchers::default(),
         }
     }
 
@@ -3189,6 +3192,9 @@ impl HostApiService {
             }
             if let Some(request::Body::WatchGamepads(_)) = request.body {
                 return self.watch_gamepads(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchKeyMaps(_)) = request.body {
+                return self.watch_key_maps(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
@@ -6424,6 +6430,7 @@ impl HostApiService {
                         | request::Body::TestGamepadRumble(_)
                         | request::Body::ListKeyMaps(_)
                         | request::Body::SetKeyMap(_)
+                        | request::Body::WatchKeyMaps(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())

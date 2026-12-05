@@ -701,3 +701,33 @@ fn fr44_key_maps_are_kept_by_the_service_and_a_bad_one_is_refused() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn fr44_a_window_that_watches_the_key_maps_hears_each_change_at_once() {
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    let android = Arc::new(Following::default());
+    let (mut connector, _service) = service(android);
+    let watcher = HostApiClient::connect(&mut connector, "dsa-app-window key map", WAIT).unwrap();
+    let (now, mut changes) = watcher.watch_key_maps().unwrap();
+    assert!(now.is_empty());
+    let map = KeyMap {
+        package_name: "com.example.game".into(),
+        on: false,
+        controls: vec![KeyControl {
+            keys: vec![dsa_host_core::keys::keycode::SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.5, 0.5)
+        }],
+    };
+    let mut settings = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    settings.set_key_map(&map).unwrap();
+    assert_eq!(changes.changed().unwrap(), vec![map.clone()]);
+    let on = KeyMap {
+        on: true,
+        ..map.clone()
+    };
+    settings.set_key_map(&on).unwrap();
+    assert_eq!(changes.changed().unwrap(), vec![on.clone()]);
+    // A watch that ended takes nothing from the next change.
+    drop(changes);
+    assert_eq!(settings.set_key_map(&map).unwrap(), vec![map]);
+}

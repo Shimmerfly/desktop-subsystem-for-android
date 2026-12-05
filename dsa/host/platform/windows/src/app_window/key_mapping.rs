@@ -1,9 +1,9 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
 //! [`dsa_host_core::key_map`].
 //!
-//! The window host reads its app's map from the service's local API and reads it again every
-//! few seconds, so the Games page's switch, an import or a deletion reaches open windows
-//! without a restart. What the map does with each key and mouse button, the shortcuts, the
+//! The window host watches the user's maps on the service's local API
+//! ([`dsa_host_core::key_map_follow`]), so the Games page's switch, an import or a deletion
+//! reaches open windows the moment it is made. What the map does with each key and mouse button, the shortcuts, the
 //! editor and what the overlay shows are [`KeyMapWindows`]'s; this file is the Windows part:
 //! the UI thread's message loop hands every key and mouse button message of a task window to
 //! [`intercept`] before it translates or dispatches it, a key the map takes never makes a
@@ -22,13 +22,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::{InputEvent, PointerEvent};
-use dsa_host_core::key_map::{self, EditorPart, KeyMap, MapEnd, Modifiers, ShortcutStyle};
+use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, ShortcutStyle};
+use dsa_host_core::key_map_follow::{self, KeyMapSaver};
 use dsa_host_core::key_map_overlay::OverlayStyle;
 use dsa_host_core::key_map_windows::{
     EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, Scene,
@@ -77,13 +77,7 @@ const TOUCH_TIMER: usize = 0x4b4d;
 /// The overlay's timer that ends a note.
 const NOTE_TIMER: usize = 0x4b4e;
 
-/// How often the window host reads its app's map again.
-const MAP_POLL: Duration = Duration::from_secs(3);
-
-/// How long reading or saving the map waits for the service.
-const API_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The build the window host names itself by when it reads and saves the map.
+/// The build the window host names itself by when it watches and saves the maps.
 const BUILD: &str = "dsa-app-window key map";
 
 /// What the window says of its task's frame, by window.
@@ -93,10 +87,10 @@ pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 struct State {
     package: String,
     host: KeyMapWindows<isize>,
-    /// Where the map read from the service waits for the UI thread.
-    arrived: Arc<Mutex<Option<KeyMap>>>,
-    /// Where a map to keep goes, to the thread that saves it.
-    saves: Sender<KeyMap>,
+    /// Where the maps the watch brings wait for the UI thread.
+    arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
+    /// Keeps the maps the user makes in the service.
+    saver: KeyMapSaver,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
     /// The layered window over each task window, while something shows on it.
@@ -109,7 +103,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// The message the reading thread posts to the UI thread's message window when the map
+/// The message the watching thread posts to the UI thread's message window when the maps
 /// changed.
 pub fn map_changed_message() -> u32 {
     thread_local! {
@@ -126,9 +120,9 @@ fn text() -> KeyMapText {
     key_map_text(crate::ui_language::user_language())
 }
 
-/// Starts the key map for the windows of `package` on this (the UI) thread: a thread reads the
-/// map from the local API (`api`) and posts [`map_changed_message`] to `wake`. Without `api`
-/// there is no map.
+/// Starts the key map for the windows of `package` on this (the UI) thread: a thread watches
+/// the maps on the local API (`api`) and posts [`map_changed_message`] to `wake` when they
+/// change. Without `api` there is no map.
 pub fn start(
     package: &str,
     api: Option<ApiConnect>,
@@ -140,28 +134,38 @@ pub fn start(
     let Some(api) = api else {
         return;
     };
-    let arrived: Arc<Mutex<Option<KeyMap>>> = Arc::default();
-    let (saves, to_save) = mpsc::channel();
-    {
-        let (package, arrived, thread_logger) =
-            (package.to_string(), Arc::clone(&arrived), logger.clone());
-        let started = std::thread::Builder::new()
-            .name("dsa-app-window-key-map".into())
-            .spawn(move || follow(api, package, arrived, to_save, wake, thread_logger));
-        if let Err(why) = started {
-            note(
-                logger.as_deref(),
-                &format!("key map: could not start reading the map: {why}"),
-            );
-            return;
+    let arrived: Arc<Mutex<Option<Vec<KeyMap>>>> = Arc::default();
+    let log: key_map_follow::Log = {
+        let logger = logger.clone();
+        Arc::new(move |line: &str| note(logger.as_deref(), line))
+    };
+    let delivered = Arc::clone(&arrived);
+    let on_maps = Box::new(move |maps: Vec<KeyMap>| {
+        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
+        // SAFETY: posting to a window of another thread; a stale handle only fails.
+        unsafe {
+            PostMessageW(wake as HWND, map_changed_message(), 0, 0);
         }
+    });
+    if let Err(why) = key_map_follow::follow(
+        api.clone(),
+        BUILD,
+        "dsa-app-window-key-map",
+        on_maps,
+        log.clone(),
+    ) {
+        note(
+            logger.as_deref(),
+            &format!("key map: could not start watching the maps: {why}"),
+        );
+        return;
     }
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             package: package.to_string(),
             host: KeyMapWindows::new(ShortcutStyle::Control, text()),
             arrived,
-            saves,
+            saver: KeyMapSaver::new(api, BUILD, log),
             events,
             frame_of,
             overlays: HashMap::new(),
@@ -169,74 +173,6 @@ pub fn start(
             logger,
         });
     });
-}
-
-/// Reads the app's map until the UI thread ends, and saves the maps it is handed.
-fn follow(
-    api: ApiConnect,
-    package: String,
-    arrived: Arc<Mutex<Option<KeyMap>>>,
-    to_save: Receiver<KeyMap>,
-    wake: isize,
-    logger: Option<Arc<CompositorLogger>>,
-) {
-    let mut last: Option<KeyMap> = None;
-    let mut client: Option<HostApiClient> = None;
-    let mut warned = false;
-    let publish = |map: KeyMap, last: &mut Option<KeyMap>| {
-        if last.as_ref() != Some(&map) {
-            *arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(map.clone());
-            *last = Some(map);
-            // SAFETY: posting to a window of another thread; a stale handle only fails.
-            unsafe {
-                PostMessageW(wake as HWND, map_changed_message(), 0, 0);
-            }
-        }
-    };
-    let mut waiting: Option<KeyMap> = None;
-    loop {
-        if client.is_none() {
-            let mut connector = api();
-            client = HostApiClient::connect(&mut *connector, BUILD, API_TIMEOUT).ok();
-        }
-        if let Some(active) = client.as_mut() {
-            let result = match waiting.take() {
-                Some(map) => {
-                    let saved = active.set_key_map(&map);
-                    if saved.is_err() {
-                        // The map is kept for the next try.
-                        waiting = Some(map);
-                    }
-                    saved
-                }
-                None => active.key_maps(),
-            };
-            match result {
-                Ok(maps) => {
-                    warned = false;
-                    publish(key_map::map_of(&maps, &package), &mut last);
-                }
-                Err(why) => {
-                    if !warned {
-                        note(
-                            logger.as_deref(),
-                            &format!("key map: cannot reach the service: {why}"),
-                        );
-                        warned = true;
-                    }
-                    client = None;
-                }
-            }
-        }
-        if waiting.is_some() && client.is_some() {
-            continue;
-        }
-        match to_save.recv_timeout(MAP_POLL) {
-            Ok(map) => waiting = Some(map),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-    }
 }
 
 /// Runs `f` on the state, unless there is none or it is in use (a call made from inside
@@ -280,7 +216,7 @@ pub fn window_closed(window: isize) {
 /// The map changed in the service: every window takes it.
 pub fn map_arrived() {
     with_state(|state| {
-        let Some(map) = state
+        let Some(maps) = state
             .arrived
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -291,7 +227,7 @@ pub fn map_arrived() {
         let frame_of = state.frame_of;
         // SAFETY: called on the windows' thread for its windows.
         let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
-        let out = state.host.set_maps(&[map], &frame);
+        let out = state.host.set_maps(&maps, &frame);
         // SAFETY: the windows are live on this thread.
         unsafe { state.apply(out) };
     });
@@ -311,7 +247,8 @@ pub fn text_field(window: isize, focused: bool) {
 
 /// The window can no longer count on hearing the releases of what the map holds (it lost the
 /// keyboard focus, a loop of the system's own took over its keys, another window took the
-/// mouse): the touches the map holds lift, as [`key_map::TouchMapper::end`] says for `why`.
+/// mouse): the touches the map holds lift, as
+/// [`dsa_host_core::key_map::TouchMapper::end`] says for `why`.
 pub fn ended(window: isize, why: MapEnd) {
     with_state(|state| {
         let frame_of = state.frame_of;
@@ -508,7 +445,7 @@ impl State {
         }
         self.send(&out.input);
         if let Some(map) = out.save {
-            let _ = self.saves.send(map);
+            self.saver.save(map);
         }
         for window in out.timers {
             self.schedule(window as HWND);

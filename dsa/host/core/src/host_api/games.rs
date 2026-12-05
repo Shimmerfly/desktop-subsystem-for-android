@@ -7,12 +7,15 @@
 //! user's choices and the Games page's rumble test. The key maps are plain settings: the
 //! service keeps them, and the window that shows an app reads its map.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
-use dsa_protocol::host_api::{decode, send};
+use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, Response};
+use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::TransportError;
+use dsa_transport::{Connection, FrameSender, TransportError};
 
 use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
@@ -142,10 +145,124 @@ impl HostApiService {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
+            self.key_map_watchers.tell(&peer.user, &games.key_maps);
         }
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
         })
+    }
+
+    /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
+    /// them until the client goes away. The changes are sent by whoever makes them
+    /// ([`KeyMapWatchers::tell`]); this thread only waits for the client to leave.
+    pub(super) fn watch_key_maps(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let body = self.key_maps(peer, None);
+        let watching = matches!(body, response::Body::KeyMaps(_));
+        if send(
+            &mut *connection,
+            Body::Response(Response {
+                id,
+                body: Some(body),
+            }),
+        )
+        .is_err()
+            || !watching
+        {
+            return;
+        }
+        let Some(sender) = connection.try_clone_sender() else {
+            eprintln!(
+                "local API: the connection of a client of {} cannot be written from another \
+                 thread, so its key maps are not watched",
+                peer.user
+            );
+            connection.close();
+            return;
+        };
+        let watch = self.key_map_watchers.join(&peer.user, sender);
+        // The client sends nothing more: whatever comes, or the connection's end, ends it.
+        let _ = connection.recv(None);
+        self.key_map_watchers.leave(&peer.user, watch);
+    }
+}
+
+/// The sending half of each connection that watches a user's key maps, by user.
+type Watchers = HashMap<String, Vec<(u64, Box<dyn FrameSender>)>>;
+
+/// The connections that watch each user's key maps, each by the sending half of its
+/// connection, so a change goes out from the request that made it at once.
+#[derive(Default)]
+pub(super) struct KeyMapWatchers {
+    users: Mutex<Watchers>,
+    next_id: AtomicU64,
+}
+
+impl KeyMapWatchers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Watchers> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connection of `user` watches the key maps from now on: its ID.
+    pub(super) fn join(&self, user: &str, sender: Box<dyn FrameSender>) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.lock()
+            .entry(user.to_string())
+            .or_default()
+            .push((id, sender));
+        id
+    }
+
+    /// The connection `id` of `user` went away.
+    pub(super) fn leave(&self, user: &str, id: u64) {
+        let mut users = self.lock();
+        if let Some(watchers) = users.get_mut(user) {
+            watchers.retain(|(known, _)| *known != id);
+            if watchers.is_empty() {
+                users.remove(user);
+            }
+        }
+    }
+
+    /// `user`'s key maps changed to `maps`: every connection that watches them hears it. One
+    /// that cannot be written to is dropped.
+    pub(super) fn tell(&self, user: &str, maps: &[KeyMap]) {
+        let mut users = self.lock();
+        let Some(watchers) = users.get_mut(user) else {
+            return;
+        };
+        let frame = encode(&Envelope {
+            body: Some(Body::Response(Response {
+                id: 0,
+                body: Some(response::Body::KeyMaps(types::KeyMaps {
+                    maps: maps.iter().map(KeyMap::to_wire).collect(),
+                })),
+            })),
+        });
+        watchers.retain_mut(|(_, sender)| sender.send(&frame).is_ok());
+    }
+}
+
+/// A connection that carries the caller's key maps as they change, from
+/// [`HostApiClient::watch_key_maps`].
+pub struct KeyMapStream {
+    connection: Box<dyn Connection>,
+}
+
+impl KeyMapStream {
+    /// Every key map of the caller's once one of them changes, waiting as long as it takes.
+    /// An error means the connection has ended, and a new watch is needed.
+    pub fn changed(&mut self) -> Result<Vec<KeyMap>, ClientError> {
+        let frame = self.connection.recv(None).map_err(ClientError::Transport)?;
+        match decode(&frame) {
+            Ok(Envelope {
+                body:
+                    Some(Body::Response(Response {
+                        body: Some(body), ..
+                    })),
+            }) => key_maps_of(body),
+            Ok(_) => Err(ClientError::Malformed("expected the key maps".into())),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
     }
 }
 
@@ -190,6 +307,20 @@ impl HostApiClient {
     pub fn key_maps(&mut self) -> Result<Vec<KeyMap>, ClientError> {
         let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
         key_maps_of(self.exchange(body, self.timeout)?)
+    }
+
+    /// Watches the caller's key maps: every map as it is now, and a stream that gives them
+    /// all again each time one changes. The connection carries nothing else from here on, so
+    /// the client is used up.
+    pub fn watch_key_maps(mut self) -> Result<(Vec<KeyMap>, KeyMapStream), ClientError> {
+        let body = request::Body::WatchKeyMaps(types::WatchKeyMaps {});
+        let maps = key_maps_of(self.exchange(body, self.timeout)?)?;
+        Ok((
+            maps,
+            KeyMapStream {
+                connection: self.connection,
+            },
+        ))
     }
 
     /// Replaces the caller's key map for one app, and returns every map as it is then.
