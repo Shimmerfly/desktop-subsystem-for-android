@@ -76,6 +76,8 @@ add_executable(dsa-sensors
     src/sensor_table.cpp
     src/sensor_messages.cpp
     src/event_queue.cpp
+    src/wake_lock.cpp
+    src/kernel_wake_lock.cpp
     src/host_link.cpp
     ${SENSORS_AIDL_SOURCES}
     ${COMMON_AIDL_SOURCES}

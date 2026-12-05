@@ -2149,8 +2149,8 @@ message VideoError {
   string error = 1;
 }
 
-// The sensor port: the host's motion and light sensors, shown to the guest by its sensors
-// HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
+// The sensor port: the host's motion, light and environment sensors, shown to the guest by
+// its sensors HAL. The HAL opens the connection with a Hello of ROLE_GUEST_SENSORS; the host answers
 // HelloAccepted and then a SensorList. The host runs a sensor only while the HAL has it on
 // (SensorActivate), and stops every sensor when the connection ends.
 
@@ -2166,6 +2166,17 @@ enum SensorKind {
   SENSOR_KIND_ROTATION_VECTOR = 3;
   // Illuminance, in lux.
   SENSOR_KIND_LIGHT = 4;
+  // The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+  // calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+  SENSOR_KIND_MAGNETIC_FIELD = 5;
+  // Air pressure, in hectopascals.
+  SENSOR_KIND_PRESSURE = 6;
+  // The distance to the nearest object, in centimetres. A sensor that only knows near or far
+  // gives 0 for near and its max_range for far.
+  SENSOR_KIND_PROXIMITY = 7;
+  // The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+  // flat open, 360 folded all the way back.
+  SENSOR_KIND_HINGE_ANGLE = 8;
 }
 
 // One sensor this computer has. `max_range` and `resolution` are in the kind's units;

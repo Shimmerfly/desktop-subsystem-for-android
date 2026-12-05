@@ -5675,6 +5675,17 @@ pub enum SensorKind {
     RotationVector = 3,
     /// Illuminance, in lux.
     Light = 4,
+    /// The magnetic field, in microtesla: x, y, z, then how well the host's sensor is
+    /// calibrated, as Android's sensor status (0 unreliable, 1 low, 2 medium, 3 high).
+    MagneticField = 5,
+    /// Air pressure, in hectopascals.
+    Pressure = 6,
+    /// The distance to the nearest object, in centimetres. A sensor that only knows near or far
+    /// gives 0 for near and its max_range for far.
+    Proximity = 7,
+    /// The angle between the two halves of a foldable or convertible, in degrees: 0 closed, 180
+    /// flat open, 360 folded all the way back.
+    HingeAngle = 8,
 }
 impl SensorKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5688,6 +5699,10 @@ impl SensorKind {
             Self::Gyroscope => "SENSOR_KIND_GYROSCOPE",
             Self::RotationVector => "SENSOR_KIND_ROTATION_VECTOR",
             Self::Light => "SENSOR_KIND_LIGHT",
+            Self::MagneticField => "SENSOR_KIND_MAGNETIC_FIELD",
+            Self::Pressure => "SENSOR_KIND_PRESSURE",
+            Self::Proximity => "SENSOR_KIND_PROXIMITY",
+            Self::HingeAngle => "SENSOR_KIND_HINGE_ANGLE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5698,6 +5713,10 @@ impl SensorKind {
             "SENSOR_KIND_GYROSCOPE" => Some(Self::Gyroscope),
             "SENSOR_KIND_ROTATION_VECTOR" => Some(Self::RotationVector),
             "SENSOR_KIND_LIGHT" => Some(Self::Light),
+            "SENSOR_KIND_MAGNETIC_FIELD" => Some(Self::MagneticField),
+            "SENSOR_KIND_PRESSURE" => Some(Self::Pressure),
+            "SENSOR_KIND_PROXIMITY" => Some(Self::Proximity),
+            "SENSOR_KIND_HINGE_ANGLE" => Some(Self::HingeAngle),
             _ => None,
         }
     }

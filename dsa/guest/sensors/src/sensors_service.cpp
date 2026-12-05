@@ -7,6 +7,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <utility>
 
 #include "log.h"
@@ -46,7 +48,7 @@ Event toEvent(const PlainEvent& plain) {
             vec.x = plain.values[0];
             vec.y = plain.values[1];
             vec.z = plain.values[2];
-            vec.status = SensorStatus::ACCURACY_HIGH;
+            vec.status = static_cast<SensorStatus>(plain.status);
             event.payload.set<EventPayload::Tag::vec3>(vec);
             break;
         }
@@ -100,14 +102,68 @@ ndk::ScopedAStatus illegal() { return ndk::ScopedAStatus::fromExceptionCode(EX_I
 
 ndk::ScopedAStatus unsupported() { return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION); }
 
+std::set<int32_t> wakeUpHandles(const std::vector<SensorDef>& defs) {
+    std::set<int32_t> handles;
+    for (const SensorDef& def : defs) {
+        if (isWakeUp(def)) {
+            handles.insert(def.handle);
+        }
+    }
+    return handles;
+}
+
+// A bit of the wake lock queue's flag word the framework never sets, which tells the waiting
+// thread to end.
+constexpr uint32_t kStopWaiting = 1u << 31;
+
+// Another such bit: wake-up events were written while the waiting thread slept without a
+// deadline, so it takes the one they set.
+constexpr uint32_t kLookAgain = 1u << 30;
+
 }  // namespace
 
 Sensors::Sensors(std::vector<SensorDef> sensors, Sender send)
-    : mDefs(std::move(sensors)), mSend(std::move(send)), mActivations(mDefs) {}
+    : mDefs(std::move(sensors)), mSend(std::move(send)), mWakeUpHandles(wakeUpHandles(mDefs)), mActivations(mDefs) {}
 
 Sensors::~Sensors() {
+    stopWaiting();
     std::lock_guard<std::mutex> lock(mMutex);
     unmapLocked();
+}
+
+void Sensors::stopWaiting() {
+    if (mWaiter.joinable()) {
+        mWaiting->wake(kStopWaiting);
+        mWaiter.join();
+    }
+    mWaiting = nullptr;
+}
+
+void Sensors::waitForHandled(WakeLockQueue* queue) {
+    const uint32_t written = static_cast<uint32_t>(ISensors::WAKE_LOCK_QUEUE_FLAG_BITS_DATA_WRITTEN);
+    for (;;) {
+        // While wake-up events wait, the sleep ends at the interface's timeout; otherwise it
+        // has no end but the framework's answer, the HAL's own call to look again (new
+        // events), or the stop.
+        std::optional<int64_t> deadline;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            deadline = mWakeUps.deadline();
+        }
+        const uint32_t bits = queue->wait(written | kLookAgain | kStopWaiting, deadline);
+        if ((bits & kStopWaiting) != 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mMutex);
+        if ((bits & written) != 0 && mWakeUps.handled(queue->take())) {
+            mWakeLock.release();
+        }
+        if (mWakeUps.expire(monotonicNowNs())) {
+            SENSORS_LOGW("the framework did not say it handled wake-up events within a second; the wake lock is "
+                         "let go");
+            mWakeLock.release();
+        }
+    }
 }
 
 void Sensors::ask(const Request& request) {
@@ -143,9 +199,33 @@ void Sensors::writeLocked(const std::vector<Event>& events) {
     if (events.empty() || !mQueue) {
         return;
     }
+    // Wake-up events are counted only where the framework says when it has handled them.
+    auto isWakeUpEvent = [this](const Event& event) {
+        return event.sensorType != SensorType::META_DATA && mWakeUpHandles.count(event.sensorHandle) != 0;
+    };
+    const bool tracked = mWakeLockQueue != nullptr;
+    const bool wakeUps = tracked && std::any_of(events.begin(), events.end(), isWakeUpEvent);
+    if (wakeUps) {
+        // Held before the events are visible, so the system cannot suspend between the write
+        // and the framework's read.
+        mWakeLock.acquire();
+    }
     const size_t written = mQueue->write(events.data(), events.size());
     if (written < events.size()) {
         SENSORS_LOGW("the framework's event queue is full; dropped %zu events", events.size() - written);
+    }
+    if (wakeUps) {
+        const auto end = events.begin() + static_cast<std::ptrdiff_t>(written);
+        const bool hadDeadline = mWakeUps.deadline().has_value();
+        mWakeUps.written(static_cast<uint64_t>(std::count_if(events.begin(), end, isWakeUpEvent)),
+                         monotonicNowNs());
+        if (mWakeUps.pending() == 0) {
+            mWakeLock.release();
+        } else if (!hadDeadline) {
+            // The waiting thread sleeps with no deadline; it takes this one. One that already
+            // has a deadline finds the later one when it wakes.
+            mWakeLockQueue->wake(kLookAgain);
+        }
     }
     if (written > 0) {
         mQueue->wake(static_cast<uint32_t>(ISensors::EVENT_QUEUE_FLAG_BITS_READ_AND_PROCESS));
@@ -174,7 +254,7 @@ ndk::ScopedAStatus Sensors::batch(int32_t sensorHandle, int64_t samplingPeriodNs
         }
         request = mActivations.batch(sensorHandle, samplingPeriodNs);
     }
-    // The host sends what it has every few milliseconds; nothing is held back for later.
+    // The host sends each reading as it arrives; nothing is held back for later.
     if (request) {
         ask(*request);
     }
@@ -206,6 +286,7 @@ ndk::ScopedAStatus Sensors::getSensorsList(std::vector<SensorInfo>* result) {
 
 void Sensors::unmapLocked() {
     mQueue.reset();
+    mWakeLockQueue.reset();
     for (const Mapping& mapping : mMappings) {
         munmap(mapping.base, mapping.length);
     }
@@ -213,12 +294,16 @@ void Sensors::unmapLocked() {
 }
 
 ndk::ScopedAStatus Sensors::initialize(const EventDescriptor& eventQueueDescriptor,
-                                       const WakeLockDescriptor& /*wakeLockDescriptor*/,
+                                       const WakeLockDescriptor& wakeLockDescriptor,
                                        const std::shared_ptr<SensorsCallback>& sensorsCallback) {
+    // The framework starts (again): what waited for the old one goes with it.
+    stopWaiting();
     std::vector<Request> off;
     {
         std::lock_guard<std::mutex> lock(mMutex);
         unmapLocked();
+        mWakeUps.reset();
+        mWakeLock.release();
         // The framework starts (again) with every sensor off.
         off = mActivations.clear();
         mCallback = sensorsCallback;
@@ -231,16 +316,16 @@ ndk::ScopedAStatus Sensors::initialize(const EventDescriptor& eventQueueDescript
             return illegal();
         }
         const long page = sysconf(_SC_PAGESIZE);
-        auto map = [&](size_t index) -> uint8_t* {
-            if (index >= desc.grantors.size()) {
+        auto mapIn = [&](const auto& queue, size_t index) -> uint8_t* {
+            if (index >= queue.grantors.size()) {
                 return nullptr;
             }
-            const auto& grantor = desc.grantors[index];
-            if (grantor.fdIndex < 0 || static_cast<size_t>(grantor.fdIndex) >= desc.handle.fds.size() ||
+            const auto& grantor = queue.grantors[index];
+            if (grantor.fdIndex < 0 || static_cast<size_t>(grantor.fdIndex) >= queue.handle.fds.size() ||
                 grantor.offset < 0 || grantor.extent <= 0 || page <= 0) {
                 return nullptr;
             }
-            const int fd = desc.handle.fds[static_cast<size_t>(grantor.fdIndex)].get();
+            const int fd = queue.handle.fds[static_cast<size_t>(grantor.fdIndex)].get();
             const off_t mapOffset = static_cast<off_t>((grantor.offset / page) * page);
             const size_t length = static_cast<size_t>(grantor.offset - mapOffset + grantor.extent);
             void* base = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, mapOffset);
@@ -250,6 +335,7 @@ ndk::ScopedAStatus Sensors::initialize(const EventDescriptor& eventQueueDescript
             mMappings.push_back(Mapping{base, length});
             return static_cast<uint8_t*>(base) + (grantor.offset - mapOffset);
         };
+        auto map = [&](size_t index) { return mapIn(desc, index); };
         uint8_t* read = map(kReadCounter);
         uint8_t* write = map(kWriteCounter);
         uint8_t* ring = map(kRing);
@@ -264,6 +350,28 @@ ndk::ScopedAStatus Sensors::initialize(const EventDescriptor& eventQueueDescript
             static_cast<size_t>(desc.grantors[kRing].extent), sizeof(Event),
             reinterpret_cast<std::atomic<uint32_t>*>(flag));
         SENSORS_LOGI("the framework's event queue holds %zu events", mQueue->capacityItems());
+
+        // The wake lock queue matters only to a HAL with a wake-up sensor; without one,
+        // nothing is mapped for it and no thread waits on it.
+        const WakeLockDescriptor& wake = wakeLockDescriptor;
+        if (!mWakeUpHandles.empty() && wake.quantum == static_cast<int32_t>(sizeof(int32_t))) {
+            uint8_t* wakeRead = mapIn(wake, kReadCounter);
+            uint8_t* wakeWrite = mapIn(wake, kWriteCounter);
+            uint8_t* wakeRing = mapIn(wake, kRing);
+            uint8_t* wakeFlag = mapIn(wake, kFlagWord);
+            if (wakeRead != nullptr && wakeWrite != nullptr && wakeRing != nullptr && wakeFlag != nullptr) {
+                mWakeLockQueue = std::make_unique<WakeLockQueue>(
+                    reinterpret_cast<std::atomic<uint64_t>*>(wakeRead),
+                    reinterpret_cast<std::atomic<uint64_t>*>(wakeWrite), wakeRing,
+                    static_cast<size_t>(wake.grantors[kRing].extent), reinterpret_cast<std::atomic<uint32_t>*>(wakeFlag));
+            } else {
+                SENSORS_LOGW("cannot map the framework's wake lock queue; wake-up events go without a wake lock");
+            }
+        }
+        if (mWakeLockQueue) {
+            mWaiting = mWakeLockQueue.get();
+            mWaiter = std::thread([this, queue = mWaiting] { waitForHandled(queue); });
+        }
     }
     for (const Request& request : off) {
         ask(request);
