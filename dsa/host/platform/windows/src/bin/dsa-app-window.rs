@@ -25,7 +25,7 @@ fn main() -> std::process::ExitCode {
 
     use dsa_host_windows::app_window::launch::{
         ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_program, tell_user,
-        window_manager_path, StartingWindow, POLL, START_WINDOW_MANAGER,
+        window_manager_path, StartingWindow, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::app_window::{
         argument, package_of, run, use_app_user_model_id, HostSetup, PACKAGE_ARGUMENT,
@@ -116,13 +116,13 @@ fn main() -> std::process::ExitCode {
             prepare_app(
                 || {
                     ensure_window_manager(
+                        &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
                             Some(window_manager) => run_program(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
-                        POLL,
                     )
                 },
                 || {
@@ -193,13 +193,13 @@ fn main() -> std::process::ExitCode {
             prepare_app(
                 || {
                     ensure_window_manager(
+                        &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                         || pipe_exists(&window_manager_pipe),
                         || match window_manager_path(Some(program.as_path())) {
                             Some(window_manager) => run_program(&window_manager, ""),
                             None => Err("the DSA Window Manager is not installed".into()),
                         },
                         START_WINDOW_MANAGER,
-                        POLL,
                     )
                 },
                 || {
@@ -400,13 +400,13 @@ fn main() -> std::process::ExitCode {
         let prepared = prepare_app(
             || {
                 ensure_window_manager(
+                    &mut dsa_host_windows::pipe::PipeStarts::new(&window_manager_pipe),
                     || pipe_exists(&window_manager_pipe),
                     || match window_manager_path(Some(program.as_path())) {
                         Some(window_manager) => run_program(&window_manager, ""),
                         None => Err("the DSA Window Manager is not installed".into()),
                     },
                     START_WINDOW_MANAGER,
-                    POLL,
                 )
             },
             || {

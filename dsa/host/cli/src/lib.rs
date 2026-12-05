@@ -6498,20 +6498,19 @@ fn launch_and_wait_first_frame(
 #[cfg(windows)]
 fn ensure_window_manager() -> Result<(), String> {
     use dsa_host_windows::app_window::launch::{
-        ensure_window_manager, pipe_exists, run_program, window_manager_path, POLL,
-        START_WINDOW_MANAGER,
+        ensure_window_manager, pipe_exists, run_program, window_manager_path, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::compositor::{current_session, hosts::pipe_name};
     let pipe = pipe_name(current_session());
     let program = std::env::current_exe().ok();
     ensure_window_manager(
+        &mut dsa_host_windows::pipe::PipeStarts::new(&pipe),
         || pipe_exists(&pipe),
         || match window_manager_path(program.as_deref()) {
             Some(window_manager) => run_program(&window_manager, ""),
             None => Err("the DSA Window Manager is not installed".into()),
         },
         START_WINDOW_MANAGER,
-        POLL,
     )
 }
 
