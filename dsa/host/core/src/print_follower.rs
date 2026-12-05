@@ -524,7 +524,10 @@ mod tests {
         })
     }
 
-    fn recording() -> (Arc<PrintJobLink>, Arc<Mutex<Vec<(u32, PrintLayout)>>>) {
+    /// The layouts a dialog asked for, each with its id, in the order it asked.
+    type Asked = Arc<Mutex<Vec<(u32, PrintLayout)>>>;
+
+    fn recording() -> (Arc<PrintJobLink>, Asked) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&asked);
         let link = PrintJobLink::new(request(), move |id, layout| {
