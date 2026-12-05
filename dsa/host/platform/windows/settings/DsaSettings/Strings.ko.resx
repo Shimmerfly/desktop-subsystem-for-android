@@ -2935,4 +2935,10 @@ Android가 설치를 거부합니다.</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 키 매핑 (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>조직 정책으로 설치가 막혔습니다</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0}을(를) 이 PC에 설치할 수 없습니다: {1}</value>
+  </data>
 </root>

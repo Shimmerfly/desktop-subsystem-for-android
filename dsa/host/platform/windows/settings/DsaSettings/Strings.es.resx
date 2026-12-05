@@ -2937,4 +2937,10 @@ en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ct
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Asignaciones de teclas de DSA (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>La directiva de la organización bloqueó esta instalación</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>No se puede instalar {0} en este equipo: {1}</value>
+  </data>
 </root>

@@ -2937,4 +2937,10 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA キー割り当て (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織のポリシーによりインストールがブロックされました</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>この PC には {0} をインストールできません: {1}</value>
+  </data>
 </root>

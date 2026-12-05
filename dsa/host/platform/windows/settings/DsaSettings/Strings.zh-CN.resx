@@ -2937,4 +2937,10 @@ Android 会拒绝安装它。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按键映射 (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>组织策略阻止了此安装</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>无法在此电脑上安装 {0}：{1}</value>
+  </data>
 </root>

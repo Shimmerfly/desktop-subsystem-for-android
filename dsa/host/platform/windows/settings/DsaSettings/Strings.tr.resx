@@ -2937,4 +2937,10 @@ Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shif
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA tuş eşlemeleri (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Kuruluş ilkesi bu yüklemeyi engelledi</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} bu bilgisayara yüklenemez: {1}</value>
+  </data>
 </root>

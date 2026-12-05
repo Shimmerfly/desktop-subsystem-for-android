@@ -2937,4 +2937,10 @@ Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung u
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA-Tastenbelegungen (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Die Richtlinie der Organisation hat diese Installation blockiert</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>{0} kann auf diesem PC nicht installiert werden: {1}</value>
+  </data>
 </root>

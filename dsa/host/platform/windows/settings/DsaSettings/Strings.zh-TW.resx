@@ -2937,4 +2937,10 @@ Android 會拒絕安裝。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按鍵對應 (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>組織原則已封鎖此安裝</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>無法在這部電腦上安裝 {0}：{1}</value>
+  </data>
 </root>

@@ -2937,4 +2937,10 @@ Android его отклонит.</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Назначения клавиш DSA (*.json)</value>
   </data>
+  <data name="ApkWindow_PolicyTitle" xml:space="preserve">
+    <value>Политика организации заблокировала эту установку</value>
+  </data>
+  <data name="ApkWindow_SummaryPolicy" xml:space="preserve">
+    <value>Приложение {0} нельзя установить на этот компьютер: {1}</value>
+  </data>
 </root>
