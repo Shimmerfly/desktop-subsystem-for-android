@@ -744,36 +744,102 @@ pub fn live(widget: &impl IsA<gtk::Widget>, tick: Rc<dyn Fn()>) {
     });
 }
 
-/// Hands what `items` carries to `batch` on the main thread as it comes. A worker waits for
-/// the next item, so nothing is looked at while nothing comes, and `batch` gets it with
-/// everything queued behind it: a busy source costs one call per wake, not one per item.
-/// `batch` returns false to stop listening. When every sender is gone, `ended` runs.
-pub fn on_batches<T: Send + 'static>(
-    items: std::sync::mpsc::Receiver<T>,
-    batch: impl Fn(Vec<T>) -> bool + 'static,
-    ended: impl FnOnce() + 'static,
-) {
-    glib::spawn_future_local(async move {
-        let mut items = items;
-        loop {
-            let waited = gio::spawn_blocking(move || {
-                let first = items.recv();
-                (items, first)
-            })
-            .await;
-            let Ok((back, first)) = waited else {
-                return;
-            };
-            items = back;
-            let Ok(first) = first else {
-                ended();
-                return;
-            };
-            let mut all = vec![first];
-            all.extend(items.try_iter());
-            if !batch(all) {
-                return;
-            }
+/// What the main thread does with the lines of one `dsa` watch ([`line_sink`]).
+struct LineHandler {
+    items: std::sync::mpsc::Receiver<Result<String, crate::api::Failure>>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    batch: Box<dyn Fn(Vec<Result<String, crate::api::Failure>>) -> bool>,
+    ended: Option<Box<dyn FnOnce()>>,
+}
+
+thread_local! {
+    static LINE_HANDLERS: RefCell<std::collections::HashMap<u64, LineHandler>> =
+        RefCell::default();
+    static NEXT_LINES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The end of a [`line_sink`] that the reading thread holds: it queues each line and wakes the
+/// main thread once for all that queued until the main thread takes them.
+struct LineSink {
+    id: u64,
+    items: std::sync::mpsc::Sender<Result<String, crate::api::Failure>>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    context: glib::MainContext,
+}
+
+impl LineSink {
+    fn send(&self, item: Result<String, crate::api::Failure>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.items.send(item).is_err() {
+            return false;
         }
+        if !self.pending.swap(true, Ordering::SeqCst) {
+            let id = self.id;
+            self.context.invoke(move || take_lines(id, false));
+        }
+        true
+    }
+}
+
+impl Drop for LineSink {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.context.invoke(move || take_lines(id, true));
+    }
+}
+
+/// On the main thread: hands what queued for watch `id` to its handler in one batch, and
+/// when the watch `ended`, runs its end and forgets it.
+fn take_lines(id: u64, ended: bool) {
+    use std::sync::atomic::Ordering;
+    let Some(mut handler) = LINE_HANDLERS.with(|handlers| handlers.borrow_mut().remove(&id)) else {
+        return;
+    };
+    // Cleared before the queue is read, so a line queued meanwhile wakes the thread again.
+    handler.pending.store(false, Ordering::SeqCst);
+    let lines: Vec<_> = handler.items.try_iter().collect();
+    let listening = lines.is_empty() || (handler.batch)(lines);
+    if ended {
+        if let Some(end) = handler.ended.take() {
+            end();
+        }
+    } else if listening {
+        LINE_HANDLERS.with(|handlers| handlers.borrow_mut().insert(id, handler));
+    }
+}
+
+/// What to give [`crate::api::spawn_lines`] so its lines reach `batch` on the main thread as
+/// they come. The thread that reads them wakes the main thread when a line is queued and none
+/// is waiting to be taken, and `batch` gets everything queued by then: a busy watch costs one
+/// call per wake, and a quiet one wakes nothing. No other thread waits. `batch` returns false
+/// to stop listening; when the reading thread ends, `ended` runs.
+pub fn line_sink(
+    batch: impl Fn(Vec<Result<String, crate::api::Failure>>) -> bool + 'static,
+    ended: impl FnOnce() + 'static,
+) -> impl FnMut(Result<String, crate::api::Failure>) -> bool + Send + 'static {
+    let (sender, items) = std::sync::mpsc::channel();
+    let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = NEXT_LINES.with(|next| {
+        let id = next.get().wrapping_add(1);
+        next.set(id);
+        id
     });
+    LINE_HANDLERS.with(|handlers| {
+        handlers.borrow_mut().insert(
+            id,
+            LineHandler {
+                items,
+                pending: std::sync::Arc::clone(&pending),
+                batch: Box::new(batch),
+                ended: Some(Box::new(ended)),
+            },
+        )
+    });
+    let sink = LineSink {
+        id,
+        items: sender,
+        pending,
+        context: glib::MainContext::default(),
+    };
+    move |item| sink.send(item)
 }

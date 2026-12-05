@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::process::Child;
 use std::rc::Rc;
-use std::sync::mpsc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -181,25 +180,25 @@ pub fn logs(ctx: &Shared) -> gtk::Widget {
                 .get(priority.selected() as usize)
                 .copied()
                 .unwrap_or("I");
-            let (sender, lines) = mpsc::channel();
-            match api::spawn_lines(&view::logcat_args(level), sender) {
+            let number = current.get().wrapping_add(1);
+            current.set(number);
+            let sink = {
+                let (current, take_lines) = (current.clone(), take_lines.clone());
+                line_sink(
+                    move |batch| {
+                        if current.get() != number {
+                            return false;
+                        }
+                        take_lines(batch);
+                        true
+                    },
+                    || {},
+                )
+            };
+            match api::spawn_lines(&view::logcat_args(level), sink) {
                 Ok(child) => {
                     banner.set_revealed(false);
                     *reading.borrow_mut() = Some(Reading { child });
-                    let number = current.get().wrapping_add(1);
-                    current.set(number);
-                    let (current, take_lines) = (current.clone(), take_lines.clone());
-                    on_batches(
-                        lines,
-                        move |batch| {
-                            if current.get() != number {
-                                return false;
-                            }
-                            take_lines(batch);
-                            true
-                        },
-                        || {},
-                    );
                 }
                 Err(failure) => {
                     reveal_banner(

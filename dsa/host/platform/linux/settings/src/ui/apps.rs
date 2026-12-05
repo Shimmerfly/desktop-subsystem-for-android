@@ -1208,23 +1208,16 @@ fn watch_widgets(root: &gtk::Box, reload: Hook) {
                 return;
             }
             waiting.set(false);
-            let (sender, lines) = std::sync::mpsc::channel();
             let args: Vec<String> = crate::model::WIDGETS_WATCH
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect();
-            let Ok(child) = crate::api::spawn_lines(&args, sender) else {
-                waiting.set(true);
-                return;
-            };
-            *watching.borrow_mut() = Some(child);
             let number = current.get().wrapping_add(1);
             current.set(number);
             let reload = reload.clone();
             let (still, ended_current) = (current.clone(), current.clone());
-            let (watching, waiting) = (watching.clone(), waiting.clone());
-            on_batches(
-                lines,
+            let (ended_watching, ended_waiting) = (watching.clone(), waiting.clone());
+            let sink = line_sink(
                 move |batch| {
                     if still.get() != number {
                         return false;
@@ -1250,14 +1243,19 @@ fn watch_widgets(root: &gtk::Box, reload: Hook) {
                 },
                 move || {
                     if ended_current.get() == number {
-                        if let Some(mut child) = watching.borrow_mut().take() {
+                        if let Some(mut child) = ended_watching.borrow_mut().take() {
                             let _ = child.kill();
                             let _ = child.wait();
                         }
-                        waiting.set(true);
+                        // Watched again at the next status.
+                        ended_waiting.set(true);
                     }
                 },
             );
+            // A watch that cannot start ends its sink at once, which marks it waiting.
+            if let Ok(child) = crate::api::spawn_lines(&args, sink) {
+                *watching.borrow_mut() = Some(child);
+            }
         })
     };
     let stop = {

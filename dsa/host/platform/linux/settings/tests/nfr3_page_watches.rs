@@ -14,8 +14,8 @@ fn nfr3_the_widgets_games_and_log_pages_wait_for_lines_and_never_look_on_a_timer
             assert!(!text.contains(timer), "{name} uses {timer}");
         }
     }
-    assert!(page("apps.rs").contains("on_batches("));
-    assert!(page("logs.rs").contains("on_batches("));
+    assert!(page("apps.rs").contains("line_sink("));
+    assert!(page("logs.rs").contains("line_sink("));
 }
 
 #[test]
