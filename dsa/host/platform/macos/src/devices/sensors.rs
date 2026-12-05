@@ -1,10 +1,23 @@
-//! The Mac's motion and light sensors, as the guest's sensor HAL asks for them.
+//! The Mac's motion, light and environment sensors, as the guest's sensor HAL asks for them.
 //!
-//! A Mac has no accelerometer, gyroscope or orientation sensor that macOS lets a program
-//! read: Core Motion's device motion is not available on macOS, and the ambient light
-//! sensor has no public interface. So the sensor port is served, and the guest is told the
-//! truth: this computer lends it no sensors. Its apps see a device without them, as on a
-//! desktop without a sensor hub, rather than a port that refuses the connection.
+//! A Mac has no sensor of the kinds the guest can have that macOS lets a program read:
+//!
+//! - accelerometer, gyroscope, orientation: Core Motion's device motion
+//!   (`CMMotionManager`) is not available on macOS, only on iOS, iPadOS, watchOS, visionOS
+//!   and Mac Catalyst, where a Mac reports it unavailable;
+//! - magnetometer: the same `CMMotionManager`, and no Mac carries one;
+//! - barometer: Core Motion's `CMAltimeter` has the same availability, and no Mac carries
+//!   one;
+//! - proximity: only UIKit's `UIDevice.proximityMonitoringEnabled`, an iOS interface, and no
+//!   Mac carries one;
+//! - hinge angle: recent MacBooks measure the lid's angle with a sensor, but Apple documents
+//!   no interface for it; the one known way to read it is a vendor-specific HID report, asked
+//!   for over and over, which is neither public nor an event;
+//! - light: the ambient light sensor has no public interface.
+//!
+//! So the sensor port is served, and the guest is told the truth: this computer lends it no
+//! sensors. Its apps see a device without them, as on a desktop without a sensor hub, rather
+//! than a port that refuses the connection.
 //!
 //! With no reading to turn, the screen's orientation changes nothing, and a Mac's built-in
 //! screen does not turn with the device anyway: nothing is followed, and the screen stays not
@@ -46,9 +59,12 @@ mod tests {
         let sensors = MacSensors;
         assert!(sensors.available().is_empty());
         let sink: ReadingSink = Arc::new(|_| {});
-        assert!(sensors
-            .start(SensorKind::Accelerometer, Duration::from_millis(20), sink)
-            .is_err());
+        for kind in SensorKind::ALL {
+            let sink = Arc::clone(&sink);
+            assert!(sensors
+                .start(kind, Duration::from_millis(20), sink)
+                .is_err());
+        }
         let screen = ScreenOrientationCell::default();
         sensors.follow_screen(screen.clone());
         assert_eq!(screen.get(), ScreenOrientation::Deg0);
