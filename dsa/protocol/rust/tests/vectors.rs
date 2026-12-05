@@ -32,9 +32,9 @@ use dsa_protocol::control::{
 use dsa_protocol::control::{
     BluetoothAddressType, BluetoothAdvertise, BluetoothCentralAnswer, BluetoothCentralGone,
     BluetoothCentralRequest, BluetoothCentralRequestKind, BluetoothConnect, BluetoothConnectCancel,
-    BluetoothGattAttribute, BluetoothGattKind, BluetoothLinkParameters, BluetoothOutcome,
-    BluetoothRadio, BluetoothServe, BluetoothServerNotified, BluetoothServerNotify,
-    BluetoothTransport, HostBluetoothAdapter,
+    BluetoothGattAttribute, BluetoothGattKind, BluetoothLinkParameters, BluetoothLinkSecurity,
+    BluetoothOutcome, BluetoothRadio, BluetoothServe, BluetoothServerNotified,
+    BluetoothServerNotify, BluetoothTransport, HostBluetoothAdapter,
 };
 use dsa_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUse};
 use dsa_protocol::control::{
@@ -776,6 +776,33 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 subscription: 2,
                 mtu: 185,
                 ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_central_request_secured",
+            wrap(Body::BluetoothCentralRequest(BluetoothCentralRequest {
+                request_id: 7,
+                central: 0x5A10_2233_4455,
+                central_type: BluetoothAddressType::Public as i32,
+                kind: BluetoothCentralRequestKind::Read as i32,
+                handle: 47,
+                mtu: 185,
+                security: BluetoothLinkSecurity::Authenticated as i32,
+                ..Default::default()
+            })),
+        ),
+        (
+            "bluetooth_serve_permissions",
+            wrap(Body::BluetoothServe(BluetoothServe {
+                attributes: vec![BluetoothGattAttribute {
+                    handle: 46,
+                    kind: BluetoothGattKind::Characteristic as i32,
+                    uuid: bluetooth_uuid(0x2A29),
+                    properties: 0x02,
+                    value_handle: 47,
+                    permissions: 0x02,
+                    ..Default::default()
+                }],
             })),
         ),
         (

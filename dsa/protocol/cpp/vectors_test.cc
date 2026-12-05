@@ -492,6 +492,27 @@ std::map<std::string, v1::Envelope> Cases() {
     request->set_mtu(185);
   }
   {
+    v1::BluetoothCentralRequest* request =
+        cases["bluetooth_central_request_secured"].mutable_bluetooth_central_request();
+    request->set_request_id(7);
+    request->set_central(0x5A1022334455ull);
+    request->set_central_type(v1::BLUETOOTH_ADDRESS_TYPE_PUBLIC);
+    request->set_kind(v1::BLUETOOTH_CENTRAL_REQUEST_KIND_READ);
+    request->set_handle(47);
+    request->set_mtu(185);
+    request->set_security(v1::BLUETOOTH_LINK_SECURITY_AUTHENTICATED);
+  }
+  {
+    v1::BluetoothGattAttribute* characteristic =
+        cases["bluetooth_serve_permissions"].mutable_bluetooth_serve()->add_attributes();
+    characteristic->set_handle(46);
+    characteristic->set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
+    characteristic->set_uuid(BluetoothUuid(0x2A29));
+    characteristic->set_properties(0x02);
+    characteristic->set_value_handle(47);
+    characteristic->set_permissions(0x02);
+  }
+  {
     v1::BluetoothCentralAnswer* answer = cases["bluetooth_central_answer"].mutable_bluetooth_central_answer();
     answer->set_request_id(5);
     answer->set_att_error(0x0E);
