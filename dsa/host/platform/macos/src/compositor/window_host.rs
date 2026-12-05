@@ -815,6 +815,16 @@ pub struct HostSetup {
 /// How often a launch looks at how far Android has got while it starts.
 const START_POLL: Duration = Duration::from_millis(250);
 
+/// Wakes the main thread's [`super::starting_splash::wait_for_event`] when dropped: at the end
+/// of the thread that waits for Android, also when it panics.
+struct WakeMainOnDrop;
+
+impl Drop for WakeMainOnDrop {
+    fn drop(&mut self) {
+        super::starting_splash::wake();
+    }
+}
+
 /// Before a launch the user made reaches the window manager: Android cannot finish booting
 /// without the window manager's renderer, so the window manager must be listening first; then
 /// a stopped Android is started and waited for, so the launch reaches a running Android and
@@ -826,34 +836,48 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
         path: setup.host_api.clone(),
     };
     // The wait runs on a thread of its own, so the main thread keeps the starting window
-    // (the boot animation) responsive while Android starts.
+    // (the boot animation) responsive while Android starts. The main thread sleeps until an
+    // event comes; the waiting thread wakes it when it has to show the window and when it has
+    // finished, panicked or not.
     let (waiting_tx, waiting_rx) = channel::<()>();
+    let (done_tx, done_rx) = channel::<Result<(), String>>();
     let worker = std::thread::Builder::new()
         .name("dsa-app-window-starting".into())
         .spawn(move || {
-            dsa_host_core::host_api::ensure_android_for_app(
+            // Declared after the wake, so it is let go first: woken by a panic, the main thread
+            // finds the outcome's channel closed.
+            let _wake = WakeMainOnDrop;
+            let done = done_tx;
+            let outcome = dsa_host_core::host_api::ensure_android_for_app(
                 &mut api,
                 BUILD,
                 dsa_host_core::host_api::APP_START_ANDROID,
                 START_POLL,
                 || {
                     let _ = waiting_tx.send(());
+                    super::starting_splash::wake();
                 },
-            )
+            );
+            let _ = done.send(outcome);
         })
         .map_err(|e| format!("could not wait for Android: {e}"))?;
     let mut shown = false;
-    while !worker.is_finished() {
+    let outcome = loop {
         if !shown && waiting_rx.try_recv().is_ok() {
             shown = true;
             eprintln!("dsa-app-window: starting Android for {}", setup.package);
             super::starting_splash::show(&setup.package);
         }
-        super::starting_splash::pump(0.05);
-    }
-    let outcome = worker
-        .join()
-        .unwrap_or_else(|_| Err("waiting for Android failed".into()));
+        match done_rx.try_recv() {
+            Ok(outcome) => break outcome,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                break Err("waiting for Android failed".into())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        super::starting_splash::wait_for_event();
+    };
+    let _ = worker.join();
     if outcome.is_err() {
         super::starting_splash::dismiss();
     }
