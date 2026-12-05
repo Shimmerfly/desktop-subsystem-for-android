@@ -15,12 +15,11 @@
 //! ([`result_of`]): a signature over other client data would fail at the relying party, and
 //! is never handed back as a success.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dsa_host_core::passkeys::encoding::from_base64url;
-use dsa_host_core::passkeys::follower::{follow_passkeys, PasskeyFollowing, PasskeyRun};
+use dsa_host_core::passkeys::follower::{follow_passkeys, Cancel, PasskeyFollowing, PasskeyRun};
 use dsa_host_core::passkeys::{Ceremony, CeremonyResult};
 use dsa_transport::Connector;
 use serde_json::Value;
@@ -47,8 +46,8 @@ pub const OWN_CLIENT_DATA: &str = "macOS signs only client data it writes itself
      refuse the passkey";
 
 /// Performs one ceremony (number `id`) and says what became of it. It may block until the
-/// person answers; it ends early, canceled, once `withdrawn` is set.
-pub type Perform = Arc<dyn Fn(u64, Ceremony, Arc<AtomicBool>) -> CeremonyResult + Send + Sync>;
+/// person answers; it ends early, canceled, once the request is withdrawn.
+pub type Perform = Arc<dyn Fn(u64, Ceremony, &Cancel) -> CeremonyResult + Send + Sync>;
 
 /// What the Mac's authenticator gave back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +234,7 @@ pub fn serve(
     log: Log,
 ) {
     let run: PasskeyRun =
-        Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel.flag()));
+        Arc::new(move |id, ceremony, cancel| perform(id, ceremony.clone(), cancel));
     follow_passkeys(&mut *connector, &FOLLOWING, &run, &stop, &log);
 }
 
