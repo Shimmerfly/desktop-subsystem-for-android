@@ -454,9 +454,12 @@ public sealed partial class DsaService
         _ => null,
     };
 
-    public async Task<MemoryReport> MemoryAsync()
+    public async Task<MemoryReport> MemoryAsync() => ReadMemory(await RunJsonAsync("memory").ConfigureAwait(true));
+
+    /// <summary>The report in what <c>dsa memory --json</c> prints, or a line of
+    /// <c>dsa memory --watch</c>.</summary>
+    public static MemoryReport ReadMemory(JsonElement json)
     {
-        var json = await RunJsonAsync("memory").ConfigureAwait(true);
         var host = new List<HostProcess>();
         if (json.TryGetProperty("host", out var list) && list.ValueKind == JsonValueKind.Array)
         {

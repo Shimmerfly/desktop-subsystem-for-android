@@ -13,10 +13,11 @@ public partial class MemoryPage : Page
         InitializeComponent();
         DataContext = ViewModel;
         LimitSection.DataContext = App.Settings;
-        // The numbers are live: the report is read at once when the page is seen and then once
-        // a second while it stays seen, and not at all while the page is left or the window is
-        // hidden or minimised. No process reports how much memory a VM uses as it changes.
-        LivePage.Attach(this, ViewModel.RefreshAsync);
+        // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
+        // reads the report once a second over one connection and says it when it changed, and
+        // ends the moment the page is left or the window is hidden or minimised. No process
+        // reports how much memory a VM uses as it changes.
+        LivePage.Attach(this, (shown, cancel) => ViewModel.FollowAsync(App.Cli, shown, cancel));
         Loaded += async (_, _) => await App.Settings.LoadAsync();
         // The report and its rows go when the page is left; a new one is asked for when shown.
         Unloaded += (_, _) => ViewModel.Release();
