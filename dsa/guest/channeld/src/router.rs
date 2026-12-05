@@ -55,6 +55,9 @@
 //!   those images ([`Router::on_arm_translation`], [`Router::on_gapps`]) and answers each one.
 //! - So do the host's game controllers: each becomes a gamepad device of the daemon's
 //!   ([`Router::on_gamepads`]), whose rumble goes back to the host.
+//! - The host's key map touches come from the agent alone ([`Router::key_map_touch`]) and go
+//!   to the daemon's key map touchscreen ([`Router::on_key_map_touches`]), a device of its own.
+//!   When the host goes away, or the agent does, every key map touch still down is called off.
 //! - The diagnostics the agent gathers go to the log port ([`Router::divert_diagnostics`]),
 //!   never on the control channel, and only the agent may send them. The guest's log is the
 //!   daemon's own to send; no client may.
@@ -79,6 +82,7 @@ use crate::arm_translation::ArmTranslation;
 use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
+use crate::key_map_touch::{KeyMapTouchscreen, TouchAction};
 
 /// The agent's package, which is the name of its process.
 pub const AGENT_PROCESS: &str = "io.github.thisisthepy.dsa.agent";
@@ -337,6 +341,8 @@ pub struct Router {
     dax_share: Option<DaxShareSource>,
     /// The gamepad devices of the host's controllers.
     gamepads: Option<Arc<GamepadDevices>>,
+    /// The touchscreen the host's key map touches on.
+    key_map_touches: Option<Arc<KeyMapTouchscreen>>,
     /// Sizes /data and its reserve as the host says, and says how /data stands.
     data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
@@ -400,6 +406,7 @@ impl Router {
             google_device_id: None,
             dax_share: None,
             gamepads: None,
+            key_map_touches: None,
             data_disk: None,
             root_elevation: None,
             su_relay: None,
@@ -547,6 +554,45 @@ impl Router {
     pub fn on_gamepads(mut self, devices: Arc<GamepadDevices>) -> Router {
         self.gamepads = Some(devices);
         self
+    }
+
+    /// Puts the host's key map touches, which the agent passes on, on `touchscreen`. Without
+    /// one the agent is refused, and sends them as fingers.
+    pub fn on_key_map_touches(mut self, touchscreen: Option<Arc<KeyMapTouchscreen>>) -> Router {
+        self.key_map_touches = touchscreen;
+        self
+    }
+
+    /// The agent passes on a touch of the host's key map: `pointer_id` does `action` (0 down,
+    /// 1 move, 2 up, 3 cancel) at (`x`, `y`), fractions of the display. Only the agent may.
+    pub fn key_map_touch(
+        &self,
+        sender: Peer,
+        pointer_id: i32,
+        action: i32,
+        x: f32,
+        y: f32,
+    ) -> Result<(), SendError> {
+        (self.agent_check)(sender).map_err(|why| {
+            SendError::NotAllowed(format!(
+                "only the agent passes on the key map's touches: {why}"
+            ))
+        })?;
+        let action = TouchAction::from_call(action)
+            .ok_or_else(|| SendError::Malformed(format!("{action} is not a touch's action")))?;
+        let touchscreen = self.key_map_touches.as_ref().ok_or_else(|| {
+            SendError::NotAllowed("this guest has no key map touchscreen".to_string())
+        })?;
+        touchscreen
+            .touch(pointer_id, action, x, y)
+            .map_err(SendError::NotAllowed)
+    }
+
+    /// The host went away: no window it showed lifts the key map's touches any more.
+    pub fn host_lost(&self) {
+        if let Some(touchscreen) = &self.key_map_touches {
+            touchscreen.cancel_all("lost the host");
+        }
     }
 
     /// Hands the host's messages about /data's space to `disk`, which answers the host itself.
@@ -745,6 +791,10 @@ impl Router {
     fn tell_host_of_departures(&self, state: &mut State) {
         if state.agent_left() {
             let _ = self.to_host.send(state.boot_report());
+            // The agent that passed the key map's touches on is gone, and their lifts with it.
+            if let Some(touchscreen) = &self.key_map_touches {
+                touchscreen.cancel_all("the agent is gone");
+            }
         }
         if state.location_left() {
             let _ = self.to_host.send(state.location_wanted());

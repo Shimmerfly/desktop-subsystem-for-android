@@ -239,7 +239,7 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
     <value>這部電腦上使用中</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虛擬機器、視窗管理員與應用程式視窗目前佔用的 RAM。</value>
+    <value>虛擬機器、視窗管理員、圖形轉譯器、應用程式視窗與服務目前佔用的 RAM。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未在執行，因此不會佔用這部電腦的記憶體。</value>
@@ -274,8 +274,17 @@ Android {2} 尚未完成啟動 ({3})。請再次啟動 Android 以將其開機�
   <data name="Role_AppWindow" xml:space="preserve">
     <value>應用程式視窗</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>服務</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>其他處理程序</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>處理程序 {0}，私人 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>處理程序 {0}，私人 {1}。這部電腦的所有使用者共用。</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0} 秒前回報</value>
@@ -1010,6 +1019,12 @@ DSA 不保留任何已下載的套件：映像製作完成後立即刪除。</va
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA 依 Apache License 2.0 授權。開啟其隨附的每個元件的授權。</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>檢視開機動畫</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>播放 Android 啟動時顯示的動畫，直到你關閉為止。不會啟動 Android。</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>原始程式碼</value>

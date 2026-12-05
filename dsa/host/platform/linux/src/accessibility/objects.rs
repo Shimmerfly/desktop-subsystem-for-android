@@ -392,9 +392,21 @@ pub struct WindowFacts {
 /// "Starting Android..." in `language`, with no title bar buttons and no tree. The window
 /// itself shows only the boot animation.
 pub fn starting_window_facts(language: UiLanguage) -> WindowFacts {
+    splash_window_facts(
+        dsa_host_core::compositor::boot_splash::SplashPurpose::Launch,
+        language,
+    )
+}
+
+/// The waiting window's facts when it is open for `purpose`: named as core names it in
+/// `language` ("Starting Android..." while an app opens, the animation's name for the preview).
+pub fn splash_window_facts(
+    purpose: dsa_host_core::compositor::boot_splash::SplashPurpose,
+    language: UiLanguage,
+) -> WindowFacts {
     let (width, height) = dsa_host_core::compositor::boot_splash::WINDOW_DIP;
     WindowFacts {
-        title: dsa_host_core::ui_text::caption::starting_android(language).to_string(),
+        title: purpose.accessible_name(language).to_string(),
         scale: 1,
         shown: (width, height),
         active: true,
@@ -1715,6 +1727,27 @@ mod tests {
             );
             // No title bar buttons: only the name is there to read.
             assert!(access.children(frame).is_empty());
+        }
+    }
+
+    #[test]
+    fn fr17_boot_animation_preview_frame_is_named_for_the_animation() {
+        use dsa_host_core::compositor::boot_splash::SplashPurpose;
+        for language in UiLanguage::ALL {
+            let mut access = Access::new(language, Duration::from_secs(1));
+            access.sync(0, splash_window_facts(SplashPurpose::Preview, language));
+            let frame = Object::Window(0);
+            assert_eq!(access.role(frame), role::FRAME);
+            assert_eq!(
+                access.name(frame),
+                dsa_host_core::ui_text::caption::boot_animation_preview(language)
+            );
+            assert!(access.children(frame).is_empty());
+            // The same window and size as while an app opens.
+            assert_eq!(
+                splash_window_facts(SplashPurpose::Preview, language).shown,
+                starting_window_facts(language).shown
+            );
         }
     }
 }

@@ -2231,6 +2231,11 @@ fn nfr1_dsa_memory_json_has_private_working_sets_sections_and_the_balloon() {
     assert_eq!(json["host_mapped_kb"], 115 * 1024);
     // The sections and the disk file pages are left out of what the processes hold.
     assert_eq!(json["host_own_kb"], (2278 - 315 + 324 + 31) * 1024);
+    // The settings apps' Memory page shows the VM and the service, not the settings app, and
+    // its total is those rows: each working set without the mapped disk pages.
+    assert_eq!(json["host"][1]["on_memory_page"], false);
+    assert_eq!(json["host"][2]["on_memory_page"], true);
+    assert_eq!(json["memory_page_total_kb"], (2278 - 115 + 31) * 1024);
 }
 
 #[test]

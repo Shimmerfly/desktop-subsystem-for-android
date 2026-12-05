@@ -2496,6 +2496,184 @@
         }
       }
     },
+    "AboutBootAnimationCard.Description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spielt die Animation ab, die beim Start von Android erscheint, bis Sie sie schließen. Android wird nicht gestartet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plays the animation shown while Android starts, until you close it. Android does not start."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reproduce la animación que aparece mientras Android se inicia, hasta que la cierre. Android no se inicia."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lit l'animation affichée pendant le démarrage d'Android, jusqu'à ce que vous la fermiez. Android ne démarre pas."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riproduce l'animazione mostrata durante l'avvio di Android, finché non la chiudi. Android non viene avviato."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android の起動中に表示されるアニメーションを、閉じるまで再生します。Android は起動しません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android가 시작될 때 보이는 애니메이션을 닫을 때까지 재생합니다. Android는 시작하지 않습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reproduz a animação exibida enquanto o Android inicia, até você fechá-la. O Android não é iniciado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Воспроизводит анимацию, которая показывается при запуске Android, пока вы её не закроете. Android не запускается."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android başlarken görünen animasyonu siz kapatana kadar oynatır. Android başlatılmaz."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phát hoạt ảnh hiện khi Android khởi động, cho đến khi bạn đóng nó. Android không khởi động."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放 Android 启动时显示的动画，直到你关闭它。不会启动 Android。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放 Android 啟動時顯示的動畫，直到你關閉為止。不會啟動 Android。"
+          }
+        }
+      }
+    },
+    "AboutBootAnimationCard.Header": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startanimation ansehen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show boot animation"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver la animación de arranque"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voir l'animation de démarrage"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lihat animasi booting"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra l'animazione di avvio"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起動アニメーションを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "부팅 애니메이션 보기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver a animação de inicialização"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать анимацию загрузки"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Açılış animasyonunu göster"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xem hoạt ảnh khởi động"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看启动动画"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視開機動畫"
+          }
+        }
+      }
+    },
     "AboutIndependent.Text": {
       "extractionState": "manual",
       "localizations": {
@@ -39077,6 +39255,95 @@
         }
       }
     },
+    "Memory_ServiceDetail": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prozess {0}, {1} privat. Alle Benutzer dieses Mac teilen ihn."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Process {0}, {1} private. Shared by every user of this Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proceso {0}, {1} privados. Lo comparten todos los usuarios de este Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processus {0}, {1} privés. Partagé par tous les utilisateurs de ce Mac."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna Mac ini."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processo {0}, {1} privati. Condiviso da tutti gli utenti di questo Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロセス {0}、専用 {1}。この Mac のすべてのユーザーが共有します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로세스 {0}, 전용 {1}. 이 Mac의 모든 사용자가 함께 씁니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processo {0}, {1} privados. Compartilhado por todos os usuários deste Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Процесс {0}, {1} частной памяти. Общий для всех пользователей этого Mac."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İşlem {0}, {1} özel. Bu Mac'in tüm kullanıcıları tarafından paylaşılır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiến trình {0}, {1} riêng. Dùng chung cho mọi người dùng của máy Mac này."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进程 {0}，私有 {1}。这台 Mac 的所有用户共用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序 {0}，私有 {1}。這部 Mac 的所有使用者共用。"
+          }
+        }
+      }
+    },
     "Memory_ReportAge": {
       "extractionState": "manual",
       "localizations": {
@@ -40418,85 +40685,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Der Speicher, den die virtuelle Maschine, der Fenstermanager und die App-Fenster derzeit belegen."
+            "value": "Der Speicher, den die virtuelle Maschine, der Fenstermanager, der Grafik-Renderer, die App-Fenster und der Dienst derzeit belegen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The memory the virtual machine, the window manager and the app windows hold now."
+            "value": "The memory the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La memoria que ocupan ahora la máquina virtual, el gestor de ventanas y las ventanas de las apps."
+            "value": "La memoria que ocupan ahora la máquina virtual, el gestor de ventanas, el renderizador de gráficos, las ventanas de las apps y el servicio."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La mémoire qu'occupent actuellement la machine virtuelle, le gestionnaire de fenêtres et les fenêtres d'app."
+            "value": "La mémoire qu'occupent maintenant la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'app et le service."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Memori yang dipakai mesin virtual, pengelola jendela, dan jendela aplikasi saat ini."
+            "value": "Memori yang dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan saat ini."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La memoria occupata ora dalla macchina virtuale, dal gestore delle finestre e dalle finestre delle app."
+            "value": "La memoria occupata ora dalla macchina virtuale, dal gestore delle finestre, dal renderer grafico, dalle finestre delle app e dal servizio."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "仮想マシン、ウィンドウ マネージャー、アプリのウィンドウが現在使用しているメモリです。"
+            "value": "仮想マシン、ウィンドウ マネージャー、グラフィックス レンダラー、アプリのウィンドウ、サービスが現在使用しているメモリです。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "가상 머신, 창 관리자, 앱 창이 지금 차지한 메모리입니다."
+            "value": "가상 머신, 창 관리자, 그래픽 렌더러, 앱 창, 서비스가 지금 차지한 메모리입니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "A memória que a máquina virtual, o gerenciador de janelas e as janelas dos apps ocupam agora."
+            "value": "A memória que a máquina virtual, o gerenciador de janelas, o renderizador gráfico, as janelas dos apps e o serviço ocupam agora."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Память, которую сейчас занимают виртуальная машина, диспетчер окон и окна приложений."
+            "value": "Память, которую сейчас занимают виртуальная машина, диспетчер окон, графический рендерер, окна приложений и служба."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sanal makinenin, pencere yöneticisinin ve uygulama pencerelerinin şu an tuttuğu bellek."
+            "value": "Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu an tuttuğu bellek."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bộ nhớ mà máy ảo, trình quản lý cửa sổ và các cửa sổ ứng dụng đang giữ."
+            "value": "Bộ nhớ mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang giữ."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "虚拟机、窗口管理器和应用窗口当前占用的内存。"
+            "value": "虚拟机、窗口管理器、图形渲染器、应用窗口和服务当前占用的内存。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "虛擬機器、視窗管理程式與應用程式視窗目前佔用的記憶體。"
+            "value": "虛擬機器、視窗管理程式、圖形轉譯器、應用程式視窗與服務目前佔用的記憶體。"
           }
         }
       }
@@ -47706,6 +47973,184 @@
           "stringUnit": {
             "state": "translated",
             "value": "應用程式視窗"
+          }
+        }
+      }
+    },
+    "Role_Service": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dienst"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servicio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layanan"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servizio"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サービス"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서비스"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serviço"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Служба"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hizmet"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch vụ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服務"
+          }
+        }
+      }
+    },
+    "Role_Other": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anderer Prozess"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other process"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro proceso"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autre processus"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proses lain"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altro processo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他のプロセス"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기타 프로세스"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outro processo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другой процесс"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diğer işlem"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiến trình khác"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他进程"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他處理程序"
           }
         }
       }

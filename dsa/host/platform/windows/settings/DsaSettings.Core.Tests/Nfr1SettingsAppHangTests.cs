@@ -17,9 +17,9 @@ public class Nfr1SettingsAppHangTests
     {
         var top = string.Join(",", Enumerable.Range(0, processes)
             .Select(i => $"{{\"name\":\"p{i}\",\"pid\":{100 + i},\"pss_kb\":{1024 * (i + 1)}}}"));
-        return "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":" + vmKb + ",\"private_kb\":900000}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000}]," +
-            "\"host_total_kb\":" + (vmKb + 40960) + ",\"guest\":{\"mem_total_kb\":2097152," +
+        return "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":" + vmKb + ",\"private_kb\":900000,\"on_memory_page\":true}," +
+            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}]," +
+            "\"host_total_kb\":" + (vmKb + 40960) + ",\"memory_page_total_kb\":" + (vmKb + 40960) + ",\"guest\":{\"mem_total_kb\":2097152," +
             "\"mem_available_kb\":1048576,\"top_processes\":[" + top + "]}}";
     }
 

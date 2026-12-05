@@ -239,7 +239,7 @@ DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy
     <value>Đang dùng trên PC này</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM mà máy ảo, trình quản lý cửa sổ và các cửa sổ ứng dụng đang chiếm giữ.</value>
+    <value>RAM mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang chiếm giữ.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android không chạy, nên không chiếm bộ nhớ trên PC này.</value>
@@ -274,8 +274,17 @@ DSA sẽ tải xuống ảnh khác nếu có. Để thử lại ảnh này, hãy
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Cửa sổ ứng dụng</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Dịch vụ</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Tiến trình khác</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Tiến trình {0}, {1} riêng</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Tiến trình {0}, {1} riêng. Dùng chung cho mọi người dùng của PC này.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Đã báo cáo {0} giây trước</value>
@@ -1010,6 +1019,12 @@ Các cài đặt này áp dụng cho mọi người dùng của PC này, nên ch
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA được cấp phép theo Apache License 2.0. Mở giấy phép của mọi thành phần đi kèm.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Xem hoạt ảnh khởi động</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Phát hoạt ảnh hiện khi Android khởi động, cho đến khi bạn đóng nó. Android không khởi động.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Mã nguồn</value>

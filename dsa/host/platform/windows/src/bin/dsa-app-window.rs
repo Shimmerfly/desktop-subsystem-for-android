@@ -7,6 +7,10 @@
 //! windows and shows their frames, and ends when the app's last window closes. Started by the
 //! user rather than the window manager (from the app's Start menu shortcut, say), it starts
 //! Android and the window manager when they are not running, then asks for the app.
+//!
+//! `dsa-app-window.exe --boot-animation`, which the settings app's About page runs, shows only
+//! the waiting window's boot animation, looping until the user closes it; it starts nothing
+//! and asks the service nothing.
 #![windows_subsystem = "windows"]
 
 #[cfg(not(windows))]
@@ -35,6 +39,29 @@ fn main() -> std::process::ExitCode {
     let logger = CompositorLogger::open(default_app_window_log_file())
         .ok()
         .map(Arc::new);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by the settings app's About page: the waiting window plays the boot animation
+    // until the user closes it, and the program ends with it. Android is not started, and
+    // the process keeps Windows' usual scheduling, as nothing in it waits on Android.
+    if dsa_host_core::compositor::boot_splash::SplashPurpose::of(&args)
+        == dsa_host_core::compositor::boot_splash::SplashPurpose::Preview
+    {
+        dsa_host_windows::compositor::log::log_panics_to(logger.clone());
+        dsa_host_windows::compositor::log::log_crashes_to(logger.clone());
+        let mut api = dsa_host_windows::pipe::NamedPipeConnector {
+            name: dsa_host_windows::host_config::DEFAULT_PIPE_NAME.into(),
+        };
+        return match dsa_host_windows::app_window::launch::preview_boot_animation(
+            &mut api,
+            logger.clone(),
+        ) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                note(logger.as_deref(), &format!("boot animation preview: {why}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Its windows show frames and take touches whether or not one has the focus.
     if let Err(why) = dsa_host_windows::scheduling::raise_this_process() {
         note(logger.as_deref(), &why);
@@ -43,7 +70,6 @@ fn main() -> std::process::ExitCode {
     dsa_host_windows::compositor::log::log_panics_to(logger.clone());
     // A crash inside a driver or Windows never reaches the panic hook; this writes it too.
     dsa_host_windows::compositor::log::log_crashes_to(logger.clone());
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let program = std::env::current_exe().unwrap_or_default();
     // Run as the installed window host by an app's program that was made from an earlier
     // one: that program is made again and run in its place.
@@ -403,23 +429,14 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    let listing: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
-    if let Some(window) = starting {
-        // The waiting window stays until the app's first window opens, so the taskbar never
-        // loses the app in between.
-        let opened = Arc::clone(&listing);
-        let _ = std::thread::Builder::new()
-            .name("dsa-app-window-waiting".into())
-            .spawn(move || {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while opened.lock().map(|open| open.is_empty()).unwrap_or(false)
-                    && std::time::Instant::now() < deadline
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                window.close();
-            });
-    }
+    // The waiting window stays until the app's first window opens, so the taskbar never loses
+    // the app in between: the windows' thread closes it as that window opens. An app that never
+    // opens a window does not leave it on the screen for longer than a minute.
+    let first_window = starting.map(|window| {
+        let control = window.detach();
+        control.close_after(std::time::Duration::from_secs(60));
+        Box::new(move || control.close()) as dsa_host_windows::app_window::window::FirstWindow
+    });
 
     let setup = HostSetup {
         package: package.clone(),
@@ -433,7 +450,8 @@ fn main() -> std::process::ExitCode {
         }),
         process_id: std::process::id(),
         logger: logger.clone(),
-        listing,
+        listing: Arc::default(),
+        first_window,
         accessibility: Some(Arc::new(move || {
             Box::new(NamedPipeConnector {
                 name: api_pipe.into(),

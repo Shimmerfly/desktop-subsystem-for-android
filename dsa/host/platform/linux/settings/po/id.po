@@ -63,8 +63,17 @@ msgstr "Perender grafis"
 msgid "App window"
 msgstr "Jendela aplikasi"
 
+msgid "Service"
+msgstr "Layanan"
+
+msgid "Other process"
+msgstr "Proses lain"
+
 msgid "Process {0}, {1} private"
 msgstr "Proses {0}, {1} privat"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna komputer ini."
 
 msgid "Apps and system"
 msgstr "Aplikasi dan sistem"
@@ -666,8 +675,8 @@ msgstr "Di komputer ini"
 msgid "In use on this computer"
 msgstr "Digunakan di komputer ini"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, dan jendela aplikasi."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan."
 
 msgid "Android's VM now"
 msgstr "VM Android saat ini"
@@ -902,6 +911,12 @@ msgstr "DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap kompon
 
 msgid "Source code"
 msgstr "Kode sumber"
+
+msgid "Show boot animation"
+msgstr "Lihat animasi booting"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android adalah proyek sumber terbuka yang independen.\nDSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Microsoft maupun Google."

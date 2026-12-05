@@ -239,7 +239,7 @@ Android {2}은(는) 아직 시작을 마치지 못했습니다({3}). Android를 
     <value>이 PC에서 사용 중</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>가상 머신, 창 관리자, 앱 창이 지금 차지한 RAM입니다.</value>
+    <value>가상 머신, 창 관리자, 그래픽 렌더러, 앱 창, 서비스가 지금 차지한 RAM입니다.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android가 실행 중이 아니므로 이 PC의 메모리를 쓰지 않습니다.</value>
@@ -274,8 +274,17 @@ Android {2}은(는) 아직 시작을 마치지 못했습니다({3}). Android를 
   <data name="Role_AppWindow" xml:space="preserve">
     <value>앱 창</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>서비스</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>기타 프로세스</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>프로세스 {0}, 전용 {1}</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>프로세스 {0}, 전용 {1}. 이 PC의 모든 사용자가 함께 씁니다.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>{0}초 전에 보고됨</value>
@@ -1010,6 +1019,12 @@ adb disconnect로 끊으면 adb 서버가 다시 시작될 때까지 연결하�
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA는 Apache License 2.0으로 배포합니다. 함께 배포하는 모든 구성 요소의 라이선스를 엽니다.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>부팅 애니메이션 보기</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Android가 시작될 때 보이는 애니메이션을 닫을 때까지 재생합니다. Android는 시작하지 않습니다.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>소스 코드</value>

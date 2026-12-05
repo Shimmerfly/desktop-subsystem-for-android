@@ -661,8 +661,8 @@ class PointerInputTest {
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_EXIT, 6f, 5f, tool = pen, taskId = 7))
         input.handle(event(PointerAction.POINTER_ACTION_DOWN, 20f, 30f, tool = pen, pressure = 0.5f, taskId = 8))
         input.handle(event(PointerAction.POINTER_ACTION_UP, 20f, 30f, tool = pen, pressure = 0.5f, taskId = 8))
-        // A finger is another device: it does not end the pen's hover, and the pen's hover
-        // does not stop the touch.
+        // A finger is the same stream as the pen to the framework, which takes no touch while
+        // anything hovers: the pen's hover ends, and the finger's touch lands.
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 20f, 30f, tool = pen, taskId = 8))
         input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 10f))
         input.handle(touch(PointerAction.POINTER_ACTION_UP, 1, 10f, 10f))
@@ -680,6 +680,7 @@ class PointerInputTest {
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_EXIT,
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_UP,
             ),
@@ -707,7 +708,8 @@ class PointerInputTest {
 
         injector.refuse = false
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 3f, 1f))
-        assertEquals(MotionEvent.ACTION_HOVER_MOVE, injector.injected.single().action)
+        // The framework never took the hover, so it begins again.
+        assertEquals(listOf(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE), actions())
     }
 
     @Test
@@ -750,5 +752,182 @@ class PointerInputTest {
             ),
             actions(),
         )
+    }
+
+    /** The key map's touchscreen: what it was given, and whether it takes it. */
+    private class FakeKeyMapTouchscreen : KeyMapTouchscreen {
+        val given = mutableListOf<Pair<Int, Int>>()
+        val at = mutableListOf<Pair<Float, Float>>()
+        var takes = true
+
+        override fun touch(pointerId: Int, action: Int, x: Float, y: Float): Boolean {
+            if (!takes) return false
+            given += pointerId to action
+            at += x to y
+            return true
+        }
+    }
+
+    private val keyMapDevice = FakeKeyMapTouchscreen()
+    private val mapped = PointerInput(injector, { bounds[it] }, log, keyMapDevice)
+
+    private fun keyMapTouch(action: PointerAction, control: Int, x: Float, y: Float, taskId: Int = 7) =
+        event(
+            action,
+            x,
+            y,
+            tool = PointerTool.POINTER_TOOL_TOUCH,
+            pointerId = PointerInput.KEY_MAP_POINTERS + control,
+            pressure = 1f,
+            taskId = taskId,
+        )
+
+    @Test
+    fun fr44_key_map_touches_go_to_their_own_device_and_the_mouse_still_moves() {
+        // Three keys held down: the joystick, a hold and a repeat, as in the game.
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 2, 30f, 40f))
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 50f, 60f))
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_MOVE, 0, 15f, 20f))
+        // The mouse moves and clicks while they are down.
+        mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
+        mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 6f, 5f))
+        mapped.handle(event(PointerAction.POINTER_ACTION_DOWN, 6f, 5f, buttons = MotionEvent.BUTTON_PRIMARY))
+        mapped.handle(event(PointerAction.POINTER_ACTION_UP, 6f, 5f))
+        mapped.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 7f, 5f))
+
+        assertNothingRefused()
+        // Not one key map touch went through the framework's injection.
+        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_MOUSE })
+        assertEquals(
+            listOf(
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_EXIT,
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_BUTTON_PRESS,
+                MotionEvent.ACTION_BUTTON_RELEASE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+            ),
+            actions(),
+        )
+        val first = PointerInput.KEY_MAP_POINTERS
+        assertEquals(
+            listOf(
+                first to KeyMapTouchscreen.DOWN,
+                first + 2 to KeyMapTouchscreen.DOWN,
+                first + 1 to KeyMapTouchscreen.DOWN,
+                first to KeyMapTouchscreen.MOVE,
+            ),
+            keyMapDevice.given,
+        )
+        // At the task's place on the display.
+        assertEquals(110f to 70f, keyMapDevice.at.first())
+
+        // Released: each lifts on its device, once.
+        for (control in listOf(0, 1, 2)) {
+            mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, control, 1f, 1f))
+            mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, control, 1f, 1f))
+        }
+        assertEquals(3, keyMapDevice.given.count { it.second == KeyMapTouchscreen.UP })
+    }
+
+    @Test
+    fun fr44_a_window_that_goes_away_cancels_the_key_map_touches_on_it() {
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f, taskId = 7))
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 20f, taskId = 8))
+        // Task 7's window goes: its touch is called off on the key map's device, task 8's stays.
+        mapped.retainTasks(setOf(8))
+        val first = PointerInput.KEY_MAP_POINTERS
+        assertEquals(first to KeyMapTouchscreen.CANCEL, keyMapDevice.given.last())
+        assertEquals(1, keyMapDevice.given.count { it.second == KeyMapTouchscreen.CANCEL })
+        // Its lift, if the host still sends it, ends nothing more.
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f, taskId = 8))
+        assertEquals(1, keyMapDevice.given.count { it.first == first && it.second != KeyMapTouchscreen.DOWN })
+        mapped.retainTasks(emptySet())
+        assertEquals(first + 1 to KeyMapTouchscreen.CANCEL, keyMapDevice.given.last())
+        assertTrue(injector.injected.isEmpty())
+    }
+
+    @Test
+    fun fr44_a_window_that_goes_away_cancels_the_fingers_on_it() {
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 2, 20f, 10f))
+        input.retainTasks(setOf(8))
+
+        assertNothingRefused()
+        val cancel = injector.injected.last()
+        assertEquals(MotionEvent.ACTION_CANCEL, cancel.action)
+        assertEquals(listOf(0, 1), cancel.pointers.map { it.id })
+        assertTrue(!injector.holdsAnything)
+    }
+
+    @Test
+    fun fr44_without_the_key_map_device_the_key_map_touches_as_fingers() {
+        keyMapDevice.takes = false
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f))
+
+        assertNothingRefused()
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), actions())
+        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_TOUCHSCREEN })
+        assertEquals(1, log.lines.count { "key map's touchscreen" in it })
+    }
+
+    @Test
+    fun fr44_touches_the_framework_still_holds_never_keep_the_mouse_out() {
+        // Three fingers down; their lifts are refused, as when the framework and the agent
+        // fell out of step, so the framework still holds them and the agent does not.
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 11, 10f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 12, 20f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 13, 30f, 10f))
+        injector.refuse = true
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 11, 10f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 12, 20f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 13, 30f, 10f))
+        injector.refuse = false
+        injector.injected.clear()
+
+        // The mouse moves: what the framework holds is called off, exactly, and it hovers.
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 6f, 5f))
+
+        assertEquals(
+            listOf(
+                MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_MOVE,
+            ),
+            actions(),
+        )
+        assertEquals(listOf(0, 1, 2), injector.injected.first().pointers.map { it.id })
+    }
+
+    @Test
+    fun fr44_touches_left_from_before_the_agent_started_never_keep_the_mouse_out() {
+        // The framework holds three fingers the agent never sent, as after the agent restarts
+        // with a touch left down.
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 11, 10f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 12, 20f, 10f))
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 13, 30f, 10f))
+        injector.injected.clear()
+        val restarted = PointerInput(injector, { bounds[it] }, log)
+
+        restarted.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
+        restarted.handle(event(PointerAction.POINTER_ACTION_DOWN, 5f, 5f, buttons = MotionEvent.BUTTON_PRIMARY))
+        restarted.handle(event(PointerAction.POINTER_ACTION_UP, 5f, 5f))
+
+        val cancel = injector.injected.first()
+        assertEquals(MotionEvent.ACTION_CANCEL, cancel.action)
+        assertEquals(listOf(0, 1, 2), cancel.pointers.map { it.id })
+        assertEquals(
+            listOf(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE),
+            actions().drop(1).take(2),
+        )
+        assertEquals(MotionEvent.ACTION_UP, injector.injected.last().action)
     }
 }

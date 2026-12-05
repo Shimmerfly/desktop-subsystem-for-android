@@ -445,26 +445,83 @@ fn nfr2_the_memory_page_counts_zram_compressed_and_google_play_services_apart() 
 fn nfr1_the_memory_page_leaves_out_the_disk_pages_the_vm_maps() {
     let memory = Memory::read(&json!({
         "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1368064, "private_kb": 1000000,
+            { "role": "vm", "pid": 10, "working_set_kb": 1368064, "private_kb": 1000000, "on_memory_page": true,
               "mapped_kb": 489472 },
-            { "role": "window manager", "pid": 11, "working_set_kb": 40960, "private_kb": 30000 }
+            { "role": "window manager", "pid": 11, "working_set_kb": 40960, "private_kb": 30000, "on_memory_page": true }
         ],
-        "host_total_kb": 1409024
+        "host_total_kb": 1409024,
+        "memory_page_total_kb": 1409024 - 489472
     }));
     assert_eq!(memory.host[0].mapped_kb, 489472);
     assert_eq!(view::vm_size_kb(&memory), Some(1368064 - 489472));
-    assert_eq!(view::host_own_kb(&memory), 1409024 - 489472);
+    assert_eq!(view::page_total_kb(&memory), 1409024 - 489472);
     // A service that does not count them sends none.
     assert_eq!(memory.host[1].mapped_kb, 0);
+}
+
+/// A report as `dsa memory --json` prints it with the settings app open: the VM, the window
+/// manager, the renderer, the settings app, the service and a role this app does not know.
+fn report_with_every_kind_of_process() -> Memory {
+    Memory::read(&json!({
+        "host": [
+            { "role": "vm", "pid": 10, "working_set_kb": 409600, "private_kb": 400000,
+              "mapped_kb": 102400, "on_memory_page": true },
+            { "role": "window manager", "pid": 11, "working_set_kb": 28979, "private_kb": 20000,
+              "on_memory_page": true },
+            { "role": "graphics renderer", "pid": 12, "working_set_kb": 28774, "private_kb": 20000,
+              "on_memory_page": true },
+            { "role": "settings app", "pid": 40, "working_set_kb": 214016, "private_kb": 200000,
+              "on_memory_page": false },
+            { "role": "service", "pid": 2, "working_set_kb": 31744, "private_kb": 30000,
+              "on_memory_page": true },
+            { "role": "a role added later", "pid": 50, "working_set_kb": 10240, "private_kb": 5000,
+              "on_memory_page": true }
+        ],
+        "host_total_kb": 409600 + 28979 + 28774 + 214016 + 31744 + 10240,
+        "memory_page_total_kb": 409600 - 102400 + 28979 + 28774 + 31744 + 10240
+    }))
+}
+
+#[test]
+fn fr17_the_memory_page_rows_add_up_to_its_total_without_the_settings_app() {
+    let memory = report_with_every_kind_of_process();
+    let rows = view::host_rows(&memory);
+    let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Virtual machine (crosvm)",
+            "Window manager",
+            "Graphics renderer",
+            "Service",
+            "Other process"
+        ]
+    );
+    let shown: u64 = memory.host.iter().map(|p| p.own_kb()).sum();
+    assert_eq!(view::page_total_kb(&memory), shown);
+    assert_eq!(
+        rows[3].detail,
+        "Process 2, 29 MB private. Shared by every user of this computer."
+    );
+    // The service runs for the whole computer; without the VM's processes Android is not
+    // running, and the page says so beside the service's row.
+    assert!(view::android_running(&memory));
+    let service_only = Memory::read(&json!({
+        "host": [ { "role": "service", "pid": 2, "working_set_kb": 31744, "private_kb": 30000,
+                    "on_memory_page": true } ],
+        "host_total_kb": 31744, "memory_page_total_kb": 31744
+    }));
+    assert!(!view::android_running(&service_only));
+    assert_eq!(view::host_rows(&service_only).len(), 1);
 }
 
 #[test]
 fn fr17_the_memory_page_shows_the_vm_and_the_guest_breakdown() {
     let memory = Memory::read(&json!({
         "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000 },
-            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024 },
-            { "role": "graphics renderer", "pid": 12, "working_set_kb": 4096, "private_kb": 2048 }
+            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000, "on_memory_page": true },
+            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024, "on_memory_page": true },
+            { "role": "graphics renderer", "pid": 12, "working_set_kb": 4096, "private_kb": 2048, "on_memory_page": true }
         ],
         "host_total_kb": 1050624,
         "vm_beyond_guest_kb": 524288,
@@ -501,8 +558,8 @@ fn fr17_the_memory_page_shows_the_vm_and_the_guest_breakdown() {
 fn fr17_every_memory_row_has_a_description_in_every_language() {
     let memory = Memory::read(&json!({
         "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000 },
-            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024 }
+            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000, "on_memory_page": true },
+            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024, "on_memory_page": true }
         ],
         "host_total_kb": 1050624,
         "vm_beyond_guest_kb": 262144,
@@ -1409,4 +1466,40 @@ fn fr17_the_command_line_group_offers_one_copy_button_per_command() {
     assert!(common.contains("row.add_suffix(&copy_button(&label));"));
     assert!(common.contains(".tooltip_text(tr(\"Copy\"))"));
     assert!(common.contains("button.set_icon_name(\"object-select-symbolic\");"));
+}
+
+#[test]
+fn fr17_the_about_page_plays_the_boot_animation_through_the_compositor() {
+    // The compositor the packages install, run with the argument its waiting window takes for
+    // the preview, which starts nothing and asks the service nothing.
+    let command = view::boot_animation_command();
+    assert_eq!(command[0], view::COMPOSITOR_PROGRAM);
+    assert_eq!(
+        command[1],
+        dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT
+    );
+    let unit = std::fs::read_to_string(
+        repo().join("dsa/host/platform/linux/packaging/systemd/dsa-compositor.service"),
+    )
+    .unwrap();
+    assert!(
+        unit.contains(&format!("ExecStart={}", view::COMPOSITOR_PROGRAM)),
+        "the compositor is installed elsewhere than the About page runs it"
+    );
+    // The row is on the About page, named in every interface language.
+    let shown = shown_strings();
+    for english in [
+        "Show boot animation",
+        "Plays the animation shown while Android starts, until you close it. Android does not start.",
+    ] {
+        assert!(shown.iter().any(|text| text == english), "{english:?} is not shown");
+        for (language, catalogue) in catalogues() {
+            let text = catalogue
+                .get(english)
+                .unwrap_or_else(|| panic!("po/{language}.po has no translation of {english:?}"));
+            assert!(!text.trim().is_empty() && text != english, "{language}: {text:?}");
+        }
+    }
+    let status = std::fs::read_to_string(crate_dir().join("src/ui/status.rs")).unwrap();
+    assert!(status.contains("play_boot_animation(&ctx)"));
 }

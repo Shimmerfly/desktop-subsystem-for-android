@@ -63,8 +63,17 @@ msgstr "Renderizador gráfico"
 msgid "App window"
 msgstr "Janela do app"
 
+msgid "Service"
+msgstr "Serviço"
+
+msgid "Other process"
+msgstr "Outro processo"
+
 msgid "Process {0}, {1} private"
 msgstr "Processo {0}, {1} privados"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "Processo {0}, {1} privados. Compartilhado por todos os usuários deste computador."
 
 msgid "Apps and system"
 msgstr "Apps e sistema"
@@ -666,8 +675,8 @@ msgstr "Neste computador"
 msgid "In use on this computer"
 msgstr "Em uso neste computador"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "A RAM que a máquina virtual, o gerenciador de janelas e as janelas dos apps ocupam agora."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "A RAM que a máquina virtual, o gerenciador de janelas, o renderizador gráfico, as janelas dos apps e o serviço ocupam agora."
 
 msgid "Android's VM now"
 msgstr "VM do Android agora"
@@ -902,6 +911,12 @@ msgstr "O DSA é licenciado sob a Apache License 2.0. Abra as licenças de todos
 
 msgid "Source code"
 msgstr "Código-fonte"
+
+msgid "Show boot animation"
+msgstr "Ver a animação de inicialização"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Reproduz a animação exibida enquanto o Android inicia, até você fechá-la. O Android não é iniciado."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "O Desktop Subsystem for Android é um projeto de código aberto independente.\nEle não é afiliado à Microsoft nem ao Google, nem endossado ou patrocinado por eles."

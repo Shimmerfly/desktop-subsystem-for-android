@@ -239,7 +239,7 @@ Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecut
     <value>En uso en este equipo</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM que ocupan ahora la máquina virtual, el administrador de ventanas y las ventanas de las aplicaciones.</value>
+    <value>La RAM que ocupan ahora la máquina virtual, el administrador de ventanas, el representador de gráficos, las ventanas de apps y el servicio.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android no se está ejecutando, así que no ocupa memoria en este equipo.</value>
@@ -274,8 +274,17 @@ Para volver a intentarlo, elija una versión o seleccione Buscar ahora (o ejecut
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Ventana de aplicación</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Servicio</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Otro proceso</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Proceso {0}, {1} privados</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Proceso {0}, {1} privados. Lo comparten todos los usuarios de este equipo.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Informado hace {0} segundos</value>
@@ -1010,6 +1019,12 @@ Se aplican a todos los usuarios de este equipo, así que solo un administrador p
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA tiene licencia Apache License 2.0. Abra las licencias de todos los componentes que incluye.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Ver la animación de arranque</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Reproduce la animación que aparece mientras Android se inicia, hasta que la cierre. Android no se inicia.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Código fuente</value>

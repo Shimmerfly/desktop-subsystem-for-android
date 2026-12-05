@@ -239,7 +239,7 @@ To try again, choose a version or select Check now (or run dsa android use {1}).
     <value>In use on this PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>The RAM the virtual machine, the window manager and the app windows hold now.</value>
+    <value>The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android is not running, so it takes no memory on this PC.</value>
@@ -274,8 +274,17 @@ To try again, choose a version or select Check now (or run dsa android use {1}).
   <data name="Role_AppWindow" xml:space="preserve">
     <value>App window</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Service</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Other process</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Process {0}, {1} private</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Process {0}, {1} private. Shared by every user of this PC.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Reported {0} seconds ago</value>
@@ -1010,6 +1019,12 @@ They apply to every user of this PC, so only an administrator can change them.</
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA is licensed under the Apache License 2.0. Open the licences of every component it ships.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Show boot animation</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Plays the animation shown while Android starts, until you close it. Android does not start.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Source code</value>

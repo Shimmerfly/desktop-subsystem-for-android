@@ -162,19 +162,29 @@ fn row(label: String, detail: String, kb: u64) -> MemoryRow {
     }
 }
 
+/// A row for every process the report puts on the page, so the rows add up to
+/// [`page_total_kb`].
 pub fn host_rows(memory: &Memory) -> Vec<MemoryRow> {
     memory
         .host
         .iter()
         .map(|p| {
             let label = tr(match p.role {
-                HostRole::Vm => "Virtual machine (crosvm)",
-                HostRole::WindowManager => "Window manager",
-                HostRole::Renderer => "Graphics renderer",
-                HostRole::AppWindow => "App window",
+                Some(HostRole::Vm) => "Virtual machine (crosvm)",
+                Some(HostRole::WindowManager) => "Window manager",
+                Some(HostRole::Renderer) => "Graphics renderer",
+                Some(HostRole::AppWindow) => "App window",
+                Some(HostRole::Service) => "Service",
+                // The service never puts the settings app on the page; a role this app does
+                // not know still gets its row.
+                Some(HostRole::Settings) | None => "Other process",
             });
             let detail = trf(
-                "Process {0}, {1} private",
+                if p.role == Some(HostRole::Service) {
+                    "Process {0}, {1} private. Shared by every user of this computer."
+                } else {
+                    "Process {0}, {1} private"
+                },
                 &[&p.pid.to_string(), &size_kb(p.private_kb)],
             );
             row(label, detail, p.own_kb())
@@ -182,15 +192,20 @@ pub fn host_rows(memory: &Memory) -> Vec<MemoryRow> {
         .collect()
 }
 
-/// What the user's Android holds on the host for itself: every process's working set without
-/// the pages of the disk files the VM maps directly, which the host drops without writing.
-pub fn host_own_kb(memory: &Memory) -> u64 {
-    let mapped: u64 = memory
+/// The page's total: the processes it shows as rows, each as its row shows it (its working set
+/// without the pages of the disk files the VM maps directly, which the host drops without
+/// writing). The service adds it up from the same processes.
+pub fn page_total_kb(memory: &Memory) -> u64 {
+    memory.page_total_kb
+}
+
+/// Whether a process of the user's Android runs: the service, which runs for the whole
+/// computer, does not count.
+pub fn android_running(memory: &Memory) -> bool {
+    memory
         .host
         .iter()
-        .map(|p| p.mapped_kb.min(p.working_set_kb))
-        .sum();
-    memory.host_total_kb.saturating_sub(mapped)
+        .any(|p| p.role != Some(HostRole::Service))
 }
 
 /// Android's breakdown: the apps and the system, the caches, the kernel's reclaimable caches,
@@ -314,7 +329,7 @@ pub fn vm_size_kb(memory: &Memory) -> Option<u64> {
     let vm: Vec<_> = memory
         .host
         .iter()
-        .filter(|p| p.role == HostRole::Vm)
+        .filter(|p| p.role == Some(HostRole::Vm))
         .collect();
     (!vm.is_empty()).then(|| vm.iter().map(|p| p.own_kb()).sum())
 }
@@ -1668,6 +1683,19 @@ pub const LICENSE_FOLDER: &str = "/usr/share/doc/desktop-subsystem-for-android";
 
 /// Where the source code is.
 pub const SOURCE_URL: &str = "https://github.com/thisisthepy/desktop-subsystem-for-android";
+
+/// The compositor the packages install, as its user unit starts it.
+pub const COMPOSITOR_PROGRAM: &str = "/usr/lib/dsa/bin/dsa-compositor";
+
+/// The command that plays the boot animation on its own, for the About page: the compositor
+/// shows the waiting window's animation until the user closes it, without starting Android,
+/// and ends with it.
+pub fn boot_animation_command() -> [&'static str; 2] {
+    [
+        COMPOSITOR_PROGRAM,
+        dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT,
+    ]
+}
 
 /// The program that starts the user's window manager again: the compositor's user unit.
 pub fn restart_window_manager_command() -> Vec<&'static str> {

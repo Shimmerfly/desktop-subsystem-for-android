@@ -239,7 +239,7 @@ Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa 
     <value>In uso su questo PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM occupata ora dalla macchina virtuale, dal gestore delle finestre e dalle finestre delle app.</value>
+    <value>La RAM occupata ora dalla macchina virtuale, dal gestore delle finestre, dal renderer grafico, dalle finestre delle app e dal servizio.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android non è in esecuzione, quindi non occupa memoria su questo PC.</value>
@@ -274,8 +274,17 @@ Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa 
   <data name="Role_AppWindow" xml:space="preserve">
     <value>Finestra dell'app</value>
   </data>
+  <data name="Role_Service" xml:space="preserve">
+    <value>Servizio</value>
+  </data>
+  <data name="Role_Other" xml:space="preserve">
+    <value>Altro processo</value>
+  </data>
   <data name="Memory_ProcessDetail" xml:space="preserve">
     <value>Processo {0}, {1} privati</value>
+  </data>
+  <data name="Memory_ServiceDetail" xml:space="preserve">
+    <value>Processo {0}, {1} privati. Condiviso da tutti gli utenti di questo PC.</value>
   </data>
   <data name="Memory_ReportAge" xml:space="preserve">
     <value>Segnalato {0} secondi fa</value>
@@ -1010,6 +1019,12 @@ Valgono per tutti gli utenti di questo PC, quindi solo un amministratore può mo
   </data>
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA è distribuito con la Apache License 2.0. Apri le licenze di tutti i componenti inclusi.</value>
+  </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Mostra l'animazione di avvio</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Riproduce l'animazione mostrata durante l'avvio di Android, finché non la chiudi. Android non viene avviato.</value>
   </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Codice sorgente</value>

@@ -63,8 +63,17 @@ msgstr "그래픽 렌더러"
 msgid "App window"
 msgstr "앱 창"
 
+msgid "Service"
+msgstr "서비스"
+
+msgid "Other process"
+msgstr "기타 프로세스"
+
 msgid "Process {0}, {1} private"
 msgstr "프로세스 {0}, 전용 {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "프로세스 {0}, 전용 {1}. 이 컴퓨터의 모든 사용자가 함께 씁니다."
 
 msgid "Apps and system"
 msgstr "앱과 시스템"
@@ -666,8 +675,8 @@ msgstr "이 컴퓨터에서"
 msgid "In use on this computer"
 msgstr "이 컴퓨터에서 사용 중"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "가상 머신, 창 관리자, 앱 창이 지금 차지한 RAM입니다."
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "가상 머신, 창 관리자, 그래픽 렌더러, 앱 창, 서비스가 지금 차지한 RAM입니다."
 
 msgid "Android's VM now"
 msgstr "지금 Android VM"
@@ -902,6 +911,12 @@ msgstr "DSA는 Apache License 2.0으로 배포합니다. 함께 배포하는 모
 
 msgid "Source code"
 msgstr "소스 코드"
+
+msgid "Show boot animation"
+msgstr "부팅 애니메이션 보기"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "Android가 시작될 때 보이는 애니메이션을 닫을 때까지 재생합니다. Android는 시작하지 않습니다."
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android는 독립 오픈 소스 프로젝트입니다.\nMicrosoft나 Google과 제휴하거나 그들의 보증 또는 후원을 받지 않습니다."

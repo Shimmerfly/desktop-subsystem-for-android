@@ -63,8 +63,17 @@ msgstr "圖形算繪器"
 msgid "App window"
 msgstr "應用程式視窗"
 
+msgid "Service"
+msgstr "服務"
+
+msgid "Other process"
+msgstr "其他處理程序"
+
 msgid "Process {0}, {1} private"
 msgstr "處理程序 {0}，私用記憶體 {1}"
+
+msgid "Process {0}, {1} private. Shared by every user of this computer."
+msgstr "處理程序 {0}，私用記憶體 {1}。這台電腦的所有使用者共用。"
 
 msgid "Apps and system"
 msgstr "應用程式與系統"
@@ -666,8 +675,8 @@ msgstr "在這台電腦上"
 msgid "In use on this computer"
 msgstr "這台電腦上的使用量"
 
-msgid "The RAM the virtual machine, the window manager and the app windows hold now."
-msgstr "虛擬機器、視窗管理員與應用程式視窗目前佔用的 RAM。"
+msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
+msgstr "虛擬機器、視窗管理員、圖形算繪器、應用程式視窗與服務目前佔用的 RAM。"
 
 msgid "Android's VM now"
 msgstr "目前的 Android VM"
@@ -902,6 +911,12 @@ msgstr "DSA 採用 Apache License 2.0 授權。開啟其隨附之所有元件的
 
 msgid "Source code"
 msgstr "原始碼"
+
+msgid "Show boot animation"
+msgstr "檢視開機動畫"
+
+msgid "Plays the animation shown while Android starts, until you close it. Android does not start."
+msgstr "播放 Android 啟動時顯示的動畫，直到你關閉為止。不會啟動 Android。"
 
 msgid "Desktop Subsystem for Android is an independent open source project.\nIt is not affiliated with, endorsed by or sponsored by Microsoft or Google."
 msgstr "Desktop Subsystem for Android 是獨立的開放原始碼專案。\n它與 Microsoft 或 Google 沒有任何關聯，也未獲得其背書或贊助。"

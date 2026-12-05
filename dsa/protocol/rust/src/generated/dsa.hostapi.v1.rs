@@ -3643,6 +3643,11 @@ pub struct AppWindowSettings {
     /// (Settings.app_top_edge_reveal, off unless the user turned it on).
     #[prost(enumeration = "TopEdgeReveal", tag = "10")]
     pub top_edge_reveal: i32,
+    /// Whether the user added the app to the Games page's list of apps that may keep their focus,
+    /// which otherwise holds only the games. It stays until the user removes the app from the
+    /// list. An app with keep_focus on counts as added too. Off by default.
+    #[prost(bool, tag = "11")]
+    pub in_games_list: bool,
 }
 /// The user's full screen choices for every app, which an app's own choice overrides. Never
 /// DEFAULT in an answer from the service.
