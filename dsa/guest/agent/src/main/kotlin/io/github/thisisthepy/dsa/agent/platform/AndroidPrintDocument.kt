@@ -19,12 +19,12 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
+import io.github.thisisthepy.dsa.agent.print.DocumentBuffer
 import io.github.thisisthepy.dsa.agent.print.Duplex
 import io.github.thisisthepy.dsa.agent.print.HostPrinter
 import io.github.thisisthepy.dsa.agent.print.PrintEnd
 import io.github.thisisthepy.dsa.agent.print.PrintLayoutRequest
 import io.github.thisisthepy.dsa.agent.print.WriteResult
-import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 
 /**
@@ -32,7 +32,12 @@ import java.io.FileDescriptor
  * spooler drives it: start, a layout for each set of choices, a write after each layout, and
  * finish. The adapter writes into a pipe, as it does for the spooler, which the main thread
  * reads whenever the pipe has data (the looper's file descriptor events), so no thread waits on
- * it. [closed] runs once printing is over, with how it ended, and closes the job's screen.
+ * it. When the layout names a slot of the memory the host shares, each read lands in the slot
+ * itself ([AndroidPrintRegion], [DocumentBuffer]): the document is written once, into memory the
+ * host reads. [closed] runs once printing is over, with how it ended, and closes the job's screen.
+ *
+ * A layout's slot is written no more once its answer is given: a newer layout, or the end of the
+ * job, revokes the reading before it answers the one it replaces.
  */
 class AndroidPrintDocument(
     private val adapter: IPrintDocumentAdapter,
@@ -55,6 +60,9 @@ class AndroidPrintDocument(
 
     /** The answer the newest layout is waiting to give. */
     private var pending: Once? = null
+
+    /** The document the newest layout's write is reading. */
+    private var reading: DocumentBuffer? = null
 
     private var finished = false
     private var gone: (() -> Unit)? = null
@@ -105,13 +113,16 @@ class AndroidPrintDocument(
                 once.give(WriteResult.Canceled)
                 return
             }
-            val superseded = Pair(cancellation, pending)
+            val superseded = Triple(cancellation, pending, reading)
             cancellation = null
             pending = once
+            reading = null
             sequence += 1
             Triple(sequence, attributes, superseded)
         }
         cancel(superseded.first)
+        // The replaced layout writes its slot no more before it is answered.
+        superseded.third?.revoke()
         superseded.second?.give(WriteResult.Canceled)
         val new = attributesFor(layout)
         val metadata = Bundle().apply { putBoolean(PrintDocumentAdapter.EXTRA_PRINT_PREVIEW, layout.preview) }
@@ -175,7 +186,20 @@ class AndroidPrintDocument(
             return
         }
         val (source, sink) = pipe[0] to pipe[1]
-        val reading = PipeReading(source, info, once)
+        val document = DocumentBuffer(layout.slot?.let { AndroidPrintRegion.view(it) }, HostPrinter.MAX_DOCUMENT_BYTES)
+        val newest = synchronized(lock) {
+            val newest = number == sequence && !finished
+            if (newest) this.reading = document
+            newest
+        }
+        if (!newest) {
+            document.revoke()
+            source.close()
+            sink.close()
+            once.give(WriteResult.Canceled)
+            return
+        }
+        val reading = PipeReading(source, info, once, document)
         val callback = object : IWriteResultCallback.Stub() {
             override fun onWriteStarted(cancellation: ICancellationSignal?, sequence: Int) =
                 started(cancellation, sequence)
@@ -212,9 +236,8 @@ class AndroidPrintDocument(
         private val source: ParcelFileDescriptor,
         private val info: PrintDocumentInfo,
         private val once: Once,
+        private val document: DocumentBuffer,
     ) : MessageQueue.OnFileDescriptorEventListener {
-        private val document = ByteArrayOutputStream()
-        private val buffer = ByteArray(64 * 1024)
         private var ended = false
         private var pages: Array<out PageRange>? = null
         private var done = false
@@ -226,29 +249,38 @@ class AndroidPrintDocument(
 
         /**
          * The pipe has data, or the app closed it. One read never blocks here: the pipe is
-         * readable, so it returns what is there, or 0 once the app closed its end.
+         * readable, so it returns what is there, or 0 once the app closed its end. The read puts
+         * the bytes straight where the document goes: the slot, when the layout named one.
          */
         override fun onFileDescriptorEvents(fd: FileDescriptor, events: Int): Int {
             if (done) return 0
-            val read = try {
-                Os.read(fd, buffer, 0, buffer.size)
+            val step = try {
+                document.fill { into -> Os.read(fd, into) }
             } catch (e: ErrnoException) {
                 if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) return EVENTS
                 end(WriteResult.Failed("the document's pipe broke"))
                 return 0
             }
-            if (read <= 0) {
-                ended = true
-                stopListening()
-                answer()
-                return 0
+            return when (step) {
+                DocumentBuffer.Step.MORE -> EVENTS
+                DocumentBuffer.Step.END -> {
+                    ended = true
+                    stopListening()
+                    answer()
+                    0
+                }
+                DocumentBuffer.Step.TOO_LARGE -> {
+                    end(WriteResult.Failed("the app's document is larger than ${HostPrinter.MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB"))
+                    0
+                }
+                // A newer layout or the job's end took the document away; it was answered then.
+                DocumentBuffer.Step.REVOKED -> {
+                    done = true
+                    stopListening()
+                    closeSource()
+                    0
+                }
             }
-            if (document.size() + read > HostPrinter.MAX_DOCUMENT_BYTES) {
-                end(WriteResult.Failed("the app's document is larger than ${HostPrinter.MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB"))
-                return 0
-            }
-            document.write(buffer, 0, read)
-            return EVENTS
         }
 
         /** The app said which pages it wrote. */
@@ -265,13 +297,14 @@ class AndroidPrintDocument(
             val count = info.pageCount.takeIf { it != PrintDocumentInfo.PAGE_COUNT_UNKNOWN } ?: 0
             val whole = pages.isEmpty() || pages.any { it == PageRange.ALL_PAGES }
             val written = if (whole) emptyList() else pages.map { it.start..it.end }
-            once.give(WriteResult.Written(document.toByteArray(), count, written))
+            once.give(WriteResult.Written(document.result(), count, written))
         }
 
-        /** Ends the reading without a document. */
+        /** Ends the reading without a document; the slot is written no more. */
         fun end(result: WriteResult) {
             if (done) return
             done = true
+            document.revoke()
             stopListening()
             closeSource()
             once.give(result)
@@ -291,17 +324,20 @@ class AndroidPrintDocument(
     }
 
     override fun finish(end: PrintEnd) {
-        val (signal, waiting) = synchronized(lock) {
+        val signal = synchronized(lock) {
             if (finished) return
             finished = true
             gone = null
-            val out = Pair(cancellation, pending)
+            val out = Triple(cancellation, pending, reading)
             cancellation = null
             pending = null
+            reading = null
             out
         }
-        cancel(signal)
-        waiting?.give(WriteResult.Canceled)
+        cancel(signal.first)
+        // Nothing more is written to the job's slot once finish returns.
+        signal.third?.revoke()
+        signal.second?.give(WriteResult.Canceled)
         try {
             adapter.asBinder().unlinkToDeath(death, 0)
         } catch (e: Exception) {

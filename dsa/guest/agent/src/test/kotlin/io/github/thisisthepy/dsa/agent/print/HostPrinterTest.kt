@@ -227,6 +227,74 @@ class HostPrinterTest {
         assertEquals(listOf("started", "failed: DSA's host restarted before it printed the document"), document.events)
     }
 
+    private fun slotted(id: Int, layoutId: Int): Envelope =
+        Envelope.newBuilder()
+            .setPrintLayout(
+                layout(id, layoutId).printLayout.toBuilder()
+                    .setRegionId(0x1122334455667788L)
+                    .setSlotOffset(65536)
+                    .setSlotLength(4L * 1024 * 1024),
+            )
+            .build()
+
+    @Test
+    fun nfr3_a_document_in_its_slot_reaches_the_host_without_pieces() {
+        val document = FakeAppPrintDocument()
+        val id = start(document)
+        printer.handle(slotted(id, 1))
+        assertEquals(DocumentSlot(0x1122334455667788L, 65536, 4L * 1024 * 1024), document.layouts.single().slot)
+        document.answer(0, WriteResult.Written(Pdf.InSlot(1000), pageCount = 3, written = emptyList()))
+        runPosted()
+        val header = sent.last { it.hasPrintDocument() }.printDocument
+        assertTrue(header.inSlot)
+        assertEquals(1000L, header.size)
+        assertEquals(3, header.pageCount)
+        assertTrue("the document is read where it lies: no piece is sent", sent.none { it.hasPrintJobChunk() })
+    }
+
+    @Test
+    fun fr26_a_document_larger_than_its_slot_goes_in_pieces_and_answers_the_slot() {
+        val document = FakeAppPrintDocument()
+        val id = start(document)
+        printer.handle(slotted(id, 1))
+        document.answer(0, WriteResult.Written(ByteArray(10) { 7 }, 1, emptyList()))
+        runPosted()
+        val header = sent.last { it.hasPrintDocument() }.printDocument
+        assertFalse(header.inSlot)
+        assertEquals(10L, header.size)
+        assertEquals(1, sent.count { it.hasPrintJobChunk() })
+    }
+
+    @Test
+    fun fr26_a_slotted_layout_a_newer_one_replaced_is_answered_so_its_slot_comes_back() {
+        val document = FakeAppPrintDocument()
+        val id = start(document)
+        printer.handle(slotted(id, 1))
+        printer.handle(slotted(id, 2))
+        document.answer(0, WriteResult.Canceled)
+        runPosted()
+        val failed = sent.last { it.hasPrintLayoutFailed() }.printLayoutFailed
+        assertEquals(1, failed.layoutId)
+        assertEquals(HostPrinter.REPLACED, failed.message)
+        // A layout without a slot that was replaced says nothing, as before.
+        printer.handle(layout(id, 3))
+        printer.handle(layout(id, 4))
+        document.answer(2, WriteResult.Canceled)
+        runPosted()
+        assertEquals(1, sent.count { it.hasPrintLayoutFailed() })
+    }
+
+    @Test
+    fun fr26_a_job_the_host_answered_gives_its_slots_back_once_the_app_is_done() {
+        val document = FakeAppPrintDocument()
+        val id = start(document)
+        printer.handle(slotted(id, 1))
+        printer.handle(result(id, PrintOutcome.PRINT_OUTCOME_PRINTED))
+        assertEquals(listOf("started", "printed"), document.events)
+        // Sent after finish returned: the document writes no slot any more.
+        assertEquals(id, sent.last().printJobCancel.jobId)
+    }
+
     @Test
     fun fr26_other_frames_are_not_the_printers() {
         assertEquals(false, printer.handle(Envelope.getDefaultInstance()))
