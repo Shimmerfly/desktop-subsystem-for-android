@@ -299,7 +299,7 @@ impl fmt::Display for StopReason {
             }
             StopReason::GuestFromOtherRelease(why) => write!(
                 f,
-                "Android's image was made for another release of DSA, so DSA could not talk                  to it; get the image that matches with `dsa update`
+                "Android's image was made for another release of DSA, so DSA could not talk to it; get the image that matches with `dsa update`
 details: {why}"
             ),
             StopReason::ListenerFailed(why) => {
@@ -6175,7 +6175,7 @@ impl Worker {
                 };
                 if !known && command != control::BackgroundAppCommand::Stop {
                     eprintln!(
-                        "background apps: the host acted on an app that does not run in the                          background; ignored"
+                        "background apps: the host acted on an app that does not run in the background; ignored"
                     );
                     return Ok(());
                 }
