@@ -1011,6 +1011,12 @@ DSA 不保留任何已下载的软件包：映像制作完成后立即删除。<
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA 依据 Apache License 2.0 授权。打开其附带的每个组件的许可证。</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>查看启动动画</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>播放 Android 启动时显示的动画，直到你关闭它。不会启动 Android。</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>源代码</value>
   </data>

@@ -1637,6 +1637,19 @@ pub const LICENSE_FOLDER: &str = "/usr/share/doc/desktop-subsystem-for-android";
 /// Where the source code is.
 pub const SOURCE_URL: &str = "https://github.com/thisisthepy/desktop-subsystem-for-android";
 
+/// The compositor the packages install, as its user unit starts it.
+pub const COMPOSITOR_PROGRAM: &str = "/usr/lib/dsa/bin/dsa-compositor";
+
+/// The command that plays the boot animation on its own, for the About page: the compositor
+/// shows the waiting window's animation until the user closes it, without starting Android,
+/// and ends with it.
+pub fn boot_animation_command() -> [&'static str; 2] {
+    [
+        COMPOSITOR_PROGRAM,
+        dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT,
+    ]
+}
+
 /// The program that starts the user's window manager again: the compositor's user unit.
 pub fn restart_window_manager_command() -> Vec<&'static str> {
     vec!["systemctl", "--user", "restart", "dsa-compositor.service"]

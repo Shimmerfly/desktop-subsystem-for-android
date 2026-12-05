@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
 use dsa_transport::Connector;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT, HWND};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
@@ -49,7 +50,37 @@ pub fn ensure_android(api: &mut dyn Connector, waiting: impl FnMut()) -> Result<
     if let Err(why) = crate::monitors::record_current() {
         eprintln!("{BUILD}: {why}");
     }
-    dsa_host_core::host_api::ensure_android_for_app(api, BUILD, START_ANDROID, POLL, waiting)
+    ready_android(
+        SplashPurpose::Launch,
+        api,
+        BUILD,
+        START_ANDROID,
+        POLL,
+        waiting,
+    )
+}
+
+/// Plays the boot animation in the waiting window until the user closes it, for the settings
+/// app's About page (`dsa-app-window.exe --boot-animation`). Android is not started and the
+/// service at `api` is never asked anything; the window runs on the calling thread, so the
+/// program ends when it closes.
+pub fn preview_boot_animation(
+    api: &mut dyn Connector,
+    logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+) -> Result<(), String> {
+    let mut logger = Some(logger);
+    ready_android(
+        SplashPurpose::Preview,
+        api,
+        BUILD,
+        START_ANDROID,
+        POLL,
+        || {
+            if let Some(logger) = logger.take() {
+                super::starting_splash::run_preview(logger);
+            }
+        },
+    )
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,
@@ -239,7 +270,9 @@ impl StartingWindow {
         let title = title.to_string();
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
-            .spawn(move || super::starting_splash::run(&title, &shared, logger))
+            .spawn(move || {
+                super::starting_splash::run(&title, SplashPurpose::Launch, &shared, logger)
+            })
             .ok();
         StartingWindow { hwnd, thread }
     }

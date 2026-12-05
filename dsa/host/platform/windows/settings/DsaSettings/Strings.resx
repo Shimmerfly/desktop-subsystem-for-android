@@ -1011,6 +1011,12 @@ They apply to every user of this PC, so only an administrator can change them.</
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA is licensed under the Apache License 2.0. Open the licences of every component it ships.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Show boot animation</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Plays the animation shown while Android starts, until you close it. Android does not start.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Source code</value>
   </data>

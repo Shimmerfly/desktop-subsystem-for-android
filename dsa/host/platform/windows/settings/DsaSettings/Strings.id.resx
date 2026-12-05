@@ -1011,6 +1011,12 @@ Pelacakan berlaku untuk setiap pengguna PC ini, jadi hanya administrator yang da
   <data name="AboutLicenseCard.Description" xml:space="preserve">
     <value>DSA dilisensikan di bawah Apache License 2.0. Buka lisensi setiap komponen yang disertakannya.</value>
   </data>
+  <data name="AboutBootAnimationCard.Header" xml:space="preserve">
+    <value>Lihat animasi booting</value>
+  </data>
+  <data name="AboutBootAnimationCard.Description" xml:space="preserve">
+    <value>Memutar animasi yang tampil saat Android dimulai, sampai Anda menutupnya. Android tidak dimulai.</value>
+  </data>
   <data name="AboutSourceCard.Header" xml:space="preserve">
     <value>Kode sumber</value>
   </data>
