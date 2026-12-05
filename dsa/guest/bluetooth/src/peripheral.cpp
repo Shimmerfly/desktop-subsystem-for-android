@@ -8,11 +8,13 @@
 // (LE_MULTI_ADVT) while the host can advertise, or the standard single set. Each set the stack
 // turns on goes to the host as it is (BluetoothAdvertise).
 //
-// The stack's GATT server database never crosses HCI, so this side reads it as a client would:
-// before a connectable set goes on the air it connects to the stack as a remote central of its
-// own (kDiscoveryCentral), discovers the services, characteristics and descriptors with ATT,
-// lets the link go, and gives the host the database with the stack's own handles
-// (BluetoothServe), which the host publishes before it advertises the set.
+// The stack's GATT server database never crosses HCI by itself. The image's Bluetooth app
+// (dsa/apps/bluetooth, DsaHostLink) hands each service to the controller as the stack adds it,
+// with the stack's own handles, and names each one the stack deletes, over a vendor command
+// (DSA_GATT_SERVICE) in order with everything else the stack sends. The host is given the whole
+// database whenever it changes (BluetoothServe) and publishes it at once, whether or not an app
+// advertises, as a phone's controller serves it to any central that connects. Nothing connects
+// to the stack to learn it, so apps see only real centrals.
 //
 // Every request a real remote central makes of the host's published database comes back here
 // (BluetoothCentralRequest) and is made of the stack over a connection of that central's own,
@@ -42,16 +44,10 @@ constexpr uint16_t kAttCid = 0x0004;
 constexpr uint8_t kAttError = 0x01;
 constexpr uint8_t kAttMtuRequest = 0x02;
 constexpr uint8_t kAttMtuResponse = 0x03;
-constexpr uint8_t kAttFindInformation = 0x04;
-constexpr uint8_t kAttFindInformationResponse = 0x05;
-constexpr uint8_t kAttReadByType = 0x08;
-constexpr uint8_t kAttReadByTypeResponse = 0x09;
 constexpr uint8_t kAttRead = 0x0A;
 constexpr uint8_t kAttReadResponse = 0x0B;
 constexpr uint8_t kAttReadBlob = 0x0C;
 constexpr uint8_t kAttReadBlobResponse = 0x0D;
-constexpr uint8_t kAttReadByGroupType = 0x10;
-constexpr uint8_t kAttReadByGroupTypeResponse = 0x11;
 constexpr uint8_t kAttWrite = 0x12;
 constexpr uint8_t kAttWriteResponse = 0x13;
 constexpr uint8_t kAttPrepareWrite = 0x16;
@@ -64,15 +60,29 @@ constexpr uint8_t kAttWriteCommand = 0x52;
 constexpr uint8_t kUnlikelyError = 0x0E;
 constexpr uint8_t kAttributeNotFound = 0x0A;
 
-// The largest ATT MTU this side asks for when it reads the database.
-constexpr uint16_t kDiscoveryMtu = 517;
+// The largest ATT MTU a central's connection to the stack takes.
+constexpr uint16_t kCentralMtu = 517;
 
-constexpr uint16_t kPrimaryService = 0x2800;
-constexpr uint16_t kSecondaryService = 0x2801;
-constexpr uint16_t kCharacteristic = 0x2803;
 constexpr uint16_t kClientConfiguration = 0x2902;
-constexpr uint16_t kGapService = 0x1800;
-constexpr uint16_t kGattService = 0x1801;
+
+// DSA_GATT_SERVICE: its first octet, and the size of each element after it (type, handle,
+// properties, permissions, UUID).
+constexpr uint8_t kServicePart = 0x01;
+constexpr uint8_t kServiceLastPart = 0x02;
+constexpr uint8_t kServiceDeleted = 0x03;
+constexpr size_t kServiceElementSize = 1 + 2 + 1 + 2 + 16;
+// The elements' types, as Android's GattDbElement numbers them.
+constexpr uint8_t kElementPrimaryService = 0;
+constexpr uint8_t kElementSecondaryService = 1;
+constexpr uint8_t kElementCharacteristic = 3;
+constexpr uint8_t kElementDescriptor = 4;
+
+// DSA_HOST_AUDIO: a device's profiles, and the most devices one event carries (a count, then
+// 6 octets of address and one of profiles each, in 255 octets after the event's first).
+constexpr uint8_t kHostAudioA2dp = 0x01;
+constexpr uint8_t kHostAudioHeadset = 0x02;
+constexpr size_t kMaxHostAudio = (255 - 2) / 7;
+constexpr uint8_t kVendorSpecificEvent = 0xFF;
 
 // Android's multi-advertising sub-commands.
 constexpr uint8_t kMultiParameters = 0x01;
@@ -80,20 +90,6 @@ constexpr uint8_t kMultiData = 0x02;
 constexpr uint8_t kMultiScanResponse = 0x03;
 constexpr uint8_t kMultiRandomAddress = 0x04;
 constexpr uint8_t kMultiEnable = 0x05;
-
-// A UUID as the protocol carries it (16 octets, as printed) from one ATT carries (2 or 16
-// octets, least significant first).
-std::string protocolUuid(const Bytes& att) {
-    Bytes uuid = {0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
-                  0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    if (att.size() == 2) {
-        uuid[12] = att[0];
-        uuid[13] = att[1];
-    } else if (att.size() == 16) {
-        uuid = att;
-    }
-    return std::string(uuid.rbegin(), uuid.rend());
-}
 
 // The 16-bit value of a UUID the protocol carries, or 0 when it is not on the Bluetooth base.
 uint16_t shortUuid(const std::string& uuid) {
@@ -109,6 +105,25 @@ uint16_t shortUuid(const std::string& uuid) {
 
 uint16_t le16(const Bytes& data, size_t at) {
     return static_cast<uint16_t>(data[at] | (data[at + 1] << 8));
+}
+
+// The profiles over which a device the host has connected plays audio, from its Class of
+// Device: A2DP for an audio and video device that renders audio, or is headphones, a
+// loudspeaker, portable audio or hi-fi; the headset profile for a wearable headset, a hands-free
+// device or car audio. 0 for anything else.
+uint8_t audioProfiles(uint32_t classOfDevice) {
+    constexpr uint32_t kAudioVideo = 0x04;
+    constexpr uint32_t kRendering = 1u << 18;
+    const uint32_t major = (classOfDevice >> 8) & 0x1F;
+    const uint32_t minor = (classOfDevice >> 2) & 0x3F;
+    if (major != kAudioVideo) return 0;
+    uint8_t profiles = 0;
+    if ((classOfDevice & kRendering) != 0 || minor == 0x05 || minor == 0x06 || minor == 0x07 ||
+        minor == 0x0A) {
+        profiles |= kHostAudioA2dp;
+    }
+    if (minor == 0x01 || minor == 0x02 || minor == 0x08) profiles |= kHostAudioHeadset;
+    return profiles;
 }
 
 }  // namespace
@@ -209,24 +224,18 @@ void Controller::multiAdvertising(Reader& in) {
     setChanged(number, was);
 }
 
-// A set changed. One that goes on the air, connectable, first has the stack's database read,
-// so the host publishes it before it advertises it; one already on the air whose data changed
-// goes to the host as it is.
+// A set changed: one that goes on the air, or one on the air whose data changed, goes to the
+// host as it is. The database it offers is with the host already: the stack's Bluetooth app
+// handed it over as the app added its services.
 void Controller::setChanged(uint8_t number, bool was) {
     const AdvertisingSet& set = mSets[number];
     if (!set.enabled && !was) return;  // the settings of a set that is not on the air
     if (!mRadioOn) return;
-    if (set.enabled && set.connectable() && (!was || mServed.empty())) {
-        mAfterDiscovery.insert(number);
-        discover();
-        return;
-    }
     tellAdvertise(number);
 }
 
 // Tells the host what set `number` advertises now.
 void Controller::tellAdvertise(uint8_t number) {
-    if (mDiscovering && mAfterDiscovery.count(number) != 0) return;  // told once it is read
     const AdvertisingSet& set = mSets[number];
     v1::Envelope envelope;
     auto* advertise = envelope.mutable_bluetooth_advertise();
@@ -240,13 +249,12 @@ void Controller::tellAdvertise(uint8_t number) {
     if (!set.enabled) mSets.erase(number);
 }
 
-// ---- Reading the stack's database ----
+// ---- The stack's GATT server database ----
 
 // A connection from a remote central to the stack, as the stack sees one through the host.
-Link& Controller::peripheralLink(uint64_t address, uint8_t type, bool discovery) {
+Link& Controller::peripheralLink(uint64_t address, uint8_t type) {
     Link& made = addLink(address, true);
     made.peripheral = true;
-    made.discovery = discovery;
     made.peerType = type;
     made.ownType = 0;
     made.ownAddress = mAddress;
@@ -254,50 +262,134 @@ Link& Controller::peripheralLink(uint64_t address, uint8_t type, bool discovery)
     return made;
 }
 
-void Controller::discover() {
-    if (mDiscovering) return;
-    mDiscovering = true;
-    mReading.clear();
-    Link& link = peripheralLink(kDiscoveryCentral, 1, true);
-    ClientOp mtu;
-    mtu.kind = ClientOp::Kind::Mtu;
-    mtu.offset = kDiscoveryMtu;
-    link.clientOps.push_back(mtu);
-    ClientOp services;
-    services.kind = ClientOp::Kind::Services;
-    services.handle = 1;
-    services.end = 0xFFFF;
-    services.groupType = kPrimaryService;
-    link.clientOps.push_back(services);
-    clientNext(link);
+// DSA_GATT_SERVICE: a part of a service the stack added, its last part, or a service it
+// deleted. Elements of one service come in order and together (the stack's Bluetooth app sends
+// a service's parts one after another), and a service is kept once its last part is here.
+void Controller::gattService(const Bytes& params) {
+    auto done = [&](uint8_t code) { complete(op::DSA_GATT_SERVICE, {code}); };
+    if (params.empty()) {
+        done(kInvalidParameters);
+        return;
+    }
+    const uint8_t what = params[0];
+    if (what == kServiceDeleted) {
+        if (params.size() < 3) {
+            done(kInvalidParameters);
+            return;
+        }
+        done(kSuccess);
+        if (mServed.erase(le16(params, 1)) != 0) tellServe();
+        return;
+    }
+    if ((what != kServicePart && what != kServiceLastPart) ||
+        (params.size() - 1) % kServiceElementSize != 0) {
+        mServing.clear();
+        done(kInvalidParameters);
+        return;
+    }
+    for (size_t at = 1; at + kServiceElementSize <= params.size(); at += kServiceElementSize) {
+        ServedElement element;
+        element.type = params[at];
+        element.handle = le16(params, at + 1);
+        element.properties = params[at + 3];
+        // The permissions (at + 4) stay with the stack, which checks every request itself.
+        element.uuid.assign(params.begin() + static_cast<ptrdiff_t>(at + 6),
+                            params.begin() + static_cast<ptrdiff_t>(at + kServiceElementSize));
+        mServing.push_back(std::move(element));
+    }
+    if (what == kServicePart) {
+        done(kSuccess);
+        return;
+    }
+    std::vector<ServedElement> elements = std::move(mServing);
+    mServing.clear();
+    if (elements.empty() || (elements[0].type != kElementPrimaryService &&
+                             elements[0].type != kElementSecondaryService)) {
+        done(kInvalidParameters);
+        return;
+    }
+    // The service as the protocol carries it: the service, then each characteristic (its
+    // declaration just before its value) and descriptor. An included service's declaration is
+    // left out: the host's GATT servers cannot declare one.
+    std::vector<v1::BluetoothGattAttribute> service;
+    uint16_t last = elements[0].handle;
+    for (const auto& element : elements) last = std::max(last, element.handle);
+    for (const auto& element : elements) {
+        v1::BluetoothGattAttribute attribute;
+        attribute.set_uuid(element.uuid);
+        switch (element.type) {
+            case kElementPrimaryService:
+            case kElementSecondaryService:
+                if (&element != &elements[0]) continue;  // one service at a time
+                attribute.set_handle(element.handle);
+                attribute.set_kind(element.type == kElementPrimaryService
+                                       ? v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE
+                                       : v1::BLUETOOTH_GATT_KIND_SECONDARY_SERVICE);
+                attribute.set_end_handle(last);
+                break;
+            case kElementCharacteristic:
+                if (element.handle < 2) continue;
+                attribute.set_handle(element.handle - 1u);
+                attribute.set_value_handle(element.handle);
+                attribute.set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
+                attribute.set_properties(element.properties);
+                break;
+            case kElementDescriptor:
+                attribute.set_handle(element.handle);
+                attribute.set_kind(v1::BLUETOOTH_GATT_KIND_DESCRIPTOR);
+                break;
+            default:
+                continue;
+        }
+        service.push_back(std::move(attribute));
+    }
+    done(kSuccess);
+    mServed[elements[0].handle] = std::move(service);
+    tellServe();
 }
 
-// The database is read: the host is given it, without the stack's GAP and GATT services, and
-// the link goes. The sets that waited for it are told.
-void Controller::discoveryDone(Link& link) {
-    std::sort(mReading.begin(), mReading.end(),
-              [](const auto& a, const auto& b) { return a.handle() < b.handle(); });
-    std::vector<v1::BluetoothGattAttribute> served;
-    uint32_t skipUntil = 0;
-    for (const auto& attribute : mReading) {
-        const bool service = attribute.kind() == v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE ||
-                             attribute.kind() == v1::BLUETOOTH_GATT_KIND_SECONDARY_SERVICE;
-        if (service) {
-            const uint16_t uuid = shortUuid(attribute.uuid());
-            skipUntil = (uuid == kGapService || uuid == kGattService) ? attribute.end_handle() : 0;
-            if (skipUntil != 0) continue;
-        } else if (attribute.handle() <= skipUntil) {
-            continue;
-        }
-        served.push_back(attribute);
-    }
-    mServed = served;
+// Gives the host the whole database the stack serves now, in handle order. An empty one takes
+// it down.
+void Controller::tellServe() {
+    if (!mRadioOn) return;  // given again when the host's radio comes on
     v1::Envelope envelope;
     auto* serve = envelope.mutable_bluetooth_serve();
-    for (const auto& attribute : mServed) *serve->add_attributes() = attribute;
+    for (const auto& [start, service] : mServed) {
+        for (const auto& attribute : service) *serve->add_attributes() = attribute;
+    }
     toHost(envelope);
-    // dropLink ends the reading and tells the sets that waited.
-    dropLink(link.handle, kRemoteUserTerminated, true);
+}
+
+// The stack reset its controller or closed the HAL: its GATT server is gone.
+void Controller::clearServed() {
+    mServing.clear();
+    if (mServed.empty()) return;
+    mServed.clear();
+    tellServe();
+}
+
+// DSA_HOST_AUDIO: the audio devices the host has connected over BR/EDR, and their profiles,
+// so the stack's Bluetooth app shows them to apps as connected. The host keeps playing to them
+// itself; the controller never carries their audio.
+void Controller::tellHostAudio(bool always) {
+    std::vector<std::pair<uint64_t, uint8_t>> now;
+    if (mRadioOn) {
+        for (const auto& device : mPaired) {
+            const uint8_t profiles = audioProfiles(device.classOfDevice);
+            if (device.connected && device.classic && profiles != 0 && now.size() < kMaxHostAudio) {
+                now.emplace_back(device.address, profiles);
+            }
+        }
+    }
+    if (!always && now == mHostAudio) return;
+    mHostAudio = now;
+    Bytes out{op::DSA_HOST_AUDIO, static_cast<uint8_t>(now.size())};
+    for (const auto& [address, profiles] : now) {
+        // The address in the order it is printed, as Android's getRemoteDevice takes it.
+        for (int shift = 40; shift >= 0; shift -= 8) out.push_back(static_cast<uint8_t>(address >> shift));
+        out.push_back(profiles);
+    }
+    event(kVendorSpecificEvent, out);
 }
 
 // ---- This side as a client of the stack's GATT server ----
@@ -350,23 +442,6 @@ void Controller::clientNext(Link& link) {
                 sendL2cap(link, kAttCid, pdu);
                 link.clientOps.pop_front();
                 continue;
-            case ClientOp::Kind::Services:
-                pdu = {kAttReadByGroupType};
-                put16(pdu, next.handle);
-                put16(pdu, next.end);
-                put16(pdu, next.groupType);
-                break;
-            case ClientOp::Kind::Characteristics:
-                pdu = {kAttReadByType};
-                put16(pdu, next.handle);
-                put16(pdu, next.end);
-                put16(pdu, kCharacteristic);
-                break;
-            case ClientOp::Kind::Descriptors:
-                pdu = {kAttFindInformation};
-                put16(pdu, next.handle);
-                put16(pdu, next.end);
-                break;
         }
         link.clientBusy = true;
         sendL2cap(link, kAttCid, pdu);
@@ -387,7 +462,7 @@ void Controller::clientAnswer(Link& link, const Bytes& pdu) {
     switch (asked.kind) {
         case ClientOp::Kind::Mtu:
             if (opcode == kAttMtuResponse && pdu.size() >= 3) {
-                link.attMtu = std::clamp<uint16_t>(std::min(asked.offset, le16(pdu, 1)), 23, kDiscoveryMtu);
+                link.attMtu = std::clamp<uint16_t>(std::min(asked.offset, le16(pdu, 1)), 23, kCentralMtu);
             }
             break;
         case ClientOp::Kind::Read:
@@ -421,129 +496,6 @@ void Controller::clientAnswer(Link& link, const Bytes& pdu) {
             break;
         case ClientOp::Kind::Command:
             break;
-        case ClientOp::Kind::Services: {
-            uint32_t last = 0;
-            if (opcode == kAttReadByGroupTypeResponse && pdu.size() >= 2) {
-                const size_t size = pdu[1];
-                for (size_t at = 2; size >= 6 && at + size <= pdu.size(); at += size) {
-                    v1::BluetoothGattAttribute attribute;
-                    attribute.set_handle(le16(pdu, at));
-                    attribute.set_end_handle(le16(pdu, at + 2));
-                    attribute.set_kind(asked.groupType == kPrimaryService
-                                           ? v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE
-                                           : v1::BLUETOOTH_GATT_KIND_SECONDARY_SERVICE);
-                    attribute.set_uuid(protocolUuid(Bytes(pdu.begin() + static_cast<ptrdiff_t>(at + 4),
-                                                          pdu.begin() + static_cast<ptrdiff_t>(at + size))));
-                    last = std::max(last, attribute.end_handle());
-                    mReading.push_back(attribute);
-                }
-            }
-            if (opcode == kAttReadByGroupTypeResponse && last != 0 && last < 0xFFFF) {
-                ClientOp more = asked;
-                more.handle = static_cast<uint16_t>(last + 1);
-                link.clientOps.push_front(more);
-            } else if (asked.groupType == kPrimaryService) {
-                ClientOp secondary = asked;
-                secondary.handle = 1;
-                secondary.groupType = kSecondaryService;
-                link.clientOps.push_front(secondary);
-            } else {
-                // Every service is known: their characteristics next.
-                for (const auto& service : mReading) {
-                    if (service.handle() >= service.end_handle()) continue;
-                    ClientOp characteristics;
-                    characteristics.kind = ClientOp::Kind::Characteristics;
-                    characteristics.handle = static_cast<uint16_t>(service.handle() + 1);
-                    characteristics.end = static_cast<uint16_t>(service.end_handle());
-                    link.clientOps.push_back(characteristics);
-                }
-                if (link.clientOps.empty()) {
-                    discoveryDone(link);
-                    return;
-                }
-            }
-            break;
-        }
-        case ClientOp::Kind::Characteristics: {
-            uint32_t last = 0;
-            if (opcode == kAttReadByTypeResponse && pdu.size() >= 2) {
-                const size_t size = pdu[1];
-                for (size_t at = 2; size >= 7 && at + size <= pdu.size(); at += size) {
-                    v1::BluetoothGattAttribute attribute;
-                    attribute.set_handle(le16(pdu, at));
-                    attribute.set_kind(v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC);
-                    attribute.set_properties(pdu[at + 2]);
-                    attribute.set_value_handle(le16(pdu, at + 3));
-                    attribute.set_uuid(protocolUuid(Bytes(pdu.begin() + static_cast<ptrdiff_t>(at + 5),
-                                                          pdu.begin() + static_cast<ptrdiff_t>(at + size))));
-                    last = std::max(last, attribute.value_handle());
-                    mReading.push_back(attribute);
-                }
-            }
-            if (opcode == kAttReadByTypeResponse && last != 0 && last < asked.end) {
-                ClientOp more = asked;
-                more.handle = static_cast<uint16_t>(last + 1);
-                link.clientOps.push_front(more);
-            }
-            const bool characteristicsLeft = std::any_of(
-                link.clientOps.begin(), link.clientOps.end(),
-                [](const ClientOp& op) { return op.kind == ClientOp::Kind::Characteristics; });
-            if (!characteristicsLeft) {
-                // Every characteristic is known: the descriptors between each value and the
-                // next declaration (or the service's end) next.
-                std::vector<v1::BluetoothGattAttribute> sorted = mReading;
-                std::sort(sorted.begin(), sorted.end(),
-                          [](const auto& a, const auto& b) { return a.handle() < b.handle(); });
-                uint32_t serviceEnd = 0;
-                for (size_t i = 0; i < sorted.size(); ++i) {
-                    const auto& attribute = sorted[i];
-                    if (attribute.kind() != v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC) {
-                        serviceEnd = attribute.end_handle();
-                        continue;
-                    }
-                    uint32_t end = serviceEnd;
-                    if (i + 1 < sorted.size() && sorted[i + 1].handle() <= serviceEnd) {
-                        end = sorted[i + 1].handle() - 1;
-                    }
-                    if (attribute.value_handle() >= end) continue;
-                    ClientOp descriptors;
-                    descriptors.kind = ClientOp::Kind::Descriptors;
-                    descriptors.handle = static_cast<uint16_t>(attribute.value_handle() + 1);
-                    descriptors.end = static_cast<uint16_t>(end);
-                    link.clientOps.push_back(descriptors);
-                }
-                if (link.clientOps.empty()) {
-                    discoveryDone(link);
-                    return;
-                }
-            }
-            break;
-        }
-        case ClientOp::Kind::Descriptors: {
-            uint32_t last = 0;
-            if (opcode == kAttFindInformationResponse && pdu.size() >= 2) {
-                const size_t size = pdu[1] == 1 ? 4 : 18;
-                for (size_t at = 2; at + size <= pdu.size(); at += size) {
-                    v1::BluetoothGattAttribute attribute;
-                    attribute.set_handle(le16(pdu, at));
-                    attribute.set_kind(v1::BLUETOOTH_GATT_KIND_DESCRIPTOR);
-                    attribute.set_uuid(protocolUuid(Bytes(pdu.begin() + static_cast<ptrdiff_t>(at + 2),
-                                                          pdu.begin() + static_cast<ptrdiff_t>(at + size))));
-                    last = std::max(last, attribute.handle());
-                    mReading.push_back(attribute);
-                }
-            }
-            if (opcode == kAttFindInformationResponse && last != 0 && last < asked.end) {
-                ClientOp more = asked;
-                more.handle = static_cast<uint16_t>(last + 1);
-                link.clientOps.push_front(more);
-            }
-            if (link.clientOps.empty()) {
-                discoveryDone(link);
-                return;
-            }
-            break;
-        }
     }
     Link* still = this->link(handle);
     if (still != nullptr) clientNext(*still);
@@ -572,15 +524,15 @@ void Controller::centralRequest(const v1::BluetoothCentralRequest& request) {
     const uint64_t central = request.central() & 0xFFFF'FFFF'FFFFull;
     Link* found = nullptr;
     for (auto& [handle, link] : mLinks) {
-        if (link.peripheral && !link.discovery && link.address == central) found = &link;
+        if (link.peripheral && link.address == central) found = &link;
     }
     if (found == nullptr) {
         const uint8_t type = request.central_type() == v1::BLUETOOTH_ADDRESS_TYPE_RANDOM ? 1 : 0;
-        found = &peripheralLink(central, type, false);
+        found = &peripheralLink(central, type);
         // The central's MTU, as the host agreed it: the app's onMtuChanged hears it.
         ClientOp mtu;
         mtu.kind = ClientOp::Kind::Mtu;
-        mtu.offset = static_cast<uint16_t>(std::clamp<uint32_t>(request.mtu(), 23, kDiscoveryMtu));
+        mtu.offset = static_cast<uint16_t>(std::clamp<uint32_t>(request.mtu(), 23, kCentralMtu));
         found->clientOps.push_back(mtu);
     }
     Link& link = *found;
@@ -629,18 +581,20 @@ void Controller::centralRequest(const v1::BluetoothCentralRequest& request) {
             clientAsk(link, op);
             return;
         case v1::BLUETOOTH_CENTRAL_REQUEST_KIND_SUBSCRIBE: {
-            // The characteristic's client configuration, as the database was read.
+            // The characteristic's client configuration, as the stack declared it.
             uint16_t configuration = 0;
-            bool after = false;
-            for (const auto& attribute : mServed) {
-                if (attribute.kind() == v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC) {
-                    after = attribute.value_handle() == handle;
-                } else if (attribute.kind() != v1::BLUETOOTH_GATT_KIND_DESCRIPTOR) {
-                    after = false;
-                } else if (after && shortUuid(attribute.uuid()) == kClientConfiguration) {
-                    configuration = static_cast<uint16_t>(attribute.handle());
-                    break;
+            for (const auto& [start, service] : mServed) {
+                bool after = false;
+                for (const auto& attribute : service) {
+                    if (attribute.kind() == v1::BLUETOOTH_GATT_KIND_CHARACTERISTIC) {
+                        after = attribute.value_handle() == handle;
+                    } else if (after && attribute.kind() == v1::BLUETOOTH_GATT_KIND_DESCRIPTOR &&
+                               shortUuid(attribute.uuid()) == kClientConfiguration) {
+                        configuration = static_cast<uint16_t>(attribute.handle());
+                        break;
+                    }
                 }
+                if (configuration != 0) break;
             }
             if (configuration == 0) {
                 answerCentral(id, kAttributeNotFound, {});
@@ -661,7 +615,7 @@ void Controller::centralRequest(const v1::BluetoothCentralRequest& request) {
 void Controller::centralGone(uint64_t central) {
     const uint64_t address = central & 0xFFFF'FFFF'FFFFull;
     for (auto& [handle, link] : mLinks) {
-        if (link.peripheral && !link.discovery && link.address == address) {
+        if (link.peripheral && link.address == address) {
             dropLink(handle, kRemoteUserTerminated, true);
             return;
         }
@@ -670,7 +624,7 @@ void Controller::centralGone(uint64_t central) {
 
 // The stack notified or indicated a value to a central: the host sends it on.
 void Controller::serverValue(Link& link, const Bytes& pdu) {
-    if (pdu.size() < 3 || link.discovery) return;
+    if (pdu.size() < 3) return;
     const bool indication = pdu[0] == kAttIndication;
     const uint32_t id = mNextNotify++;
     if (mNextNotify == 0) mNextNotify = 1;

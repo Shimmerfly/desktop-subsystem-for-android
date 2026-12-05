@@ -104,7 +104,7 @@ struct Smp {
 };
 
 // Something this side asks of the stack's GATT server, over a link where it plays a remote
-// central: a central's request the host passed on, or a step of reading the database.
+// central that connected through the host: that central's request the host passed on.
 struct ClientOp {
     enum class Kind {
         Mtu,
@@ -113,17 +113,23 @@ struct ClientOp {
         Prepare,
         Execute,
         Command,
-        Services,
-        Characteristics,
-        Descriptors,
     };
     Kind kind = Kind::Read;
     uint32_t requestId = 0;  // the host's request it answers, or 0
-    uint16_t handle = 0;     // the attribute; for discovery, where the range starts
-    uint16_t end = 0;        // for discovery, where the range ends
+    uint16_t handle = 0;     // the attribute
     uint16_t offset = 0;
-    uint16_t groupType = 0;  // for Services: 0x2800 or 0x2801
     Bytes value;
+};
+
+// An element of a service of the stack's GATT server, as the stack's Bluetooth app hands it
+// over (DSA_GATT_SERVICE): its type (0 primary service, 1 secondary, 2 included, 3
+// characteristic, 4 descriptor), its handle (a characteristic's value handle), its properties
+// and its UUID as the protocol carries one.
+struct ServedElement {
+    uint8_t type = 0;
+    uint16_t handle = 0;
+    uint8_t properties = 0;
+    std::string uuid;
 };
 
 // One of the stack's advertising sets, as its commands set it.
@@ -142,9 +148,8 @@ struct Link {
     uint64_t address = 0;
     bool le = false;
     // LE: the stack is the peripheral, and this side plays a remote central that connected
-    // to it through the host; `discovery` for the link that reads the stack's database.
+    // to it through the host.
     bool peripheral = false;
-    bool discovery = false;
     std::deque<ClientOp> clientOps;  // what this side asks of the stack, one at a time
     bool clientBusy = false;
     uint32_t indicationRequest = 0;  // the host's notify request an indication waits on
@@ -200,9 +205,6 @@ class Controller {
     // The advertising sets the controller offers through Android's multi-advertising, as a
     // phone's controller does; the stack keeps one for itself.
     static constexpr uint8_t kAdvertisingSets = 16;
-    // The address of the remote central that reads the stack's GATT database (a static random
-    // address no device has).
-    static constexpr uint64_t kDiscoveryCentral = 0xC0D5'A0D1'5C00ull;
     static constexpr uint16_t kAclBufferLength = 1021;
     static constexpr uint16_t kLeBufferLength = 251;
     static constexpr uint8_t kBuffers = 16;
@@ -308,14 +310,18 @@ class Controller {
     void rfcommFlush(Link& link, Dlc& dlc);
     void closeDlc(Link& link, uint8_t dlci, bool tellHost);
 
-    // The peripheral role (peripheral.cpp): advertising sets, reading the stack's database
-    // over a link of this side's own, and remote centrals' requests made of the stack.
+    // The peripheral role (peripheral.cpp): advertising sets, the stack's GATT server database
+    // as its Bluetooth app hands it over, and remote centrals' requests made of the stack.
     void advertisingCommand(uint16_t opcode, Reader& in);
     void multiAdvertising(Reader& in);
     void setChanged(uint8_t set, bool was);
     void tellAdvertise(uint8_t set);
-    void discover();
-    void discoveryDone(Link& link);
+    void gattService(const Bytes& params);
+    void tellServe();
+    void clearServed();
+    // The audio devices the host has connected, for the stack's Bluetooth app; `always` sends
+    // the list even when it did not change (after the stack resets its controller).
+    void tellHostAudio(bool always);
     void clientNext(Link& link);
     void clientAsk(Link& link, ClientOp op);
     void clientAnswer(Link& link, const Bytes& pdu);
@@ -323,7 +329,7 @@ class Controller {
     void centralGone(uint64_t central);
     void serverNotified(const v1::BluetoothServerNotified& notified);
     void serverValue(Link& link, const Bytes& pdu);
-    Link& peripheralLink(uint64_t address, uint8_t type, bool discovery);
+    Link& peripheralLink(uint64_t address, uint8_t type);
     void answerCentral(uint32_t requestId, uint8_t attError, const Bytes& value);
     void tellBusy();
 
@@ -371,16 +377,17 @@ class Controller {
     std::set<std::pair<uint8_t, uint64_t>> mAcceptList;
 
     // The peripheral role. The host can advertise and serve GATT; the stack drives Android's
-    // multi-advertising; its sets; the database it serves, as last read; the sets waiting for
-    // the database to be read; the host's notify requests an indication waits on.
+    // multi-advertising; its sets; the services of its GATT server's database, by their first
+    // handle, as the protocol carries them, and the parts of the one being handed over; the
+    // host's notify requests an indication waits on.
     bool mPeripheral = false;
     bool mMultiAdvertising = false;
     std::map<uint8_t, AdvertisingSet> mSets;
-    std::vector<v1::BluetoothGattAttribute> mServed;
-    std::vector<v1::BluetoothGattAttribute> mReading;
-    std::set<uint8_t> mAfterDiscovery;
-    bool mDiscovering = false;
+    std::map<uint16_t, std::vector<v1::BluetoothGattAttribute>> mServed;
+    std::vector<ServedElement> mServing;
     uint32_t mNextNotify = 1;
+    // The host's connected audio devices and their profiles, as the stack was last told.
+    std::vector<std::pair<uint64_t, uint8_t>> mHostAudio;
     bool mBusyTold = false;
 
     // Connections, by handle; requests waiting for the host, by request number.

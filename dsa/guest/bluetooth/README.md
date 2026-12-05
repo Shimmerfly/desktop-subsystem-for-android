@@ -63,11 +63,18 @@ Over each connection the controller plays the remote device's side of what the s
 - RFCOMM opens each channel as an RFCOMM connection on the host, with credit-based flow
   control towards the stack.
 - In the peripheral role the controller plays the remote central instead. The stack's GATT
-  server database never crosses HCI, so before a connectable advertising set goes on the air
-  the controller connects to the stack as a central of its own, reads the database with ATT
-  (services, characteristics, descriptors), lets the link go, and gives the host the database
-  with the stack's own handles. Each real central's request comes back from the host and is
-  made of the stack over a connection of that central's own (`src/peripheral.cpp`).
+  server database never crosses HCI by itself, so the image's Bluetooth app
+  (`dsa/apps/bluetooth`) hands each service to the controller as the stack adds it, with the
+  stack's own handles, and names each one the stack deletes, over a vendor command
+  (`DSA_GATT_SERVICE`, OCF `0x3A0`). The controller gives the host the whole database each time
+  it changes, and the host publishes it at once, whether or not an app advertises. Nothing
+  connects to the stack to learn the database, so apps see only real centrals. Each real
+  central's request comes back from the host and is made of the stack over a connection of that
+  central's own (`src/peripheral.cpp`).
+- The audio devices the host has connected over BR/EDR (headphones, a headset, a speaker, by
+  their Class of Device) are listed to the stack's Bluetooth app in a vendor event
+  (`DSA_HOST_AUDIO`, `0xA0`) after each reset and whenever they change, and apps see them
+  connected over A2DP and the headset profile. The host keeps their audio.
 - A connection the stack waits for (an app's `autoConnect`, the accept list) is asked of the
   host once for each device: the host waits on its own reconnection event until the device
   comes or the stack cancels, so nothing is tried again on a timer.
@@ -82,9 +89,12 @@ Nothing of Bluetooth runs in the guest while no app uses it:
 
 1. The agent turns Android's adapter on while an app that uses Bluetooth (one granted
    `BLUETOOTH_CONNECT` or `BLUETOOTH_SCAN`, or an older app that declares `BLUETOOTH`) has a
-   window open, works without one (Android's importance listener says its foreground service
-   or job runs), or has a companion device association, or while this HAL says the stack holds
-   something for an app, and the host says its radio is on. It goes off 30 seconds after the
+   window open, runs a foreground service of the connected device type without one (the
+   activity manager's process observer gives each process's foreground service types; a music
+   player's or Google Play services' other services do not count), or has a companion device
+   association, or while this HAL says the stack holds something for an app (which is how a
+   JobScheduler job holds Bluetooth: a scan, a connection, an advertisement), and the host says
+   its radio is on. It goes off 30 seconds after the
    last such use ends. Every one of these comes from Android's own events.
 2. While the adapter is off, the Bluetooth app (`com.android.bluetooth`) is not running, and
    neither is this HAL: it is a lazy service, which servicemanager starts when the stack asks

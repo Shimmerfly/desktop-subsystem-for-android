@@ -1261,6 +1261,40 @@ fn central_asks(
 }
 
 #[test]
+fn fr26_bluetooth_a_gatt_server_is_published_without_advertising() {
+    // An app opens a GATT server and adds a service, and advertises nothing: a central that is
+    // connected already (a watch the phone connected to) still finds it, as on a phone.
+    let fake = Fake::default();
+    let (mut bridge, mut seen) = running(&fake);
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: heart_rate_database(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.len() == 1
+    });
+    assert!(fake.world().advertised.is_empty());
+    let (read, _answer) = central_asks(
+        &mut bridge,
+        &mut seen,
+        &fake,
+        42,
+        CentralAsk::Read { offset: 0 },
+    );
+    assert_eq!((read.central, read.handle), (PHONE, 42));
+    // The app closes its server: the database goes.
+    seen.extend(
+        bridge.from_guest(Body::BluetoothServe(control::BluetoothServe {
+            attributes: Vec::new(),
+        })),
+    );
+    until_world(&mut bridge, &mut seen, &fake, |world| {
+        world.served.is_empty()
+    });
+}
+
+#[test]
 fn fr26_an_app_can_advertise_and_serve_gatt() {
     let fake = Fake::default();
     let (mut bridge, mut seen) = running(&fake);

@@ -220,7 +220,6 @@ bool Controller::busy() const {
         if (set.enabled) return true;
     }
     for (const auto& [handle, link] : mLinks) {
-        if (link.discovery) continue;
         // Over LE every connection is an app's; over BR/EDR one is while an app's RFCOMM
         // socket is open on it (the stack's own profile connections are not).
         if (link.le) return true;
@@ -275,10 +274,10 @@ void Controller::close() {
     mInquiry = false;
     mInitiating = Initiating{};
     mSets.clear();
+    // The host takes the database down as it hears the stack stopped.
     mServed.clear();
-    mReading.clear();
-    mAfterDiscovery.clear();
-    mDiscovering = false;
+    mServing.clear();
+    mHostAudio.clear();
     mMultiAdvertising = false;
     if (mOpen) {
         sendScan();
@@ -337,17 +336,11 @@ void Controller::dropLink(uint16_t handle, uint8_t reason, bool tell) {
         it = it->second.handle == handle ? mPending.erase(it) : std::next(it);
     }
     // A central's requests the stack never answered are answered for it, so the host does
-    // not keep them; a database being read ends with what was read.
+    // not keep them.
     for (const ClientOp& op : found->clientOps) {
         if (op.requestId != 0) answerCentral(op.requestId, 0x0E, {});
     }
-    const bool discovery = found->discovery;
     mLinks.erase(handle);
-    if (discovery && mDiscovering) {
-        mDiscovering = false;
-        for (uint8_t set : mAfterDiscovery) tellAdvertise(set);
-        mAfterDiscovery.clear();
-    }
     if (tell) {
         Bytes out;
         put8(out, kSuccess);
@@ -514,6 +507,10 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
             mScanEnable = 0;
             if (scanning) sendScan();
             complete(opcode, {kSuccess});
+            // The stack starts anew: its GATT server has no services yet, and its Bluetooth app
+            // hears which audio devices the host has connected.
+            clearServed();
+            tellHostAudio(true);
             return;
         }
         case op::READ_LOCAL_NAME: {
@@ -618,6 +615,9 @@ void Controller::command(const Bytes& packet, int64_t nowMs) {
         }
         case op::LE_MULTI_ADVT:
             multiAdvertising(params);
+            return;
+        case op::DSA_GATT_SERVICE:
+            gattService(Bytes(packet.begin() + 3, packet.begin() + 3 + length));
             return;
         case op::LE_SET_ADVERTISING_PARAMETERS:
         case op::LE_SET_ADVERTISING_DATA:
@@ -1412,17 +1412,20 @@ void Controller::adapter(const v1::HostBluetoothAdapter& state, int64_t nowMs) {
         for (const auto& [id, target] : mInitiating.waiting) mPending.erase(id);
         mInitiating.waiting.clear();
         mInitiating.failed.clear();
-        mDiscovering = false;
     }
     if (!wasOn && mRadioOn) {
         if (mLeScan || mInquiry) sendScan();
         initiate(nowMs);
-        // What the stack advertises goes on the air again.
+        // The database the stack serves is published again, before what it advertises goes on
+        // the air again.
+        if (!mServed.empty()) tellServe();
         for (const auto& [number, set] : mSets) {
             if (set.enabled) tellAdvertise(number);
         }
     }
     mirrorHostConnections();
+    // The stack's Bluetooth app hears of the host's audio devices as they come and go.
+    if (mOpen) tellHostAudio(false);
 }
 
 void Controller::advertisement(const v1::BluetoothAdvertisement& heard, int64_t nowMs) {

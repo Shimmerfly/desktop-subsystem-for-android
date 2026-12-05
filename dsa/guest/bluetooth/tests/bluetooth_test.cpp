@@ -633,17 +633,43 @@ Sent stackAnswers(Controller& controller, uint16_t handle, const Bytes& pdu) {
     return take(controller);
 }
 
-Bytes attError(uint8_t request, uint16_t handle, uint8_t code) {
-    Bytes out{0x01, request};
-    put16(out, handle);
-    put8(out, code);
-    return out;
-}
-
 Bytes multiAdvertising(uint8_t sub, const Bytes& body) {
     Bytes params{sub};
     putBytes(params, body);
     return command(op::LE_MULTI_ADVT, params);
+}
+
+// An element of a GATT service as the stack's Bluetooth app hands it over: type, handle,
+// properties, permissions (read and write), UUID.
+Bytes serviceElement(uint8_t type, uint16_t handle, uint8_t properties, uint16_t uuid) {
+    Bytes out{type};
+    put16(out, handle);
+    put8(out, properties);
+    put16(out, 0x0011);
+    const std::string printed = uuidMessage(uuid);
+    out.insert(out.end(), printed.begin(), printed.end());
+    return out;
+}
+
+// DSA_GATT_SERVICE's parameters: `what` (1 a part, 2 the last part), then the elements.
+Bytes serviceCommand(uint8_t what, const std::vector<Bytes>& elements) {
+    Bytes out{what};
+    for (const Bytes& element : elements) putBytes(out, element);
+    return out;
+}
+
+// The heart rate service, as the stack numbered it, whole in one command.
+Bytes heartRateService() {
+    return serviceCommand(0x02, {serviceElement(0, 40, 0, 0x180D), serviceElement(3, 42, 0x10, 0x2A37),
+                                 serviceElement(4, 43, 0, 0x2902), serviceElement(3, 45, 0x02, 0x2A38)});
+}
+
+std::vector<uint32_t> servedHandles(const Sent& sent) {
+    std::vector<uint32_t> handles;
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    if (serve == nullptr) return {0xFFFFFFFF};
+    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
+    return handles;
 }
 
 }  // namespace
@@ -701,7 +727,31 @@ TEST(fr26_an_app_can_advertise_and_serve_gatt) {
     EXPECT_TRUE(capabilities.has_value() && (*capabilities)[0] == 0x00 &&
                 (*capabilities)[1] == Controller::kAdvertisingSets);
 
-    // An app advertises set 1, connectable, with the heart rate service.
+    // An app adds the heart rate service. The stack's Bluetooth app hands it to the controller
+    // as the stack adds it: the service at 40, the measurement (value 42) with its client
+    // configuration at 43, and the body sensor location (value 45).
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    Sent sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x00}));
+    // The host publishes it at once, with the stack's handles, and nothing connects to the
+    // stack to learn it.
+    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
+    EXPECT_TRUE(serve != nullptr);
+    if (serve == nullptr) return;
+    std::vector<uint32_t> handles;
+    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
+    EXPECT_TRUE((handles == std::vector<uint32_t>{40, 41, 43, 44}));
+    const auto& service = serve->bluetooth_serve().attributes(0);
+    EXPECT_EQ(service.kind(), v1::BLUETOOTH_GATT_KIND_PRIMARY_SERVICE);
+    EXPECT_EQ(service.end_handle(), 45u);
+    EXPECT_EQ(service.uuid(), uuidMessage(0x180D));
+    EXPECT_EQ(serve->bluetooth_serve().attributes(1).value_handle(), 42u);
+    EXPECT_EQ(serve->bluetooth_serve().attributes(1).properties(), 0x10u);
+    EXPECT_EQ(serve->bluetooth_serve().attributes(2).uuid(), uuidMessage(0x2902));
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x01).has_value());
+    EXPECT_EQ(controller.linkCount(), 0u);
+
+    // It advertises set 1, connectable, with the heart rate service: on the air at once.
     Bytes parameters;
     put16(parameters, 0xA0);
     put16(parameters, 0xA0);
@@ -718,43 +768,8 @@ TEST(fr26_an_app_can_advertise_and_serve_gatt) {
     controller.command(multiAdvertising(0x02, setData), 0);
     controller.take();
     controller.command(multiAdvertising(0x05, Bytes{1, 1}), 0);
-    Sent sent = take(controller);
-
-    // Before it goes on the air the controller reads the stack's database, as a central of
-    // its own.
-    const auto link = eventOf(sent, 0x3E, 0x01);
-    EXPECT_TRUE(link.has_value());
-    if (!link) return;
-    EXPECT_EQ((*link)[4], 0x01);  // the stack is the peripheral
-    const uint16_t discovery = handleOf(*link);
-    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
-    EXPECT_EQ(lastAtt(sent)[0], 0x02);  // MTU
-    sent = stackAnswers(controller, discovery, Bytes{0x03, 0x05, 0x02});
-    EXPECT_EQ(lastAtt(sent)[0], 0x10);  // primary services
-    // The stack's GAP service, then the app's heart rate service.
-    sent = stackAnswers(controller, discovery,
-                        Bytes{0x11, 6, 1, 0, 5, 0, 0x00, 0x18, 40, 0, 45, 0, 0x0D, 0x18});
-    sent = stackAnswers(controller, discovery, attError(0x10, 46, 0x0A));
-    sent = stackAnswers(controller, discovery, attError(0x10, 1, 0x0A));  // no secondary ones
-    EXPECT_EQ(lastAtt(sent)[0], 0x08);  // characteristics of the GAP service
-    sent = stackAnswers(controller, discovery, Bytes{0x09, 7, 2, 0, 0x02, 3, 0, 0x00, 0x2A});
-    sent = stackAnswers(controller, discovery, attError(0x08, 4, 0x0A));
-    EXPECT_EQ(lastAtt(sent)[0], 0x08);  // and of the heart rate service
-    sent = stackAnswers(controller, discovery,
-                        Bytes{0x09, 7, 41, 0, 0x10, 42, 0, 0x37, 0x2A, 44, 0, 0x08, 45, 0, 0x39, 0x2A});
-    EXPECT_EQ(lastAtt(sent)[0], 0x04);  // descriptors
-    sent = stackAnswers(controller, discovery, attError(0x04, 4, 0x0A));
-    EXPECT_EQ(lastAtt(sent)[0], 0x04);
-    sent = stackAnswers(controller, discovery, Bytes{0x05, 1, 43, 0, 0x02, 0x29});
-
-    // The host gets the app's database with the stack's handles, and then the advertisement.
-    const v1::Envelope* serve = hostOf(sent, v1::Envelope::kBluetoothServe);
-    EXPECT_TRUE(serve != nullptr);
-    if (serve == nullptr) return;
-    std::vector<uint32_t> handles;
-    for (const auto& attribute : serve->bluetooth_serve().attributes()) handles.push_back(attribute.handle());
-    EXPECT_TRUE((handles == std::vector<uint32_t>{40, 41, 43, 44}));
-    EXPECT_TRUE(eventOf(sent, 0x05).has_value());  // the reading link goes
+    sent = take(controller);
+    EXPECT_TRUE(!eventOf(sent, 0x3E, 0x01).has_value());
     const v1::Envelope* advertise = hostOf(sent, v1::Envelope::kBluetoothAdvertise);
     EXPECT_TRUE(advertise != nullptr);
     if (advertise == nullptr) return;
@@ -868,4 +883,87 @@ int main(int argc, char** argv) {
     }
     gProtocolDir = argv[1];
     return ::dsa::test::runAll();
+}
+
+TEST(fr26_bluetooth_a_gatt_server_is_published_without_advertising) {
+    Controller controller = startedAsPeripheral();
+    // A service of thirteen elements comes in two parts; the host hears of it once whole.
+    std::vector<Bytes> elements{serviceElement(0, 1, 0, 0x180F)};
+    for (uint16_t i = 0; i < 12; ++i) elements.push_back(serviceElement(3, static_cast<uint16_t>(3 + 2 * i), 0x02, 0x2A19));
+    controller.command(command(op::DSA_GATT_SERVICE,
+                               serviceCommand(0x01, std::vector<Bytes>(elements.begin(), elements.begin() + 11))), 0);
+    Sent sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x00}));
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothServe) == nullptr);
+    controller.command(command(op::DSA_GATT_SERVICE,
+                               serviceCommand(0x02, std::vector<Bytes>(elements.begin() + 11, elements.end()))), 0);
+    sent = take(controller);
+    EXPECT_EQ(servedHandles(sent).size(), 13u);
+    // No app advertises: the database is published all the same, and nothing is on the air.
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothAdvertise) == nullptr);
+
+    // A second service joins it, in handle order.
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    std::vector<uint32_t> handles = servedHandles(take(controller));
+    EXPECT_EQ(handles.size(), 17u);
+    EXPECT_EQ(handles.front(), 1u);
+    EXPECT_EQ(handles[13], 40u);
+
+    // The app removes the first: the host keeps the other.
+    Bytes removed{0x03};
+    put16(removed, 1);
+    controller.command(command(op::DSA_GATT_SERVICE, removed), 0);
+    EXPECT_TRUE((servedHandles(take(controller)) == std::vector<uint32_t>{40, 41, 43, 44}));
+
+    // A service whose first element is no service is refused, and the database stays.
+    controller.command(command(op::DSA_GATT_SERVICE, serviceCommand(0x02, {serviceElement(3, 60, 0x02, 0x2A19)})), 0);
+    sent = take(controller);
+    EXPECT_TRUE((completed(sent, op::DSA_GATT_SERVICE) == Bytes{0x12}));
+    EXPECT_TRUE(hostOf(sent, v1::Envelope::kBluetoothServe) == nullptr);
+
+    // The stack starts anew: its GATT server is empty, and the host takes the database down.
+    controller.command(command(op::RESET), 0);
+    EXPECT_TRUE(servedHandles(take(controller)).empty());
+}
+
+TEST(nfr3_a_served_database_wakes_nothing) {
+    Controller controller = startedAsPeripheral();
+    controller.command(command(op::DSA_GATT_SERVICE, heartRateService()), 0);
+    controller.take();
+    // Publishing waits on nothing: no timer runs for it, idle or not.
+    EXPECT_EQ(controller.nextDeadline(), -1);
+    EXPECT_TRUE(!controller.busy());
+}
+
+TEST(fr26_the_hosts_connected_audio_devices_show_as_connected) {
+    Controller controller = started();
+    // The host connects its headphones (an audio and video device that renders audio).
+    v1::Envelope adapter = adapterOn();
+    adapter.mutable_host_bluetooth_adapter()->mutable_paired(0)->set_connected(true);
+    controller.hostMessage(adapter, 0);
+    Sent sent = take(controller);
+    const auto listed = eventOf(sent, 0xFF);
+    EXPECT_TRUE(listed.has_value());
+    if (!listed) return;
+    // DSA_HOST_AUDIO, one device: its address as printed, then A2DP.
+    EXPECT_TRUE((*listed == Bytes{op::DSA_HOST_AUDIO, 1, 0x00, 0x1A, 0x7D, 0xDA, 0x71, 0x13, 0x01}));
+    // Nothing changed: nothing is sent again.
+    controller.hostMessage(adapter, 0);
+    EXPECT_TRUE(!eventOf(take(controller), 0xFF).has_value());
+    // The stack resets its controller: its Bluetooth app hears the list again.
+    controller.command(command(op::RESET), 0);
+    sent = take(controller);
+    EXPECT_TRUE(eventOf(sent, 0xFF).has_value());
+    // The host lets them go: the list is empty.
+    controller.hostMessage(adapterOn(), 0);
+    const auto empty = eventOf(take(controller), 0xFF);
+    EXPECT_TRUE(empty.has_value() && (*empty == Bytes{op::DSA_HOST_AUDIO, 0}));
+    // A headset says it takes calls too: A2DP and the headset profile.
+    adapter = adapterOn();
+    auto* headset = adapter.mutable_host_bluetooth_adapter()->mutable_paired(0);
+    headset->set_connected(true);
+    headset->set_class_of_device(0x240404);
+    controller.hostMessage(adapter, 0);
+    const auto both = eventOf(take(controller), 0xFF);
+    EXPECT_TRUE(both.has_value() && both->size() == 9 && (*both)[8] == 0x03);
 }

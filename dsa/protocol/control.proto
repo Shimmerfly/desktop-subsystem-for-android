@@ -2499,11 +2499,11 @@ message BluetoothName {
 
 // The low energy peripheral role: an app advertises (BluetoothLeAdvertiser) and serves GATT
 // (BluetoothGattServer) through the host's adapter. The HAL sees both as the stack drives its
-// controller: the advertisement as HCI commands, and the GATT server's database by reading it
-// over a link of its own, as a client would. The host advertises and publishes the database
-// with its own Bluetooth, and every request a remote central makes of it comes back to the
-// stack as that central's own requests over a connection of its own, so the app's callbacks
-// name the central that made them.
+// controller: the advertisement as HCI commands, and the GATT server's database as the image's
+// Bluetooth app hands each service over while the stack adds it (a vendor-specific HCI
+// command). The host advertises and publishes the database with its own Bluetooth, and every
+// request a remote central makes of it comes back to the stack as that central's own requests
+// over a connection of its own, so the app's callbacks name the central that made them.
 
 // Guest to host, from the HAL: what one of the stack's advertising sets advertises now. `on`
 // false stops that set. Each set advertises on its own, as on a phone's controller.
@@ -2523,8 +2523,9 @@ message BluetoothAdvertise {
 
 // Guest to host, from the HAL: the database of the stack's GATT server, the services apps
 // added, in handle order, with the stack's own handles (a characteristic's `value_handle`, a
-// descriptor's handle). The stack's own GAP and GATT services are left out; the host has its
-// own. Empty: no app serves GATT.
+// descriptor's handle). Sent whenever an app adds or removes a service, whether or not it
+// advertises: the host publishes it at once. The stack's own GAP and GATT services are not in
+// it; the host has its own. Empty: no app serves GATT.
 message BluetoothServe {
   repeated BluetoothGattAttribute attributes = 1;
 }
