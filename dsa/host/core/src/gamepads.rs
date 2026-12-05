@@ -11,15 +11,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
-use dsa_transport::{Connector, Stop};
+use dsa_transport::{Closer, Connector, Stop};
 
-use crate::host_api::HostApiClient;
+use crate::host_api::GamepadStream;
+use crate::host_api::{ClientError, GamepadSender, HostApiClient};
 
 /// The most controllers the guest is shown at once. XInput has four; this leaves room for
 /// another kind of controller beside them.
@@ -504,7 +505,7 @@ impl GamepadTable {
     }
 }
 
-/// Reads the host's controllers for [`follow`], and runs their motors.
+/// Reads the host's controllers for [`hear`], and runs their motors.
 pub trait GamepadSource {
     /// The controllers connected now, each with its state now.
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)>;
@@ -514,6 +515,17 @@ pub trait GamepadSource {
     /// interface, link and battery. A platform that knows none of them keys it by its pad ID.
     fn details(&mut self, info: &GamepadInfo) -> GamepadDetails {
         GamepadDetails::of(info)
+    }
+    /// A controller came or went: the next read looks for every controller, however recently
+    /// it last looked.
+    fn arrived(&mut self) {}
+    /// A controller's battery may have changed, or the user opened the Games page: the next
+    /// read reads every controller's battery again, however recently it last did.
+    fn battery(&mut self) {}
+    /// Whether the platform itself says a controller is connected, which a read may not see
+    /// yet (a controller whose slot is not given out yet); `None` when only a read can tell.
+    fn connected(&mut self) -> Option<bool> {
+        None
     }
 }
 
@@ -537,10 +549,11 @@ pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focu
     any_window_active || last_active_keeps_focus
 }
 
-/// How often [`follow`] reads the controllers: a little faster than a game's frames.
+/// How often [`hear`] reads a connected controller where the platform cannot tell when one
+/// sends input: a little faster than a game's frames.
 pub const POLL: Duration = Duration::from_millis(8);
 
-/// How long [`follow`] waits for the service to answer.
+/// How long [`follow_events`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What reading the controllers changed, compared with the controllers `known`: the new
@@ -578,28 +591,369 @@ pub fn changes(
     events
 }
 
-/// Carries the host's controllers to the user's Android until `stop` is set: every
-/// connection, disconnection and change of state, and each rumble effect an app plays back to
-/// the controller's motors, for as long as it lasts. `active` says whether a window of the
-/// user's Android is in front. A lost connection is made again as
-/// [`crate::follower::Reconnect`] says, so a service that is away wakes nothing until `starts`
-/// says it listens.
-pub fn follow(
-    connector: &mut dyn Connector,
+/// Where a [`Link`] sends the controllers: the service's connection.
+pub trait PadSink {
+    fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError>;
+    fn send(&mut self, event: &GamepadEvent) -> Result<(), ClientError>;
+}
+
+impl PadSink for GamepadStream {
+    fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+        GamepadStream::report(self, inventory)
+    }
+    fn send(&mut self, event: &GamepadEvent) -> Result<(), ClientError> {
+        GamepadStream::send(self, event)
+    }
+}
+
+impl PadSink for GamepadSender {
+    fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+        GamepadSender::report(self, inventory)
+    }
+    fn send(&mut self, event: &GamepadEvent) -> Result<(), ClientError> {
+        GamepadSender::send(self, event)
+    }
+}
+
+/// One connection's carrying of the controllers ([`follow_events`]): which controllers Android
+/// has, the user's choices, the list the Games page sees, and the rumbles playing.
+pub struct Link {
+    table: GamepadTable,
+    rumbling: Vec<(u32, Instant)>,
+    not_in_android: Vec<String>,
+    /// What the Games page was told last, and when.
+    reported: Option<(Vec<GamepadReport>, Instant)>,
+    /// Whether a change of state waits to be told the Games page (at most every
+    /// [`INVENTORY_STATE_EVERY`]).
+    report_waiting: bool,
+    /// The controllers as read last.
+    read: Vec<(GamepadInfo, GamepadState, GamepadDetails)>,
+}
+
+impl Default for Link {
+    fn default() -> Link {
+        Link::new()
+    }
+}
+
+impl Link {
+    /// A new connection knows no controller, and no choice until the service says.
+    pub fn new() -> Link {
+        Link {
+            table: GamepadTable::new(),
+            rumbling: Vec::new(),
+            not_in_android: Vec::new(),
+            reported: None,
+            report_waiting: false,
+            read: Vec::new(),
+        }
+    }
+
+    /// The controllers read now: the Games page hears of them when [`inventory_due`] says,
+    /// and Android of every change of those the user gives it. `active` says whether a window
+    /// of the user's Android is in front. An error means the connection has ended.
+    pub fn pads(
+        &mut self,
+        read: Vec<(GamepadInfo, GamepadState, GamepadDetails)>,
+        active: bool,
+        sink: &mut dyn PadSink,
+        log: &dyn Fn(&str),
+    ) -> Result<(), ClientError> {
+        self.read = read;
+        self.carry(active, sink, log)
+    }
+
+    /// Tells the service again what the controllers read last say now (after the user's
+    /// choices changed, a window came in front, or a held report's time came).
+    pub fn carry(
+        &mut self,
+        active: bool,
+        sink: &mut dyn PadSink,
+        log: &dyn Fn(&str),
+    ) -> Result<(), ClientError> {
+        let inventory: Vec<GamepadReport> = self
+            .read
+            .iter()
+            .map(|(info, state, details)| GamepadReport {
+                info: info.clone(),
+                details: details.clone(),
+                android: !self.not_in_android.contains(&details.key),
+                state: *state,
+            })
+            .collect();
+        let since = self
+            .reported
+            .as_ref()
+            .map_or(Duration::MAX, |(_, at)| at.elapsed());
+        let last = self.reported.as_ref().map(|(list, _)| list.as_slice());
+        if inventory_due(last, &inventory, since) {
+            sink.report(&inventory)?;
+            self.reported = Some((inventory, Instant::now()));
+            self.report_waiting = false;
+        } else {
+            self.report_waiting = last.is_some_and(|last| last != inventory.as_slice());
+        }
+        let now = given_to_android(&self.read, &self.not_in_android);
+        for event in changes(&self.table.connected(), &now, active) {
+            match &event {
+                GamepadEvent::Connected(info) => log(&format!("gamepads: {} connected", info.name)),
+                GamepadEvent::Disconnected { pad_id } => {
+                    log(&format!("gamepads: controller {pad_id} disconnected"))
+                }
+                GamepadEvent::State(_) => {}
+            }
+            if self.table.apply(&event) {
+                sink.send(&event)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the service sent: a rumble to play, the user's choices (true when they changed,
+    /// and the controllers are to be carried again), or the Games page's test. `rumble` runs a
+    /// controller's motors.
+    pub fn message(
+        &mut self,
+        message: FromService,
+        rumble: &mut dyn FnMut(u32, u16, u16),
+        log: &dyn Fn(&str),
+    ) -> bool {
+        let effect = match message {
+            FromService::Rumble(effect) => self
+                .table
+                .connected()
+                .contains(&effect.pad_id)
+                .then_some(effect),
+            FromService::Choices(keys) => {
+                let changed = keys != self.not_in_android;
+                if changed {
+                    log(&format!(
+                        "gamepads: {} controller(s) kept away from Android",
+                        keys.len()
+                    ));
+                }
+                self.not_in_android = keys;
+                return changed;
+            }
+            // The test runs on the controller the page names, whether Android has it or not,
+            // and never longer than a moment.
+            FromService::TestRumble {
+                key,
+                strong,
+                weak,
+                duration_ms,
+            } => self
+                .read
+                .iter()
+                .find(|(_, _, details)| details.key == key)
+                .filter(|(info, _, _)| info.rumble)
+                .map(|(info, _, _)| GamepadRumble {
+                    pad_id: info.pad_id,
+                    strong,
+                    weak,
+                    duration_ms: duration_ms.clamp(1, MAX_TEST_RUMBLE_MS),
+                }),
+        };
+        if let Some(effect) = effect {
+            rumble(effect.pad_id, effect.strong, effect.weak);
+            self.rumbling.retain(|(pad_id, _)| *pad_id != effect.pad_id);
+            let playing = effect.strong > 0 || effect.weak > 0;
+            if playing && effect.duration_ms > 0 {
+                let length = Duration::from_millis(effect.duration_ms.into());
+                self.rumbling.push((effect.pad_id, Instant::now() + length));
+            }
+        }
+        false
+    }
+
+    /// Stops the rumbles whose time is over at `now`.
+    pub fn expire(&mut self, now: Instant, rumble: &mut dyn FnMut(u32, u16, u16)) {
+        self.rumbling.retain(|(pad_id, until)| {
+            if now >= *until {
+                rumble(*pad_id, 0, 0);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// When something is next due: a rumble's end, or a held report to the Games page.
+    pub fn next_due(&self) -> Option<Instant> {
+        let report = self
+            .report_waiting
+            .then(|| {
+                self.reported
+                    .as_ref()
+                    .map(|(_, at)| *at + INVENTORY_STATE_EVERY)
+            })
+            .flatten();
+        self.rumbling
+            .iter()
+            .map(|(_, until)| *until)
+            .chain(report)
+            .min()
+    }
+
+    /// The connection ended: nothing keeps rumbling once nobody can stop it.
+    pub fn end(self, rumble: &mut dyn FnMut(u32, u16, u16)) {
+        for (pad_id, _) in self.rumbling {
+            rumble(pad_id, 0, 0);
+        }
+    }
+}
+
+/// What `source` reads now, each controller with what the Games page shows of it.
+fn source_read(source: &mut dyn GamepadSource) -> Vec<(GamepadInfo, GamepadState, GamepadDetails)> {
+    source
+        .read()
+        .into_iter()
+        .map(|(info, state)| {
+            let details = source.details(&info);
+            (info, state, details)
+        })
+        .collect()
+}
+
+/// What a platform that hears its controllers tells [`follow_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PadSignal {
+    /// The controllers connected now, each with its state and what the Games page shows of it,
+    /// after any of them came, went or changed.
+    Pads(Vec<(GamepadInfo, GamepadState, GamepadDetails)>),
+    /// Whether the controllers reach Android ([`controllers_reach_android`]) changed.
+    Active(bool),
+}
+
+enum Wake {
+    Signal(PadSignal),
+    Service(u64, FromService),
+    Ended(u64, String),
+    /// The owner stopped the carrier.
+    Stopped,
+}
+
+/// Where a platform that hears its controllers sends what it hears, from any thread; made by
+/// [`pad_signals`].
+#[derive(Clone)]
+pub struct PadSignals {
+    sender: Sender<Wake>,
+}
+
+impl PadSignals {
+    /// The controllers connected now, after one came, went or changed.
+    pub fn pads(&self, pads: Vec<(GamepadInfo, GamepadState, GamepadDetails)>) {
+        let _ = self.sender.send(Wake::Signal(PadSignal::Pads(pads)));
+    }
+
+    /// Whether the controllers reach Android now.
+    pub fn active(&self, active: bool) {
+        let _ = self.sender.send(Wake::Signal(PadSignal::Active(active)));
+    }
+}
+
+/// What [`follow_events`] waits on.
+pub struct PadWaits {
+    receiver: Receiver<Wake>,
+    sender: Sender<Wake>,
+    looks: Option<PadEar>,
+}
+
+impl PadWaits {
+    /// Tells `ear` ([`PadEar::battery`]) each time the service sends the user's choices, which
+    /// it does when the carrier connects and when the Games page opens, so the controllers'
+    /// batteries are read again when someone looks at them.
+    pub fn tell_looks(mut self, ear: PadEar) -> PadWaits {
+        self.looks = Some(ear);
+        self
+    }
+}
+
+/// A way for a platform to tell [`follow_events`] of its controllers, and what it waits on.
+pub fn pad_signals() -> (PadSignals, PadWaits) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    (
+        PadSignals {
+            sender: sender.clone(),
+        },
+        PadWaits {
+            receiver,
+            sender,
+            looks: None,
+        },
+    )
+}
+
+/// Carries the host's controllers to the user's Android until `stop` is set: every connection,
+/// disconnection and change of state, and each rumble effect an app plays back to the
+/// controller's motors, for as long as it lasts. The platform tells it of its controllers as
+/// they come, go and change ([`pad_signals`], or [`hear`] for a platform that reads them): it
+/// waits on
+/// what the platform signals and on what the service sends, and wakes on its own only when a
+/// rumble ends or a held report to the Games page is due. No controller reaches Android until
+/// the platform signals that they do ([`PadSignals::active`]); `rumble` runs a controller's
+/// motors. What the service sends is
+/// read on a thread of its own while the connection lasts. A lost connection is made again as
+/// [`crate::follower::Reconnect`] says: at once after one that ended, and after a try that
+/// could not reach the service only once `starts` says it listens. What the platform signals
+/// meanwhile is kept, so the latest controllers go out once the service is there.
+pub fn follow_events(
+    connect: &mut dyn FnMut() -> Box<dyn Connector>,
     starts: &mut dyn crate::follower::ServiceStarts,
     build: &str,
-    source: &mut dyn GamepadSource,
-    active: &dyn Fn() -> bool,
+    waits: PadWaits,
     stop: &Stop,
+    rumble: &mut dyn FnMut(u32, u16, u16),
     log: &dyn Fn(&str),
 ) {
+    // A stop wakes the wait at once, like any other signal.
+    let _stopping = {
+        let wake = waits.sender.clone();
+        stop.close_on_stop(Closer::new(move || {
+            let _ = wake.send(Wake::Stopped);
+        }))
+    };
     let mut warned = false;
+    let mut pads: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = Vec::new();
+    let mut active = false;
+    let mut connection: u64 = 0;
     let mut reach = crate::follower::Reconnect::new(starts);
     while reach.next(stop) {
-        let stream = HostApiClient::connect(connector, build, CONNECT_TIMEOUT)
+        if !take_signals(&waits, &mut pads, &mut active) {
+            return;
+        }
+        connection += 1;
+        let mut connector = connect();
+        let watch = HostApiClient::connect(&mut *connector, build, CONNECT_TIMEOUT)
             .and_then(|client| client.watch_gamepads());
-        let mut stream = match stream {
-            Ok(stream) => stream,
+        let started = watch.and_then(|mut stream| {
+            let sender = stream.sender().ok_or_else(|| {
+                ClientError::Malformed(
+                    "the service connection cannot be written from a second handle".into(),
+                )
+            })?;
+            let wake = waits.sender.clone();
+            let id = connection;
+            std::thread::Builder::new()
+                .name("dsa-gamepads-service".into())
+                .spawn(move || loop {
+                    match stream.wait() {
+                        Ok(message) => {
+                            if wake.send(Wake::Service(id, message)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(why) => {
+                            let _ = wake.send(Wake::Ended(id, why.to_string()));
+                            return;
+                        }
+                    }
+                })
+                .map_err(|why| ClientError::Malformed(format!("no thread to read on: {why}")))?;
+            Ok(sender)
+        });
+        let mut sender = match started {
+            Ok(sender) => sender,
             Err(why) => {
                 if !warned {
                     log(&format!(
@@ -611,122 +965,202 @@ pub fn follow(
             }
         };
         warned = false;
-        // A new connection knows no controller, and no choice until the service says.
-        let mut table = GamepadTable::new();
-        let mut rumbling: Vec<(u32, Instant)> = Vec::new();
-        let mut not_in_android: Vec<String> = Vec::new();
-        let mut reported: Option<(Vec<GamepadReport>, Instant)> = None;
-        'connected: while !stop.is_stopped() {
-            let read: Vec<(GamepadInfo, GamepadState, GamepadDetails)> = source
-                .read()
-                .into_iter()
-                .map(|(info, state)| {
-                    let details = source.details(&info);
-                    (info, state, details)
-                })
-                .collect();
-            let inventory: Vec<GamepadReport> = read
-                .iter()
-                .map(|(info, state, details)| GamepadReport {
-                    info: info.clone(),
-                    details: details.clone(),
-                    android: !not_in_android.contains(&details.key),
-                    state: *state,
-                })
-                .collect();
-            let since = reported
-                .as_ref()
-                .map_or(Duration::MAX, |(_, at)| at.elapsed());
-            let last = reported.as_ref().map(|(list, _)| list.as_slice());
-            if inventory_due(last, &inventory, since) {
-                if let Err(why) = stream.report(&inventory) {
-                    log(&format!("gamepads: the service connection ended: {why}"));
-                    break 'connected;
-                }
-                reported = Some((inventory, Instant::now()));
-            }
-            let now = given_to_android(&read, &not_in_android);
-            for event in changes(&table.connected(), &now, active()) {
-                match &event {
-                    GamepadEvent::Connected(info) => {
-                        log(&format!("gamepads: {} connected", info.name))
-                    }
-                    GamepadEvent::Disconnected { pad_id } => {
-                        log(&format!("gamepads: controller {pad_id} disconnected"))
-                    }
-                    GamepadEvent::State(_) => {}
-                }
-                if table.apply(&event) {
-                    if let Err(why) = stream.send(&event) {
-                        log(&format!("gamepads: the service connection ended: {why}"));
-                        break 'connected;
-                    }
-                }
-            }
-            let message = match stream.receive(POLL) {
-                Ok(message) => message,
-                Err(why) => {
-                    log(&format!("gamepads: the service connection ended: {why}"));
-                    break 'connected;
-                }
+        let mut link = Link::new();
+        let mut alive = link.pads(pads.clone(), active, &mut sender, log).is_ok();
+        while alive {
+            let wake = match link.next_due() {
+                Some(due) => match waits
+                    .receiver
+                    .recv_timeout(due.saturating_duration_since(Instant::now()))
+                {
+                    Ok(wake) => Some(wake),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+                None => match waits.receiver.recv() {
+                    Ok(wake) => Some(wake),
+                    Err(_) => return,
+                },
             };
-            let effect = match message {
-                None => None,
-                Some(FromService::Rumble(effect)) => {
-                    table.connected().contains(&effect.pad_id).then_some(effect)
+            let carried = match wake {
+                Some(Wake::Signal(PadSignal::Pads(now))) => {
+                    pads = now;
+                    link.pads(pads.clone(), active, &mut sender, log)
                 }
-                Some(FromService::Choices(keys)) => {
-                    if keys != not_in_android {
-                        log(&format!(
-                            "gamepads: {} controller(s) kept away from Android",
-                            keys.len()
-                        ));
+                Some(Wake::Signal(PadSignal::Active(now))) => {
+                    active = now;
+                    link.carry(active, &mut sender, log)
+                }
+                Some(Wake::Service(id, message)) if id == connection => {
+                    if let (FromService::Choices(_), Some(ear)) = (&message, &waits.looks) {
+                        ear.battery();
                     }
-                    not_in_android = keys;
-                    None
+                    if link.message(message, rumble, log) {
+                        link.carry(active, &mut sender, log)
+                    } else {
+                        Ok(())
+                    }
                 }
-                // The test runs on the controller the page names, whether Android has it or
-                // not, and never longer than a moment.
-                Some(FromService::TestRumble {
-                    key,
-                    strong,
-                    weak,
-                    duration_ms,
-                }) => read
-                    .iter()
-                    .find(|(_, _, details)| details.key == key)
-                    .filter(|(info, _, _)| info.rumble)
-                    .map(|(info, _, _)| GamepadRumble {
-                        pad_id: info.pad_id,
-                        strong,
-                        weak,
-                        duration_ms: duration_ms.clamp(1, MAX_TEST_RUMBLE_MS),
-                    }),
+                Some(Wake::Ended(id, why)) if id == connection => {
+                    log(&format!("gamepads: the service connection ended: {why}"));
+                    alive = false;
+                    Ok(())
+                }
+                Some(Wake::Stopped) => {
+                    link.end(rumble);
+                    return;
+                }
+                // What an earlier connection's reader said.
+                Some(Wake::Service(..) | Wake::Ended(..)) => Ok(()),
+                // A held report's time came.
+                None => link.carry(active, &mut sender, log),
             };
-            if let Some(effect) = effect {
-                source.rumble(effect.pad_id, effect.strong, effect.weak);
-                rumbling.retain(|(pad_id, _)| *pad_id != effect.pad_id);
-                let playing = effect.strong > 0 || effect.weak > 0;
-                if playing && effect.duration_ms > 0 {
-                    let length = Duration::from_millis(effect.duration_ms.into());
-                    rumbling.push((effect.pad_id, Instant::now() + length));
-                }
+            if let Err(why) = carried {
+                log(&format!("gamepads: the service connection ended: {why}"));
+                alive = false;
             }
-            let instant = Instant::now();
-            rumbling.retain(|(pad_id, until)| {
-                if instant >= *until {
-                    source.rumble(*pad_id, 0, 0);
-                    false
-                } else {
-                    true
-                }
-            });
+            link.expire(Instant::now(), rumble);
         }
-        // Nothing keeps rumbling once nobody can stop it.
-        for (pad_id, _) in rumbling {
-            source.rumble(pad_id, 0, 0);
-        }
+        link.end(rumble);
         reach.ended();
+    }
+}
+
+/// Takes what the platform signalled while no connection carried it, so the latest
+/// controllers go out with the next one. False once the owner stopped the carrier.
+fn take_signals(
+    waits: &PadWaits,
+    pads: &mut Vec<(GamepadInfo, GamepadState, GamepadDetails)>,
+    active: &mut bool,
+) -> bool {
+    for wake in waits.receiver.try_iter() {
+        match wake {
+            Wake::Signal(PadSignal::Pads(now)) => *pads = now,
+            Wake::Signal(PadSignal::Active(now)) => *active = now,
+            Wake::Stopped => return false,
+            // What an earlier connection's reader said.
+            Wake::Service(..) | Wake::Ended(..) => {}
+        }
+    }
+    true
+}
+
+/// What a platform that reads its controllers hears about them.
+enum Heard {
+    Arrived,
+    Input,
+    Battery,
+    Stopped,
+}
+
+/// Where a platform whose controllers are read ([`GamepadSource`]) tells [`hear`] what it hears
+/// about them, from any thread; made by [`pad_ear`].
+#[derive(Clone)]
+pub struct PadEar {
+    sender: Sender<Heard>,
+}
+
+impl PadEar {
+    /// A controller came or went, or the platform has just begun to listen: the controllers
+    /// are read, looking for every one.
+    pub fn arrived(&self) {
+        let _ = self.sender.send(Heard::Arrived);
+    }
+
+    /// A controller sent input that differs from what it sent before: the controllers are read.
+    pub fn input(&self) {
+        let _ = self.sender.send(Heard::Input);
+    }
+
+    /// A controller's battery may have changed, or the user looks at the controllers: they
+    /// are read with every battery read again ([`GamepadSource::battery`]).
+    pub fn battery(&self) {
+        let _ = self.sender.send(Heard::Battery);
+    }
+}
+
+/// What [`hear`] waits on.
+pub struct PadEarWaits {
+    receiver: Receiver<Heard>,
+    sender: Sender<Heard>,
+}
+
+/// A way for a platform to tell [`hear`] what it hears, and what it waits on.
+pub fn pad_ear() -> (PadEar, PadEarWaits) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    (
+        PadEar {
+            sender: sender.clone(),
+        },
+        PadEarWaits { receiver, sender },
+    )
+}
+
+/// Reads `source` only when the platform hears something of its controllers, until `stop`,
+/// and tells `signals` (for [`follow_events`]) each time what it read changed.
+///
+/// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
+/// Where the platform hears each change of a controller's input (`input_heard`), it is read
+/// on that word ([`PadEar::input`]), or with every battery read again on the word that a
+/// battery may have changed or the user looks ([`PadEar::battery`]), and on nothing else:
+/// with no controller connected, or one
+/// connected and left alone, nothing is read. Where it cannot, a connected controller is
+/// read every [`POLL`] while one is connected (by what was read, or by the platform's own
+/// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
+/// while a read runs make one read after it.
+pub fn hear(
+    source: &mut dyn GamepadSource,
+    waits: PadEarWaits,
+    input_heard: bool,
+    signals: &PadSignals,
+    stop: &Stop,
+) {
+    // A stop wakes the wait at once.
+    let _stopping = {
+        let wake = waits.sender.clone();
+        stop.close_on_stop(Closer::new(move || {
+            let _ = wake.send(Heard::Stopped);
+        }))
+    };
+    let mut told: Option<Vec<(GamepadInfo, GamepadState, GamepadDetails)>> = None;
+    let mut polling = false;
+    loop {
+        let first = if polling {
+            match waits.receiver.recv_timeout(POLL) {
+                Ok(heard) => Some(heard),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match waits.receiver.recv() {
+                Ok(heard) => Some(heard),
+                Err(_) => return,
+            }
+        };
+        let (mut arrived, mut battery) = (false, false);
+        for heard in first.into_iter().chain(waits.receiver.try_iter()) {
+            match heard {
+                Heard::Arrived => arrived = true,
+                Heard::Input => {}
+                Heard::Battery => battery = true,
+                Heard::Stopped => return,
+            }
+        }
+        if stop.is_stopped() {
+            return;
+        }
+        if arrived {
+            source.arrived();
+        }
+        if battery {
+            source.battery();
+        }
+        let read = source_read(source);
+        polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));
+        if told.as_ref() != Some(&read) {
+            signals.pads(read.clone());
+            told = Some(read);
+        }
     }
 }
 
@@ -963,6 +1397,116 @@ mod tests {
                 weak: 1000,
                 duration_ms: 250
             }
+        );
+    }
+
+    #[derive(Default)]
+    struct Sink {
+        reports: Vec<Vec<GamepadReport>>,
+        events: Vec<GamepadEvent>,
+    }
+
+    impl PadSink for Sink {
+        fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+            self.reports.push(inventory.to_vec());
+            Ok(())
+        }
+        fn send(&mut self, event: &GamepadEvent) -> Result<(), ClientError> {
+            self.events.push(event.clone());
+            Ok(())
+        }
+    }
+
+    fn heard(pad_id: u32, buttons: u32) -> (GamepadInfo, GamepadState, GamepadDetails) {
+        (
+            pad(pad_id),
+            GamepadState {
+                pad_id,
+                buttons,
+                ..GamepadState::default()
+            },
+            GamepadDetails::of(&pad(pad_id)),
+        )
+    }
+
+    #[test]
+    fn fr44_a_controller_heard_by_events_reaches_android_and_the_games_page_as_one_read() {
+        let mut link = Link::new();
+        let mut sink = Sink::default();
+        let log = |_: &str| {};
+        link.pads(vec![heard(0, buttons::A)], true, &mut sink, &log)
+            .unwrap();
+        assert_eq!(sink.reports.len(), 1);
+        assert_eq!(
+            sink.events,
+            vec![
+                GamepadEvent::Connected(pad(0)),
+                GamepadEvent::State(heard(0, buttons::A).1)
+            ]
+        );
+        // A change of state alone is held for the Games page, and due a moment later.
+        link.pads(vec![heard(0, buttons::B)], true, &mut sink, &log)
+            .unwrap();
+        assert_eq!(sink.reports.len(), 1);
+        assert!(link.next_due().is_some());
+        // Taken away on the Games page: Android hears it go.
+        let mut motors = |_: u32, _: u16, _: u16| {};
+        assert!(link.message(
+            FromService::Choices(vec!["pad:0".into()]),
+            &mut motors,
+            &log
+        ));
+        link.carry(true, &mut sink, &log).unwrap();
+        assert_eq!(
+            sink.events.last(),
+            Some(&GamepadEvent::Disconnected { pad_id: 0 })
+        );
+    }
+
+    #[test]
+    fn fr44_a_rumble_from_android_runs_until_its_time_is_over() {
+        let mut link = Link::new();
+        let mut sink = Sink::default();
+        let log = |_: &str| {};
+        link.pads(vec![heard(0, 0)], true, &mut sink, &log).unwrap();
+        let mut played = Vec::new();
+        link.message(
+            FromService::Rumble(GamepadRumble {
+                pad_id: 0,
+                strong: 100,
+                weak: 5,
+                duration_ms: 50,
+            }),
+            &mut |pad, strong, weak| played.push((pad, strong, weak)),
+            &log,
+        );
+        assert_eq!(played, vec![(0, 100, 5)]);
+        let due = link.next_due().expect("the rumble ends");
+        link.expire(due, &mut |pad, strong, weak| {
+            played.push((pad, strong, weak))
+        });
+        assert_eq!(played.last(), Some(&(0, 0, 0)));
+        assert_eq!(link.next_due(), None);
+    }
+
+    #[test]
+    fn fr44_controllers_go_quiet_in_android_while_no_window_of_it_is_in_front() {
+        let mut link = Link::new();
+        let mut sink = Sink::default();
+        let log = |_: &str| {};
+        link.pads(vec![heard(0, buttons::A)], false, &mut sink, &log)
+            .unwrap();
+        assert_eq!(
+            sink.events.last(),
+            Some(&GamepadEvent::State(GamepadState {
+                pad_id: 0,
+                ..GamepadState::default()
+            }))
+        );
+        link.carry(true, &mut sink, &log).unwrap();
+        assert_eq!(
+            sink.events.last(),
+            Some(&GamepadEvent::State(heard(0, buttons::A).1))
         );
     }
 }

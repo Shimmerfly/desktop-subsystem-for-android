@@ -649,14 +649,52 @@ pub enum MapShortcut {
 }
 
 impl MapShortcut {
-    /// How the shortcut is written, as Windows writes a shortcut.
+    /// How the shortcut is written, as Windows and the Linux desktops write a shortcut.
     pub fn keys(self) -> &'static str {
-        match self {
-            MapShortcut::Toggle => "Ctrl+Shift+K",
-            MapShortcut::Hints => "Ctrl+Shift+H",
-            MapShortcut::Edit => "Ctrl+Shift+E",
+        self.keys_in(ShortcutStyle::Control)
+    }
+
+    /// How the shortcut is written on a host whose shortcuts take `style`'s modifier.
+    pub fn keys_in(self, style: ShortcutStyle) -> &'static str {
+        match (style, self) {
+            (ShortcutStyle::Control, MapShortcut::Toggle) => "Ctrl+Shift+K",
+            (ShortcutStyle::Control, MapShortcut::Hints) => "Ctrl+Shift+H",
+            (ShortcutStyle::Control, MapShortcut::Edit) => "Ctrl+Shift+E",
+            (ShortcutStyle::Command, MapShortcut::Toggle) => "\u{21e7}\u{2318}K",
+            (ShortcutStyle::Command, MapShortcut::Hints) => "\u{21e7}\u{2318}H",
+            (ShortcutStyle::Command, MapShortcut::Edit) => "\u{21e7}\u{2318}E",
         }
     }
+}
+
+/// Which modifier a host's own shortcuts take with Shift: Ctrl on Windows and Linux, as their
+/// programs' shortcuts do, and Command on macOS, where every program's commands are on Command
+/// and Ctrl is left to what runs inside (here, the game).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutStyle {
+    Control,
+    Command,
+}
+
+/// The modifiers held with a key, as the host reads them. `meta` is the Windows key, the
+/// Super key, or the Mac's Command key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+/// The shortcut a key pressed with `held` is, if any, on a host of `style`: its modifier and
+/// Shift, and no other.
+pub fn shortcut_in(style: ShortcutStyle, key: u32, held: Modifiers) -> Option<MapShortcut> {
+    let (ctrl, meta) = match style {
+        ShortcutStyle::Control => (held.ctrl, held.meta),
+        // On a Mac Command takes Ctrl's place, and Ctrl the system key's.
+        ShortcutStyle::Command => (held.meta, held.ctrl),
+    };
+    shortcut(key, ctrl, held.shift, held.alt, meta)
 }
 
 /// The shortcut a key pressed with these modifiers is, if any. Alt or the system key with it
@@ -1968,6 +2006,42 @@ mod tests {
         // Not without Shift, and never with Alt (AltGr).
         assert_eq!(shortcut(key('k'), true, false, false, false), None);
         assert_eq!(shortcut(key('k'), true, true, true, false), None);
+    }
+
+    #[test]
+    fn fr44_a_mac_takes_the_shortcuts_on_command_and_shift() {
+        let command_shift = Modifiers {
+            meta: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            shortcut_in(ShortcutStyle::Command, key('e'), command_shift),
+            Some(MapShortcut::Edit)
+        );
+        // Ctrl+Shift stays the game's on a Mac, and Command+Shift the guest's elsewhere.
+        assert_eq!(
+            shortcut_in(ShortcutStyle::Command, key('e'), ctrl_shift),
+            None
+        );
+        assert_eq!(
+            shortcut_in(ShortcutStyle::Control, key('k'), ctrl_shift),
+            Some(MapShortcut::Toggle)
+        );
+        assert_eq!(
+            shortcut_in(ShortcutStyle::Control, key('k'), command_shift),
+            None
+        );
+        assert_eq!(MapShortcut::Edit.keys(), "Ctrl+Shift+E");
+        assert_eq!(
+            MapShortcut::Edit.keys_in(ShortcutStyle::Command),
+            "\u{21e7}\u{2318}E"
+        );
     }
 
     #[test]

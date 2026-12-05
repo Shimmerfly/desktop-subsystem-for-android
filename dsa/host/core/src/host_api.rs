@@ -140,7 +140,7 @@ use crate::session::{KeyMintKeyState, RestoreOutcome};
 
 mod games;
 mod host_services;
-pub use games::GamepadList;
+pub use games::{GamepadList, GamepadListStream, GamepadSender, KeyMapStream};
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.
@@ -3165,6 +3165,10 @@ pub struct HostApiService {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// The controllers each user's window manager sees, for the Games page.
     gamepad_hub: crate::gamepads::GamepadHub,
+    /// The connections that watch each user's key maps.
+    key_map_watchers: games::Watchers,
+    /// The connections that watch each user's controllers for the Games page.
+    gamepad_watchers: games::Watchers,
     /// Each save of settings, which the watches of the status pass on.
     settings_saves: Arc<SettingsSaves>,
 }
@@ -3238,6 +3242,8 @@ impl HostApiService {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
+            key_map_watchers: games::Watchers::default(),
+            gamepad_watchers: games::Watchers::default(),
             settings_saves: Arc::new(SettingsSaves::default()),
         }
     }
@@ -3522,6 +3528,12 @@ impl HostApiService {
             }
             if let Some(request::Body::WatchGamepads(_)) = request.body {
                 return self.watch_gamepads(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchKeyMaps(_)) = request.body {
+                return self.watch_key_maps(connection, &peer, request.id);
+            }
+            if let Some(request::Body::WatchGamepadList(_)) = request.body {
+                return self.watch_gamepad_list(connection, &peer, request.id);
             }
             if let Some(request::Body::WatchNotifications(_)) = request.body {
                 return self.watch_notifications(connection, &peer, request.id);
@@ -4128,6 +4140,8 @@ impl HostApiService {
         // The window manager hears the user's choices first, before it gives Android any
         // controller the user keeps away from it.
         let (hub_id, commands) = self.gamepad_hub.join(&peer.user);
+        // The Games page hears that a window manager reads the controllers now.
+        self.tell_gamepads(&peer.user);
         let choices = games::hub_frame(crate::gamepads::HubCommand::Choices(
             self.controllers_not_in_android(&peer.user),
         ));
@@ -4174,6 +4188,7 @@ impl HostApiService {
             );
         }
         self.gamepad_hub.leave(&peer.user, hub_id);
+        self.tell_gamepads(&peer.user);
         // The controllers go with the window manager that read them.
         let connected = connected.into_inner().unwrap_or_else(|e| e.into_inner());
         for pad_id in connected {
@@ -4204,6 +4219,7 @@ impl HostApiService {
                     .map(crate::gamepads::GamepadReport::from_wire)
                     .collect();
                 self.gamepad_hub.report(&peer.user, list);
+                self.tell_gamepads(&peer.user);
             }
             Ok(Envelope {
                 body: Some(Body::GamepadEvent(event)),
@@ -6782,6 +6798,8 @@ impl HostApiService {
                         | request::Body::TestGamepadRumble(_)
                         | request::Body::ListKeyMaps(_)
                         | request::Body::SetKeyMap(_)
+                        | request::Body::WatchKeyMaps(_)
+                        | request::Body::WatchGamepadList(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())

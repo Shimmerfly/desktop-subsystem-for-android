@@ -196,8 +196,8 @@ fn fr32_an_image_made_by_an_older_dsa_asks_for_google_play_to_be_installed_again
     assert_eq!(
         view::gapps_status(&gapps),
         "LiteGapps core 20261001 for Android 16.0 (x86_64) needs its image made again, so Android \
-         starts without Google's apps. DSA could not download the packages again to make it, and \
-         tries again later. Install Google Play again to do it now."
+         starts without Google's apps.\nDSA could not download the packages again to make it, and \
+         tries again later.\nInstall Google Play again to do it now."
     );
     // Installing again is the way back; removing still works.
     assert!(gapps.can_install(false));

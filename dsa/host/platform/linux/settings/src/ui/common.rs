@@ -315,6 +315,17 @@ pub fn heading_block() -> gtk::Box {
     block
 }
 
+/// The content of a window a page opens, such as a picker: a column spaced from the window's
+/// edges and between its parts as libadwaita's dialogs are.
+pub fn dialog_content() -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
 /// A row that shows a value on its right, which can be selected and copied.
 pub fn value_row(title: &str, value: &str) -> (adw::ActionRow, gtk::Label) {
     let row = action_row(title, "");

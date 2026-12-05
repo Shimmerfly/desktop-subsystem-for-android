@@ -3268,7 +3268,9 @@ message GamepadInventory {
 }
 
 // What the user chose for the controllers, sent by the service on a connection that carries
-// the controllers when it starts and each time the choice changes: the keys of the
+// the controllers when it starts, each time the choice changes and each time a Games page
+// starts watching the list (WatchGamepadList), when the window manager reads the controllers'
+// batteries again: the keys of the
 // controllers that are not given to Android. A controller Android has is disconnected from it
 // when its key comes in this list, and connected again when it leaves it.
 message GamepadChoices {
@@ -3297,7 +3299,14 @@ message TestGamepadRumble {
   uint32 duration_ms = 4;
 }
 
-// The answer to ListGamepads and SetGamepadAndroid.
+// Watches the caller's controllers, for the Games page's list and input test. The service
+// answers Gamepads with the list as it is now, and the connection then carries a Response with
+// id 0 and Gamepads each time it changes: when the caller's window manager tells of a change,
+// one starts or stops reading the controllers, or the caller's choice changes. The client sends
+// nothing more; closing the connection ends the watch.
+message WatchGamepadList {}
+
+// The answer to ListGamepads, SetGamepadAndroid and WatchGamepadList.
 message Gamepads {
   repeated GamepadReport controllers = 1;
   // Whether a window manager of the caller's reads the controllers now. False when none
@@ -3367,6 +3376,12 @@ message SetKeyMap {
 message KeyMaps {
   repeated KeyMap maps = 1;
 }
+
+// Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
+// the connection then carries a Response with id 0 and KeyMaps each time one of them changes,
+// so the windows that show an app take its new map without asking again. The client sends
+// nothing more; closing the connection ends the watch.
+message WatchKeyMaps {}
 
 // The user's window settings for one app.
 message AppWindowSettings {
@@ -3586,6 +3601,8 @@ message Request {
     TestGamepadRumble test_gamepad_rumble = 762;
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
+    WatchKeyMaps watch_key_maps = 765;
+    WatchGamepadList watch_gamepad_list = 766;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;

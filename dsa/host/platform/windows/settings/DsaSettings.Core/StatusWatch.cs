@@ -84,3 +84,62 @@ public static class StatusWatch
         }
     }
 }
+
+/// <summary>The statuses the status watch has said, for a page whose own watch ended (as it
+/// does when the service restarts) and starts again on the next status, not on a timer.
+/// The page tells it every news (<see cref="Tell"/>).</summary>
+public sealed class StatusTurns
+{
+    private readonly object _lock = new();
+    private long _count;
+    private TaskCompletionSource? _next;
+
+    /// <summary>How many statuses have been said so far.</summary>
+    public long Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _count;
+            }
+        }
+    }
+
+    /// <summary>Takes one line's news: a status wakes the watches waiting for one.</summary>
+    public void Tell(StatusNews news)
+    {
+        if (news.Kind != StatusNewsKind.Status)
+        {
+            return;
+        }
+        TaskCompletionSource? next;
+        lock (_lock)
+        {
+            _count++;
+            next = _next;
+            _next = null;
+        }
+        next?.TrySetResult();
+    }
+
+    /// <summary>Returns once a status has been said since <paramref name="seen"/> statuses
+    /// (at once when one has), or throws when <paramref name="cancel"/> ends the wait.</summary>
+    public async Task AfterAsync(long seen, CancellationToken cancel)
+    {
+        while (true)
+        {
+            Task next;
+            lock (_lock)
+            {
+                if (_count != seen)
+                {
+                    return;
+                }
+                _next ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                next = _next.Task;
+            }
+            await next.WaitAsync(cancel).ConfigureAwait(true);
+        }
+    }
+}

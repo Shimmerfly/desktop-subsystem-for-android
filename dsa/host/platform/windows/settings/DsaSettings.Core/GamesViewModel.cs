@@ -258,10 +258,11 @@ public sealed partial class GamesViewModel : ObservableObject
     }
 
     /// <summary>Follows the list through <c>dsa games watch</c> until <paramref name="cancel"/>
-    /// stops it, watching again after <paramref name="retry"/> when the watch ends, as it does
-    /// when the service restarts. The watch prints only when the installed apps change the list,
-    /// so nothing is read while nothing changes. Does nothing without a stream.</summary>
-    public async Task WatchAppsAsync(TimeSpan retry, CancellationToken cancel)
+    /// stops it. When the watch ends, as it does when the service restarts, it watches again
+    /// once <paramref name="turns"/> says a status (the service listens again, or Android's
+    /// state changed), not on a timer. The watch prints only when the installed apps change the
+    /// list, so nothing is read while nothing changes. Does nothing without a stream.</summary>
+    public async Task WatchAppsAsync(StatusTurns turns, CancellationToken cancel)
     {
         if (_stream is null)
         {
@@ -269,6 +270,7 @@ public sealed partial class GamesViewModel : ObservableObject
         }
         while (!cancel.IsCancellationRequested)
         {
+            var seen = turns.Count;
             try
             {
                 await foreach (var line in _stream.LinesAsync(DsaService.GamesWatchArgs, cancel).ConfigureAwait(true))
@@ -289,7 +291,7 @@ public sealed partial class GamesViewModel : ObservableObject
             }
             try
             {
-                await Task.Delay(retry, cancel).ConfigureAwait(true);
+                await turns.AfterAsync(seen, cancel).ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {

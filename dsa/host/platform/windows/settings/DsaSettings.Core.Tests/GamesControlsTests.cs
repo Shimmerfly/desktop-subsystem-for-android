@@ -100,7 +100,7 @@ public class GamesControlsTests
         await vm.RefreshControlsAsync();
         var row = vm.Controllers[0];
         using var stop = new CancellationTokenSource();
-        var watch = vm.WatchControllersAsync(TimeSpan.FromHours(1), stop.Token);
+        var watch = vm.WatchControllersAsync(new StatusTurns(), stop.Token);
         // The stream ends after its lines and the watch waits to watch again.
         for (var i = 0; i < 100 && !row.Values.Contains("32767", StringComparison.Ordinal); i++)
         {
@@ -111,6 +111,38 @@ public class GamesControlsTests
         Assert.Same(row, vm.Controllers[0]);
         Assert.Contains("32767", row.Values);
         Assert.Contains("gamepads watch --json", stream.Asked);
+    }
+
+    [Fact]
+    public async Task Fr44_nfr3_a_games_watch_that_ended_starts_again_only_on_a_status()
+    {
+        var stream = new ListedStream(Pads(true, Pad("xinput:0", true)));
+        var vm = new GamesViewModel(new DsaService(Cli()), new KeyText(), stream);
+        var turns = new StatusTurns();
+        using var stop = new CancellationTokenSource();
+        var controllers = vm.WatchControllersAsync(turns, stop.Token);
+        var apps = vm.WatchAppsAsync(turns, stop.Token);
+        static int Count(ListedStream stream, string args) => stream.Asked.Count(a => a == args);
+        for (var i = 0; i < 100 && stream.Asked.Count < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+        // Both watches ended with the stream; settings and an unreachable service start none.
+        turns.Tell(new StatusNews(StatusNewsKind.Settings));
+        turns.Tell(new StatusNews(StatusNewsKind.Unreachable, Reason: "away"));
+        await Task.Delay(100);
+        Assert.Equal(1, Count(stream, "gamepads watch --json"));
+        Assert.Equal(1, Count(stream, "games watch --json"));
+        // A status starts each once more.
+        turns.Tell(new StatusNews(StatusNewsKind.Status));
+        for (var i = 0; i < 100 && stream.Asked.Count < 4; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, Count(stream, "gamepads watch --json"));
+        Assert.Equal(2, Count(stream, "games watch --json"));
+        stop.Cancel();
+        await Task.WhenAll(controllers, apps);
     }
 
     [Fact]
