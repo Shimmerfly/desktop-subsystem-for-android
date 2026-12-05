@@ -59,9 +59,6 @@ use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
 /// The build this program reports to the service.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
 
-/// How long to wait for the service before trying again.
-const RETRY: Duration = Duration::from_secs(2);
-
 /// How long input waits after it could not reach the service before it tries again.
 const INPUT_RETRY: Duration = Duration::from_millis(500);
 
@@ -285,9 +282,8 @@ fn watch_tasks(to_main: ToMain) {
                     TaskFeed::Lost => Message::TasksLost,
                 })
             },
-            &AtomicBool::new(false),
-            RETRY,
-            Duration::from_secs(1),
+            &dsa_transport::Stop::new(),
+            &mut SocketStarts::new(socket_path()),
             &log,
         );
     });
@@ -402,55 +398,119 @@ fn ask_drag_out(to_main: ToMain, out: DragOut, serial: u32) {
     });
 }
 
-fn sync_clipboard(to_main: ToMain, outgoing: Receiver<dsa_host_core::clipboard::Clip>) {
-    let outgoing = Arc::new(Mutex::new(outgoing));
-    std::thread::spawn(move || loop {
-        let mut stream = match connect()
-            .and_then(|client| client.watch_clipboard().map_err(|error| error.to_string()))
-        {
-            Ok(stream) => stream,
-            Err(_) => {
-                std::thread::sleep(RETRY);
-                continue;
+/// What the desktop copied last, kept where the clipboard's loop reads it when it connects,
+/// and each copy passed on to that loop.
+struct DesktopCopies {
+    sender: dsa_host_core::queue::Sender<dsa_host_core::clipboard::Clip>,
+    latest: Arc<Mutex<Option<dsa_host_core::clipboard::Clip>>>,
+}
+
+impl DesktopCopies {
+    fn copied(&self, clip: dsa_host_core::clipboard::Clip) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(clip.clone());
+        }
+        let _ = self.sender.send(clip);
+    }
+}
+
+/// The desktop's clipboard as the loop every host runs sees it: what it holds is what the
+/// desktop copied last, and what Android copies goes to the main thread, which owns the
+/// selection.
+struct DesktopClipboard {
+    latest: Arc<Mutex<Option<dsa_host_core::clipboard::Clip>>>,
+    to_main: ToMain,
+}
+
+impl dsa_host_core::clipboard::HostClipboard for DesktopClipboard {
+    fn read(&mut self) -> Option<dsa_host_core::clipboard::Clip> {
+        self.latest.lock().ok().and_then(|latest| latest.clone())
+    }
+
+    fn write(&mut self, clip: &dsa_host_core::clipboard::Clip) -> Result<(), String> {
+        if self.to_main.send(Message::GuestClipboard(clip.clone())) {
+            Ok(())
+        } else {
+            Err("the compositor has ended".into())
+        }
+    }
+}
+
+/// Keeps the desktop's clipboard and Android's in step through the loop every host runs
+/// ([`dsa_host_core::clipboard::sync`]), which waits for the service's socket to appear
+/// between connections.
+fn sync_clipboard(to_main: ToMain) -> DesktopCopies {
+    let (sender, receiver) = dsa_host_core::queue::channel();
+    let latest = Arc::new(Mutex::new(None));
+    let mut clipboard = DesktopClipboard {
+        latest: Arc::clone(&latest),
+        to_main,
+    };
+    std::thread::spawn(move || {
+        dsa_host_core::clipboard::sync(
+            Box::new(connector()),
+            BUILD,
+            &mut clipboard,
+            receiver,
+            &dsa_transport::Stop::new(),
+            &mut SocketStarts::new(socket_path()),
+            &log,
+        );
+    });
+    DesktopCopies { sender, latest }
+}
+
+/// The session bus's socket, to wait for when the bus cannot be reached: the path in
+/// `address` (`DBUS_SESSION_BUS_ADDRESS`, `unix:path=...`), else the standard place in the
+/// user's runtime folder. `None` for an abstract socket, which no folder shows.
+fn session_bus_socket(address: Option<&str>, runtime: Option<&std::path::Path>) -> Option<PathBuf> {
+    match address {
+        Some(address) => address.split(';').find_map(|one| {
+            let rest = one.strip_prefix("unix:")?;
+            rest.split(',')
+                .find_map(|pair| pair.strip_prefix("path="))
+                .map(PathBuf::from)
+        }),
+        None => runtime.map(|runtime| runtime.join("bus")),
+    }
+}
+
+/// A connection to the desktop's notification service, made when the session bus can be
+/// reached and otherwise when its socket appears. `None` when the bus's socket cannot be
+/// watched (an abstract socket): nothing would say when it comes, so the caller gives up.
+fn notifier_when_ready(icons: &std::path::Path, warned: &mut bool) -> Option<Notifier> {
+    let socket = session_bus_socket(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+    );
+    let mut starts = socket.map(SocketStarts::new);
+    let never = dsa_transport::Stop::new();
+    loop {
+        if let Some(starts) = starts.as_mut() {
+            starts.arm();
+        }
+        match Notifier::connect(icons.to_path_buf()) {
+            Ok(notifier) => {
+                *warned = false;
+                return Some(notifier);
             }
-        };
-        loop {
-            let mut ended = false;
-            if let Ok(outgoing) = outgoing.lock() {
-                while let Ok(clip) = outgoing.try_recv() {
-                    let sent = match &clip {
-                        dsa_host_core::clipboard::Clip::Text(text) => stream.send(text),
-                        dsa_host_core::clipboard::Clip::Image(png) => stream.send_image(png),
-                    };
-                    if let Err(dsa_host_core::host_api::ClientError::Malformed(why)) = &sent {
-                        log(&format!(
-                            "clipboard: dropped an image copied on the desktop: {why}"
-                        ));
-                    }
-                    if matches!(
-                        sent,
-                        Err(dsa_host_core::host_api::ClientError::Transport(_))
-                    ) {
-                        ended = true;
-                        break;
+            Err(why) => {
+                if !*warned {
+                    log(&why);
+                    *warned = true;
+                }
+                match starts.as_mut() {
+                    Some(starts) => starts.wait(&never),
+                    None => {
+                        log("the session bus cannot be waited for, so notifications stop");
+                        return None;
                     }
                 }
-            }
-            if ended {
-                break;
-            }
-            match stream.next_clip(Duration::from_millis(100)) {
-                Ok(Some(clip)) => {
-                    if !to_main.send(Message::GuestClipboard(clip)) {
-                        return;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => break,
             }
         }
-        std::thread::sleep(RETRY);
-    });
+    }
 }
 
 /// What the thread that asks about pin requests works on.
@@ -479,19 +539,17 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
     let icons = folders.icons.join("notifications");
     {
         let icons = icons.clone();
-        std::thread::spawn(move || loop {
-            match Notifier::connect(icons.clone()) {
-                Ok(notifier) => {
-                    let watched = notifier.watch(|signal| {
-                        let _ = work.send(PinWork::Signal(signal));
-                    });
-                    if let Err(why) = watched {
-                        log(&why);
-                    }
+        // The watch lasts as long as the session bus; a new one starts when the bus is back.
+        std::thread::spawn(move || {
+            let mut warned = false;
+            while let Some(notifier) = notifier_when_ready(&icons, &mut warned) {
+                let watched = notifier.watch(|signal| {
+                    let _ = work.send(PinWork::Signal(signal));
+                });
+                if let Err(why) = watched {
+                    log(&why);
                 }
-                Err(why) => log(&why),
             }
-            std::thread::sleep(Duration::from_secs(10));
         });
     }
     std::thread::spawn(move || {
@@ -531,7 +589,13 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
             }
         };
         loop {
-            let next = todo.recv_timeout(Duration::from_secs(1));
+            // Asleep until there is work, or until the oldest question is due to be declined.
+            let next = match questions.next_expiry() {
+                Some(at) => todo.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => todo
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
             match next {
                 Ok(PinWork::Ask(request)) => {
                     if notifier.is_none() {
@@ -589,120 +653,125 @@ fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
     {
         let shown = shown.clone();
         let icons = icons.clone();
-        std::thread::spawn(move || loop {
-            match Notifier::connect(icons.clone()) {
-                Ok(notifier) => {
-                    let watched = notifier.watch(|signal| {
-                        // [Restart now] on DSA's question: the service restarts Android into
-                        // the new image.
-                        if let Signal::ActionInvoked { id, action } = &signal {
-                            let restart = shown
-                                .lock()
-                                .is_ok_and(|shown| shown.restart_asked(*id, action));
-                            if restart {
-                                let asked = connect().and_then(|mut client| {
-                                    client.restart_for_update().map_err(|e| e.to_string())
-                                });
-                                if let Err(why) = asked {
-                                    log(&format!("Android was not restarted: {why}"));
-                                }
-                                return;
+        // The watch lasts as long as the session bus; a new one starts when the bus is back.
+        std::thread::spawn(move || {
+            let mut warned = false;
+            while let Some(notifier) = notifier_when_ready(&icons, &mut warned) {
+                let watched = notifier.watch(|signal| {
+                    // [Restart now] on DSA's question: the service restarts Android into
+                    // the new image.
+                    if let Signal::ActionInvoked { id, action } = &signal {
+                        let restart = shown
+                            .lock()
+                            .is_ok_and(|shown| shown.restart_asked(*id, action));
+                        if restart {
+                            let asked = connect().and_then(|mut client| {
+                                client.restart_for_update().map_err(|e| e.to_string())
+                            });
+                            if let Err(why) = asked {
+                                log(&format!("Android was not restarted: {why}"));
                             }
+                            return;
                         }
-                        let action = match shown.lock() {
-                            Ok(mut shown) => match signal {
-                                Signal::ActionInvoked { id, action } => {
-                                    shown.action_invoked(id, &action)
-                                }
-                                Signal::Closed { id, reason } => shown.closed(id, reason),
-                                Signal::Replied { id, text } => shown.replied(id, &text),
-                            },
-                            Err(_) => None,
-                        };
-                        match action {
-                            // DSA's own news about an update opens the settings where the
-                            // updates are; nothing about it goes to the guest.
-                            Some(NotificationAction::Open { key }) if is_update_key(&key) => {
-                                if let Err(why) = open_update_page() {
-                                    log(&why);
-                                }
-                            }
-                            Some(action) if is_update_key(action.key()) => {}
-                            Some(action) => {
-                                let _ = requests.send(Request::Notification(action));
-                            }
-                            None => {}
-                        }
-                    });
-                    if let Err(why) = watched {
-                        log(&why);
                     }
+                    let action = match shown.lock() {
+                        Ok(mut shown) => match signal {
+                            Signal::ActionInvoked { id, action } => {
+                                shown.action_invoked(id, &action)
+                            }
+                            Signal::Closed { id, reason } => shown.closed(id, reason),
+                            Signal::Replied { id, text } => shown.replied(id, &text),
+                        },
+                        Err(_) => None,
+                    };
+                    match action {
+                        // DSA's own news about an update opens the settings where the
+                        // updates are; nothing about it goes to the guest.
+                        Some(NotificationAction::Open { key }) if is_update_key(&key) => {
+                            if let Err(why) = open_update_page() {
+                                log(&why);
+                            }
+                        }
+                        Some(action) if is_update_key(action.key()) => {}
+                        Some(action) => {
+                            let _ = requests.send(Request::Notification(action));
+                        }
+                        None => {}
+                    }
+                });
+                if let Err(why) = watched {
+                    log(&why);
                 }
-                Err(why) => log(&why),
             }
-            std::thread::sleep(Duration::from_secs(10));
         });
     }
-    std::thread::spawn(move || loop {
-        let notifier = match Notifier::connect(icons.clone()) {
-            Ok(notifier) => notifier,
-            Err(why) => {
-                log(&why);
-                std::thread::sleep(Duration::from_secs(10));
-                continue;
-            }
-        };
-        let mut stream = match connect().and_then(|client| {
-            client
-                .watch_notifications()
-                .map_err(|error| error.to_string())
-        }) {
-            Ok(stream) => stream,
-            Err(_) => {
-                std::thread::sleep(RETRY);
-                continue;
-            }
-        };
-        let inline_reply = notifier.offers_inline_reply();
-        if let Ok(mut shown) = shown.lock() {
-            shown.inline_reply = inline_reply;
-        }
+    // Shows Android's notifications as the service's watch says them. Between watches it waits
+    // for the service's socket to appear, and a watch is waited on with no time limit.
+    std::thread::spawn(move || {
+        let mut starts = SocketStarts::new(socket_path());
+        let never = dsa_transport::Stop::new();
+        let mut warned = false;
+        let mut try_now = true;
         loop {
-            match stream.next(Duration::from_secs(1)) {
-                Ok(Some(NotificationEvent::Posted(notification))) => {
-                    let language = ui_language();
-                    let notification = in_user_language(notification, language);
-                    let notify = match shown.lock() {
-                        Ok(shown) => shown.notify_in(&notification, language),
-                        Err(_) => continue,
-                    };
-                    match notifier.notify(&notify, &notification.icon_png) {
-                        Ok(id) => {
-                            if let Ok(mut shown) = shown.lock() {
-                                shown.shown_with(&notification, id);
+            if !try_now {
+                starts.wait(&never);
+            }
+            let Some(notifier) = notifier_when_ready(&icons, &mut warned) else {
+                return;
+            };
+            starts.arm();
+            let mut stream = match connect().and_then(|client| {
+                client
+                    .watch_notifications()
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(stream) => stream,
+                Err(_) => {
+                    try_now = false;
+                    continue;
+                }
+            };
+            try_now = true;
+            let inline_reply = notifier.offers_inline_reply();
+            if let Ok(mut shown) = shown.lock() {
+                shown.inline_reply = inline_reply;
+            }
+            loop {
+                match stream.next(dsa_host_core::host_api::UNTIL_CLOSED) {
+                    Ok(Some(NotificationEvent::Posted(notification))) => {
+                        let language = ui_language();
+                        let notification = in_user_language(notification, language);
+                        let notify = match shown.lock() {
+                            Ok(shown) => shown.notify_in(&notification, language),
+                            Err(_) => continue,
+                        };
+                        match notifier.notify(&notify, &notification.icon_png) {
+                            Ok(id) => {
+                                if let Ok(mut shown) = shown.lock() {
+                                    shown.shown_with(&notification, id);
+                                }
                             }
+                            Err(why) => log(&why),
                         }
-                        Err(why) => log(&why),
                     }
-                }
-                Ok(Some(NotificationEvent::Removed { key })) => {
-                    let id = shown.lock().ok().and_then(|mut shown| shown.removed(&key));
-                    if let Some(id) = id {
-                        notifier.close(id);
+                    Ok(Some(NotificationEvent::Removed { key })) => {
+                        let id = shown.lock().ok().and_then(|mut shown| shown.removed(&key));
+                        if let Some(id) = id {
+                            notifier.close(id);
+                        }
                     }
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
-                Ok(None) => {}
-                Err(_) => break,
+            }
+            let ids = shown
+                .lock()
+                .map(|mut shown| shown.clear())
+                .unwrap_or_default();
+            for id in ids {
+                notifier.close(id);
             }
         }
-        let ids = shown
-            .lock()
-            .map(|mut shown| shown.clear())
-            .unwrap_or_default();
-        for id in ids {
-            notifier.close(id);
-        }
-        std::thread::sleep(RETRY);
     });
 }
 
@@ -871,7 +940,7 @@ struct Main {
     shown: ShownWindows,
     requests: Sender<Request>,
     input: Sender<InputEvent>,
-    clipboard: Sender<dsa_host_core::clipboard::Clip>,
+    clipboard: DesktopCopies,
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
     active: Arc<AtomicBool>,
@@ -1110,7 +1179,7 @@ impl Main {
             }
             Event::HostClipboard(clip) => {
                 if self.guest_clipboard.as_ref() != Some(&clip) {
-                    let _ = self.clipboard.send(clip);
+                    self.clipboard.copied(clip);
                 }
             }
             Event::DragOut { mut out, serial } => {
@@ -1382,7 +1451,6 @@ pub fn run() -> Result<(), String> {
     };
     let (requests, request_receiver) = mpsc::channel();
     let (input, input_receiver) = mpsc::channel();
-    let (clipboard, clipboard_receiver) = mpsc::channel();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
     let active = Arc::new(AtomicBool::new(false));
     let folders = Folders::from_env();
@@ -1391,7 +1459,7 @@ pub fn run() -> Result<(), String> {
     send_input(input_receiver);
     let drawn = DrawnFrames::new();
     serve_requests(request_receiver, drawn.clone());
-    sync_clipboard(to_main.clone(), clipboard_receiver);
+    let clipboard = sync_clipboard(to_main.clone());
     if let Some(folders) = &folders {
         show_notifications(requests.clone(), folders.icons.join("notifications"));
     }
@@ -1570,5 +1638,28 @@ mod tests {
         assert_eq!(ui_language_in(japanese), UiLanguage::Japanese);
         assert_eq!(ui_language_in(english), UiLanguage::English);
         assert_eq!(ui_language_in(both), UiLanguage::English);
+    }
+
+    #[test]
+    fn nfr3_the_session_bus_is_waited_for_at_its_socket() {
+        use std::path::Path;
+        assert_eq!(
+            session_bus_socket(Some("unix:path=/run/user/1000/bus"), None),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(
+            session_bus_socket(Some("unix:path=/tmp/b,guid=1234"), None),
+            Some(PathBuf::from("/tmp/b"))
+        );
+        // An abstract socket shows in no folder: nothing to wait for.
+        assert_eq!(
+            session_bus_socket(Some("unix:abstract=/tmp/dbus-x"), None),
+            None
+        );
+        assert_eq!(
+            session_bus_socket(None, Some(Path::new("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(session_bus_socket(None, None), None);
     }
 }

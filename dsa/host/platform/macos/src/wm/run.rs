@@ -42,8 +42,6 @@ use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
 use dsa_transport::Stop;
 
-/// How long to wait for the service before trying again.
-const RETRY: Duration = Duration::from_secs(2);
 /// How often the manager looks at its timers: the same on every host.
 const TICK: Duration = MANAGER_TICK;
 /// How often the presenter looks for window hosts that are late: a fifth of the time one may
@@ -133,11 +131,11 @@ struct MacPlatform {
     /// Held while the app bundles are being brought up to date.
     syncing: Arc<Mutex<()>>,
     /// Where the apps' requests to pin a shortcut go to be asked about.
-    pins: Sender<PinShortcutRequest>,
+    pins: super::notifications::Pins,
     /// The service's local API, which restarts Android when its graphics did not recover.
     host_api: PathBuf,
     /// DSA's own news for the Notification Center.
-    news: Sender<Notification>,
+    news: super::notifications::News,
 }
 
 impl MacPlatform {
@@ -250,8 +248,9 @@ impl Platform for MacPlatform {
     }
 }
 
-/// Follows the guest's tasks, reconnecting whenever the watch ends.
-fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>) {
+/// Follows the guest's tasks, reconnecting whenever the watch ends or the service starts
+/// listening again (its socket appearing), until `stop` comes.
+fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Stop) {
     let _ = thread::Builder::new()
         .name("dsa-wm-tasks".into())
         .spawn(move || {
@@ -269,9 +268,8 @@ fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>) {
                         })
                         .is_ok()
                 },
-                &AtomicBool::new(false),
-                RETRY,
-                Duration::from_secs(1),
+                &stop,
+                &mut dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone()),
                 &log,
             );
         });
@@ -419,7 +417,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         events.clone(),
         drawn.clone(),
     );
-    watch_tasks(places.host_api.clone(), events.clone());
+    watch_tasks(places.host_api.clone(), events.clone(), stop_signal.clone());
     // Whether Android runs, from the service's watch of the status, which also says when the
     // settings were saved: the app window settings are read when the watch begins and then.
     {
@@ -456,14 +454,13 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         desktop: std::env::var_os("HOME")
             .map(|home| crate::shell::app_stubs::default_desktop(Path::new(&home))),
     });
-    let (pins, pin_requests) = channel();
-    let (news, news_posted) = channel();
+    let (pins, news, notification_work) = super::notifications::channels();
     super::notifications::show(
         places.host_api.clone(),
         places.user.root.join("notifications"),
-        Arc::clone(&stop),
-        pin_requests,
-        news_posted,
+        stop_signal.clone(),
+        &pins,
+        notification_work,
         Arc::clone(&launcher),
     );
     super::clipboard::share(places.host_api.clone(), stop_signal.clone());

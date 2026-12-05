@@ -547,7 +547,7 @@ impl Compositor {
 
         // 0. The app window hosts, the watch of the guest's tasks, and the requests to end
         // them.
-        let task_windows = self.start_task_windows(&flag);
+        let task_windows = self.start_task_windows(&stop);
         let links_thread = self.start_links(&stop);
         let clipboard_thread = self.start_clipboard(&stop);
         let location_thread = self.start_location(&stop);
@@ -1484,7 +1484,7 @@ impl Compositor {
     /// Starts the task windows: the manager, the listener for the app window hosts, the watch
     /// of the guest's tasks and the requests to the guest. A part that cannot start is
     /// logged; the rest of the window manager goes on.
-    fn start_task_windows(&mut self, stop: &Arc<AtomicBool>) -> TaskWindowThreads {
+    fn start_task_windows(&mut self, stop: &Stop) -> TaskWindowThreads {
         let logger = self.logger.clone();
         let log = |message: &str| note(logger.as_deref(), message);
         // First of all, a value an earlier run left off is put back, even when no task window
@@ -1730,7 +1730,7 @@ impl Compositor {
 
         let watch_events = events_tx.clone();
         let watch_connector = (self.local_api_connector)();
-        let watch_stop = Arc::clone(stop);
+        let watch_stop = stop.clone();
         let watch_logger = self.logger.clone();
         let task_trim_wake = Arc::clone(&self.trim_wake);
         let watcher = thread::Builder::new()

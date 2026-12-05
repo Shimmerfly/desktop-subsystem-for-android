@@ -2226,6 +2226,8 @@ macro_rules! stream_handles {
 }
 
 stream_handles!(
+    TaskStream,
+    NotificationStream,
     ClipboardStream,
     LanguageServiceStream,
     BluetoothServiceStream,
@@ -10625,11 +10627,14 @@ impl TaskStream {
 
     /// The next change, waiting at most `timeout`. `Ok(None)` means none came in time; an
     /// error means the watch has ended, and a new connection is needed for another.
+    /// With [`UNTIL_CLOSED`] it waits until a change comes, the watch ends or its closer is
+    /// used.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<TaskEvent>, ClientError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = wait_limit(timeout).and_then(|limit| Instant::now().checked_add(limit));
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = match self.connection.recv(Some(remaining)) {
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let frame = match self.connection.recv(remaining) {
                 Ok(frame) => frame,
                 Err(TransportError::Timeout) => return Ok(None),
                 Err(error) => return Err(ClientError::Transport(error)),

@@ -4,7 +4,6 @@
 //!
 //! None of these parts names a window, so all run against the in-memory transport in tests.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +15,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::tasks::TaskRequest;
-use dsa_transport::Connector;
+use dsa_transport::{Connector, Stop};
 
 use super::hosts::ManagerEvent;
 use super::log::{note, trace_stage, CompositorLogger};
@@ -28,25 +27,20 @@ const BUILD: &str = "dsa-wm";
 /// How long the compositor waits for the service to answer.
 const ANSWER: Duration = Duration::from_secs(2);
 
-/// How long the watch waits before trying the service again.
-const RETRY: Duration = Duration::from_millis(500);
-
-/// How often the watch looks at `stop` while no task changes.
-const POLL: Duration = Duration::from_millis(200);
-
 /// How long the input waits before trying the service again. Input that arrives meanwhile
 /// is dropped rather than held, so a press is never delivered long after it happened.
 const INPUT_RETRY: Duration = Duration::from_millis(500);
 
-/// Watches the guest's tasks until `stop` is set, handing every change to `deliver`.
+/// Watches the guest's tasks until `stop` comes, handing every change to `deliver`.
 ///
 /// Each new watch begins with [`ManagerEvent::Sync`], so the windows match the tasks there are
 /// then. When the service cannot be reached, [`ManagerEvent::Lost`] is delivered once, and the
-/// watch tries again. It ends early when `deliver` returns false.
+/// watch tries again when the service starts (the Service Control Manager says so). It ends
+/// early when `deliver` returns false.
 pub fn watch(
     mut connector: Box<dyn Connector>,
     mut deliver: impl FnMut(ManagerEvent) -> bool,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     follow_tasks(
@@ -63,8 +57,7 @@ pub fn watch(
             })
         },
         &stop,
-        RETRY,
-        POLL,
+        &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
         &|line| note(logger.as_deref(), line),
     );
 }

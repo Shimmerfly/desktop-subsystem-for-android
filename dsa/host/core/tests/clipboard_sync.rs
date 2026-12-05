@@ -83,6 +83,7 @@ impl Running {
                 &mut host,
                 receiver,
                 &flag,
+                &mut dsa_host_core::follower::NoStarts,
                 &|_| {},
             );
         });
@@ -242,4 +243,63 @@ fn fr13_text_wins_over_an_image_copied_with_it() {
         Some(Clip::Image(image.into()))
     );
     assert_eq!(clipboard::choose(None, || None), None);
+}
+
+/// A service that is never there.
+struct Away {
+    tries: Arc<Mutex<usize>>,
+}
+
+impl dsa_transport::Connector for Away {
+    fn connect(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<Box<dyn dsa_transport::Connection>, dsa_transport::TransportError> {
+        *self.tries.lock().unwrap() += 1;
+        Err(dsa_transport::TransportError::Closed)
+    }
+}
+
+/// Says the service started twice, then stops the loop.
+struct TwoStarts {
+    waits: usize,
+    stop: dsa_transport::Stop,
+}
+
+impl dsa_host_core::follower::ServiceStarts for TwoStarts {
+    fn arm(&mut self) {}
+    fn wait(&mut self, _stop: &dsa_transport::Stop) {
+        self.waits += 1;
+        if self.waits == 3 {
+            self.stop.stop();
+        }
+    }
+}
+
+#[test]
+fn nfr3_a_clipboard_that_cannot_reach_the_service_tries_again_only_when_it_starts() {
+    let tries = Arc::new(Mutex::new(0));
+    let stop = dsa_transport::Stop::new();
+    let mut starts = TwoStarts {
+        waits: 0,
+        stop: stop.clone(),
+    };
+    let (_changes, receiver) = queue::channel::<Clip>();
+    let mut host = FakeClipboard::default();
+    let logged = Mutex::new(Vec::new());
+    clipboard::sync(
+        Box::new(Away {
+            tries: Arc::clone(&tries),
+        }),
+        "test clipboard",
+        &mut host,
+        receiver,
+        &stop,
+        &mut starts,
+        &|line| logged.lock().unwrap().push(line.to_string()),
+    );
+    // One try at once, then one after each start the service announced, until the stop.
+    assert_eq!(*tries.lock().unwrap(), 3);
+    assert_eq!(starts.waits, 3);
+    assert_eq!(logged.lock().unwrap().len(), 1, "reported once");
 }
