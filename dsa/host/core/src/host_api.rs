@@ -135,7 +135,7 @@ use crate::session::{KeyMintKeyState, RestoreOutcome};
 
 mod games;
 mod host_services;
-pub use games::{GamepadList, KeyMapStream};
+pub use games::{GamepadList, GamepadSender, KeyMapStream};
 pub use host_services::{BackupOutcome, PasskeyCeremonyWatch};
 
 /// How long the service waits for Android to say whether a package is installed.

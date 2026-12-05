@@ -369,11 +369,37 @@ impl GamepadStream {
         .map_err(ClientError::Transport)
     }
 
+    /// A second handle that sends on this connection, so one thread can wait for what the
+    /// service sends ([`GamepadStream::wait`]) while another sends the controllers. `None` when
+    /// the transport cannot send from a second handle.
+    pub fn sender(&self) -> Option<GamepadSender> {
+        self.connection
+            .try_clone_sender()
+            .map(|sender| GamepadSender { sender })
+    }
+
+    /// The next thing the service sends, waiting as long as it takes. An error means the
+    /// connection has ended.
+    pub fn wait(&mut self) -> Result<FromService, ClientError> {
+        loop {
+            if let Some(message) = self.receive_within(None)? {
+                return Ok(message);
+            }
+        }
+    }
+
     /// The next thing the service sends (a rumble effect, the user's choices, the Games page's
     /// test), waiting at most `timeout`. `Ok(None)` means none came in time; an error means the
     /// connection has ended.
     pub fn receive(&mut self, timeout: Duration) -> Result<Option<FromService>, ClientError> {
-        let frame = match self.connection.recv(Some(timeout)) {
+        self.receive_within(Some(timeout))
+    }
+
+    fn receive_within(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<FromService>, ClientError> {
+        let frame = match self.connection.recv(timeout) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),
@@ -408,6 +434,35 @@ impl GamepadStream {
             )),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
+    }
+}
+
+/// The sending half of a [`GamepadStream`], from [`GamepadStream::sender`].
+pub struct GamepadSender {
+    sender: Box<dyn FrameSender>,
+}
+
+impl GamepadSender {
+    fn send_body(&mut self, body: Body) -> Result<(), ClientError> {
+        let frame = encode(&Envelope { body: Some(body) });
+        self.sender.send(&frame).map_err(ClientError::Transport)
+    }
+
+    /// Passes a change to a controller on, as [`GamepadStream::send`] does.
+    pub fn send(&mut self, event: &crate::gamepads::GamepadEvent) -> Result<(), ClientError> {
+        self.send_body(Body::GamepadEvent(super::gamepad_to_wire(event)))
+    }
+
+    /// Tells the service every controller the window manager sees now, as
+    /// [`GamepadStream::report`] does.
+    pub fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
+        self.send_body(Body::GamepadEvent(types::GamepadEvent {
+            event: Some(types::gamepad_event::Event::Inventory(
+                types::GamepadInventory {
+                    controllers: inventory.iter().map(GamepadReport::to_wire).collect(),
+                },
+            )),
+        }))
     }
 }
 
