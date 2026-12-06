@@ -5,6 +5,10 @@
 //! What the view sees goes through the platform-neutral mappers ([`PointerMapper`],
 //! [`KeyMapper`]) and the input method client ([`TextInputClient`]) to the task's
 //! [`InputSink`].
+//!
+//! While a pointer capture of the task's app holds the mouse ([`PointerLock`], with the
+//! system's calls in [`super::pointer_lock`]), the mouse's motion, buttons and wheel go to the
+//! app as a captured mouse, and none of them as pointer events. A pen goes on as before.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,6 +24,7 @@ use dsa_host_core::input::{
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::key_map_windows::TaskFrame;
 use dsa_host_core::keys::{keycode, KeyInput, KeyMapper};
+use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
 use dsa_host_core::tasks::Bounds;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
@@ -81,6 +86,8 @@ struct ViewState {
     band_press: bool,
     /// The pointer hovers over the band's drag area, which the app was told it left.
     over_band: bool,
+    /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
+    lock: PointerLock,
 }
 
 thread_local! {
@@ -212,6 +219,61 @@ unsafe fn is_pen(event: *mut AnyObject) -> bool {
     subtype == SUBTYPE_TABLET_POINT
 }
 
+/// Whether the pointer is locked for the view's window now.
+fn locked(view: &AnyObject) -> bool {
+    with_state(view, |state| state.lock.locked()).unwrap_or(false)
+}
+
+/// The mouse while the pointer is locked: to the app's capture, never as a pointer event.
+fn raw(view: &AnyObject, report: RawMouse) {
+    with_state(view, |state| {
+        for event in state.lock.raw(report) {
+            send(state, event);
+        }
+    });
+}
+
+/// Takes a step of the view's pointer lock, sends what it sends Android, and does what it asks
+/// of the system.
+fn lock_step(
+    view: &AnyObject,
+    step: impl FnOnce(&mut PointerLock, &mut PointerMapper) -> LockStep,
+) {
+    let lock = with_state(view, |state| {
+        let step = step(&mut state.lock, &mut state.pointer);
+        for event in step.send {
+            send(state, event);
+        }
+        step.lock
+    })
+    .flatten();
+    match lock {
+        Some(true) => unsafe { super::pointer_lock::lock(view) },
+        Some(false) => unsafe { super::pointer_lock::unlock() },
+        None => {}
+    }
+}
+
+/// Whether a view of the task's app holds pointer capture now, as the guest says.
+pub fn pointer_capture(view: &AnyObject, captured: bool) {
+    lock_step(view, |lock, mapper| lock.guest_capture(captured, mapper));
+}
+
+/// The view's window became the key window, or stopped being it.
+pub fn activated(view: &AnyObject, active: bool) {
+    lock_step(view, |lock, mapper| lock.focus(active, mapper));
+}
+
+/// The view's window was minimized into the Dock, or came back.
+pub fn minimized(view: &AnyObject, minimized: bool) {
+    lock_step(view, |lock, mapper| lock.minimized(minimized, mapper));
+}
+
+/// The view's window closes: a pointer capture it held the pointer for is let go.
+pub fn closing(view: &AnyObject) {
+    lock_step(view, |lock, mapper| lock.closing(mapper));
+}
+
 fn pointer(view: &AnyObject, input: WindowInput) {
     let geometry = unsafe { geometry(view) };
     with_state(view, |state| {
@@ -245,6 +307,13 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
         return;
     }
     let number: isize = msg_send![event, buttonNumber];
+    // While the pointer is locked the buttons are the app's capture's, Control or not.
+    if locked(view) {
+        if let Some(button) = button(number, false) {
+            raw(view, RawMouse::button(button, down));
+        }
+        return;
+    }
     // The key map's editor over the game takes every button while it is open.
     if let Some(task_id) = editing(view) {
         let what = if down {
@@ -353,6 +422,21 @@ unsafe extern "C-unwind" fn mouse_up(this: &AnyObject, _: Sel, event: *mut AnyOb
 }
 
 unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    // While the pointer is locked it stands still, and the event's deltas are the mouse's
+    // motion.
+    if locked(this) && !is_pen(event) {
+        let dx: f64 = msg_send![event, deltaX];
+        let dy: f64 = msg_send![event, deltaY];
+        raw(
+            this,
+            RawMouse {
+                dx: dx as f32,
+                dy: dy as f32,
+                ..RawMouse::default()
+            },
+        );
+        return;
+    }
     let position = event_position(this, event);
     if let Some(task_id) = editing(this) {
         let point = (position.0 as f32, position.1 as f32);
@@ -417,6 +501,10 @@ unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut An
 }
 
 unsafe extern "C-unwind" fn mouse_exited(this: &AnyObject, _: Sel, _event: *mut AnyObject) {
+    // A locked pointer never left; its hover ended when the lock began.
+    if locked(this) {
+        return;
+    }
     pointer(this, WindowInput::MouseLeave);
 }
 
@@ -431,6 +519,16 @@ unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut A
     let precise: bool = msg_send![event, hasPreciseScrollingDeltas];
     let notches = scroll_notches((dx, dy), precise);
     if notches != (0.0, 0.0) {
+        if locked(this) {
+            raw(
+                this,
+                RawMouse {
+                    wheel: notches,
+                    ..RawMouse::default()
+                },
+            );
+            return;
+        }
         pointer(this, WindowInput::Wheel { position, notches });
     }
 }
@@ -959,6 +1057,8 @@ pub fn make(
             controls: Vec::new(),
             band_press: false,
             over_band: false,
+            // The window says when it becomes the key window.
+            lock: PointerLock::new(task_id, false),
         };
         VIEWS.with(|views| {
             views.borrow_mut().insert(
@@ -973,9 +1073,15 @@ pub fn make(
 /// Sets the task the view's input goes to. A window is made before the guest names its task's
 /// id in some flows, and a task can move to a new id when it is recreated.
 pub fn set_task(view: &AnyObject, task_id: i32) {
+    // A pointer held for the old task's capture is let go: the new task says its own.
+    let was_locked = with_state(view, |state| state.lock.locked()).unwrap_or(false);
+    if was_locked {
+        unsafe { super::pointer_lock::unlock() };
+    }
     with_state(view, |state| {
         state.task_id = task_id;
         state.pointer = PointerMapper::new(task_id);
+        state.lock = PointerLock::new(task_id, state.lock.active());
         state.keys = KeyMapper::new(task_id);
         state.text = TextInputClient::new(task_id);
     });

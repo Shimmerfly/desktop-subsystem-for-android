@@ -615,11 +615,24 @@ fn handle(message: ToHost) {
                 window.set_back(back);
             }
         }),
+        // The window's view holds the pointer for the app's capture while it is the key window.
+        ToHost::PointerCapture { task_id, captured } => {
+            let view = STATE.with(|state| {
+                state
+                    .borrow()
+                    .windows
+                    .get(&task_id)
+                    .map(|window| window.view() as *const objc2::runtime::AnyObject)
+            });
+            // SAFETY: the window, and its view, stay in the state on this thread meanwhile;
+            // the state is not borrowed while the view sends the app's input on.
+            if let Some(view) = view.and_then(|view| unsafe { view.as_ref() }) {
+                crate::input::view::pointer_capture(view, captured);
+            }
+        }
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}
-        // The window's pointer lock takes it (macOS's own change).
-        ToHost::PointerCapture { .. } => {}
         ToHost::AppMenu { new_window } => menu_bar::set_new_window(new_window),
         ToHost::AppIcon { icon_png, .. } => set_dock_icon(&icon_png),
         // The media buttons are a Windows taskbar preview's; macOS has no such preview.
