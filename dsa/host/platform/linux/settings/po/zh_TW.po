@@ -2052,10 +2052,12 @@ msgstr "DSA 按鍵對應 (*.json)"
 msgid "Who approves root requests"
 msgstr "由誰核准 root 要求"
 
-msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."
-msgstr "這是您自己的設定。每次要求都由系統管理員核准，如果是其他帳戶核准，接著用您自己的密碼驗證。選擇僅限本人時，只用您自己的密碼驗證是您本人。
-切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
+msgid ""
+"Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.\n"
+"Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr ""
+"這是您自己的設定。每次要求都由系統管理員核准，如果是其他帳戶核准，接著用您自己的密碼驗證。選擇僅限本人時，只用您自己的密碼驗證是您本人。\n"
+"切換為僅限本人需要系統管理員核准一次，切換回來則不需要。"
 
 msgid "An administrator (default)"
 msgstr "系統管理員 (預設)"

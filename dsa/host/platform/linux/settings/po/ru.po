@@ -2052,10 +2052,12 @@ msgstr "Назначения клавиш DSA (*.json)"
 msgid "Who approves root requests"
 msgstr "Кто одобряет запросы root"
 
-msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."
-msgstr "Настройка вашей учётной записи. Каждый запрос одобряет администратор, а если одобрила другая учётная запись, затем ваш собственный пароль. В режиме «Только вы» только ваш пароль проверяет, что это вы.
-Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно."
+msgid ""
+"Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.\n"
+"Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr ""
+"Настройка вашей учётной записи. Каждый запрос одобряет администратор, а если одобрила другая учётная запись, затем ваш собственный пароль. В режиме «Только вы» только ваш пароль проверяет, что это вы.\n"
+"Для перехода на «Только вы» один раз нужно одобрение администратора; для возврата оно не нужно."
 
 msgid "An administrator (default)"
 msgstr "Администратор (по умолчанию)"

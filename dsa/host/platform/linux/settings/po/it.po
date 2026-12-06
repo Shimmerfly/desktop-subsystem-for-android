@@ -2052,10 +2052,12 @@ msgstr "Mappature dei tasti DSA (*.json)"
 msgid "Who approves root requests"
 msgstr "Chi approva le richieste root"
 
-msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."
-msgstr "Un'impostazione del tuo account. Un amministratore approva ogni richiesta e, se approva un altro account, poi la tua password. Con Solo tu, solo la tua password verifica che sei tu.
-Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede."
+msgid ""
+"Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.\n"
+"Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr ""
+"Un'impostazione del tuo account. Un amministratore approva ogni richiesta e, se approva un altro account, poi la tua password. Con Solo tu, solo la tua password verifica che sei tu.\n"
+"Passare a Solo tu richiede una volta l'approvazione di un amministratore; tornare indietro non la richiede."
 
 msgid "An administrator (default)"
 msgstr "Un amministratore (predefinito)"
