@@ -139,9 +139,10 @@ fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that
     let mut vm = config();
     vm.graphics_region = graphics_region(Some(USER_SID), None, 32 * GIB);
     let region = vm.graphics_region.clone().expect("on by default");
-    assert_eq!(region.grants_section, grants_section_name(USER_SID));
+    assert_eq!(region.grants_section(), grants_section_name(USER_SID));
     assert!(
-        region.grants_section.starts_with(r"Global\") && region.grants_section.ends_with(USER_SID)
+        region.grants_section().starts_with(r"Global\")
+            && region.grants_section().ends_with(USER_SID)
     );
     // No cap: the window is the host's memory, far past the 512 MiB the region once was.
     assert_eq!(region.window.window_bytes, 32 * GIB);
@@ -186,7 +187,7 @@ fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that
 #[test]
 fn pr7_a_vm_without_the_device_shares_graphics_memory_through_two_fixed_regions() {
     use dsa_host_windows::graphics_region::{
-        data_section_name, grants_section_name, graphics_region,
+        data_section_name, fixed_grants_section_name, grants_section_name, graphics_region,
     };
     use dsa_host_windows::picture_region::hcs_section_name;
     const MIB: u64 = 1 << 20;
@@ -209,14 +210,19 @@ fn pr7_a_vm_without_the_device_shares_graphics_memory_through_two_fixed_regions(
     // The data region, which the guest writes: 512 MiB with no cap, as before the device.
     assert_eq!(
         regions[0]["SectionName"],
-        hcs_section_name(&data_section_name(USER_SID))
+        hcs_section_name(&data_section_name(USER_SID, 512 * MIB))
     );
     assert_eq!(regions[0]["Length"], 512 * MIB);
     assert_eq!(regions[0]["AllowGuestWrite"], true);
-    // The grants table, which it only reads.
+    // The grants table, which it only reads, under a name of its own: the device's first unit,
+    // which a renderer may still hold from a boot before at a smaller size, is never in its way.
     assert_eq!(
         regions[1]["SectionName"],
-        hcs_section_name(&grants_section_name(USER_SID))
+        hcs_section_name(&fixed_grants_section_name(USER_SID))
+    );
+    assert_ne!(
+        fixed_grants_section_name(USER_SID),
+        grants_section_name(USER_SID)
     );
     assert_eq!(regions[1]["Length"], 2 * MIB);
     assert_eq!(regions[1]["AllowGuestWrite"], false);
@@ -225,6 +231,13 @@ fn pr7_a_vm_without_the_device_shares_graphics_memory_through_two_fixed_regions(
         .unwrap()
         .in_fixed_regions();
     assert_eq!(capped.fixed.unwrap().data_bytes, 256 * MIB);
+    // A data region of another size has another name, so one a renderer still holds from a boot
+    // with another cap is never in the way either.
+    assert_eq!(
+        capped.data_section(),
+        data_section_name(USER_SID, 256 * MIB)
+    );
+    assert_ne!(capped.data_section(), region.data_section());
     // Beside the pictures' region, all three are in SharedMemory.
     vm.picture_region = dsa_host_windows::picture_region::picture_region(Some(USER_SID), None);
     let doc = document(&vm);

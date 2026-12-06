@@ -39,6 +39,14 @@
 //! Only when those regions cannot be made either is host-visible memory copied through the
 //! graphics stream.
 //!
+//! The fixed regions have names of their own, apart from the device's first unit, and the data
+//! region's name ends in its size, which the table's header gives: a section a renderer still
+//! holds from a boot of the other layout, or of another size, never blocks the regions this boot
+//! needs. The renderer notices a new boot by the id in the header of the table it holds, so the
+//! service clears the header of the other layout's table when it makes a boot's
+//! ([`GraphicsSections::create`], [`FixedGraphicsSections::create`]): the renderer then opens
+//! again and finds the layout this boot has.
+//!
 //! The sections admit SYSTEM, the VM worker processes (S-1-5-83-0) and the user the VM belongs
 //! to, whose renderer maps them; their names carry that user's SID and the boot's id, so each
 //! user's VM has its own, and no piece of a boot before is ever taken for one of this boot.
@@ -54,7 +62,7 @@ use serde_json::{json, Value};
 /// entries, then their release slots) for the VM of the user `user_sid`, in the global
 /// namespace: the service runs in session 0 and the renderer in the user's session.
 pub fn grants_section_name(user_sid: &str) -> String {
-    format!(r"Global\DSA-GraphicsGrants-{user_sid}")
+    GraphicsSectionNames::for_user(user_sid).device_grants
 }
 
 /// The name of the section that backs the unit `unit` of the grants table past the first, for
@@ -76,16 +84,55 @@ pub const EMULATOR_ID: &str = "8e3b5c1d-4a72-4f0e-9d16-2b7c5e0a9f41";
 /// The device's instance, the key of its `Devices.FlexibleIov` entry.
 pub const INSTANCE_ID: &str = "d5a64447-6d2c-4b8e-a1f3-7e0b9c2d5f18";
 
-/// The data section's name, when the graphics memory goes through fixed shared memory regions
-/// ([`GraphicsRegion::in_fixed_regions`]), for the VM of the user `user_sid`.
-pub fn data_section_name(user_sid: &str) -> String {
-    format!(r"Global\DSA-GraphicsMemory-{user_sid}")
+/// The grants section's name, when the graphics memory goes through fixed shared memory regions
+/// ([`GraphicsRegion::in_fixed_regions`]), for the VM of the user `user_sid`: never the device's
+/// first unit's ([`grants_section_name`]), so neither layout's section blocks the other's.
+pub fn fixed_grants_section_name(user_sid: &str) -> String {
+    GraphicsSectionNames::for_user(user_sid).fixed_grants
 }
 
-/// What a VM's graphics memory is: its window, and the section of its table's first unit.
+/// The data section's name, when the graphics memory goes through fixed shared memory regions
+/// ([`GraphicsRegion::in_fixed_regions`]) of `data_bytes`, for the VM of the user `user_sid`.
+pub fn data_section_name(user_sid: &str, data_bytes: u64) -> String {
+    GraphicsSectionNames::for_user(user_sid).data(data_bytes)
+}
+
+/// The names of the sections whose names stay the same across a user's boots: the device's
+/// first unit of the grants table, the fixed grants region, and the start of the fixed data
+/// region's name, which ends in its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsSectionNames {
+    pub device_grants: String,
+    pub fixed_grants: String,
+    pub data_prefix: String,
+}
+
+impl GraphicsSectionNames {
+    /// The names for the VM of the user `user_sid`, in the global namespace: the service runs
+    /// in session 0 and the renderer in the user's session.
+    pub fn for_user(user_sid: &str) -> GraphicsSectionNames {
+        GraphicsSectionNames::under(r"Global\DSA-Graphics", user_sid)
+    }
+
+    /// The names that start with `prefix` for the user `user_sid`.
+    pub fn under(prefix: &str, user_sid: &str) -> GraphicsSectionNames {
+        GraphicsSectionNames {
+            device_grants: format!("{prefix}Grants-{user_sid}"),
+            fixed_grants: format!("{prefix}FixedGrants-{user_sid}"),
+            data_prefix: format!("{prefix}Memory-{user_sid}"),
+        }
+    }
+
+    /// The fixed data region's name for a region of `data_bytes`.
+    pub fn data(&self, data_bytes: u64) -> String {
+        format!("{}-{data_bytes:x}", self.data_prefix)
+    }
+}
+
+/// What a VM's graphics memory is: its window, and the names of its sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsRegion {
-    pub grants_section: String,
+    pub names: GraphicsSectionNames,
     pub window: DataWindow,
     /// The user the VM belongs to, whose renderer opens the sections.
     pub user_sid: String,
@@ -105,7 +152,7 @@ pub fn graphics_region(
     let window = graphics_memory::data_window(mb, host_memory_bytes)?;
     let user = user_sid?;
     Some(GraphicsRegion {
-        grants_section: grants_section_name(user),
+        names: GraphicsSectionNames::for_user(user),
         window,
         user_sid: user.to_string(),
         fixed: None,
@@ -128,9 +175,19 @@ impl GraphicsRegion {
         self.fixed.is_none()
     }
 
-    /// The data section's name, for fixed regions.
+    /// The grants section's name: the device's first unit, or the fixed grants region.
+    pub fn grants_section(&self) -> &str {
+        if self.is_device() {
+            &self.names.device_grants
+        } else {
+            &self.names.fixed_grants
+        }
+    }
+
+    /// The data section's name, for fixed regions (its size is part of it).
     pub fn data_section(&self) -> String {
-        data_section_name(&self.user_sid)
+        self.names
+            .data(self.fixed.map_or(0, |fixed| fixed.data_bytes))
     }
 
     /// The entries of the document's `Devices.SharedMemory.Regions` for fixed regions: the data
@@ -149,7 +206,7 @@ impl GraphicsRegion {
                 "HiddenFromGuest": false,
             }),
             json!({
-                "SectionName": hcs_section_name(&self.grants_section),
+                "SectionName": hcs_section_name(self.grants_section()),
                 "StartOffset": 0,
                 "Length": fixed.grants_bytes,
                 "AllowGuestWrite": false,
@@ -206,8 +263,8 @@ pub fn shared_memory_device(
 
 #[cfg(windows)]
 pub use system::{
-    create_section, FixedGraphicsSections, GraphicsSections, RendererGraphicsMemory, Section,
-    SectionMemory,
+    create_section, fixed_data_section, FixedGraphicsSections, GraphicsSections,
+    RendererGraphicsMemory, Section, SectionMemory,
 };
 
 #[cfg(windows)]
@@ -238,8 +295,8 @@ mod system {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    use super::GraphicsRegion;
-    use crate::picture_region::{PictureSection, SectionView};
+    use super::{GraphicsRegion, GraphicsSectionNames};
+    use crate::picture_region::{scrub_open_section, PictureSection, SectionView};
 
     /// `VirtualFree`'s flag that joins adjacent placeholders into one (`winnt.h`), which
     /// windows-sys does not name.
@@ -409,8 +466,9 @@ mod system {
             // is taken as it is, as the shared memory regions are: cleared whole, then given the
             // new boot's header, so no entry or slot of that boot reaches this one, and the
             // renderer finds the new id and takes the table over.
+            let stale_data = fixed_data_section(&region.names);
             let (first_unit, existed) =
-                create_or_open_section(&region.grants_section, sddl, TABLE_UNIT_BYTES)?;
+                create_or_open_section(&region.names.device_grants, sddl, TABLE_UNIT_BYTES)?;
             let view = SectionMemory::map(&first_unit, TABLE_UNIT_BYTES)?;
             if existed {
                 // SAFETY: the whole view, committed (a section of this name is committed at
@@ -425,6 +483,12 @@ mod system {
                 return Err(io::Error::other(
                     "the graphics grants section has no room for its header",
                 ));
+            }
+            // A renderer that still holds fixed regions of a boot before watches their table's
+            // header: cleared, it opens again and finds this boot's table.
+            retire(&region.names.fixed_grants);
+            if let Some(data) = stale_data {
+                retire(&data);
             }
             Ok(GraphicsSections {
                 first_unit,
@@ -460,32 +524,66 @@ mod system {
         /// and the release slots at the start of the data region), and writes the table's header
         /// with a new id, naming the slots' bytes. A section a renderer still holds from a boot
         /// before is taken as it is: its committed pages are zeroed and given back first, so no
-        /// grant or byte of that boot reaches this one. Fails, and the boot goes without them,
-        /// when a section of that name is open with a smaller size or the system will not
-        /// commit those pages.
+        /// grant or byte of that boot reaches this one. The names are the fixed regions' own and
+        /// the data region's carries its size, so neither the device's first unit nor a data
+        /// region of another size that a renderer still holds is in the way; those are cleared
+        /// and their pages given back, and the renderer that holds them opens this boot's.
+        /// Fails, and the boot goes without them, only when the system will not commit those
+        /// pages.
         pub fn create(region: &GraphicsRegion, sddl: &str) -> io::Result<FixedGraphicsSections> {
             let fixed = region
                 .fixed
                 .ok_or_else(|| io::Error::other("the graphics memory is not in fixed regions"))?;
+            // Read before the grants section is taken for this boot, which clears its header.
+            let stale_data = fixed_data_section(&region.names);
+            let data_name = region.data_section();
             let data = PictureSection::create_committing(
-                &region.data_section(),
+                &data_name,
                 sddl,
                 fixed.data_bytes,
                 FIXED_SLOT_BYTES as usize,
                 &mut |_, _| true,
             )?;
             let grants = PictureSection::create_committing(
-                &region.grants_section,
+                &region.names.fixed_grants,
                 sddl,
                 fixed.grants_bytes,
                 fixed.table_bytes as usize,
                 &mut |table, id| write_grants_header(table, id, fixed.data_bytes, FIXED_SLOT_BYTES),
             )?;
+            retire(&region.names.device_grants);
+            if let Some(stale) = stale_data.filter(|stale| *stale != data_name) {
+                retire(&stale);
+            }
             Ok(FixedGraphicsSections {
                 id: grants.id,
                 _grants: grants,
                 _data: data,
             })
+        }
+    }
+
+    /// The name of the fixed data region the header of the fixed grants section of `names`
+    /// names now, when such a section is open (the service's, or a renderer's of a boot before)
+    /// and its header is one of fixed regions.
+    pub fn fixed_data_section(names: &GraphicsSectionNames) -> Option<String> {
+        let grants = SectionView::open(&names.fixed_grants).ok()?;
+        let ack = header_field(grants.as_ptr(), grants.len(), GRANTS_ACK_BYTES_AT)?;
+        let data_len = header_field(grants.as_ptr(), grants.len(), GRANTS_DATA_LENGTH_AT)?;
+        (ack != 0 && data_len != 0).then(|| names.data(data_len))
+    }
+
+    /// Clears the section `name` of a boot before, when a renderer still holds it, and gives its
+    /// pages back: with its header gone the renderer stops taking it for the running boot's. Its
+    /// commit goes when the renderer lets go of its view. A section that cannot be cleared is
+    /// logged; the renderer then keeps the old one until it starts again.
+    fn retire(name: &str) {
+        if let Err(why) = scrub_open_section(name) {
+            eprintln!(
+                "graphics memory: {name}, left from a boot before, could not be cleared ({why}); \
+                 a renderer that holds it does not find this boot's graphics memory until it \
+                 starts again"
+            );
         }
     }
 
@@ -716,36 +814,59 @@ mod system {
         /// Opens what the service made for the VM of `user_sid`. Through the device: the first
         /// unit of the table, and address space for the table, the slots and the window as large
         /// as the table's header says they may grow; nothing past the first unit, and nothing of
-        /// the window, is mapped until it is backed. Through fixed regions (the header names
-        /// release slots in the data region): both regions, mapped whole, of which only the
-        /// table's units and the slots are committed.
+        /// the window, is mapped until it is backed. Through fixed regions: both regions, mapped
+        /// whole, of which only the table's units and the slots are committed.
         pub fn open(user_sid: &str) -> io::Result<RendererGraphicsMemory> {
-            let first = super::grants_section_name(user_sid);
-            let header = SectionView::open(&first)?;
+            Self::open_named(&GraphicsSectionNames::for_user(user_sid))
+        }
+
+        /// [`RendererGraphicsMemory::open`] for the sections `names`. The device's first unit is
+        /// taken when its header names a boot of the device; otherwise the fixed grants region,
+        /// whose header names release slots in the data region, and the data region its length
+        /// names. The service clears the header of the layout a boot does not use, so a section
+        /// of a boot before that this renderer still holds is never taken for this boot's.
+        pub fn open_named(names: &GraphicsSectionNames) -> io::Result<RendererGraphicsMemory> {
+            let device = SectionView::open(&names.device_grants)
+                .ok()
+                .and_then(|header| {
+                    let len = header_field(header.as_ptr(), header.len(), GRANTS_DATA_LENGTH_AT)
+                        .filter(|&len| len > 0)?;
+                    let slots = header_field(header.as_ptr(), header.len(), GRANTS_ACK_BYTES_AT);
+                    (slots == Some(0)).then_some(len)
+                });
+            if let Some(window_len) = device {
+                return Self::open_device(&names.device_grants, window_len);
+            }
+            let header = SectionView::open(&names.fixed_grants).map_err(|why| {
+                io::Error::new(
+                    why.kind(),
+                    format!(
+                        "neither {} nor {} names a boot ({why})",
+                        names.device_grants, names.fixed_grants
+                    ),
+                )
+            })?;
             let window_len = header_field(header.as_ptr(), header.len(), GRANTS_DATA_LENGTH_AT)
                 .filter(|&len| len > 0)
                 .ok_or_else(|| io::Error::other("the grants table has no header"))?;
-            let slots_len =
-                header_field(header.as_ptr(), header.len(), GRANTS_ACK_BYTES_AT).unwrap_or(0);
-            if slots_len != 0 {
-                let data = SectionView::open(&super::data_section_name(user_sid))?;
-                if (data.len() as u64) < window_len || slots_len >= window_len {
-                    return Err(io::Error::other(
-                        "the graphics memory's data region is smaller than its table says",
-                    ));
-                }
-                return Ok(RendererGraphicsMemory {
-                    layout: Layout::Fixed(FixedViews {
-                        grants: header,
-                        data,
-                        window_len,
-                        slots_len,
-                        committed: Mutex::new(BTreeMap::new()),
-                    }),
-                });
+            let slots_len = header_field(header.as_ptr(), header.len(), GRANTS_ACK_BYTES_AT)
+                .filter(|&len| len > 0)
+                .ok_or_else(|| io::Error::other("the fixed grants table names no release slots"))?;
+            let data = SectionView::open(&names.data(window_len))?;
+            if (data.len() as u64) < window_len || slots_len >= window_len {
+                return Err(io::Error::other(
+                    "the graphics memory's data region is smaller than its table says",
+                ));
             }
-            drop(header);
-            Self::open_device(&first, window_len)
+            Ok(RendererGraphicsMemory {
+                layout: Layout::Fixed(FixedViews {
+                    grants: header,
+                    data,
+                    window_len,
+                    slots_len,
+                    committed: Mutex::new(BTreeMap::new()),
+                }),
+            })
         }
 
         fn open_device(first: &str, window_len: u64) -> io::Result<RendererGraphicsMemory> {

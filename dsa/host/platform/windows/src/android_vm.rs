@@ -528,7 +528,7 @@ impl AndroidVmLauncher {
             .map(|document| {
                 (
                     guest_address_from_properties(&document, &region.data_section()),
-                    guest_address_from_properties(&document, &region.grants_section),
+                    guest_address_from_properties(&document, region.grants_section()),
                     document,
                 )
             });

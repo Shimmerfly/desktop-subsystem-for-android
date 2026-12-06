@@ -236,7 +236,7 @@ pub fn prepare_section_committing(
 }
 
 #[cfg(windows)]
-pub use system::{PictureSection, SectionView};
+pub use system::{scrub_open_section, PictureSection, SectionView};
 
 #[cfg(windows)]
 mod system {
@@ -245,8 +245,8 @@ mod system {
 
     use dsa_host_core::video_slots::SharedRegion;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
+        HLOCAL, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -524,6 +524,35 @@ mod system {
     unsafe impl Send for SectionView {}
     // SAFETY: as above.
     unsafe impl Sync for SectionView {}
+
+    /// Zeroes every committed page of the section `name` and gives the pages back, when a
+    /// section of that name is still open (a process kept its view of a boot before); its
+    /// header is zero after, so whoever holds the section sees that it names no boot. False when
+    /// no section of that name is open. The section's commit goes with the last view of it.
+    pub fn scrub_open_section(name: &str) -> io::Result<bool> {
+        let name_w = wide(name);
+        // SAFETY: a NUL-terminated name.
+        let handle =
+            unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, name_w.as_ptr()) };
+        if handle.is_null() {
+            // SAFETY: read straight after the call it describes.
+            if unsafe { GetLastError() } == ERROR_FILE_NOT_FOUND {
+                return Ok(false);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        let handle = Handle(handle);
+        let mut view = View::map(handle.0)?;
+        let committed = view.committed();
+        for &(offset, len) in &committed {
+            view.scrub(offset, len);
+        }
+        // Discarded pages read as undefined, so the header is written as zeros after.
+        if committed.first().is_some_and(|&(offset, _)| offset == 0) {
+            view.bytes_mut(0, 24).fill(0);
+        }
+        Ok(true)
+    }
 
     impl SectionView {
         /// Opens the section `name` the service made and maps all of it. Only the header is
