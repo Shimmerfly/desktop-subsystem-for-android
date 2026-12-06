@@ -2885,9 +2885,11 @@ mod tests {
     }
 
     #[test]
-    fn fr22_a_window_of_a_task_with_the_contract_forced_is_app_drawn_with_its_nodes_as_controls() {
+    fn fr22_a_window_of_a_task_with_the_contract_forced_is_app_drawn_with_the_controls_its_windows_found(
+    ) {
         // The guest reports a forced task as one whose app asked for the transparent caption,
-        // with the pressable nodes in the band as its controls: the window treats it exactly so.
+        // with what its windows found pressable in the band as its controls: the window treats
+        // it exactly so.
         let mut windows = TaskWindows::new();
         let mut firefox = task(1, "Firefox", 1280, 800);
         firefox.transparent_caption = true;
