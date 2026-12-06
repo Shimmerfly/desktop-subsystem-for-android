@@ -1,0 +1,194 @@
+//! The pointer lock of a task window on Linux: the desktop's protocols behind
+//! `dsa_host_core::pointer_lock`, which decides when the window locks the pointer.
+//!
+//! While the pointer is locked the window holds it in place on its surface
+//! (`zwp_pointer_constraints_v1.lock_pointer`, which the desktop activates while the pointer is
+//! over the window, so it never leaves it), hides it (`wl_pointer.set_cursor` with no surface),
+//! and reads the mouse's own motion (`zwp_relative_pointer_v1.relative_motion`, the unaccelerated
+//! deltas). Its buttons and wheel still come as `wl_pointer` events, which go to the app's
+//! capture instead of the window. Both objects are made when the lock begins and destroyed when
+//! it ends, so no relative motion reaches the window otherwise.
+
+use dsa_host_core::input::PointerMapper;
+use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
+use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
+
+use super::State;
+
+/// What holds the pointer for one window while it is locked.
+pub struct HeldPointer {
+    locked: ZwpLockedPointerV1,
+    relative: ZwpRelativePointerV1,
+}
+
+impl State {
+    /// The window whose pointer is locked now, if any.
+    pub(crate) fn locked_task(&self) -> Option<i32> {
+        self.windows
+            .iter()
+            .find(|(_, window)| window.lock.locked())
+            .map(|(task_id, _)| *task_id)
+    }
+
+    /// Whether a view of the task's app holds pointer capture now, as the guest says.
+    pub(crate) fn pointer_capture(&mut self, task_id: i32, captured: bool) {
+        self.lock_step(task_id, |lock, mapper| lock.guest_capture(captured, mapper));
+    }
+
+    /// The task's window became the active one, or stopped being it.
+    pub(crate) fn lock_focus(&mut self, task_id: i32, active: bool) {
+        self.lock_step(task_id, |lock, mapper| lock.focus(active, mapper));
+    }
+
+    /// The task's window was minimized (the desktop suspended it), or shown again.
+    pub(crate) fn lock_shown(&mut self, task_id: i32, shown: bool) {
+        self.lock_step(task_id, |lock, mapper| lock.minimized(!shown, mapper));
+    }
+
+    /// The task's window closes: a pointer capture it held the pointer for is let go.
+    pub(crate) fn lock_closing(&mut self, task_id: i32) {
+        self.lock_step(task_id, |lock, mapper| lock.closing(mapper));
+    }
+
+    /// The mouse while the task's window holds the pointer: to the app's capture.
+    pub(crate) fn locked_raw(&mut self, task_id: i32, report: RawMouse) {
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        let events = window.lock.raw(report);
+        for event in events {
+            self.input(event);
+        }
+    }
+
+    /// Hides the pointer over a locked window again, after it entered the window anew.
+    pub(crate) fn hide_locked_pointer(&self) {
+        if let Some(pointer) = &self.pointer {
+            pointer.set_cursor(self.seat_state.enter_serial, None, 0, 0);
+        }
+    }
+
+    /// Takes a step of the window's pointer lock, sends what it sends Android, and holds or
+    /// lets go of the pointer as it asks.
+    fn lock_step(
+        &mut self,
+        task_id: i32,
+        step: impl FnOnce(&mut PointerLock, &mut PointerMapper) -> LockStep,
+    ) {
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        let step = step(&mut window.lock, &mut window.pointer);
+        for event in step.send {
+            self.input(event);
+        }
+        match step.lock {
+            Some(true) => self.hold_pointer(task_id),
+            Some(false) => self.free_pointer(task_id),
+            None => {}
+        }
+    }
+
+    fn hold_pointer(&mut self, task_id: i32) {
+        let (Some(constraints), Some(relatives), Some(pointer)) = (
+            &self.pointer_constraints,
+            &self.relative_pointers,
+            &self.pointer,
+        ) else {
+            crate::compositor::session::log(
+                "the desktop offers no pointer lock (zwp_pointer_constraints_v1 and \
+                 zwp_relative_pointer_manager_v1): a game that holds the pointer gets no motion",
+            );
+            return;
+        };
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        let locked = constraints.lock_pointer(
+            &window.surface,
+            pointer,
+            None,
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
+            &self.qh,
+            task_id,
+        );
+        let relative = relatives.get_relative_pointer(pointer, &self.qh, task_id);
+        if let Some(old) = window.held.replace(HeldPointer { locked, relative }) {
+            old.locked.destroy();
+            old.relative.destroy();
+        }
+        pointer.set_cursor(self.seat_state.enter_serial, None, 0, 0);
+        self.seat_state.reset_shape();
+    }
+
+    fn free_pointer(&mut self, task_id: i32) {
+        let held = self
+            .windows
+            .get_mut(&task_id)
+            .and_then(|window| window.held.take());
+        if let Some(held) = held {
+            held.locked.destroy();
+            held.relative.destroy();
+        }
+        // The pointer shows again where it is.
+        self.seat_state.reset_shape();
+        if self.seat_state.pointer_focus == Some(task_id) {
+            self.set_shape(Shape::Default);
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, i32> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        task_id: &i32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion {
+            dx_unaccel,
+            dy_unaccel,
+            ..
+        } = event
+        {
+            state.locked_raw(
+                *task_id,
+                RawMouse {
+                    dx: dx_unaccel as f32,
+                    dy: dy_unaccel as f32,
+                    ..RawMouse::default()
+                },
+            );
+        }
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, i32> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &i32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The desktop activates the lock while the pointer is over the window and lifts it
+        // when it is not (`locked`, `unlocked`); the lock persists until the window lets go,
+        // so nothing needs doing on either.
+        let _ = event;
+    }
+}
+
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+delegate_noop!(State: ignore ZwpRelativePointerManagerV1);

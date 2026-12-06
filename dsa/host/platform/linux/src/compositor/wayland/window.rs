@@ -62,6 +62,10 @@ pub struct Window {
     /// the band decide ([`shown_tone`]).
     pub tone: Option<CaptionTone>,
     pub pointer: PointerMapper,
+    /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
+    pub lock: dsa_host_core::pointer_lock::PointerLock,
+    /// What holds the pointer while it is locked.
+    pub(crate) held: Option<super::pointer_lock::HeldPointer>,
     pub keys: KeyMapper,
     pub ime: TextInputV3,
     pub ime_cursor: Option<ImeCursor>,
@@ -191,6 +195,9 @@ impl State {
                 caption: CaptionState::default(),
                 tone: None,
                 pointer: PointerMapper::new(task_id),
+                // The desktop says when the window is activated, in its configure.
+                lock: dsa_host_core::pointer_lock::PointerLock::new(task_id, false),
+                held: None,
                 keys: KeyMapper::new(task_id),
                 ime: TextInputV3::new(task_id),
                 ime_cursor: None,
@@ -373,8 +380,9 @@ impl State {
             // The compositor's session sends each window's input to the task it shows (its
             // `GpuResetWindows`); the window itself has nothing to change.
             WindowChange::ShownTask { .. } => {}
-            // The window's pointer lock takes it (Linux's own change).
-            WindowChange::PointerCapture { .. } => {}
+            WindowChange::PointerCapture { task_id, captured } => {
+                self.pointer_capture(*task_id, *captured)
+            }
         }
     }
 
@@ -432,6 +440,8 @@ impl State {
         }
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
+        // A pointer held for a pointer capture is let go with the window.
+        self.lock_closing(task_id);
         if let Some(window) = self.windows.remove(&task_id) {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
@@ -885,6 +895,15 @@ impl Dispatch<XdgToplevel, i32> for State {
                 let reported = window.model.configure((width, height), states(&raw));
                 let maximized_changed = window.model.states.maximized != maximized;
                 let activated_changed = window.model.states.activated != activated;
+                for report in &reported {
+                    // Losing the activation or being minimized takes the pointer back from a
+                    // pointer capture.
+                    match report {
+                        Reported::Focus(focused) => state.lock_focus(task_id, *focused),
+                        Reported::Shown(shown) => state.lock_shown(task_id, *shown),
+                        _ => {}
+                    }
+                }
                 for report in reported {
                     let report = match report {
                         Reported::Resized { width, height } => FromHost::Resized {
@@ -904,6 +923,7 @@ impl Dispatch<XdgToplevel, i32> for State {
                 }
             }
             xdg_toplevel::Event::Close => {
+                state.lock_closing(task_id);
                 state.report(FromHost::Closed { task_id });
             }
             _ => {}
