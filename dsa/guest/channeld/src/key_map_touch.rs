@@ -12,7 +12,9 @@
 //! appeared later would change every app's configuration (`touchscreen`) while it runs, and an
 //! app that does not handle the change would restart. When the host goes away, or the agent
 //! that drives the device does, every contact still down is cancelled, so none outlives the
-//! window that put it down.
+//! window that put it down. The agent holds a contact's later events back until the app has had
+//! its press in a frame, so a press can still reach the daemon after its host went away; until
+//! a host connects again such a press presses nothing, since no window is left to lift it.
 //!
 //! [`Contacts`] turns contacts into the device's events and [`KeyMapTouchscreen`] keeps the
 //! device. Neither knows about uinput: the platform makes the device ([`TouchDevice`]), so
@@ -203,13 +205,24 @@ pub trait TouchDevice: Send {
 
 /// The key map's touchscreen and the contacts down on it.
 pub struct KeyMapTouchscreen {
-    state: Mutex<(Contacts, Box<dyn TouchDevice>)>,
+    state: Mutex<TouchState>,
+}
+
+struct TouchState {
+    contacts: Contacts,
+    device: Box<dyn TouchDevice>,
+    /// Whether the host went away and has not connected again: nothing goes down then.
+    without_host: bool,
 }
 
 impl KeyMapTouchscreen {
     pub fn new(device: Box<dyn TouchDevice>) -> KeyMapTouchscreen {
         KeyMapTouchscreen {
-            state: Mutex::new((Contacts::default(), device)),
+            state: Mutex::new(TouchState {
+                contacts: Contacts::default(),
+                device,
+                without_host: false,
+            }),
         }
     }
 
@@ -222,7 +235,13 @@ impl KeyMapTouchscreen {
         y: f32,
     ) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (contacts, device) = &mut *state;
+        if state.without_host && action == TouchAction::Down {
+            // A press the agent held back for the app's frame, whose host went away meanwhile.
+            return Ok(());
+        }
+        let TouchState {
+            contacts, device, ..
+        } = &mut *state;
         let events = contacts.events(pointer_id, action, x, y);
         if events.is_empty() {
             return Ok(());
@@ -234,16 +253,35 @@ impl KeyMapTouchscreen {
     /// when there were any.
     pub fn cancel_all(&self, why: &str) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (contacts, device) = &mut *state;
-        let down = contacts.down();
-        let events = contacts.cancel_all();
+        Self::cancel_locked(&mut state, why);
+    }
+
+    fn cancel_locked(state: &mut TouchState, why: &str) {
+        let down = state.contacts.down();
+        let events = state.contacts.cancel_all();
         if events.is_empty() {
             return;
         }
         eprintln!("dsa-channeld: {why}: calling off the key map's {down} touch(es) still down");
-        if let Err(error) = device.write(&events) {
+        if let Err(error) = state.device.write(&events) {
             eprintln!("dsa-channeld: the key map's touchscreen did not take the cancel: {error}");
         }
+    }
+
+    /// The host went away: every contact is called off, and nothing goes down until a host
+    /// connects again ([`KeyMapTouchscreen::host_connected`]).
+    pub fn host_lost(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.without_host = true;
+        Self::cancel_locked(&mut state, "lost the host");
+    }
+
+    /// A host connected: its key map's touches go down again.
+    pub fn host_connected(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .without_host = false;
     }
 
     /// How many of the key map's touches are down.
@@ -251,7 +289,7 @@ impl KeyMapTouchscreen {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .0
+            .contacts
             .down()
     }
 }
@@ -492,6 +530,36 @@ mod tests {
         assert_eq!((screen.downs, screen.lifts, screen.palms), (3, 3, 3));
         assert!(!screen.touching);
         assert_eq!(written.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn fr44_a_press_held_back_past_the_hosts_departure_presses_nothing() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let screen_device = KeyMapTouchscreen::new(Box::new(Recorder(Arc::clone(&written))));
+        screen_device
+            .touch(FIRST, TouchAction::Down, 0.3, 0.4)
+            .unwrap();
+        screen_device.host_lost();
+        assert_eq!(screen_device.down(), 0);
+        // The agent's held-back lift and next press of a tap arrive after the host went away.
+        screen_device
+            .touch(FIRST, TouchAction::Up, 0.3, 0.4)
+            .unwrap();
+        screen_device
+            .touch(FIRST, TouchAction::Down, 0.3, 0.4)
+            .unwrap();
+        assert_eq!(screen_device.down(), 0);
+        // A host that connects again presses as before.
+        screen_device.host_connected();
+        screen_device
+            .touch(FIRST, TouchAction::Down, 0.3, 0.4)
+            .unwrap();
+        assert_eq!(screen_device.down(), 1);
+        let mut screen = Screen::new();
+        for events in written.lock().unwrap().iter() {
+            screen.read(events);
+        }
+        assert_eq!((screen.downs, screen.lifts, screen.palms), (2, 1, 1));
     }
 
     #[test]
