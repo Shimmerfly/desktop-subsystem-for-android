@@ -237,10 +237,21 @@ pub fn gamepads(
     Ok(gamepads_text(&list, invocation.json))
 }
 
+/// How this host writes the key map's shortcuts, which name a mouse view: Command on a Mac,
+/// Ctrl elsewhere, as its windows take them.
+const SHORTCUTS: key_map::ShortcutStyle = if cfg!(target_os = "macos") {
+    key_map::ShortcutStyle::Command
+} else {
+    key_map::ShortcutStyle::Control
+};
+
 fn control_json(control: &key_map::KeyControl) -> Value {
     let mut value = serde_json::to_value(control).unwrap_or(Value::Null);
     if let Value::Object(fields) = &mut value {
-        fields.insert("label".into(), json!(key_map::control_label(control)));
+        fields.insert(
+            "label".into(),
+            json!(key_map::control_label_in(control, SHORTCUTS)),
+        );
     }
     value
 }
@@ -314,7 +325,7 @@ pub fn key_maps_text(
                     let mut line = format!(
                         "{} {}",
                         control.kind.name(),
-                        key_map::control_label(control)
+                        key_map::control_label_in(control, SHORTCUTS)
                     );
                     if control.kind == key_map::ControlKind::MouseView {
                         line.push(' ');
@@ -414,14 +425,27 @@ mod tests {
             on: true,
             controls: vec![view],
         };
+        // The shortcut as this host's windows take it: Command on a Mac, Ctrl elsewhere.
+        let keys = key_map::MapShortcut::View.keys_in(SHORTCUTS);
+        assert_eq!(
+            keys,
+            if cfg!(target_os = "macos") {
+                "\u{21e7}\u{2318}M"
+            } else {
+                "Ctrl+Shift+M"
+            }
+        );
         let text = key_maps_text(std::slice::from_ref(&map), &[], false);
-        assert!(text.contains("mouse-view Ctrl+Shift+M \u{d7}1.5"), "{text}");
+        assert!(
+            text.contains(&format!("mouse-view {keys} \u{d7}1.5")),
+            "{text}"
+        );
         let json: Value =
             serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
         let control = &json["maps"][0]["controls"][0];
         assert_eq!(control["kind"], "mouse-view");
         assert_eq!(control["sensitivity"], 1.5);
-        assert_eq!(control["label"], "Ctrl+Shift+M");
+        assert_eq!(control["label"], keys);
     }
 
     #[test]
