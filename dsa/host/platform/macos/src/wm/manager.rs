@@ -365,6 +365,12 @@ impl<P: Platform> Manager<P> {
             // A zoomed or full screen window keeps the size it was given, and asks for it once
             // more when its task did not take it in time.
             FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
+            // How large the window may turn on its screen's visible frame.
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::Shown { task_id, shown } => {
                 self.shown.reported(task_id, shown);
                 if shown {

@@ -309,6 +309,25 @@ message SetTaskFullScreen {
   bool in_window = 2;
 }
 
+// The size a task returns to when the activity on top of it now finishes, in the guest's
+// pixels, so that the activity below comes back at the size it had (0 by 0 takes it away):
+// asks the caller's Android to give the task that size before the activity below resumes.
+message SetTaskReturnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+// The size a task takes when an activity that declares a fixed orientation the task's size does
+// not have starts on top of it, in the guest's pixels (0 by 0 takes it away): asks the caller's
+// Android to give the task that size before the activity is first laid out, so the window turns
+// to the activity's orientation without the activity being relaunched.
+message SetTaskTurnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
 // Asks the caller's Android for the current frame of a task whose window has none yet, as a
 // window reopened after the agent restarted: the frame is sent even when nothing changed.
 message RequestTaskFrame {
@@ -3591,6 +3610,8 @@ message Request {
     UninstallApp uninstall_app = 38;
     SetTaskCaption set_task_caption = 45;
     SetTaskFullScreen set_task_full_screen = 48;
+    SetTaskReturnSize set_task_return_size = 822;
+    SetTaskTurnSize set_task_turn_size = 824;
     RequestTaskFrame request_task_frame = 716;
     WatchLog watch_log = 70;
     CollectDiagnostics collect_diagnostics = 71;

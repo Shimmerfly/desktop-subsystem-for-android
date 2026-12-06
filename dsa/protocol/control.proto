@@ -137,8 +137,10 @@ message TaskUpdated {
   // The status bar color the app set, as 0xAARRGGBB; 0 when it set none or it is fully
   // transparent. Used only while the appearance is unspecified.
   fixed32 status_bar_color = 12;
-  // The orientation the task's top activity is locked to, if any. A task locked to portrait
-  // opens as a window taller than it is wide.
+  // The orientation the task's top activity is locked to, if any: the last one it asked for
+  // while it runs, else its manifest's, also when Android ignores the manifest's on a large
+  // screen because of the app's target SDK. A task locked to portrait opens as a window taller
+  // than it is wide, and an open task's window turns when its top activity locks another.
   TaskOrientation orientation = 20;
   // Whether the task's app asked to fill the screen, in either of the ways
   // `fullscreen_request` tells apart. Set whenever `fullscreen_request` is not NONE.
@@ -450,6 +452,42 @@ message SetTaskCaption {
 message SetTaskFullScreen {
   int32 task_id = 1;
   bool in_window = 2;
+}
+
+// Host to guest: the size the task returns to when the activity on top of it now finishes, in
+// guest display pixels, so that the activity below comes back at the size it had and is not
+// relaunched. The host gives it when the window took another size for that activity: the
+// window's size before the activity's clear request to fill the screen, or before the window
+// turned to the fixed orientation the activity declares. A size of 0 by 0 takes it away.
+//
+// The agent ties the size to the task's top activity when the message arrives, and gives it to
+// the framework (the window manager's shell command dsa-return-size), which gives the task that
+// size while the activity finishes, in whatever way it finishes, before the activity below
+// resumes. Only on an image whose framework lacks that change does the agent give the task the
+// size itself, as soon as it reads that the activity has gone.
+message SetTaskReturnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+// task's size does not have starts on top of it, in guest display pixels: the window's client
+// area turned on its side, within what the guest can draw and within its monitor's work area.
+// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+// away (0 by 0) otherwise.
+//
+// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+// gives the task that size when such an activity starts in it, before the activity is first
+// laid out, so the activity starts at that size and is not relaunched when the window turns.
+// The host then turns the window to the size the guest reports. On an image whose framework
+// lacks that change the host turns the window when the guest reports the activity, and the
+// task takes the turned size after the activity has started.
+message SetTaskTurnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
 }
 
 // Guest to host, from the agent: the name and launcher icon of an app the host shows a task
@@ -4327,6 +4365,8 @@ message Envelope {
     CameraError camera_error = 267;
     SetTaskCaption set_task_caption = 155;
     SetTaskFullScreen set_task_full_screen = 156;
+    SetTaskReturnSize set_task_return_size = 834;
+    SetTaskTurnSize set_task_turn_size = 835;
     SystemSettings system_settings = 340;
     DeviceName device_name = 383;
     GamepadConnected gamepad_connected = 341;

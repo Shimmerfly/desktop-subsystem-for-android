@@ -4030,6 +4030,24 @@ impl Session {
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 Body::SetTaskFullScreen(control::SetTaskFullScreen { task_id, in_window })
             }
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => Body::SetTaskReturnSize(control::SetTaskReturnSize {
+                task_id,
+                width,
+                height,
+            }),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => Body::SetTaskTurnSize(control::SetTaskTurnSize {
+                task_id,
+                width,
+                height,
+            }),
             TaskRequest::RequestFrame { task_id } => {
                 Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
             }
@@ -8779,6 +8797,8 @@ impl Worker {
             | Some(Body::CaptionCompat(_))
             | Some(Body::SetTaskCaption(_))
             | Some(Body::SetTaskFullScreen(_))
+            | Some(Body::SetTaskReturnSize(_))
+            | Some(Body::SetTaskTurnSize(_))
             | Some(Body::PointerEvent(_))
             | Some(Body::KeyEvent(_))
             | Some(Body::ImeComposition(_))

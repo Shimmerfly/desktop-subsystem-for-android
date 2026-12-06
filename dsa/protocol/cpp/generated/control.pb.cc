@@ -344,6 +344,36 @@ struct SetTaskFullScreenDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SetTaskFullScreenDefaultTypeInternal _SetTaskFullScreen_default_instance_;
+PROTOBUF_CONSTEXPR SetTaskReturnSize::SetTaskReturnSize(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.width_)*/0u
+  , /*decltype(_impl_.height_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct SetTaskReturnSizeDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR SetTaskReturnSizeDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~SetTaskReturnSizeDefaultTypeInternal() {}
+  union {
+    SetTaskReturnSize _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SetTaskReturnSizeDefaultTypeInternal _SetTaskReturnSize_default_instance_;
+PROTOBUF_CONSTEXPR SetTaskTurnSize::SetTaskTurnSize(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.width_)*/0u
+  , /*decltype(_impl_.height_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct SetTaskTurnSizeDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR SetTaskTurnSizeDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~SetTaskTurnSizeDefaultTypeInternal() {}
+  union {
+    SetTaskTurnSize _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SetTaskTurnSizeDefaultTypeInternal _SetTaskTurnSize_default_instance_;
 PROTOBUF_CONSTEXPR AppInfo::AppInfo(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
@@ -13123,6 +13153,480 @@ void SetTaskFullScreen::InternalSwap(SetTaskFullScreen* other) {
 
 std::string SetTaskFullScreen::GetTypeName() const {
   return "dsa.control.v1.SetTaskFullScreen";
+}
+
+
+// ===================================================================
+
+class SetTaskReturnSize::_Internal {
+ public:
+};
+
+SetTaskReturnSize::SetTaskReturnSize(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.SetTaskReturnSize)
+}
+SetTaskReturnSize::SetTaskReturnSize(const SetTaskReturnSize& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  SetTaskReturnSize* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){}
+    , decltype(_impl_.width_){}
+    , decltype(_impl_.height_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.height_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.height_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.SetTaskReturnSize)
+}
+
+inline void SetTaskReturnSize::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){0}
+    , decltype(_impl_.width_){0u}
+    , decltype(_impl_.height_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+SetTaskReturnSize::~SetTaskReturnSize() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.SetTaskReturnSize)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void SetTaskReturnSize::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void SetTaskReturnSize::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void SetTaskReturnSize::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.SetTaskReturnSize)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.height_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.height_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* SetTaskReturnSize::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // int32 task_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 width = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.width_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 height = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.height_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* SetTaskReturnSize::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.SetTaskReturnSize)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+  }
+
+  // uint32 width = 2;
+  if (this->_internal_width() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_width(), target);
+  }
+
+  // uint32 height = 3;
+  if (this->_internal_height() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(3, this->_internal_height(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.SetTaskReturnSize)
+  return target;
+}
+
+size_t SetTaskReturnSize::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.SetTaskReturnSize)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  }
+
+  // uint32 width = 2;
+  if (this->_internal_width() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_width());
+  }
+
+  // uint32 height = 3;
+  if (this->_internal_height() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_height());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void SetTaskReturnSize::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const SetTaskReturnSize*>(
+      &from));
+}
+
+void SetTaskReturnSize::MergeFrom(const SetTaskReturnSize& from) {
+  SetTaskReturnSize* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.SetTaskReturnSize)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_task_id() != 0) {
+    _this->_internal_set_task_id(from._internal_task_id());
+  }
+  if (from._internal_width() != 0) {
+    _this->_internal_set_width(from._internal_width());
+  }
+  if (from._internal_height() != 0) {
+    _this->_internal_set_height(from._internal_height());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void SetTaskReturnSize::CopyFrom(const SetTaskReturnSize& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.SetTaskReturnSize)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool SetTaskReturnSize::IsInitialized() const {
+  return true;
+}
+
+void SetTaskReturnSize::InternalSwap(SetTaskReturnSize* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(SetTaskReturnSize, _impl_.height_)
+      + sizeof(SetTaskReturnSize::_impl_.height_)
+      - PROTOBUF_FIELD_OFFSET(SetTaskReturnSize, _impl_.task_id_)>(
+          reinterpret_cast<char*>(&_impl_.task_id_),
+          reinterpret_cast<char*>(&other->_impl_.task_id_));
+}
+
+std::string SetTaskReturnSize::GetTypeName() const {
+  return "dsa.control.v1.SetTaskReturnSize";
+}
+
+
+// ===================================================================
+
+class SetTaskTurnSize::_Internal {
+ public:
+};
+
+SetTaskTurnSize::SetTaskTurnSize(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.SetTaskTurnSize)
+}
+SetTaskTurnSize::SetTaskTurnSize(const SetTaskTurnSize& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  SetTaskTurnSize* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){}
+    , decltype(_impl_.width_){}
+    , decltype(_impl_.height_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.height_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.height_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.SetTaskTurnSize)
+}
+
+inline void SetTaskTurnSize::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){0}
+    , decltype(_impl_.width_){0u}
+    , decltype(_impl_.height_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+SetTaskTurnSize::~SetTaskTurnSize() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.SetTaskTurnSize)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void SetTaskTurnSize::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void SetTaskTurnSize::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void SetTaskTurnSize::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.SetTaskTurnSize)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.height_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.height_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* SetTaskTurnSize::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // int32 task_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 width = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.width_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 height = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.height_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* SetTaskTurnSize::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.SetTaskTurnSize)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+  }
+
+  // uint32 width = 2;
+  if (this->_internal_width() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_width(), target);
+  }
+
+  // uint32 height = 3;
+  if (this->_internal_height() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(3, this->_internal_height(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.SetTaskTurnSize)
+  return target;
+}
+
+size_t SetTaskTurnSize::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.SetTaskTurnSize)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  }
+
+  // uint32 width = 2;
+  if (this->_internal_width() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_width());
+  }
+
+  // uint32 height = 3;
+  if (this->_internal_height() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_height());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void SetTaskTurnSize::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const SetTaskTurnSize*>(
+      &from));
+}
+
+void SetTaskTurnSize::MergeFrom(const SetTaskTurnSize& from) {
+  SetTaskTurnSize* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.SetTaskTurnSize)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_task_id() != 0) {
+    _this->_internal_set_task_id(from._internal_task_id());
+  }
+  if (from._internal_width() != 0) {
+    _this->_internal_set_width(from._internal_width());
+  }
+  if (from._internal_height() != 0) {
+    _this->_internal_set_height(from._internal_height());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void SetTaskTurnSize::CopyFrom(const SetTaskTurnSize& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.SetTaskTurnSize)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool SetTaskTurnSize::IsInitialized() const {
+  return true;
+}
+
+void SetTaskTurnSize::InternalSwap(SetTaskTurnSize* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(SetTaskTurnSize, _impl_.height_)
+      + sizeof(SetTaskTurnSize::_impl_.height_)
+      - PROTOBUF_FIELD_OFFSET(SetTaskTurnSize, _impl_.task_id_)>(
+          reinterpret_cast<char*>(&_impl_.task_id_),
+          reinterpret_cast<char*>(&other->_impl_.task_id_));
+}
+
+std::string SetTaskTurnSize::GetTypeName() const {
+  return "dsa.control.v1.SetTaskTurnSize";
 }
 
 
@@ -87051,6 +87555,8 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::CameraError& camera_error(const Envelope* msg);
   static const ::dsa::control::v1::SetTaskCaption& set_task_caption(const Envelope* msg);
   static const ::dsa::control::v1::SetTaskFullScreen& set_task_full_screen(const Envelope* msg);
+  static const ::dsa::control::v1::SetTaskReturnSize& set_task_return_size(const Envelope* msg);
+  static const ::dsa::control::v1::SetTaskTurnSize& set_task_turn_size(const Envelope* msg);
   static const ::dsa::control::v1::SystemSettings& system_settings(const Envelope* msg);
   static const ::dsa::control::v1::DeviceName& device_name(const Envelope* msg);
   static const ::dsa::control::v1::GamepadConnected& gamepad_connected(const Envelope* msg);
@@ -87764,6 +88270,14 @@ Envelope::_Internal::set_task_caption(const Envelope* msg) {
 const ::dsa::control::v1::SetTaskFullScreen&
 Envelope::_Internal::set_task_full_screen(const Envelope* msg) {
   return *msg->_impl_.body_.set_task_full_screen_;
+}
+const ::dsa::control::v1::SetTaskReturnSize&
+Envelope::_Internal::set_task_return_size(const Envelope* msg) {
+  return *msg->_impl_.body_.set_task_return_size_;
+}
+const ::dsa::control::v1::SetTaskTurnSize&
+Envelope::_Internal::set_task_turn_size(const Envelope* msg) {
+  return *msg->_impl_.body_.set_task_turn_size_;
 }
 const ::dsa::control::v1::SystemSettings&
 Envelope::_Internal::system_settings(const Envelope* msg) {
@@ -90459,6 +90973,36 @@ void Envelope::set_allocated_set_task_full_screen(::dsa::control::v1::SetTaskFul
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.set_task_full_screen)
 }
+void Envelope::set_allocated_set_task_return_size(::dsa::control::v1::SetTaskReturnSize* set_task_return_size) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (set_task_return_size) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(set_task_return_size);
+    if (message_arena != submessage_arena) {
+      set_task_return_size = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, set_task_return_size, submessage_arena);
+    }
+    set_has_set_task_return_size();
+    _impl_.body_.set_task_return_size_ = set_task_return_size;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.set_task_return_size)
+}
+void Envelope::set_allocated_set_task_turn_size(::dsa::control::v1::SetTaskTurnSize* set_task_turn_size) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (set_task_turn_size) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(set_task_turn_size);
+    if (message_arena != submessage_arena) {
+      set_task_turn_size = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, set_task_turn_size, submessage_arena);
+    }
+    set_has_set_task_turn_size();
+    _impl_.body_.set_task_turn_size_ = set_task_turn_size;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.set_task_turn_size)
+}
 void Envelope::set_allocated_system_settings(::dsa::control::v1::SystemSettings* system_settings) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
   clear_body();
@@ -92686,6 +93230,16 @@ Envelope::Envelope(const Envelope& from)
           from._internal_set_task_full_screen());
       break;
     }
+    case kSetTaskReturnSize: {
+      _this->_internal_mutable_set_task_return_size()->::dsa::control::v1::SetTaskReturnSize::MergeFrom(
+          from._internal_set_task_return_size());
+      break;
+    }
+    case kSetTaskTurnSize: {
+      _this->_internal_mutable_set_task_turn_size()->::dsa::control::v1::SetTaskTurnSize::MergeFrom(
+          from._internal_set_task_turn_size());
+      break;
+    }
     case kSystemSettings: {
       _this->_internal_mutable_system_settings()->::dsa::control::v1::SystemSettings::MergeFrom(
           from._internal_system_settings());
@@ -94129,6 +94683,18 @@ void Envelope::clear_body() {
     case kSetTaskFullScreen: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.set_task_full_screen_;
+      }
+      break;
+    }
+    case kSetTaskReturnSize: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.set_task_return_size_;
+      }
+      break;
+    }
+    case kSetTaskTurnSize: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.set_task_turn_size_;
       }
       break;
     }
@@ -96732,6 +97298,22 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;
+      case 834:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          ptr = ctx->ParseMessage(_internal_mutable_set_task_return_size(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;
+      case 835:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
+          ptr = ctx->ParseMessage(_internal_mutable_set_task_turn_size(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -98511,6 +99093,20 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::device_port_listening(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;
+  if (_internal_has_set_task_return_size()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(834, _Internal::set_task_return_size(this),
+        _Internal::set_task_return_size(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;
+  if (_internal_has_set_task_turn_size()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(835, _Internal::set_task_turn_size(this),
+        _Internal::set_task_turn_size(this).GetCachedSize(), target, stream);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -99604,6 +100200,20 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.set_task_full_screen_);
+      break;
+    }
+    // .dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;
+    case kSetTaskReturnSize: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.set_task_return_size_);
+      break;
+    }
+    // .dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;
+    case kSetTaskTurnSize: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.set_task_turn_size_);
       break;
     }
     // .dsa.control.v1.SystemSettings system_settings = 340;
@@ -101074,6 +101684,16 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_set_task_full_screen());
       break;
     }
+    case kSetTaskReturnSize: {
+      _this->_internal_mutable_set_task_return_size()->::dsa::control::v1::SetTaskReturnSize::MergeFrom(
+          from._internal_set_task_return_size());
+      break;
+    }
+    case kSetTaskTurnSize: {
+      _this->_internal_mutable_set_task_turn_size()->::dsa::control::v1::SetTaskTurnSize::MergeFrom(
+          from._internal_set_task_turn_size());
+      break;
+    }
     case kSystemSettings: {
       _this->_internal_mutable_system_settings()->::dsa::control::v1::SystemSettings::MergeFrom(
           from._internal_system_settings());
@@ -101672,6 +102292,14 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::SetTaskCaption >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::SetTaskFullScreen*
 Arena::CreateMaybeMessage< ::dsa::control::v1::SetTaskFullScreen >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::SetTaskFullScreen >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::SetTaskReturnSize*
+Arena::CreateMaybeMessage< ::dsa::control::v1::SetTaskReturnSize >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::SetTaskReturnSize >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::SetTaskTurnSize*
+Arena::CreateMaybeMessage< ::dsa::control::v1::SetTaskTurnSize >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::SetTaskTurnSize >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::AppInfo*
 Arena::CreateMaybeMessage< ::dsa::control::v1::AppInfo >(Arena* arena) {

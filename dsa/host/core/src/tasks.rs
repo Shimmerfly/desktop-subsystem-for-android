@@ -488,6 +488,24 @@ pub enum TaskRequest {
     /// `in_window`, a task that leaves freeform for fullscreen is put back in freeform at the
     /// bounds it had, so its window keeps its size; without it, the task fills the screen.
     SetFullScreen { task_id: i32, in_window: bool },
+    /// The size the task returns to when the activity on top of it now finishes, in the
+    /// guest's pixels, so that the activity below comes back at the size it had and is not
+    /// relaunched; 0 by 0 takes it away. Only a task's latest one counts.
+    SetReturnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
+    /// The size the task takes when an activity that declares a fixed orientation its size does
+    /// not have starts on top of it, in the guest's pixels: its window's client area turned on
+    /// its side. The guest gives it to the task before the activity is first laid out, so the
+    /// activity is not relaunched when the window turns; 0 by 0 while the window may not turn.
+    /// Only a task's latest one counts.
+    SetTurnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     /// Whether any task window is shown: open and not minimized. Once none has been shown for
     /// a while the guest's screen goes off and the guest goes into Doze; it wakes as soon as
     /// a window is shown again.
@@ -578,6 +596,31 @@ impl TaskRequest {
                 task_id,
                 in_window: false,
             } => format!("let task {task_id} fill the screen when it asks for full screen"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to return to"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "return task {task_id} to {width}x{height} when the activity on top of it finishes"
+            ),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to turn to"),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "turn task {task_id} to {width}x{height} when an activity of the other \
+                 orientation starts on it"
+            ),
             TaskRequest::WindowsShown { shown: true } => "wake for a shown window".into(),
             TaskRequest::WindowsShown { shown: false } => {
                 "let the screen go off with no window shown".into()
@@ -650,6 +693,14 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                 (
                     TaskRequest::SetFullScreen { task_id: a, .. },
                     TaskRequest::SetFullScreen { task_id: b, .. },
+                ) => a == b,
+                (
+                    TaskRequest::SetReturnSize { task_id: a, .. },
+                    TaskRequest::SetReturnSize { task_id: b, .. },
+                ) => a == b,
+                (
+                    TaskRequest::SetTurnSize { task_id: a, .. },
+                    TaskRequest::SetTurnSize { task_id: b, .. },
                 ) => a == b,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,

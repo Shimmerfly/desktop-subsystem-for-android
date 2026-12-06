@@ -265,6 +265,31 @@ pub struct SetTaskFullScreen {
     #[prost(bool, tag = "2")]
     pub in_window: bool,
 }
+/// The size a task returns to when the activity on top of it now finishes, in the guest's
+/// pixels, so that the activity below comes back at the size it had (0 by 0 takes it away):
+/// asks the caller's Android to give the task that size before the activity below resumes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskReturnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
+/// The size a task takes when an activity that declares a fixed orientation the task's size does
+/// not have starts on top of it, in the guest's pixels (0 by 0 takes it away): asks the caller's
+/// Android to give the task that size before the activity is first laid out, so the window turns
+/// to the activity's orientation without the activity being relaunched.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskTurnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
 /// Asks the caller's Android for the current frame of a task whose window has none yet, as a
 /// window reopened after the agent restarted: the frame is sent even when nothing changed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3958,7 +3983,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4046,6 +4071,10 @@ pub mod request {
         SetTaskCaption(super::SetTaskCaption),
         #[prost(message, tag = "48")]
         SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "822")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "824")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
         #[prost(message, tag = "716")]
         RequestTaskFrame(super::RequestTaskFrame),
         #[prost(message, tag = "70")]

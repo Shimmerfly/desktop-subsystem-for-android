@@ -6933,6 +6933,22 @@ impl HostApiService {
                     in_window: full.in_window,
                 },
             ),
+            Some(request::Body::SetTaskReturnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetReturnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
+                },
+            ),
+            Some(request::Body::SetTaskTurnSize(size)) => self.request(
+                peer,
+                TaskRequest::SetTurnSize {
+                    task_id: size.task_id,
+                    width: size.width,
+                    height: size.height,
+                },
+            ),
             Some(request::Body::RequestTaskFrame(frame)) => self.request(
                 peer,
                 TaskRequest::RequestFrame {
@@ -7057,6 +7073,8 @@ impl HostApiService {
                         | request::Body::SetCaptionCompat(_)
                         | request::Body::SetTaskCaption(_)
                         | request::Body::SetTaskFullScreen(_)
+                        | request::Body::SetTaskReturnSize(_)
+                        | request::Body::SetTaskTurnSize(_)
                         | request::Body::SetWindowsShown(_)
                         | request::Body::SetTasksShown(_)
                         | request::Body::FreezeSession(_)
@@ -10239,6 +10257,37 @@ impl HostApiClient {
         }))
     }
 
+    /// Asks the caller's Android to give the task `width` by `height` when the activity on top
+    /// of it now finishes, before the activity below resumes; 0 by 0 takes the size away.
+    pub fn set_task_return_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskReturnSize(types::SetTaskReturnSize {
+            task_id,
+            width,
+            height,
+        }))
+    }
+
+    /// Asks the caller's Android to give the task `width` by `height` when an activity that
+    /// declares a fixed orientation the task's size does not have starts on it, before that
+    /// activity is first laid out; 0 by 0 takes the size away.
+    pub fn set_task_turn_size(
+        &mut self,
+        task_id: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetTaskTurnSize(types::SetTaskTurnSize {
+            task_id,
+            width,
+            height,
+        }))
+    }
+
     /// Asks the caller's Android for the current frame of a task whose window has none yet:
     /// it is sent even when nothing in it changed.
     pub fn request_task_frame(&mut self, task_id: i32) -> Result<(), ClientError> {
@@ -10280,6 +10329,16 @@ impl HostApiClient {
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 self.set_task_full_screen(*task_id, *in_window)
             }
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_return_size(*task_id, *width, *height),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => self.set_task_turn_size(*task_id, *width, *height),
             TaskRequest::RequestFrame { task_id } => self.request_task_frame(*task_id),
             TaskRequest::CaptionCompat {
                 below_title_bar,
