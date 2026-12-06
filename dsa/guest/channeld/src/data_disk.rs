@@ -6,9 +6,11 @@
 //! - `GuestDiskSpaceQuery`: it answers with `GuestDiskSpace`, how `/data` stands: its size and
 //!   free space (statfs), what the reserve file holds, the data written but not yet on the
 //!   disk (`Dirty` and `Writeback` in `/proc/meminfo`), which takes room on the host once it
-//!   lands, and the blocks in use on `/data` and `/metadata`, the reserve file's left out
-//!   ([`used_bytes`]): what the host's disk file must hold at least, which the host compares
-//!   the file with after Android stops.
+//!   lands, and the blocks in use on `/data` and `/metadata`, less the reserve file's and the
+//!   inode tables ext4 never wrote ([`used_bytes`], [`crate::ext4_groups`]): what the host's
+//!   disk file must hold at least, which the host compares the file with after Android stops.
+//!   The daemon also reports without being asked when it wrote to the host's volume outside
+//!   `/data` ([`DataDisk::tell_host`]).
 //! - Once for each build, at the host's first message of the boot, it trims both file systems
 //!   ([`trim_once`]). `discard` gives the host back each block freed while it is mounted, but
 //!   not what was freed before: on a disk from a build without `discard`, or one whose file was
@@ -24,6 +26,16 @@
 //!   the host's disk file. A growth also grows the reserve by as much, so what apps see free
 //!   does not jump before the host has sized the reserve for the larger `/data`; the daemon
 //!   then reports again, and the host answers with the reserve for it.
+//!
+//! - Android's own writes take the same room from `/data` and from the host volume, so they
+//!   need no new reserve while the host's last word on its free space holds. A host program
+//!   that keeps a file open while it grows is seen late by the host's volume watch, so the
+//!   guest asks before its own writes go far on an old word: after each message it arms the
+//!   kernel's free space watch on `/data` ([`FREE_WATCH`]) at [`free_watch_level`], a step
+//!   ([`FREE_STEP`]) below the free space it has then, and when the kernel says an allocation
+//!   went below it, the daemon tells the host how `/data` stands ([`DataDisk::tell_host`]); the
+//!   host answers with the reserve for its volume as it is then. Nothing wakes until Android's
+//!   writes have taken that step, so a guest that dozes and writes nothing wakes nothing.
 //!
 //! The work runs on a thread of its own, since a growth or a large allocation can take a moment
 //! and the router must not wait. The file system calls are behind [`DataVolume`], so the rules
@@ -47,6 +59,15 @@ pub const MEMINFO: &str = "/proc/meminfo";
 pub const TRIMMED: &str = "/data/vendor/dsa/disk/trimmed";
 /// The other file system on the guest's disk, mounted with `discard` and `minixdf` like `/data`.
 pub const METADATA: &str = "/metadata";
+/// The kernel's free space watch, a file in `/sys/fs/ext4/<device>/` (DSA's kernel adds it): a
+/// byte count written there is notified once, as `POLLPRI`, by the first allocation that
+/// leaves less free, and then cleared.
+pub const FREE_WATCH: &str = "free_watch";
+/// How much of `/data`'s free space Android's own writes take before the guest asks the host
+/// again. It is the host's own step for its volume, and less than the margin the host keeps
+/// (512 MiB), so what a host program took unseen since the last answer is found before
+/// Android's writes could reach it.
+pub const FREE_STEP: u64 = 256 << 20;
 
 /// A file system on the guest's disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +112,10 @@ pub trait DataVolume: Send + 'static {
     /// The blocks in use on `/metadata` (statfs; mounted with `minixdf`, so its own metadata
     /// counts).
     fn metadata_used_bytes(&mut self) -> io::Result<u64>;
+    /// The blocks of `/data` its file system counts as in use but never wrote: the inode
+    /// tables past each group's used inodes and the bitmaps of groups never used
+    /// ([`crate::ext4_groups::unwritten_bytes`]). The host's disk file holds nothing for them.
+    fn unwritten_metadata_bytes(&mut self) -> io::Result<u64>;
     /// Discards every free block of `fs` (`FITRIM`) and returns the bytes the kernel trimmed.
     fn trim(&mut self, fs: FileSystem) -> io::Result<u64>;
     /// Frees the reserve file piece by piece and allocates each piece again at once, so the
@@ -100,17 +125,35 @@ pub trait DataVolume: Send + 'static {
     fn trimmed_build(&mut self) -> Option<String>;
     /// Records that `build`'s boot trimmed the disk.
     fn record_trimmed(&mut self, build: &str) -> io::Result<()>;
+    /// Sets the kernel's free space watch on `/data` to `below` bytes (zero clears it).
+    fn arm_free_watch(&mut self, below: u64) -> io::Result<()>;
 }
 
-/// The blocks in use on the guest's disk, the reserve file's left out, for `/data` as `stat`
-/// gives it, holding `reserve`, and `/metadata` using `metadata`. `/data` is mounted with
-/// `minixdf`, so its size counts every block, its own metadata too, and in use is what is not
-/// free. The reserve file is allocated and never written, so the host's file holds nothing
-/// for it.
-pub fn used_bytes(stat: &FsStat, reserve: u64, metadata: u64) -> u64 {
+/// Where the free space watch goes for `/data` with `free_bytes` free: a step below it, or
+/// half of it once less than two steps are free, so the guest still asks before the last of
+/// it goes. Zero (no watch) when nothing is free.
+pub fn free_watch_level(free_bytes: u64) -> u64 {
+    free_bytes - FREE_STEP.min(free_bytes / 2)
+}
+
+/// Arms the free space watch for `/data` as it stands now, and returns the level.
+pub fn arm_free_watch(volume: &mut dyn DataVolume) -> io::Result<u64> {
+    let level = free_watch_level(volume.stat()?.free_bytes);
+    volume.arm_free_watch(level)?;
+    Ok(level)
+}
+
+/// The blocks the guest's disk holds, for `/data` as `stat` gives it, holding `reserve`, with
+/// `unwritten` bytes of its own metadata never written, and `/metadata` using `metadata`.
+/// `/data` is mounted with `minixdf`, so its size counts every block, its own metadata too,
+/// and in use is what is not free. Two kinds of block in use are never written, so the host's
+/// file holds nothing for them: the reserve file's, allocated and never written, and the
+/// uninitialized part of the file system's inode tables and bitmaps.
+pub fn used_bytes(stat: &FsStat, reserve: u64, unwritten: u64, metadata: u64) -> u64 {
     stat.total_bytes
         .saturating_sub(stat.free_bytes)
         .saturating_sub(reserve)
+        .saturating_sub(unwritten)
         .saturating_add(metadata)
 }
 
@@ -151,13 +194,16 @@ pub fn report(volume: &mut dyn DataVolume) -> GuestDiskSpace {
             let metadata = volume
                 .metadata_used_bytes()
                 .unwrap_or(METADATA_PARTITION_BYTES);
+            // Descriptors that cannot be read take nothing off: the host then takes the disk
+            // file for fuller than it may be, never for emptier.
+            let unwritten = volume.unwritten_metadata_bytes().unwrap_or(0);
             GuestDiskSpace {
                 total_bytes: stat.total_bytes,
                 free_bytes: stat.free_bytes,
                 reserve_bytes: reserve,
                 unwritten_bytes: volume.unwritten_bytes(),
                 error: String::new(),
-                used_bytes: used_bytes(&stat, reserve, metadata),
+                used_bytes: used_bytes(&stat, reserve, unwritten, metadata),
             }
         }
     }
@@ -312,6 +358,7 @@ impl DataDisk {
             .spawn(move || {
                 let mut failed_growth = None;
                 let mut trim = Some(build);
+                let mut watch_failed = false;
                 let send = |space: GuestDiskSpace| {
                     let _ = to_host.send(dsa_protocol::encode(&Envelope {
                         body: Some(Body::GuestDiskSpace(space)),
@@ -331,6 +378,19 @@ impl DataDisk {
                         }
                         _ => {}
                     }
+                    // The host's word is fresh: Android's writes may take a step of the free
+                    // space it leaves before the host is asked again.
+                    match arm_free_watch(volume.as_mut()) {
+                        Ok(_) => watch_failed = false,
+                        Err(e) => {
+                            if !std::mem::replace(&mut watch_failed, true) {
+                                log(&format!(
+                                    "disk: the free space watch on /data could not be set, so \
+                                     the host is asked only at its own events: {e}"
+                                ));
+                            }
+                        }
+                    }
                 }
             });
         if let Err(e) = spawned {
@@ -341,6 +401,18 @@ impl DataDisk {
         DataDisk {
             work: Mutex::new(work),
         }
+    }
+
+    /// Tells the host how `/data` stands without its asking: the guest wrote to the host's
+    /// volume past `/data` (zram's backing disk), so the volume has less free than the reserve
+    /// was sized for, and no event on the host says so; or Android's own writes took a step of
+    /// the free space the host last gave it ([`FREE_WATCH`]), and the host's word may be old.
+    pub fn tell_host(&self) {
+        let _ = self
+            .work
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Body::GuestDiskSpaceQuery(Default::default()));
     }
 
     /// Takes the host's message `body` when it is one about the disk, and says whether it was.
@@ -367,7 +439,7 @@ pub mod system {
     use std::io;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::io::AsRawFd;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{DataVolume, FileSystem, FsStat};
 
@@ -448,6 +520,12 @@ pub mod system {
         pub meminfo: PathBuf,
         pub trimmed: PathBuf,
         pub metadata: String,
+        /// `/data`'s partition, read only, through the descriptor init opens for the daemon
+        /// (`file /dev/block/by-name/userdata r` in `dsa-channeld.rc`): the daemon may not open
+        /// the device itself. Taken from init once, at the first report.
+        pub userdata: Option<io::Result<crate::ext4_groups::system::Device>>,
+        /// `/data`'s free space watch, found at the first arming ([`free_watch_path`]).
+        pub free_watch: Option<PathBuf>,
     }
 
     impl SystemVolume {
@@ -458,6 +536,8 @@ pub mod system {
                 meminfo: PathBuf::from(super::MEMINFO),
                 trimmed: PathBuf::from(super::TRIMMED),
                 metadata: super::METADATA.to_string(),
+                userdata: None,
+                free_watch: None,
             }
         }
 
@@ -557,6 +637,19 @@ pub mod system {
             statfs_used(&self.metadata)
         }
 
+        fn unwritten_metadata_bytes(&mut self) -> io::Result<u64> {
+            use crate::ext4_groups::system::{Device, USERDATA};
+            match self
+                .userdata
+                .get_or_insert_with(|| Device::from_init(USERDATA))
+            {
+                Ok(device) => {
+                    crate::ext4_groups::device_unwritten_bytes(device).map_err(io::Error::other)
+                }
+                Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+            }
+        }
+
         fn trim(&mut self, fs: FileSystem) -> io::Result<u64> {
             let file = match fs {
                 // Any file on /data: the reserve file, which the daemon may open.
@@ -621,6 +714,95 @@ pub mod system {
 
         fn record_trimmed(&mut self, build: &str) -> io::Result<()> {
             std::fs::write(&self.trimmed, build)
+        }
+
+        fn arm_free_watch(&mut self, below: u64) -> io::Result<()> {
+            let path = match &self.free_watch {
+                Some(path) => path.clone(),
+                None => {
+                    let folder = self.reserve.parent().unwrap_or(&self.reserve);
+                    let path = free_watch_path(folder)?;
+                    self.free_watch = Some(path.clone());
+                    path
+                }
+            };
+            std::fs::write(path, below.to_string())
+        }
+    }
+
+    /// The free space watch of the ext4 file system that holds `on`: ext4 names its folder in
+    /// `/sys/fs/ext4` after the block device, which `/sys/dev/block/<major>:<minor>` links to.
+    pub fn free_watch_path(on: &Path) -> io::Result<PathBuf> {
+        let dev = std::fs::metadata(on)?.dev();
+        let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+        let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+        let link = std::fs::read_link(format!("/sys/dev/block/{major}:{minor}"))?;
+        let name = link
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no device name"))?;
+        let path = Path::new("/sys/fs/ext4").join(name).join(super::FREE_WATCH);
+        if !path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{} is missing: the kernel has no free space watch",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Waits on `/data`'s free space watch: the kernel notifies it once an allocation leaves
+    /// less free than it was set to, and the thread sleeps in `poll` until then.
+    pub struct FreeWatch(File);
+
+    impl FreeWatch {
+        /// Opens the watch at `path` and reads it once, so only a notification after this
+        /// counts.
+        pub fn open(path: &Path) -> io::Result<FreeWatch> {
+            let watch = FreeWatch(
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_CLOEXEC)
+                    .open(path)?,
+            );
+            watch.take()?;
+            Ok(watch)
+        }
+
+        /// Reads the file from its start, which tells sysfs the notification so far is seen.
+        fn take(&self) -> io::Result<()> {
+            let mut buf = [0u8; 32];
+            // SAFETY: an open descriptor and a buffer of the length given.
+            let read =
+                unsafe { libc::pread(self.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if read < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Returns once the kernel has notified the watch, and takes the notification: one
+        /// that comes after the read is waited for by the next call.
+        pub fn wait(&self) -> io::Result<()> {
+            let mut fd = libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLPRI | libc::POLLERR,
+                revents: 0,
+            };
+            loop {
+                // SAFETY: one pollfd, no timeout: the thread sleeps until the kernel notifies.
+                let ready = unsafe { libc::poll(&mut fd, 1, -1) };
+                if ready > 0 {
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if ready < 0 && error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            self.take()
         }
     }
 }

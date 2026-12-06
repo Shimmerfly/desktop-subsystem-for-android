@@ -4445,7 +4445,58 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 0.105, 0.120, 124의 `polkitbackendauthority.c`는 열지 않아 syslog 수준을 확인하지 않았다.
 - `main`처럼 성공 줄을 INFO로 남기는 polkit에서 DSA가 할 일(사용자 안내, 또는 다른 방법)은 정하지 않았다. 소유자의 결정이 필요하다.
 
-## R68. 그래픽 공유 메모리를 쓰는 만큼 늘리고 줄이기: Windows가 허락하는 것 (PR-7, NFR-1, NFR-2)
+## R68. 긱벤치 7 기준 수치: 소유자 PC의 Windows와 DSA (NFR-10)
+
+2026-12-06. 프로세서 정책(NFR-10)을 바꾸기 전과 뒤를 비교하려고 남기는 기준 수치다. 같은 PC에서 Windows용 긱벤치 7과 DSA 안의 Android용 긱벤치 7을 돌렸다.
+
+### 환경
+
+- PC: Samsung NT960XGP-G72AG, Intel Core Ultra 7 155H(Meteor Lake, 성능 코어 6개와 효율 코어 10개, 16코어 22스레드), DDR5 5586 MT/s 31.51 GB, Windows 11 Pro 26300, 전원 계획 "SAMSUNG MODE".
+- Windows: 긱벤치 7.1.0 for Windows AVX2. 결과 `https://browser.geekbench.com/v7/cpu/1033564`(2026-12-06 01:38 UTC 올림).
+- DSA: 1.1.1-dev.76, Android 17 x86_64, 긱벤치 7.1.0 for Android AVX2. 가상 프로세서 4개(긱벤치가 "1 Processor, 2 Cores, 4 Threads"로 보임), 기본 주파수 3.00 GHz로 보임, 메모리 28.4 GB로 보임. 결과는 올리지 않았고 화면에서 옮겨 적었다. 측정 동안 호스트는 입력이 없을 때 VM의 프로세서를 Windows의 판단에 맡겼다(호스트 로그 `power: ... as any program`).
+
+### CPU 점수
+
+| 항목 | Windows 싱글 | DSA 싱글 | Windows 멀티 | DSA 멀티 |
+|---|---|---|---|---|
+| 종합 | 1203 | 1145 | 6663 | 3070 |
+| File Compression | 1157 | 1180 | 5414 | 3460 |
+| Navigation | 1111 | 1106 | | |
+| HTML5 Browser | 1004 | 1259 | | |
+| PDF Viewer | 1329 | 1447 | | |
+| Photo Library | 1294 | 1123 | 6535 | 3116 |
+| Clang | 1051 | 1062 | 7318 | 2474 |
+| Text Processing | 1161 | 1018 | 8751 | 2899 |
+| Asset Compression | 1444 | 1221 | 7630 | 4105 |
+| HDR | 1133 | 758 | 5309 | 2225 |
+| Photo Editor | 1331 | 685 | 6059 | 3547 |
+| Ray Tracer | 1104 | 985 | 6986 | 3151 |
+| Structure from Motion | 1422 | 1366 | | |
+| Game Physics | 1458 | 1435 | | |
+| Video Encoder | 1017 | 1324 | | |
+| Audio Encoder | 1359 | 1326 | | |
+| Video Player | 1031 | 1408 | | |
+
+긱벤치 7의 멀티코어는 위 여덟 항목만 잰다.
+
+### GPU 점수
+
+- Windows: 26803(Vulkan, `Intel(R) Arc(TM) Graphics`). 결과 `https://browser.geekbench.com/v7/gpu/473442`(2026-12-06 01:43 UTC 올림). 항목별: Background Blur 28866, Face Tracking 22815, Super Resolution 41997, Horizon Detection 25654, Photo Filter 30839, Video Filter 23123, RAW 27771, Feature Matching 29121, Path Tracer 27867, Particle Physics 40607, Fluid Simulation 11076.
+- DSA: 21787(Vulkan, 게스트의 원격 Vulkan이 같은 Arc에서 돈다). Windows의 81%다. 항목별(괄호는 Windows 대비): Background Blur 21016(73%), Face Tracking 17070(75%), Super Resolution 33567(80%), Horizon Detection 19594(76%), Photo Filter 25076(81%), Video Filter 21966(95%), RAW 20425(74%), Feature Matching 25680(88%), Path Tracer 24608(88%), Particle Physics 32518(80%), Fluid Simulation 9627(87%).
+- 같은 GPU와 같은 드라이버에서 19%가 빠진다. 원격 경로의 비용으로 보인다. 그림을 GPU에 올리고 결과를 다시 읽는 항목(Background Blur, RAW, Face Tracking, Horizon Detection)이 73~76%로 가장 많이 빠지고, GPU 안에서 오래 계산하는 항목(Video Filter, Path Tracer, Feature Matching, Fluid Simulation)은 87~95%다. 그래서 손실의 큰 몫은 게스트와 호스트 사이의 버퍼 전송과 제출, 기다림의 왕복에 있는 것으로 읽는다. 측정이 아니라 항목의 성격에서 끌어낸 판단이다.
+
+### 읽은 것
+
+- 멀티코어는 DSA가 Windows의 46%다. 스레드가 22개 대 4개이므로 이 차이는 프로세서 수에서 온다.
+- 싱글코어 종합은 DSA가 Windows의 95%다. 항목마다 위아래로 갈린다. HTML5 Browser, Video Player, Video Encoder, PDF Viewer는 DSA가 높고, Photo Editor(51%), HDR(67%), Photo Library(87%)는 크게 낮다. 같은 항목도 Android판과 Windows판은 컴파일러와 라이브러리가 달라 1:1로 비교되지 않는다. 그래서 비교는 DSA의 전과 뒤(같은 Android판)를 기준으로 하고, Windows 수치는 상한의 참고로 쓴다.
+- 싱글코어에서 크게 낮은 항목이 VM의 프로세서가 효율 코어로 간 탓인지는 확인하지 않았다. NFR-10 구현 뒤 같은 측정을 하면서 프로세스의 전원 제한 상태와 스레드가 돈 코어를 함께 기록한다.
+
+### 확인하지 못한 것
+
+- DSA 결과를 긱벤치 서버에 올리지 않아, 화면에서 옮긴 값만 있다.
+- 측정은 한 번씩이다. 편차는 재지 않았다.
+
+## R69. 그래픽 공유 메모리를 쓰는 만큼 늘리고 줄이기: Windows가 허락하는 것 (PR-7, NFR-1, NFR-2)
 
 **질문.** 2026-12-06 소유자 결정(PR-7 그래픽 경로의 "메모리" 항목)은 그래픽 메모리 영역에 고정 상한을 두지 않고, 앱이 놓은 조각의 물리 페이지와 커밋을 VM이 도는 동안 호스트에 돌려주라고 한다. 그런데 R42 "측정: 섹션의 이름과 커밋"의 4에서 본 대로 페이지 파일 기반 섹션의 뷰는 `VirtualFree(MEM_DECOMMIT)`을 거절하고, 커밋은 섹션이 닫힐 때만 돌아온다. HCS `SharedMemory` 영역의 게스트 주소 범위도 VM을 만들 때 정해진다. 실행 중인 VM에 메모리를 붙이고 떼는 길이 Windows에 있는가, 있다면 무엇으로 하는가.
 

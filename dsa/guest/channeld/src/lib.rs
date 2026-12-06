@@ -48,6 +48,7 @@ pub mod data_disk;
 pub mod device_ports;
 pub mod dns_redirect;
 pub mod dns_stub;
+pub mod ext4_groups;
 pub mod gamepad;
 pub mod gapps;
 pub mod google_device_id;
