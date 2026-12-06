@@ -81,6 +81,19 @@ copies only `setup.exe` itself, because the package is embedded in it.)
 - Installs the APK Installer (`DsaApkInstaller.exe`) beside it, in the same folder and on the
   same runtime, without a Start menu shortcut. `.apk` files open in it, and Open with lists it
   as "APK Installer".
+- The arm64 package builds both apps as ARM64 programs, so they run as ARM64 processes. Only
+  .NET Framework 4.8.1 has the ARM64 runtime they need. Windows 11 22H2 and later have it;
+  Windows 11 21H2 (build 22000) on ARM64 has only 4.8. On an ARM64 PC whose
+  `HKLM\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full` `Release` value (in the native
+  64-bit view) is missing or below 533320, the arm64 `setup.exe` stops before it detects,
+  plans or changes anything. Its screen says that .NET Framework 4.8.1 is needed and that
+  Windows Update or Microsoft's download page
+  (https://dotnet.microsoft.com/download/dotnet-framework/net481, a link on the screen) has
+  it, and offers only Close. `/quiet` and `/passive` show nothing, write the reason to the log
+  and end with 1603. The arm64 MSI run directly stops the same way, with a launch condition
+  (`Installed OR NETFX4RELEASE >= "#533320"`), so it still repairs and removes an installed
+  DSA. Setup does not install .NET Framework itself, and uninstalling (`/uninstall`) is never
+  stopped. The x64 package runs on 4.8 and has no such check.
 - Puts the licence bundle and master notice in `C:\Program Files\DSA\licenses\` and
   `C:\Program Files\DSA\NOTICE.txt`.
 - Keeps the image in `image.cab` beside the MSI, because an MSI holds at most 2 GB.
@@ -157,6 +170,8 @@ release supports, and x64), and the same footer, with the buttons on the right.
 - **Restart**: when Windows needs a restart to finish, the last screen says so and offers
   Restart.
 - **Help**: `setup.exe /?` lists the command line.
+- **.NET Framework 4.8.1 is needed**: the arm64 `setup.exe` on an ARM64 PC without it, before
+  anything else (see above). A link opens Microsoft's download page; Close is the only button.
 
 The command line works without the screens: `/quiet` shows nothing and `/passive` shows
 only progress; `/install`, `/repair`, `/uninstall` and `/layout [folder]` choose what to
