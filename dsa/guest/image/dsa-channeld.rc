@@ -16,9 +16,12 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # DAC_OVERRIDE: the pageout hears an app process that runs where it is through a CPU stall
     # trigger it writes to that process's cgroup, /sys/fs/cgroup/.../pid_<pid>/cpu.pressure. zygote
     # makes the group as root, so the file is root's, mode 0644. The daemon takes the capability
-    # out of effect when it starts and puts it in effect only around each of those opens. The
-    # user is system, not root, so init raises these in the ambient set for the exec.
-    capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE
+    # out of effect when it starts and puts it in effect only around each of those opens.
+    # SYS_ADMIN: once for each build, the daemon trims /data and /metadata (FITRIM), so the
+    # host's disk file gives back blocks freed before they were discarded; the kernel asks it
+    # of the trim. It too is out of effect but for that one call. The user is system, not
+    # root, so init raises these in the ambient set for the exec.
+    capabilities SYS_NICE SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.

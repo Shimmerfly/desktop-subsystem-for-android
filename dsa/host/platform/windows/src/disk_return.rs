@@ -28,8 +28,10 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use dsa_host_core::disk::space::{self, GuestSpace, HostVolume};
 use dsa_host_core::disk::{fit_data_disk, fitted_sizes};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Foundation::{CloseHandle, SetLastError, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, INVALID_FILE_SIZE,
+};
 use windows_sys::Win32::Storage::Vhd::{
     CompactVirtualDisk, GetVirtualDiskInformation, OpenVirtualDisk, ResizeVirtualDisk,
     COMPACT_VIRTUAL_DISK_FLAG_NONE, COMPACT_VIRTUAL_DISK_PARAMETERS,
@@ -264,6 +266,32 @@ pub fn file_bytes(file: &Path) -> Result<u64, String> {
         .map_err(|e| format!("reading the size of {}: {e}", file.display()))
 }
 
+/// What `file` takes on its volume (`GetCompressedFileSizeW`): its length for a plain file,
+/// and only its allocated ranges for a sparse one. This is the space a compaction can give
+/// back; a sparse file's length counts ranges that take nothing.
+pub fn held_bytes(file: &Path) -> Result<u64, String> {
+    let path = wide(file);
+    let mut high = 0u32;
+    // SAFETY: SetLastError only sets this thread's error code; then a NUL-terminated path and
+    // an out pointer for the high half. The code is cleared first so a stale one is not taken
+    // for this call's.
+    let low = unsafe {
+        SetLastError(0);
+        GetCompressedFileSizeW(path.as_ptr(), &mut high)
+    };
+    if low == INVALID_FILE_SIZE {
+        let error = io::Error::last_os_error();
+        // The low half may be all ones; only an error code says it failed.
+        if error.raw_os_error().unwrap_or(0) != 0 {
+            return Err(format!(
+                "reading what {} takes on its volume: {error}",
+                file.display()
+            ));
+        }
+    }
+    Ok((u64::from(high) << 32) | u64::from(low))
+}
+
 /// Gets the user's disk `disk` ready for a boot, before the VM opens it: sparse where the host
 /// attaches sparse disk files (`sparse`), grown to its volume, and its partition table fitted
 /// to its size. Returns the size of `/data`'s partition, zero when it is not known. Waits for a
@@ -330,30 +358,48 @@ impl Compactions {
 
     /// Compacts `disk`, which the VM has let go of, on a thread of its own when the host core
     /// says it is worth it for a guest that last reported `guest` (see
-    /// `dsa_host_core::disk::space::should_compact`). `root` is the user's own folder the disk
-    /// is in, when it is in one: its folders are held while the disk is compacted.
+    /// `dsa_host_core::disk::space::compact_decision`), by what the file holds on its volume.
+    /// `root` is the user's own folder the disk is in, when it is in one: its folders are held
+    /// while the disk is compacted. The decision, and why a compaction did not run or failed,
+    /// go to the log either way.
     pub fn after_stop(
         self: &Arc<Self>,
         disk: &Path,
         root: Option<&Path>,
         guest: Option<GuestSpace>,
     ) {
-        let bytes = match file_bytes(disk) {
-            Ok(bytes) => bytes,
+        let (length, held) = match file_bytes(disk).and_then(|l| Ok((l, held_bytes(disk)?))) {
+            Ok(sizes) => sizes,
             Err(why) => {
-                eprintln!("disk: {why}; it is not compacted");
+                eprintln!("disk: {why}; {} is not compacted", disk.display());
                 return;
             }
         };
-        if !space::should_compact(bytes, guest.as_ref()) {
+        let decision = space::compact_decision(held, guest.as_ref());
+        if !decision.compact {
+            eprintln!(
+                "disk: {} is not compacted after the stop: {}",
+                disk.display(),
+                decision.why
+            );
             return;
         }
         {
             let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
             if !busy.insert(disk.to_path_buf()) {
+                eprintln!(
+                    "disk: {} is already being compacted; this stop leaves it to that",
+                    disk.display()
+                );
                 return;
             }
         }
+        eprintln!(
+            "disk: compacting {} ({} MiB long) after the stop: {}",
+            disk.display(),
+            length >> 20,
+            decision.why
+        );
         let this = Arc::clone(self);
         let disk = disk.to_path_buf();
         let root = root.map(Path::to_path_buf);
@@ -366,16 +412,23 @@ impl Compactions {
                     let started = std::time::Instant::now();
                     let compacted = crate::service::guard_android_disk(root.as_deref(), &disk)
                         .and_then(|_guard| compact(&disk))
-                        .and_then(|()| file_bytes(&disk));
+                        .and_then(|()| Ok((file_bytes(&disk)?, held_bytes(&disk)?)));
                     match compacted {
-                        Ok(after) => eprintln!(
-                            "disk: compacted {} from {} to {} MiB in {:.1} s",
+                        Ok((length_after, held_after)) => eprintln!(
+                            "disk: compacted {} in {:.1} s: it holds {} MiB of the volume (was \
+                             {} MiB) and is {} MiB long (was {} MiB)",
                             disk.display(),
-                            bytes >> 20,
-                            after >> 20,
-                            started.elapsed().as_secs_f64()
+                            started.elapsed().as_secs_f64(),
+                            held_after >> 20,
+                            held >> 20,
+                            length_after >> 20,
+                            length >> 20
                         ),
-                        Err(why) => eprintln!("disk: {why}; it keeps its size until the next stop"),
+                        Err(why) => eprintln!(
+                            "disk: {} was not compacted: {why}; it keeps its size until the \
+                             next stop",
+                            disk.display()
+                        ),
                     }
                     this.finish(&disk);
                 }

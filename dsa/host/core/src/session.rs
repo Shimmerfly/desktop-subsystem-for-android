@@ -8204,6 +8204,7 @@ impl Worker {
             free_bytes: report.free_bytes,
             reserve_bytes: report.reserve_bytes,
             unwritten_bytes: report.unwritten_bytes,
+            used_bytes: report.used_bytes,
         };
         self.launcher.guest_disk_space(&space);
         let Some(facts) = facts else {

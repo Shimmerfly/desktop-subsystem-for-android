@@ -8416,6 +8416,8 @@ fn disk_report(total: u64, free: u64, reserve: u64) -> Body {
         reserve_bytes: reserve,
         unwritten_bytes: 0,
         error: String::new(),
+        // The guest's own count; here the files on /data, as it would report them.
+        used_bytes: total - free - reserve,
     })
 }
 
@@ -8451,6 +8453,7 @@ fn nfr9_the_guest_holds_back_what_the_host_volume_does_not_have() {
         free_bytes: 900 * GIB,
         reserve_bytes: 0,
         unwritten_bytes: 0,
+        used_bytes: 100 * GIB,
     };
     assert_eq!(
         next_disk_body(&mut daemon),

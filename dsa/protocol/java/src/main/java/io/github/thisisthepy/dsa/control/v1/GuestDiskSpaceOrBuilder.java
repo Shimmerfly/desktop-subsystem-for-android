@@ -69,4 +69,16 @@ public interface GuestDiskSpaceOrBuilder extends
    */
   com.google.protobuf.ByteString
       getErrorBytes();
+
+  /**
+   * <pre>
+   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * </pre>
+   *
+   * <code>uint64 used_bytes = 6;</code>
+   * @return The usedBytes.
+   */
+  long getUsedBytes();
 }

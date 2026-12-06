@@ -686,7 +686,7 @@ public final class VectorsTest {
         cases.put("guest_disk_space", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder().setTotalBytes(1L << 40)
                         .setFreeBytes(500L << 30).setReserveBytes(200L << 30)
-                        .setUnwrittenBytes(64L << 20))
+                        .setUnwrittenBytes(64L << 20).setUsedBytes(12L << 30))
                 .build());
         cases.put("guest_disk_space_error", Envelope.newBuilder()
                 .setGuestDiskSpace(GuestDiskSpace.newBuilder()

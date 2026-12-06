@@ -1104,6 +1104,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 reserve_bytes: 200 << 30,
                 unwritten_bytes: 64 << 20,
                 error: String::new(),
+                used_bytes: 12 << 30,
             })),
         ),
         (

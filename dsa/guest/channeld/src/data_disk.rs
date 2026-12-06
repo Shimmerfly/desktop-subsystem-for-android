@@ -4,9 +4,19 @@
 //! The host grows the guest's disk and `/data`'s partition to the size of its volume before the
 //! VM starts. The daemon does the rest, as the host says:
 //! - `GuestDiskSpaceQuery`: it answers with `GuestDiskSpace`, how `/data` stands: its size and
-//!   free space (statfs), what the reserve file holds, and the data written but not yet on the
+//!   free space (statfs), what the reserve file holds, the data written but not yet on the
 //!   disk (`Dirty` and `Writeback` in `/proc/meminfo`), which takes room on the host once it
-//!   lands.
+//!   lands, and the blocks in use on `/data` and `/metadata`, the reserve file's left out
+//!   ([`used_bytes`]): what the host's disk file must hold at least, which the host compares
+//!   the file with after Android stops.
+//! - Once for each build, at the host's first message of the boot, it trims both file systems
+//!   ([`trim_once`]). `discard` gives the host back each block freed while it is mounted, but
+//!   not what was freed before: on a disk from a build without `discard`, or one whose file was
+//!   not sparse yet, the blocks freed then still hold old data in the host's file, and neither
+//!   a discard nor the host's compaction reaches them. `FITRIM` discards every free block.
+//!   Blocks that the reserve file was allocated over keep their old data too, since an
+//!   allocation writes nothing, so the first trim on a disk also frees the reserve piece by
+//!   piece and allocates it again, and the freed pieces are discarded.
 //! - `GuestDiskReserve`: it grows `/data` online to its partition when the file system is
 //!   smaller (`EXT4_IOC_RESIZE_FS`, never smaller), and sizes the reserve file to what the host
 //!   says. The reserve file ([`RESERVE`]) is allocated with `fallocate` and never written, so
@@ -33,6 +43,26 @@ pub const DIR: &str = "/data/vendor/dsa/disk";
 pub const RESERVE: &str = "/data/vendor/dsa/disk/reserve";
 /// What the kernel says of the memory, where the unwritten data is.
 pub const MEMINFO: &str = "/proc/meminfo";
+/// The build whose boot last trimmed the disk ([`trim_once`]).
+pub const TRIMMED: &str = "/data/vendor/dsa/disk/trimmed";
+/// The other file system on the guest's disk, mounted with `discard` and `minixdf` like `/data`.
+pub const METADATA: &str = "/metadata";
+
+/// A file system on the guest's disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileSystem {
+    Data,
+    Metadata,
+}
+
+impl FileSystem {
+    fn name(self) -> &'static str {
+        match self {
+            FileSystem::Data => "/data",
+            FileSystem::Metadata => METADATA,
+        }
+    }
+}
 
 /// How `/data` stands, as its file system says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +88,30 @@ pub trait DataVolume: Send + 'static {
     fn grow(&mut self, blocks: u64) -> io::Result<()>;
     /// The data written that is not on the disk yet.
     fn unwritten_bytes(&mut self) -> u64;
+    /// The blocks in use on `/metadata` (statfs; mounted with `minixdf`, so its own metadata
+    /// counts).
+    fn metadata_used_bytes(&mut self) -> io::Result<u64>;
+    /// Discards every free block of `fs` (`FITRIM`) and returns the bytes the kernel trimmed.
+    fn trim(&mut self, fs: FileSystem) -> io::Result<u64>;
+    /// Frees the reserve file piece by piece and allocates each piece again at once, so the
+    /// blocks it was allocated over are discarded, and returns the bytes it holds afterwards.
+    fn relay_reserve(&mut self) -> io::Result<u64>;
+    /// The build whose boot last trimmed the disk, `None` when no boot has.
+    fn trimmed_build(&mut self) -> Option<String>;
+    /// Records that `build`'s boot trimmed the disk.
+    fn record_trimmed(&mut self, build: &str) -> io::Result<()>;
+}
+
+/// The blocks in use on the guest's disk, the reserve file's left out, for `/data` as `stat`
+/// gives it, holding `reserve`, and `/metadata` using `metadata`. `/data` is mounted with
+/// `minixdf`, so its size counts every block, its own metadata too, and in use is what is not
+/// free. The reserve file is allocated and never written, so the host's file holds nothing
+/// for it.
+pub fn used_bytes(stat: &FsStat, reserve: u64, metadata: u64) -> u64 {
+    stat.total_bytes
+        .saturating_sub(stat.free_bytes)
+        .saturating_sub(reserve)
+        .saturating_add(metadata)
 }
 
 /// The unwritten data in `meminfo`, the text of `/proc/meminfo`: `Dirty` and `Writeback`.
@@ -83,16 +137,95 @@ pub fn report(volume: &mut dyn DataVolume) -> GuestDiskSpace {
             ..GuestDiskSpace::default()
         },
         Ok(stat) => {
-            let reserve = volume.reserve_bytes().unwrap_or(0);
+            let reserve = match volume.reserve_bytes() {
+                Ok(reserve) => reserve,
+                Err(e) => {
+                    return GuestDiskSpace {
+                        error: format!("the reserve file on /data could not be read: {e}"),
+                        ..GuestDiskSpace::default()
+                    }
+                }
+            };
+            // /metadata is a 64 MiB partition; one that cannot be read counts as wholly used,
+            // so the host never takes the disk file for fuller than it is.
+            let metadata = volume
+                .metadata_used_bytes()
+                .unwrap_or(METADATA_PARTITION_BYTES);
             GuestDiskSpace {
                 total_bytes: stat.total_bytes,
                 free_bytes: stat.free_bytes,
                 reserve_bytes: reserve,
                 unwritten_bytes: volume.unwritten_bytes(),
                 error: String::new(),
+                used_bytes: used_bytes(&stat, reserve, metadata),
             }
         }
     }
+}
+
+/// The name [`trim_once`] records for a build: its number and the time it was made, empty when
+/// either is unknown.
+pub fn build_name(incremental: &str, date_utc: &str) -> String {
+    let (incremental, date_utc) = (incremental.trim(), date_utc.trim());
+    if incremental.is_empty() || date_utc.is_empty() {
+        return String::new();
+    }
+    format!("{incremental} {date_utc}")
+}
+
+/// The size of `/metadata`'s partition, which the host makes.
+pub const METADATA_PARTITION_BYTES: u64 = 64 << 20;
+
+/// Trims the guest's disk when the boot of `build` has not ([`DataVolume::trimmed_build`]),
+/// and says whether it did. `/data` and `/metadata` are trimmed; the first trim on a disk
+/// (none recorded) also lays the reserve file anew, after the trim, so it is allocated over
+/// blocks that are discarded. The build is recorded once `/data` is trimmed (and the reserve
+/// laid anew when it had to be), so a failed trim is tried again at the next boot.
+pub fn trim_once(volume: &mut dyn DataVolume, build: &str, log: &dyn Fn(&str)) -> bool {
+    if build.is_empty() {
+        log("disk: the build is not known, so the disk is not trimmed this boot");
+        return false;
+    }
+    let last = volume.trimmed_build();
+    if last.as_deref() == Some(build) {
+        return false;
+    }
+    let mut done = true;
+    for fs in [FileSystem::Data, FileSystem::Metadata] {
+        match volume.trim(fs) {
+            Ok(bytes) => log(&format!(
+                "disk: trimmed {} MiB on {}, which the host's disk file gives back",
+                bytes >> 20,
+                fs.name()
+            )),
+            Err(e) => {
+                log(&format!("disk: {} could not be trimmed: {e}", fs.name()));
+                done &= fs != FileSystem::Data;
+            }
+        }
+    }
+    if last.is_none() {
+        match volume.relay_reserve() {
+            Ok(held) => log(&format!(
+                "disk: the reserve file's {} MiB was laid anew over discarded blocks",
+                held >> 20
+            )),
+            Err(e) => {
+                log(&format!(
+                    "disk: the reserve file could not be laid anew: {e}"
+                ));
+                done = false;
+            }
+        }
+    }
+    if done {
+        if let Err(e) = volume.record_trimmed(build) {
+            log(&format!(
+                "disk: the trim could not be recorded, so the next boot trims again: {e}"
+            ));
+        }
+    }
+    true
 }
 
 /// Acts on the host's `GuestDiskReserve`. Returns whether `/data` grew, after which the host is
@@ -165,19 +298,30 @@ pub struct DataDisk {
 
 impl DataDisk {
     /// Handles the host's disk messages on `volume`, sending the answers to `to_host` and the
-    /// log lines to `log`.
-    pub fn new(mut volume: Box<dyn DataVolume>, to_host: ToHost, log: fn(&str)) -> DataDisk {
+    /// log lines to `log`. `build` names the running build: its boot trims the disk once, at
+    /// the host's first message, which comes once Android has booted ([`trim_once`]).
+    pub fn new(
+        mut volume: Box<dyn DataVolume>,
+        build: String,
+        to_host: ToHost,
+        log: fn(&str),
+    ) -> DataDisk {
         let (work, jobs) = mpsc::channel::<Body>();
         let spawned = std::thread::Builder::new()
             .name("data-disk".into())
             .spawn(move || {
                 let mut failed_growth = None;
+                let mut trim = Some(build);
                 let send = |space: GuestDiskSpace| {
                     let _ = to_host.send(dsa_protocol::encode(&Envelope {
                         body: Some(Body::GuestDiskSpace(space)),
                     }));
                 };
                 for body in jobs {
+                    // Before the answer, so the use it reports is the trimmed disk's.
+                    if let Some(build) = trim.take() {
+                        trim_once(volume.as_mut(), &build, &log);
+                    }
                     match body {
                         Body::GuestDiskSpaceQuery(_) => send(report(volume.as_mut())),
                         Body::GuestDiskReserve(wanted)
@@ -225,19 +369,85 @@ pub mod system {
     use std::os::unix::io::AsRawFd;
     use std::path::PathBuf;
 
-    use super::{DataVolume, FsStat};
+    use super::{DataVolume, FileSystem, FsStat};
 
     /// `EXT4_IOC_RESIZE_FS`, `_IOW('f', 16, __u64)`: grows a mounted ext4 to a block count.
     pub const EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610;
+
+    /// `FITRIM`, `_IOWR('X', 121, struct fstrim_range)`: discards a mounted file system's free
+    /// blocks. The kernel asks `CAP_SYS_ADMIN` of the caller.
+    pub const FITRIM: u32 = 0xC018_5879;
+
+    /// `struct fstrim_range`: the range to trim, and on return the bytes trimmed in `len`.
+    #[repr(C)]
+    struct FstrimRange {
+        start: u64,
+        len: u64,
+        minlen: u64,
+    }
 
     /// The reserve file is allocated in pieces of this, so one that cannot be had whole still
     /// holds what `/data` has free.
     const PIECE: u64 = 1 << 30;
 
-    /// `/data`, with the reserve file at `reserve` and the memory statistics at `meminfo`.
+    /// The reserve file is laid anew in pieces of this: while one piece is freed and not yet
+    /// allocated again, apps see that much more free than the host has, which stays inside
+    /// the margin the host keeps (512 MiB).
+    const RELAY_PIECE: u64 = 256 << 20;
+
+    fn statfs_used(path: &str) -> io::Result<u64> {
+        let name = std::ffi::CString::new(path)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path and a statfs buffer.
+        if unsafe { libc::statfs(name.as_ptr(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let block = stat.f_bsize as u64;
+        Ok((stat.f_blocks as u64)
+            .saturating_sub(stat.f_bfree as u64)
+            .saturating_mul(block))
+    }
+
+    /// `FITRIM` on the file system `file` is on, with `CAP_SYS_ADMIN` in effect for this call
+    /// alone.
+    fn fitrim(file: &File) -> io::Result<u64> {
+        let mut range = FstrimRange {
+            start: 0,
+            len: u64::MAX,
+            minlen: 0,
+        };
+        crate::app_cgroups::system::with_capability(
+            crate::app_cgroups::system::CAP_SYS_ADMIN,
+            || {
+                // SAFETY: an open descriptor and a pointer to a fstrim_range the kernel
+                // updates.
+                let done = unsafe {
+                    libc::ioctl(
+                        file.as_raw_fd(),
+                        FITRIM as _,
+                        &mut range as *mut FstrimRange,
+                    )
+                };
+                // The error is read here, before the capability is taken out again.
+                if done != 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            },
+        )??;
+        Ok(range.len)
+    }
+
+    /// `/data`, with the reserve file at `reserve`, the memory statistics at `meminfo`, the
+    /// record of the last trim at `trimmed`, and the other file system on the disk at
+    /// `metadata`.
     pub struct SystemVolume {
         pub reserve: PathBuf,
         pub meminfo: PathBuf,
+        pub trimmed: PathBuf,
+        pub metadata: String,
     }
 
     impl SystemVolume {
@@ -246,6 +456,8 @@ pub mod system {
             SystemVolume {
                 reserve: PathBuf::from(super::RESERVE),
                 meminfo: PathBuf::from(super::MEMINFO),
+                trimmed: PathBuf::from(super::TRIMMED),
+                metadata: super::METADATA.to_string(),
             }
         }
 
@@ -339,6 +551,76 @@ pub mod system {
             std::fs::read_to_string(&self.meminfo)
                 .map(|text| super::unwritten_from_meminfo(&text))
                 .unwrap_or(0)
+        }
+
+        fn metadata_used_bytes(&mut self) -> io::Result<u64> {
+            statfs_used(&self.metadata)
+        }
+
+        fn trim(&mut self, fs: FileSystem) -> io::Result<u64> {
+            let file = match fs {
+                // Any file on /data: the reserve file, which the daemon may open.
+                FileSystem::Data => self.open()?,
+                FileSystem::Metadata => OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+                    .open(&self.metadata)?,
+            };
+            fitrim(&file)
+        }
+
+        fn relay_reserve(&mut self) -> io::Result<u64> {
+            let file = self.open()?;
+            let len = file.metadata()?.len();
+            let mut at = 0;
+            while at < len {
+                let piece = (len - at).min(RELAY_PIECE);
+                // SAFETY: an open descriptor; the range is inside the file, whose size stays.
+                let punched = unsafe {
+                    libc::fallocate(
+                        file.as_raw_fd(),
+                        libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                        at as libc::off_t,
+                        piece as libc::off_t,
+                    )
+                };
+                if punched != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // The freed blocks are discarded once the journal commits them, and are not
+                // given out again before: the piece is allocated over other free blocks,
+                // which the trim before this has discarded.
+                // SAFETY: as above; allocates the range again without writing.
+                let allocated = unsafe {
+                    libc::fallocate(
+                        file.as_raw_fd(),
+                        libc::FALLOC_FL_KEEP_SIZE,
+                        at as libc::off_t,
+                        piece as libc::off_t,
+                    )
+                };
+                if allocated != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ENOSPC) {
+                        // The reserve holds less; its next report says so and the host sends
+                        // the reserve for it again.
+                        break;
+                    }
+                    return Err(error);
+                }
+                at += piece;
+            }
+            Ok(file.metadata()?.blocks() * 512)
+        }
+
+        fn trimmed_build(&mut self) -> Option<String> {
+            std::fs::read_to_string(&self.trimmed)
+                .ok()
+                .map(|text| text.trim().to_string())
+        }
+
+        fn record_trimmed(&mut self, build: &str) -> io::Result<()> {
+            std::fs::write(&self.trimmed, build)
         }
     }
 }

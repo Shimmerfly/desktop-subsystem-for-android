@@ -246,6 +246,50 @@ public  final class GuestDiskSpace extends
     
   }
 
+  public static final int USED_BYTES_FIELD_NUMBER = 6;
+  private long usedBytes_;
+  /**
+   * <pre>
+   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * </pre>
+   *
+   * <code>uint64 used_bytes = 6;</code>
+   * @return The usedBytes.
+   */
+  @java.lang.Override
+  public long getUsedBytes() {
+    return usedBytes_;
+  }
+  /**
+   * <pre>
+   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * </pre>
+   *
+   * <code>uint64 used_bytes = 6;</code>
+   * @param value The usedBytes to set.
+   */
+  private void setUsedBytes(long value) {
+    
+    usedBytes_ = value;
+  }
+  /**
+   * <pre>
+   * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+   * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+   * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+   * </pre>
+   *
+   * <code>uint64 used_bytes = 6;</code>
+   */
+  private void clearUsedBytes() {
+    
+    usedBytes_ = 0L;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.GuestDiskSpace parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -583,6 +627,52 @@ public  final class GuestDiskSpace extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * </pre>
+     *
+     * <code>uint64 used_bytes = 6;</code>
+     * @return The usedBytes.
+     */
+    @java.lang.Override
+    public long getUsedBytes() {
+      return instance.getUsedBytes();
+    }
+    /**
+     * <pre>
+     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * </pre>
+     *
+     * <code>uint64 used_bytes = 6;</code>
+     * @param value The usedBytes to set.
+     * @return This builder for chaining.
+     */
+    public Builder setUsedBytes(long value) {
+      copyOnWrite();
+      instance.setUsedBytes(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+     * guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+     * file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+     * </pre>
+     *
+     * <code>uint64 used_bytes = 6;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearUsedBytes() {
+      copyOnWrite();
+      instance.clearUsedBytes();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.GuestDiskSpace)
   }
   @java.lang.Override
@@ -604,10 +694,11 @@ public  final class GuestDiskSpace extends
             "reserveBytes_",
             "unwrittenBytes_",
             "error_",
+            "usedBytes_",
           };
           java.lang.String info =
-              "\u0000\u0005\u0000\u0000\u0001\u0005\u0005\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
-              "\u0003\u0003\u0004\u0003\u0005\u0208";
+              "\u0000\u0006\u0000\u0000\u0001\u0006\u0006\u0000\u0000\u0000\u0001\u0003\u0002\u0003" +
+              "\u0003\u0003\u0004\u0003\u0005\u0208\u0006\u0003";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

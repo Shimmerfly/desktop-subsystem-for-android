@@ -199,6 +199,10 @@ pub mod system {
     /// `CAP_SYS_RESOURCE`: with it in effect, the kernel takes a stall trigger as a privileged
     /// one and starts a real-time thread for its group.
     pub const CAP_SYS_RESOURCE: u32 = 24;
+    /// `CAP_SYS_ADMIN`: the kernel asks it of `FITRIM`, which the disk trim makes once for
+    /// each build (`crate::data_disk`). It is in effect only around that call
+    /// ([`with_capability`]).
+    pub const CAP_SYS_ADMIN: u32 = 21;
 
     const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
 
@@ -273,6 +277,20 @@ pub mod system {
         let mut data = capabilities()?;
         set_effective(&mut data, cap, false);
         set_capabilities(&data)
+    }
+
+    /// Runs `call` with `cap` in the calling thread's effective set, and takes it out again at
+    /// once. `cap` must be permitted; one that is not stays out of effect, and the call then
+    /// fails as the kernel refuses it.
+    pub fn with_capability<T>(cap: u32, call: impl FnOnce() -> T) -> std::io::Result<T> {
+        let saved = capabilities()?;
+        let mut raised = saved;
+        set_effective(&mut raised, cap, true);
+        set_capabilities(&raised)?;
+        // A call that fails reads its error inside `call`, before this changes it.
+        let result = call();
+        set_capabilities(&saved)?;
+        Ok(result)
     }
 
     /// Opens a group's `cpu.pressure` for writing a trigger. zygote makes each app process's

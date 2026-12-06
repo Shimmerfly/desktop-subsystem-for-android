@@ -11638,6 +11638,7 @@ class GuestDiskSpace final :
     kFreeBytesFieldNumber = 2,
     kReserveBytesFieldNumber = 3,
     kUnwrittenBytesFieldNumber = 4,
+    kUsedBytesFieldNumber = 6,
   };
   // string error = 5;
   void clear_error();
@@ -11689,6 +11690,15 @@ class GuestDiskSpace final :
   void _internal_set_unwritten_bytes(uint64_t value);
   public:
 
+  // uint64 used_bytes = 6;
+  void clear_used_bytes();
+  uint64_t used_bytes() const;
+  void set_used_bytes(uint64_t value);
+  private:
+  uint64_t _internal_used_bytes() const;
+  void _internal_set_used_bytes(uint64_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.GuestDiskSpace)
  private:
   class _Internal;
@@ -11702,6 +11712,7 @@ class GuestDiskSpace final :
     uint64_t free_bytes_;
     uint64_t reserve_bytes_;
     uint64_t unwritten_bytes_;
+    uint64_t used_bytes_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -61612,6 +61623,26 @@ inline void GuestDiskSpace::set_allocated_error(std::string* error) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestDiskSpace.error)
+}
+
+// uint64 used_bytes = 6;
+inline void GuestDiskSpace::clear_used_bytes() {
+  _impl_.used_bytes_ = uint64_t{0u};
+}
+inline uint64_t GuestDiskSpace::_internal_used_bytes() const {
+  return _impl_.used_bytes_;
+}
+inline uint64_t GuestDiskSpace::used_bytes() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestDiskSpace.used_bytes)
+  return _internal_used_bytes();
+}
+inline void GuestDiskSpace::_internal_set_used_bytes(uint64_t value) {
+  
+  _impl_.used_bytes_ = value;
+}
+inline void GuestDiskSpace::set_used_bytes(uint64_t value) {
+  _internal_set_used_bytes(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestDiskSpace.used_bytes)
 }
 
 // -------------------------------------------------------------------
