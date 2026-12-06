@@ -299,6 +299,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         if let Err(why) = follow_device_state(
             Arc::clone(&link),
             Box::new(move || (watched.device_losses(), watched.device_generation())),
+            |changed| renderer.on_device_state(changed),
         ) {
             link.note(&format!(
                 "the renderer's device state cannot be followed, so the window manager does \

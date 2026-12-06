@@ -248,6 +248,14 @@ pub trait GfxBackend: Send + Sync {
     fn device_losses(&self) -> u64 {
         0
     }
+
+    /// Calls `changed` each time [`device_losses`](Self::device_losses) or
+    /// [`device_generation`](Self::device_generation) changes. False from a backend that
+    /// cannot say.
+    fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+        let _ = changed;
+        false
+    }
 }
 
 /// Writes one of the renderer's lines to the window manager's log. Runs on any renderer
@@ -798,6 +806,11 @@ impl GfxBackend for NativeBackend {
         // SAFETY: takes nothing.
         unsafe { (self.entry.device_losses)() }
     }
+
+    fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+        self.entry.on_device_state(changed);
+        true
+    }
 }
 
 fn renderer_gpu(info: &dsa_gfx_sys::GpuInfo) -> RendererGpu {
@@ -1029,6 +1042,14 @@ impl GfxstreamAdapter {
         self.backend
             .as_ref()
             .map_or(0, |backend| backend.device_losses())
+    }
+
+    /// Calls `changed` each time the renderer finds its device lost or has made it again.
+    /// False when no backend runs or it cannot say.
+    pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.on_device_state(changed))
     }
 
     /// What the renderer holds in memory, as it counts it; `None` when it cannot say.

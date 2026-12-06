@@ -39,6 +39,8 @@ pub type IosurfaceFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut 
 pub type IosurfaceFrameFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32);
 /// `dsa_gfx_log_fn`: one of the renderer's warning, error or fatal lines.
 pub type LogFn = unsafe extern "C" fn(*mut c_void, c_char, *const c_char);
+/// `dsa_gfx_device_state_fn`: the renderer's device was found lost or made again.
+pub type DeviceStateFn = unsafe extern "C" fn(*mut c_void);
 /// `dsa_gfx_grow_piece_fn`: backs a piece of the shared graphics memory's window.
 pub type GrowPieceFn = unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int;
 /// `dsa_gfx_shrink_piece_fn`: drops a piece of the window.
@@ -194,6 +196,7 @@ pub struct EntryPoints {
     pub simulate_device_loss: unsafe extern "C" fn() -> c_int,
     pub device_generation: unsafe extern "C" fn() -> u64,
     pub device_losses: unsafe extern "C" fn() -> u64,
+    pub set_device_state_callback: unsafe extern "C" fn(Option<DeviceStateFn>, *mut c_void),
     pub set_renderer_features: unsafe extern "C" fn(*const c_char) -> c_int,
     pub init: unsafe extern "C" fn(u32, u32) -> c_int,
     pub teardown: unsafe extern "C" fn(),
@@ -228,7 +231,37 @@ pub struct EntryPoints {
     pub set_shared_graphics_memory: SetSharedGraphicsMemoryFn,
 }
 
+/// What [`EntryPoints::on_device_state`] calls. One renderer runs in a process, so one call is
+/// kept, and the renderer is given no pointer into Rust's memory.
+static DEVICE_STATE_CHANGED: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>> =
+    std::sync::Mutex::new(None);
+
+unsafe extern "C" fn device_state_trampoline(_context: *mut c_void) {
+    // Runs on a renderer thread: it must not unwind into C++.
+    let _ = std::panic::catch_unwind(|| {
+        let changed = DEVICE_STATE_CHANGED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(changed) = changed.as_ref() {
+            changed();
+        }
+    });
+}
+
 impl EntryPoints {
+    /// Calls `changed` each time the renderer finds its device lost or has made it again, on
+    /// the renderer thread that did; `changed` must return at once. Replaces the call given
+    /// before.
+    pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) {
+        *DEVICE_STATE_CHANGED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(changed);
+        // SAFETY: the trampoline takes no context and lives as long as the program.
+        unsafe {
+            (self.set_device_state_callback)(Some(device_state_trampoline), std::ptr::null_mut())
+        }
+    }
+
     /// What the renderer holds, as it counts it; `None` when it is not running.
     pub fn memory(&self) -> Option<RendererMemory> {
         let mut stats = MemoryStats::default();
@@ -304,6 +337,10 @@ macro_rules! linked {
             fn dsa_gfx_simulate_device_loss() -> c_int;
             fn dsa_gfx_device_generation() -> u64;
             fn dsa_gfx_device_losses() -> u64;
+            fn dsa_gfx_set_device_state_callback(
+                cb: Option<$crate::DeviceStateFn>,
+                context: *mut c_void,
+            );
             fn dsa_gfx_set_renderer_features(features: *const c_char) -> c_int;
             fn dsa_gfx_init(width: u32, height: u32) -> c_int;
             fn dsa_gfx_teardown();
@@ -380,6 +417,7 @@ macro_rules! linked {
             simulate_device_loss: dsa_gfx_simulate_device_loss,
             device_generation: dsa_gfx_device_generation,
             device_losses: dsa_gfx_device_losses,
+            set_device_state_callback: dsa_gfx_set_device_state_callback,
             set_renderer_features: dsa_gfx_set_renderer_features,
             init: dsa_gfx_init,
             teardown: dsa_gfx_teardown,

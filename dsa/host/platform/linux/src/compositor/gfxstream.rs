@@ -356,6 +356,13 @@ impl Renderer {
         unsafe { (self.entry.device_generation)() }
     }
 
+    /// Calls `changed` each time the renderer finds its device lost or has made it again, on
+    /// the renderer thread that did; `changed` must return at once.
+    pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
+        self.entry.on_device_state(changed);
+        true
+    }
+
     /// Makes every Vulkan device's queue and fence calls fail as a GPU reset does, so a test
     /// sees the renderer survive one on any driver. False when the renderer is not running.
     pub fn simulate_device_loss(&self) -> bool {
