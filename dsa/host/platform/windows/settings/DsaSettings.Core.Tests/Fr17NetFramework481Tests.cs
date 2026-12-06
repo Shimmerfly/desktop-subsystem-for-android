@@ -14,6 +14,7 @@ namespace Dsa.Settings.Core.Tests;
 public class Fr17NetFramework481Tests
 {
     private static readonly XNamespace Wix = "http://wixtoolset.org/schemas/v4/wxs";
+    private static readonly XNamespace Wxl = "http://wixtoolset.org/schemas/v4/wxl";
 
     private const long Arm64 = NetFrameworkCheck.MachineArm64;
     private const long X64 = 0x8664;
@@ -41,6 +42,54 @@ public class Fr17NetFramework481Tests
         }
         throw new FileNotFoundException(Path.Combine(path) + " was not found above " + AppContext.BaseDirectory);
     }
+
+    /// <summary>
+    /// The elements of a WiX source that a build for the architecture keeps: the preprocessor's
+    /// <c>&lt;?if $(Arch) = ...?&gt;</c>, <c>&lt;?else?&gt;</c> and <c>&lt;?endif?&gt;</c> are
+    /// followed; an <c>ifdef</c> keeps its first branch, since none of what is checked here
+    /// depends on one.
+    /// </summary>
+    private static List<XElement> Built(XDocument doc, string arch)
+    {
+        var kept = new List<XElement>();
+        var branches = new Stack<bool>();
+        foreach (var node in doc.Root!.DescendantNodes())
+        {
+            if (node is XProcessingInstruction pi)
+            {
+                switch (pi.Target)
+                {
+                    case "if":
+                        var condition = Regex.Match(pi.Data.Trim(), @"^\$\(Arch\)\s*(?<op>=|!=)\s*""?(?<value>\w+)""?$");
+                        Assert.True(condition.Success, "a condition this test cannot read: " + pi.Data);
+                        var equal = string.Equals(condition.Groups["value"].Value, arch, StringComparison.OrdinalIgnoreCase);
+                        branches.Push(condition.Groups["op"].Value == "=" ? equal : !equal);
+                        break;
+                    case "ifdef":
+                    case "ifndef":
+                        branches.Push(true);
+                        break;
+                    case "else":
+                        branches.Push(!branches.Pop());
+                        break;
+                    case "endif":
+                        branches.Pop();
+                        break;
+                }
+            }
+            else if (node is XElement element && branches.All(b => b))
+            {
+                kept.Add(element);
+            }
+        }
+        Assert.Empty(branches);
+        return kept;
+    }
+
+    private static bool ReadsRelease(XElement e) =>
+        e.Name == Wix + "RegistrySearch"
+        && string.Equals((string?)e.Attribute("Key"), NetFrameworkCheck.Key, StringComparison.OrdinalIgnoreCase);
+
     [Fact]
     public void Fr17_arm64_setup_stops_without_net_framework_481()
     {
@@ -121,6 +170,54 @@ public class Fr17NetFramework481Tests
         var bundle = XDocument.Load(Find("bundle.wxs"));
         var variable = bundle.Descendants(Wix + "Variable").Single(v => (string?)v.Attribute("Name") == "PackageArchitecture");
         Assert.Equal("$(Arch)", (string?)variable.Attribute("Value"));
+    }
+
+    [Fact]
+    public void Fr17_only_the_arm64_msi_needs_net_framework_481()
+    {
+        var package = XDocument.Load(Find("dsa.wxs"));
+
+        var arm64 = Built(package, "arm64");
+        var search = Assert.Single(arm64, ReadsRelease);
+        Assert.Equal("HKLM", (string?)search.Attribute("Root"));
+        Assert.Equal(NetFrameworkCheck.ValueName, (string?)search.Attribute("Name"));
+        Assert.Equal("raw", (string?)search.Attribute("Type"));
+        // The machine's native view, not the 32-bit one.
+        Assert.Equal("always64", (string?)search.Attribute("Bitness"));
+        var property = (string?)search.Parent!.Attribute("Id");
+        Assert.Equal("NETFX4RELEASE", property);
+
+        // A DWORD reads as "#" and its digits; an installed DSA is still repaired and removed.
+        var launch = Assert.Single(arm64, e => e.Name == Wix + "Launch" && ((string?)e.Attribute("Condition") ?? "").Contains(property!));
+        Assert.Equal("Installed OR NETFX4RELEASE >= \"#" + NetFrameworkCheck.Release481 + "\"", (string?)launch.Attribute("Condition"));
+        Assert.Equal("!(loc.NetFx481Needed)", (string?)launch.Attribute("Message"));
+
+        var x64 = Built(package, "x64");
+        Assert.DoesNotContain(x64, ReadsRelease);
+        Assert.DoesNotContain(x64, e => e.Name == Wix + "Launch" && ((string?)e.Attribute("Condition") ?? "").Contains("NETFX4RELEASE"));
+        // The ARM64 machine check stays the ARM64 package's alone too.
+        Assert.Contains(arm64, e => e.Name == Wix + "Launch" && ((string?)e.Attribute("Condition") ?? "").Contains("NATIVEARCH"));
+        Assert.DoesNotContain(x64, e => e.Name == Wix + "Launch");
+    }
+
+    [Fact]
+    public void Fr17_the_msi_says_where_to_get_net_framework_481_in_every_language()
+    {
+        var folder = Path.GetDirectoryName(Find("dsa.wxs"))!;
+        var files = Directory.GetFiles(folder, "dsa.*.wxl");
+        Assert.Equal(14, files.Length);
+        foreach (var file in files)
+        {
+            var message = XDocument.Load(file).Descendants(Wxl + "String")
+                .SingleOrDefault(s => (string?)s.Attribute("Id") == "NetFx481Needed");
+            Assert.True(message is not null, Path.GetFileName(file) + " has no NetFx481Needed");
+            var value = (string?)message!.Attribute("Value") ?? "";
+            Assert.Contains(".NET Framework 4.8.1", value);
+            Assert.Contains("Windows", value);
+            Assert.Contains(NetFrameworkCheck.DownloadUrl, value);
+            Assert.Contains("Desktop Subsystem for Android", value);
+            Assert.DoesNotContain(TextLengthTests.EmDash, value);
+        }
     }
 
     [Theory]
