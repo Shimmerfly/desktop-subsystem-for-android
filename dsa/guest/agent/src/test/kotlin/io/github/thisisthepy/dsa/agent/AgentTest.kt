@@ -1418,6 +1418,22 @@ class AgentTest {
         )
         .build().toByteArray()
 
+    /** The host's windows draw a title bar band [bands] (density to height, start and end) on its monitors. */
+    private fun captionGeometry(vararg bands: Pair<Int, Triple<Int, Int, Int>>) = Envelope.newBuilder()
+        .setCaptionGeometry(
+            io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder().addAllCaption(
+                bands.map { (density, band) ->
+                    io.github.thisisthepy.dsa.control.v1.DensityCaption.newBuilder()
+                        .setDensityDpi(density)
+                        .setHeight(band.first)
+                        .setStartWidth(band.second)
+                        .setEndWidth(band.third)
+                        .build()
+                },
+            ),
+        )
+        .build().toByteArray()
+
     /** The host's window over task [taskId] draws a title bar [height] pixels high. */
     private fun titleBar(taskId: Int, height: Int, startWidth: Int, endWidth: Int) = Envelope.newBuilder()
         .setSetTaskCaption(
@@ -1578,6 +1594,34 @@ class AgentTest {
         assertTrue(actions.captionInsets.drop(givenBefore).none { it.first == 1 })
         assertFalse("no node is read for an app that marks its own controls", service.on)
         assertEquals(0, service.reads)
+    }
+
+    @Test
+    fun fr22_the_first_chrome_window_after_dsa_starts_has_room_for_its_tabs_in_the_title_bar_row() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        started()
+        // When the agent connects the host says what its windows draw at each density its
+        // monitors have, and which apps draw in the title bar by the desktop caption contract.
+        daemon.deliver(captionGeometry(262 to Triple(58, 70, 200), 130 to Triple(32, 48, 138)))
+        daemon.deliver(captionLists(desktop = listOf("com.android.chrome")))
+        scheduler.runDue()
+
+        // The first Chrome task, before any window has opened and said anything: its caption
+        // bar inset already carries the icon cell and the caption buttons at its density, so
+        // Chrome finds its room in the title bar row from its first screen.
+        tasks.change(listOf(appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))))
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val width = at.right - at.left
+        val given = actions.captionInsets.indexOfLast { it.first == 1 }
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[given].second)
+        assertEquals(listOf(TaskBounds(0, 0, 70, 58), TaskBounds(width - 200, 0, width, 58)), actions.captionBoundingRects[given])
+        assertFalse(actions.captionStatusBar[given])
+        // Its window then says the same: nothing is given again.
+        val before = actions.captionInsets.size
+        daemon.deliver(titleBar(1, 58, 70, 200))
+        scheduler.runDue()
+        assertEquals(before, actions.captionInsets.size)
     }
 
     @Test

@@ -1194,6 +1194,16 @@ class Agent(
                 desktopCaption.hostSays(result.desktopCaption)
                 keepFocus.hostSays(result.keepFocus)
             }
+            is RequestResult.CaptionGeometry -> {
+                log.info(
+                    "the title bar is " + result.bands.entries.sortedBy { it.key }.joinToString("; ") { (density, band) ->
+                        "${band.height} pixels high at $density dpi, its icon ${band.startWidth} and its buttons ${band.endWidth} in"
+                    },
+                )
+                captions.hostGeometry(result.bands.mapValues { (_, band) -> band.startWidth to band.endWidth })
+                // A task still waiting for its window takes the icon and buttons of its density.
+                requestRefresh()
+            }
             is RequestResult.SizeRefused -> log.warn("did not resize task ${result.taskId}: ${result.reason}")
             is RequestResult.Malformed -> log.warn("dropped a frame: ${result.reason}")
             is RequestResult.NotForTheAgent -> Unit

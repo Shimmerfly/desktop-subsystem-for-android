@@ -257,6 +257,33 @@ class HostRequestsTest {
     }
 
     @Test
+    fun fr22_the_title_bar_band_at_each_density_is_handed_back() {
+        fun band(density: Int, height: Int, start: Int, end: Int) =
+            io.github.thisisthepy.dsa.control.v1.DensityCaption.newBuilder()
+                .setDensityDpi(density).setHeight(height).setStartWidth(start).setEndWidth(end)
+        val frame = Envelope.newBuilder()
+            .setCaptionGeometry(
+                io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder()
+                    .addCaption(band(130, 32, 48, 138))
+                    .addCaption(band(262, 64, 96, 276))
+                    // No density, and a width past an Int: no band.
+                    .addCaption(band(0, 32, 48, 138))
+                    .addCaption(band(196, 48, -1, 207)),
+            )
+            .build().toByteArray()
+
+        assertEquals(
+            RequestResult.CaptionGeometry(
+                mapOf(
+                    130 to RequestResult.DensityCaption(32, 48, 138),
+                    262 to RequestResult.DensityCaption(64, 96, 276),
+                ),
+            ),
+            requests.handle(frame),
+        )
+    }
+
+    @Test
     fun fr22_the_reach_of_a_windows_icon_and_buttons_is_handed_back_with_its_height() {
         reported += 3
         val frame = Envelope.newBuilder()

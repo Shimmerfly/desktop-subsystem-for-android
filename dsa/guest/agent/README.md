@@ -51,6 +51,10 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   for a task the host was not told about. `SetTaskCaption` gives a task a top status bar and
   caption bar inset as high as the title bar its host window draws over it, through a window
   container transaction's inset sources, given again whenever the task's top edge moves.
+  `CaptionGeometry` says the band the host's windows draw at each density its monitors have
+  (sent when the agent connects and when the monitors change); a task given the desktop
+  caption insets that its window has not spoken for yet expects the icon cell and caption
+  buttons of its density from it.
   `CaptionCompat` names the apps the user set to start below the title bar: a task of one of
   them gets no status bar inset and a caption bar inset the framework consumes for the app,
   settled when the task starts, and is reported with `below_title_bar`. Its

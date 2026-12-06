@@ -113,42 +113,41 @@ class CaptionInsetsTest {
     }
 
     @Test
-    fun fr22_a_new_desktop_caption_task_expects_the_icon_and_buttons_where_its_density_had_them() {
-        actions.statusBarHeights = mapOf(262 to 58, 320 to 70)
-        val at = TaskBounds(100, 40, 900, 1040)
+    fun fr22_the_first_desktop_caption_task_at_a_density_expects_the_icon_and_buttons_the_host_draws_there() {
+        actions.statusBarHeights = mapOf(262 to 58, 196 to 44)
         val next = TaskBounds(200, 80, 1000, 1080)
 
-        // The host draws a window at 262 dpi with its icon 48 and its buttons 138 pixels in.
-        insets.update(mapOf(7 to at), awaiting = mapOf(7 to 262), desktop = setOf(7))
-        insets.setHeight(7, 60, at, startWidth = 48, endWidth = 138)
+        // The host says where its windows draw the icon and the buttons at each density its
+        // monitors have, before any window has opened.
+        insets.hostGeometry(mapOf(262 to (48 to 138), 320 to (56 to 160)))
 
-        // A new task of the app at the same density expects them there before its own window
-        // says anything, so its first screen finds its room in the title bar row.
-        actions.captionBoundingRects.clear()
-        actions.captionInsets.clear()
-        insets.update(
-            mapOf(7 to at, 8 to next),
-            awaiting = mapOf(7 to 262, 8 to 262),
-            desktop = setOf(7, 8),
-        )
+        // The first task at 262 dpi expects them there before its own window says anything,
+        // so its first screen finds its room in the title bar row.
+        insets.update(mapOf(8 to next), awaiting = mapOf(8 to 262), desktop = setOf(8))
         assertEquals(listOf(8 to TaskBounds(200, 80, 1000, 138)), actions.captionInsets)
         assertEquals(listOf(listOf(TaskBounds(0, 0, 48, 58), TaskBounds(662, 0, 800, 58))), actions.captionBoundingRects)
 
         // A task of an app that is not given the desktop caption insets expects nothing of
         // them, as before.
         actions.captionBoundingRects.clear()
-        insets.update(mapOf(9 to next), awaiting = mapOf(9 to 262))
+        insets.update(mapOf(8 to next, 9 to next), awaiting = mapOf(8 to 262, 9 to 262), desktop = setOf(8))
         assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
 
-        // Nothing was said at another density: the expected band carries no rectangles there.
+        // A density no monitor has: the expected band carries no rectangles there.
         actions.captionBoundingRects.clear()
-        insets.update(mapOf(10 to next), awaiting = mapOf(10 to 320), desktop = setOf(10))
+        insets.update(mapOf(10 to next), awaiting = mapOf(10 to 196), desktop = setOf(10))
         assertEquals(listOf(emptyList<TaskBounds>()), actions.captionBoundingRects)
 
-        // The host's own word for the new task replaces what it expected.
+        // The monitors change: what the host says now replaces what it said.
         actions.captionBoundingRects.clear()
-        insets.setHeight(10, 72, next, startWidth = 56, endWidth = 160)
-        assertEquals(listOf(listOf(TaskBounds(0, 0, 56, 72), TaskBounds(640, 0, 800, 72))), actions.captionBoundingRects)
+        insets.hostGeometry(mapOf(262 to (60 to 150)))
+        insets.update(mapOf(8 to next), awaiting = mapOf(8 to 262), desktop = setOf(8))
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 60, 58), TaskBounds(650, 0, 800, 58))), actions.captionBoundingRects)
+
+        // The host's own word for the task replaces what it expected.
+        actions.captionBoundingRects.clear()
+        insets.setHeight(8, 60, next, startWidth = 48, endWidth = 138)
+        assertEquals(listOf(listOf(TaskBounds(0, 0, 48, 60), TaskBounds(662, 0, 800, 60))), actions.captionBoundingRects)
     }
 
     @Test

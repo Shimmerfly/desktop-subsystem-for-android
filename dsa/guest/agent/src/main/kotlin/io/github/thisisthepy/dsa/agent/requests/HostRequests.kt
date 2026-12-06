@@ -306,6 +306,15 @@ sealed interface RequestResult {
     data class TurnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
 
     /**
+     * The title bar band the host's windows draw at each density its monitors have, by
+     * density, in that density's pixels. It replaces what the host said before.
+     */
+    data class CaptionGeometry(val bands: Map<Int, DensityCaption>) : RequestResult
+
+    /** One density's band: its height, and how far the icon cell and the buttons reach in. */
+    data class DensityCaption(val height: Int, val startWidth: Int, val endWidth: Int)
+
+    /**
      * The apps whose tasks start below the title bar, as the host's user chose for each, the
      * apps that keep their focus while another app's window has it ([keepFocus], "keep game
      * focus"), the apps whose tasks draw in the title bar as if they had asked for a
@@ -377,6 +386,12 @@ class HostRequests(
                 envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
+            )
+            Envelope.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
+                envelope.captionGeometry.captionList
+                    // A value past an Int (a negative one here) is no band.
+                    .filter { it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 }
+                    .associate { it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth) },
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,
