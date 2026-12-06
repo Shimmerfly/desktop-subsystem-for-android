@@ -58,8 +58,6 @@ pub struct Places {
     pub user: UserFolders,
     /// `~/Applications/DSA Apps`.
     pub apps: PathBuf,
-    /// The renderer library.
-    pub renderer: PathBuf,
 }
 
 impl Places {
@@ -88,20 +86,16 @@ impl Places {
             host_api,
             user,
             apps: app_stubs::default_folder(home),
-            renderer: renderer_path(),
         }
     }
 }
 
-/// The renderer library: `DSA_RENDERER` when set, else `libgfxstream_backend.dylib` in the
-/// `Frameworks` folder of DSA.app, which this program runs in (from its helper bundle).
-pub fn renderer_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("DSA_RENDERER") {
-        return PathBuf::from(path);
-    }
-    let exe = std::env::current_exe().unwrap_or_default();
-    let contents = crate::app_layout::app_contents(&exe).unwrap_or_default();
-    contents.join("Frameworks/libgfxstream_backend.dylib")
+/// DSA.app's `Frameworks` folder, which holds the Vulkan loader and MoltenVK the renderer runs
+/// on, when this program is in the bundle.
+pub fn bundled_frameworks() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let frameworks = crate::app_layout::app_contents(&exe)?.join("Frameworks");
+    frameworks.is_dir().then_some(frameworks)
 }
 
 /// The graphics renderer program (`dsa-gfx`): in DSA.app's `Contents/MacOS`, which this
@@ -384,11 +378,6 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
     let mut launcher = UnixLauncher::installed(fds);
     if let Some(program) = renderer_program() {
         launcher.program = program;
-    }
-    if std::env::var_os("DSA_RENDERER").is_none() {
-        launcher
-            .env
-            .push(("DSA_RENDERER".into(), places.renderer.display().to_string()));
     }
     // Fed below, once the manager's events can carry the app window settings that come with it.
     let presence = SharedPresence::new();

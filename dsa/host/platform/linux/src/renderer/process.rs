@@ -1,10 +1,10 @@
 //! `dsa-gfx`: the graphics renderer process on Linux.
 //!
-//! It takes its end of the compositor's socket pair (`--window-manager <descriptor>`), loads
-//! gfxstream on the GPU the user's render GPU setting asks for, and serves the guest's
-//! graphics streams. Each GPU image it exports crosses to the compositor as a dmabuf with a
-//! [`GpuImage`] message, each frame in one as a [`GpuFrame`]; a frame read back crosses in a
-//! memfd with a [`PixelFrame`]. It ends when the compositor's connection closes.
+//! It takes its end of the compositor's socket pair (`--window-manager <descriptor>`), starts
+//! the gfxstream linked into it on the GPU the user's render GPU setting asks for, and serves
+//! the guest's graphics streams. Each GPU image it exports crosses to the compositor as a
+//! dmabuf with a [`GpuImage`] message, each frame in one as a [`GpuFrame`]; a frame read back
+//! crosses in a memfd with a [`PixelFrame`]. It ends when the compositor's connection closes.
 
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
@@ -26,6 +26,7 @@ use dsa_transport::{Connection, TransportError};
 use super::gpu_choice;
 use crate::compositor::frames::{GpuFrame, GpuImage};
 use crate::compositor::gfxstream::{self, FramePath, Listen, Renderer, RendererFrames};
+use dsa_gfx_sys::EntryPoints;
 
 /// What the renderer calls itself in its handshake.
 pub fn build() -> String {
@@ -105,9 +106,10 @@ fn memory(renderer: Option<&Renderer>) -> RendererProcessMemory {
     )
 }
 
-/// Runs the renderer for the compositor `args` names. Never returns: the process ends with
-/// its compositor.
-pub fn run(args: &[String]) -> ! {
+/// Runs the renderer for the compositor `args` names, with `renderer` the gfxstream renderer
+/// linked into this program (`dsa_gfx_sys::linked`); a program built without it passes `None`,
+/// and its task windows show no frames. Never returns: the process ends with its compositor.
+pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the compositor \
@@ -153,7 +155,11 @@ pub fn run(args: &[String]) -> ! {
         process_id: std::process::id(),
         ..Started::default()
     };
-    let renderer = match Renderer::load(&gfxstream::backend_path(), gpu.as_ref(), frames) {
+    let started_renderer = match renderer {
+        Some(entry) => Renderer::start(entry, gpu.as_ref(), frames),
+        None => Err("this dsa-gfx was built without the gfxstream renderer".to_string()),
+    };
+    let renderer = match started_renderer {
         Ok(renderer) => {
             started.notes.extend(renderer.notes().iter().cloned());
             started.frame_path = match renderer.frame_path() {
@@ -163,9 +169,9 @@ pub fn run(args: &[String]) -> ! {
             Some(Arc::new(renderer))
         }
         Err(why) => {
-            started.notes.push(format!(
-                "{why}; task windows open but show no frames until the renderer is installed"
-            ));
+            started
+                .notes
+                .push(format!("{why}; task windows open but show no frames"));
             started.frame_path = WireFramePath::Nowhere as i32;
             None
         }

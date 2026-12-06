@@ -2,9 +2,9 @@
 //!
 //! Before the package replaces its files, every DSA program still running from them has to
 //! go, in every user's session: the window manager (`dsa-wm.exe`), the graphics renderer it
-//! starts (`dsa-gfx.exe`, which holds `gfxstream_backend.dll` open), the app window host and the
-//! copies of it made for each Android app (in each user's `%LOCALAPPDATA%\DSA\apps`), and the
-//! settings app. A program left running keeps its file in use, so Windows Installer cannot
+//! starts (`dsa-gfx.exe`, with gfxstream linked into it), the app window host and the copies of
+//! it made for each Android app (in each user's `%LOCALAPPDATA%\DSA\apps`), and the settings
+//! app. A program left running keeps its file in use, so Windows Installer cannot
 //! replace it, and an old window manager then holds its single-instance lock against the new
 //! one and speaks an older local API to the new service.
 //!

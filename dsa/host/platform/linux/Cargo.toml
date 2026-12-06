@@ -14,6 +14,10 @@ vsock-loopback-tests = []
 # Runs the AT-SPI provider's suite over a real D-Bus. Needs a session bus, so it is opt-in;
 # CI turns it on under dbus-run-session.
 atspi-bus-tests = []
+# Links gfxstream's renderer into dsa-gfx (and the tests that play it), from the static library
+# DSA_GFX_BACKEND_DIR names for the one cargo command (dsa/graphics/host/build.sh makes it).
+# Without it dsa-gfx starts and says it has no renderer.
+gfxstream = ["dsa-gfx-sys/link"]
 
 [[bin]]
 name = "dsa-devices"
@@ -40,6 +44,8 @@ dsa-host-core.workspace = true
 dsa-protocol.workspace = true
 # The local API's socket and paths, and the VHDX reader for the image's disks.
 dsa-host-unix = { path = "../unix" }
+# The renderer's entry points; only dsa-gfx and the renderer's tests link the renderer.
+dsa-gfx-sys.workspace = true
 # The service's configuration file.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -67,7 +73,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # GPU frames as DRI3 pixmaps, and the outputs' refresh rates through RandR in an X11 session
 # without Wayland. Pure Rust.
 x11rb = { version = "0.13", features = ["dri3", "randr", "render"] }
-# gfxstream's host renderer and libxkbcommon, loaded at run time.
+# Desktop libraries (libxkbcommon and others), loaded at run time.
 libloading = "0.8"
 
 [dev-dependencies]

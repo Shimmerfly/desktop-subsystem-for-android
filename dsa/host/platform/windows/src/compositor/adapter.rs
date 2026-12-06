@@ -1,10 +1,11 @@
 //! Integration adapter point for the native gfxstream host renderer backend.
 //!
-//! The gfxstream host renderer (`gfxstream_backend.dll`) remotes guest Vulkan and
-//! OpenGL ES calls onto the host Vulkan driver. This adapter implements [`GraphicsRenderer`]
-//! and serves as the integration point between accepted Hyper-V socket streams and the native
-//! graphics backend. It is loaded only in the renderer process, `dsa-gfx.exe` (see
-//! `crate::renderer`), so a crash in it leaves the window manager and the app windows running.
+//! The gfxstream host renderer remotes guest Vulkan and OpenGL ES calls onto the host Vulkan
+//! driver. It is a static library linked into the renderer process, `dsa-gfx.exe` (see
+//! `crate::renderer`), alone, so a crash in it leaves the window manager and the app windows
+//! running; its entry points reach this adapter as the [`EntryPoints`] table `dsa-gfx` hands
+//! over. This adapter implements [`GraphicsRenderer`] and serves as the integration point
+//! between accepted Hyper-V socket streams and the native graphics backend.
 //!
 //! It also hands each display's frames to a [`DisplaySink`]: the renderer asks the sink for
 //! a Direct3D 11 texture to copy a display's newest frame into, copies it on the GPU, and
@@ -14,212 +15,17 @@
 //! [`crate::render_gpu`]), and afterwards reports which GPU it runs on.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use dsa_gfx_sys::EntryPoints;
+pub use dsa_gfx_sys::{DisplayFrameFn, DisplayTargetFn, StreamReadFn, StreamWriteFn};
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::memory::RendererMemory;
-use dsa_host_core::renderer::{
-    device_resets, Allocations, GuestDevice, RendererOwners, RendererProcessMemory,
-};
+use dsa_host_core::renderer::{device_resets, RendererOwners, RendererProcessMemory};
 use dsa_protocol::renderer::types::DeviceState;
 use dsa_transport::{Closer, Connection, FrameSender};
 
 use crate::render_gpu::{GpuRequest, Luid, RendererGpu};
-use windows_sys::Win32::Foundation::HMODULE;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn FreeLibrary(hLibModule: HMODULE) -> i32;
-}
-
-/// Default filename of the native gfxstream host renderer DLL.
-pub const GFXSTREAM_BACKEND_DLL: &str = "gfxstream_backend.dll";
-
-/// Function pointer type for reading from a stream callback.
-pub type StreamReadFn =
-    unsafe extern "C" fn(user_data: *mut c_void, buf: *mut c_void, count: usize) -> c_int;
-
-/// Function pointer type for writing to a stream callback.
-pub type StreamWriteFn =
-    unsafe extern "C" fn(user_data: *mut c_void, buf: *const c_void, count: usize) -> c_int;
-
-/// What the renderer reports about its GPU, as `dsa_gfx_gpu_info` lays it out.
-#[repr(C)]
-struct GpuInfo {
-    name: [u8; 256],
-    device_type: u32,
-    luid: [u8; 8],
-    luid_valid: i32,
-    preference_matched: i32,
-}
-
-/// The backend's rules for choosing a GPU (`DSA_GFX_GPU_*`).
-const GPU_LUID: u32 = 1;
-const GPU_INTEGRATED: u32 = 2;
-const GPU_DISCRETE: u32 = 3;
-const GPU_NAME: u32 = 4;
-
-type SelectGpuFn = unsafe extern "C" fn(u32, *const u8, *const c_char) -> c_int;
-type GetGpuInfoFn = unsafe extern "C" fn(*mut GpuInfo) -> c_int;
-
-/// What the renderer counts of its memory, as `dsa_gfx_memory_stats` lays it out.
-#[repr(C)]
-#[derive(Default)]
-struct MemoryStats {
-    device_local_bytes: u64,
-    host_visible_bytes: u64,
-    imported_bytes: u64,
-    largest_bytes: u64,
-    device_local_count: u32,
-    host_visible_count: u32,
-    imported_count: u32,
-    guest_processes: i32,
-}
-
-type GetMemoryStatsFn = unsafe extern "C" fn(*mut MemoryStats) -> c_int;
-
-/// The renderer's allocations by owner, as `dsa_gfx_memory_owners` lays it out: by kind
-/// (GPU-only, CPU-mapped, imported), on its own device and on the guests' devices.
-#[repr(C)]
-#[derive(Default)]
-struct MemoryOwners {
-    renderer_bytes: [u64; 3],
-    guest_bytes: [u64; 3],
-    largest_guest_device_bytes: [u64; 4],
-    renderer_count: [u32; 3],
-    guest_count: [u32; 3],
-    guest_devices: u32,
-    /// Keeps the layout of the backend's struct; never read.
-    _reserved: u32,
-}
-
-type GetMemoryOwnersFn = unsafe extern "C" fn(*mut MemoryOwners) -> c_int;
-
-/// One guest device's allocations, as `dsa_gfx_guest_device` lays it out.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct GuestDeviceRaw {
-    bytes: [u64; 3],
-    color_buffer_import_bytes: u64,
-    grant_bytes: u64,
-    /// The renderer's number for the guest process; the name says more.
-    _process: u64,
-    count: [u32; 3],
-    color_buffer_imports: u32,
-    grants: u32,
-    pid: u32,
-    name: [u8; 56],
-}
-
-impl Default for GuestDeviceRaw {
-    fn default() -> Self {
-        GuestDeviceRaw {
-            bytes: [0; 3],
-            color_buffer_import_bytes: 0,
-            grant_bytes: 0,
-            _process: 0,
-            count: [0; 3],
-            color_buffer_imports: 0,
-            grants: 0,
-            pid: 0,
-            name: [0; 56],
-        }
-    }
-}
-
-type GetGuestDevicesFn = unsafe extern "C" fn(*mut GuestDeviceRaw, u32, *mut u32) -> c_int;
-type DescribeColorBuffersFn = unsafe extern "C" fn(*mut c_char, usize) -> usize;
-/// `dsa_gfx_give_back_spare`.
-type GiveBackSpareFn = unsafe extern "C" fn(*mut u64, *mut u64) -> c_int;
-
-/// The text one of the backend's `dsa_gfx_describe_*` calls writes, or `None` when the
-/// renderer is not running.
-fn describe_text(describe: DescribeColorBuffersFn) -> Option<String> {
-    // SAFETY: a null buffer of no bytes only asks for the size.
-    let mut needed = unsafe { describe(std::ptr::null_mut(), 0) };
-    // What it lists may grow between the two calls: room for a few more lines.
-    for _ in 0..3 {
-        if needed == 0 {
-            return None;
-        }
-        let mut text = vec![0u8; needed + 4096];
-        // SAFETY: `text` has the length the call is given.
-        needed = unsafe { describe(text.as_mut_ptr().cast(), text.len()) };
-        if needed <= text.len() {
-            text.truncate(needed.saturating_sub(1));
-            return Some(String::from_utf8_lossy(&text).into_owned());
-        }
-    }
-    None
-}
-
-/// The renderer's list of ColorBuffers, followed by each allocation on the guests' devices
-/// and why it is not shared, when the backend lists them: the memory snapshot takes the one
-/// file.
-fn color_buffers_with_allocations(colors: String, allocations: Option<String>) -> String {
-    match allocations {
-        Some(allocations) => {
-            format!("{colors}\n# The guest devices' Vulkan allocations.\n{allocations}")
-        }
-        None => colors,
-    }
-}
-
-fn guest_device(raw: &GuestDeviceRaw) -> GuestDevice {
-    let end = raw
-        .name
-        .iter()
-        .position(|b| *b == 0)
-        .unwrap_or(raw.name.len());
-    GuestDevice {
-        name: String::from_utf8_lossy(&raw.name[..end]).into_owned(),
-        pid: raw.pid,
-        kb: raw.bytes.iter().sum::<u64>() / 1024,
-        color_buffers: Allocations {
-            kb: raw.color_buffer_import_bytes / 1024,
-            count: raw.color_buffer_imports,
-        },
-        grants: Allocations {
-            kb: raw.grant_bytes / 1024,
-            count: raw.grants,
-        },
-    }
-}
-
-fn renderer_owners(owners: &MemoryOwners) -> RendererOwners {
-    let kinds = |bytes: &[u64; 3], counts: &[u32; 3]| {
-        std::array::from_fn(|kind| Allocations {
-            kb: bytes[kind] / 1024,
-            count: counts[kind],
-        })
-    };
-    RendererOwners {
-        renderer: kinds(&owners.renderer_bytes, &owners.renderer_count),
-        guests: kinds(&owners.guest_bytes, &owners.guest_count),
-        guest_devices: owners.guest_devices,
-        largest_guest_devices_kb: owners
-            .largest_guest_device_bytes
-            .iter()
-            .map(|bytes| bytes / 1024)
-            .collect(),
-        largest_guest_devices: Vec::new(),
-    }
-}
-
-fn renderer_memory(stats: &MemoryStats) -> RendererMemory {
-    RendererMemory {
-        device_local_kb: stats.device_local_bytes / 1024,
-        device_local_count: stats.device_local_count,
-        host_visible_kb: stats.host_visible_bytes / 1024,
-        host_visible_count: stats.host_visible_count,
-        imported_kb: stats.imported_bytes / 1024,
-        imported_count: stats.imported_count,
-        largest_kb: stats.largest_bytes / 1024,
-        guest_processes: stats.guest_processes,
-    }
-}
 
 /// Function pointer type for framebuffer post notifications.
 pub type PostCallbackFn = unsafe extern "C" fn(
@@ -235,20 +41,6 @@ pub type PostCallbackFn = unsafe extern "C" fn(
 
 /// Function pointer type for color buffer post notifications.
 pub type ColorBufferPostFn = unsafe extern "C" fn(context: *mut c_void, color_buffer_id: u32);
-
-/// Asks where to copy a display's new frame: returns a Direct3D 11 texture's shared NT
-/// handle, or null to drop the frame.
-pub type DisplayTargetFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    display_id: u32,
-    width: u32,
-    height: u32,
-) -> *mut c_void;
-
-/// Says that a display's frame is in the texture [`DisplayTargetFn`] named, filling its
-/// top-left `width` x `height` pixels.
-pub type DisplayFrameFn =
-    unsafe extern "C" fn(context: *mut c_void, display_id: u32, width: u32, height: u32);
 
 /// Where each display's frames go.
 ///
@@ -351,10 +143,6 @@ unsafe extern "C" fn display_frame_trampoline(
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         sink.frame(display_id, (width, height))
     }));
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Abstract backend interface to support real native and fake testing backends.
@@ -462,9 +250,6 @@ pub trait GfxBackend: Send + Sync {
     }
 }
 
-/// The renderer's log callback: `dsa_gfx_log_fn`.
-type LogFn = unsafe extern "C" fn(*mut c_void, c_char, *const c_char);
-
 /// Writes one of the renderer's lines to the window manager's log. Runs on any renderer
 /// thread, and must not unwind into the renderer.
 unsafe extern "C" fn renderer_log_trampoline(
@@ -482,88 +267,14 @@ unsafe extern "C" fn renderer_log_trampoline(
     });
 }
 
-/// Native backend loaded from `gfxstream_backend.dll`.
+/// The renderer linked into `dsa-gfx.exe`, started.
 pub struct NativeBackend {
-    handle: HMODULE,
-    #[allow(dead_code)]
-    fn_init: unsafe extern "C" fn(u32, u32) -> c_int,
-    fn_teardown: unsafe extern "C" fn(),
-    fn_serve_stream: unsafe extern "C" fn(StreamReadFn, StreamWriteFn, *mut c_void) -> c_int,
-    fn_process_pipe: unsafe extern "C" fn(StreamReadFn, StreamWriteFn, *mut c_void) -> c_int,
-    fn_on_process_create: unsafe extern "C" fn() -> u64,
-    fn_on_process_destroy: unsafe extern "C" fn(u64),
-    /// Absent from a backend built before frames carried their content size: it still
-    /// serves streams, and the windows stay empty.
-    fn_set_display_callbacks: Option<
-        unsafe extern "C" fn(Option<DisplayTargetFn>, Option<DisplayFrameFn>, *mut c_void) -> c_int,
-    >,
-    fn_get_adapter_luid: Option<unsafe extern "C" fn(*mut u8) -> c_int>,
-    /// Absent from a backend built before the render GPU could be chosen.
-    fn_get_gpu_info: Option<GetGpuInfoFn>,
-    /// Absent from a backend built before a closed display's texture was let go at once: it
-    /// keeps the texture until the next frame for the display, as before.
-    fn_forget_display: Option<unsafe extern "C" fn(u32)>,
-    /// Absent from a backend built before the renderer counted its memory.
-    fn_get_memory_stats: Option<GetMemoryStatsFn>,
-    /// Absent from a backend built before the renderer said whose its memory is.
-    fn_get_memory_owners: Option<GetMemoryOwnersFn>,
-    fn_get_guest_devices: Option<GetGuestDevicesFn>,
-    fn_describe_color_buffers: Option<DescribeColorBuffersFn>,
-    /// Absent from a backend built before it listed each guest allocation and why it was not
-    /// shared: the color buffer list then comes alone.
-    fn_describe_guest_allocations: Option<DescribeColorBuffersFn>,
-    /// Absent from a backend built before it said what each guest device cost beside its
-    /// allocations, and before it gave back its command pool and every heap on request.
-    fn_describe_device_costs: Option<DescribeColorBuffersFn>,
-    fn_give_back_spare: Option<GiveBackSpareFn>,
-    /// Absent from a backend built before it survived a GPU reset.
-    fn_simulate_device_loss: Option<unsafe extern "C" fn() -> c_int>,
-    fn_device_generation: Option<unsafe extern "C" fn() -> u64>,
-    /// Absent from a backend built before it made a lost device again on a thread of its own.
-    fn_device_losses: Option<unsafe extern "C" fn() -> u64>,
-    /// Absent from a backend built before it shared graphics memory with the guest: every
-    /// host-visible byte then goes through the stream.
-    fn_set_shared_graphics_memory: Option<SetSharedGraphicsMemoryFn>,
+    /// The renderer's entry points.
+    entry: &'static EntryPoints,
     /// The renderer's views of the graphics memory the VM shares, and the boot's id they were
     /// handed over with (see `crate::graphics_region`).
     shared_graphics: Mutex<SharedGraphics>,
 }
-
-/// `dsa_gfx_set_shared_graphics_memory3`: the grants table's and the release slots'
-/// reservations, how many units of them are backed now, the window's reservation, the pieces
-/// backed now (offsets and lengths), how to back and drop a piece, and how to back and drop a
-/// unit of the table.
-type SetSharedGraphicsMemoryFn = unsafe extern "C" fn(
-    *mut u8,
-    u64,
-    *mut u8,
-    u64,
-    u64,
-    *mut u8,
-    u64,
-    *const u64,
-    *const u64,
-    u32,
-    Option<GrowPieceFn>,
-    Option<ShrinkPieceFn>,
-    Option<GrowTableFn>,
-    Option<ShrinkTableFn>,
-    *mut c_void,
-) -> c_int;
-
-/// Backs the unit of the table: 0 once it is mapped where the table's and the slots'
-/// reservations have it, otherwise why not, as [`GrowPieceFn`] answers (see [`grow_table`]).
-type GrowTableFn = unsafe extern "C" fn(*mut c_void, u64) -> c_int;
-/// Drops the unit of the table, none of whose entries is in use; the last argument is 0 when
-/// only this process's views go.
-type ShrinkTableFn = unsafe extern "C" fn(*mut c_void, u64, c_int);
-
-/// Backs the piece at (offset, length) of the window: 0 once it is mapped where the window's
-/// reservation has that offset, otherwise why not (see [`grow_piece`]).
-type GrowPieceFn = unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int;
-/// Drops the piece at offset, whose grant the guest has let go of; the last argument is 0 when
-/// only this process's view goes (the VM the piece was backed for has gone).
-type ShrinkPieceFn = unsafe extern "C" fn(*mut c_void, u64, c_int);
 
 /// What `grow_piece` answers, as the renderer's allocator reads it.
 const GROW_DONE: c_int = 0;
@@ -768,137 +479,49 @@ struct SharedGraphics {
     said: Option<String>,
 }
 
-// SAFETY: HMODULE is owned and accessed across threads safely through the loaded function pointers.
-unsafe impl Send for NativeBackend {}
-unsafe impl Sync for NativeBackend {}
-
 impl NativeBackend {
-    /// Attempts to load the native backend from the specified DLL path, letting the
-    /// renderer rank the GPUs itself.
-    pub fn load(path: &Path) -> Result<NativeBackend, String> {
-        Self::load_on(path, &GpuRequest::Ranking).map(|(backend, _)| backend)
+    /// Starts the renderer `entry` points at, letting it rank the GPUs itself.
+    pub fn start(entry: &'static EntryPoints) -> Result<NativeBackend, String> {
+        Self::start_with(entry, &GpuRequest::Ranking, &[]).map(|(backend, _)| backend)
     }
 
-    /// Loads the native backend from `path` and starts the renderer on the GPU `request`
-    /// asks for. Also returns why the request could not be passed on, when it could not.
-    pub fn load_on(
-        path: &Path,
-        request: &GpuRequest,
-    ) -> Result<(NativeBackend, Option<String>), String> {
-        Self::load_with(path, request, &[])
-    }
-
-    /// [`load_on`](Self::load_on), with gfxstream renderer features to turn on or off
-    /// (`Name:enabled` or `Name:disabled`) beside the backend's own.
-    pub fn load_with(
-        path: &Path,
+    /// Starts the renderer on the GPU `request` asks for, with gfxstream renderer features to
+    /// turn on or off (`Name:enabled` or `Name:disabled`) beside the backend's own. Also
+    /// returns why the request or the features could not be passed on, when they could not.
+    pub fn start_with(
+        entry: &'static EntryPoints,
         request: &GpuRequest,
         features: &[String],
     ) -> Result<(NativeBackend, Option<String>), String> {
-        let wide_path = wide(&path.to_string_lossy());
-        // SAFETY: LoadLibraryW with null-terminated UTF-16 path.
-        let handle = unsafe { LoadLibraryW(wide_path.as_ptr()) };
-        if handle.is_null() {
-            return Err(format!(
-                "could not load graphics backend library {}: os error {}",
-                path.display(),
-                std::io::Error::last_os_error()
-            ));
-        }
-
+        // SAFETY: each entry point is called as dsa_gfx_backend.h describes it: the log
+        // callback and the GPU and features before the start.
         unsafe {
-            let fn_init: unsafe extern "C" fn(u32, u32) -> c_int =
-                Self::get_symbol(handle, b"dsa_gfx_init\0")?;
-            let fn_teardown = Self::get_symbol(handle, b"dsa_gfx_teardown\0")?;
-            let fn_serve_stream = Self::get_symbol(handle, b"dsa_gfx_serve_stream\0")?;
-            let fn_process_pipe = Self::get_symbol(handle, b"dsa_gfx_process_pipe\0")?;
-            let fn_on_process_create = Self::get_symbol(handle, b"dsa_gfx_on_process_create\0")?;
-            let fn_on_process_destroy = Self::get_symbol(handle, b"dsa_gfx_on_process_destroy\0")?;
-            let fn_set_display_callbacks =
-                Self::get_symbol(handle, b"dsa_gfx_set_display_callbacks2\0").ok();
-            let fn_get_adapter_luid = Self::get_symbol(handle, b"dsa_gfx_get_adapter_luid\0").ok();
-            let fn_select_gpu: Option<SelectGpuFn> =
-                Self::get_symbol(handle, b"dsa_gfx_select_gpu\0").ok();
-            let fn_get_gpu_info: Option<GetGpuInfoFn> =
-                Self::get_symbol(handle, b"dsa_gfx_get_gpu_info\0").ok();
-            let fn_forget_display = Self::get_symbol(handle, b"dsa_gfx_forget_display\0").ok();
-            let fn_get_memory_stats: Option<GetMemoryStatsFn> =
-                Self::get_symbol(handle, b"dsa_gfx_get_memory_stats\0").ok();
-            let fn_get_memory_owners: Option<GetMemoryOwnersFn> =
-                Self::get_symbol(handle, b"dsa_gfx_get_memory_owners\0").ok();
-            let fn_get_guest_devices: Option<GetGuestDevicesFn> =
-                Self::get_symbol(handle, b"dsa_gfx_get_guest_devices\0").ok();
-            let fn_describe_color_buffers: Option<DescribeColorBuffersFn> =
-                Self::get_symbol(handle, b"dsa_gfx_describe_color_buffers\0").ok();
-            let fn_describe_guest_allocations: Option<DescribeColorBuffersFn> =
-                Self::get_symbol(handle, b"dsa_gfx_describe_guest_allocations\0").ok();
-            let fn_describe_device_costs: Option<DescribeColorBuffersFn> =
-                Self::get_symbol(handle, b"dsa_gfx_describe_device_costs\0").ok();
-            let fn_give_back_spare: Option<GiveBackSpareFn> =
-                Self::get_symbol(handle, b"dsa_gfx_give_back_spare\0").ok();
-            let fn_simulate_device_loss =
-                Self::get_symbol(handle, b"dsa_gfx_simulate_device_loss\0").ok();
-            let fn_device_generation =
-                Self::get_symbol(handle, b"dsa_gfx_device_generation\0").ok();
-            let fn_device_losses = Self::get_symbol(handle, b"dsa_gfx_device_losses\0").ok();
-            let fn_set_shared_graphics_memory: Option<SetSharedGraphicsMemoryFn> =
-                Self::get_symbol(handle, b"dsa_gfx_set_shared_graphics_memory3\0").ok();
-
             // Before the start, so what the start says reaches the log too.
-            let set_log: Option<unsafe extern "C" fn(Option<LogFn>, *mut c_void)> =
-                Self::get_symbol(handle, b"dsa_gfx_set_log_callback\0").ok();
-            if let Some(set_log) = set_log {
-                set_log(Some(renderer_log_trampoline), std::ptr::null_mut());
-            }
+            (entry.set_log_callback)(Some(renderer_log_trampoline), std::ptr::null_mut());
 
-            let mut note = select_gpu(fn_select_gpu, request);
+            let mut note = select_gpu(entry.select_gpu, request);
             if !features.is_empty() {
-                let set_features: Option<unsafe extern "C" fn(*const c_char) -> c_int> =
-                    Self::get_symbol(handle, b"dsa_gfx_set_renderer_features\0").ok();
                 let joined = features.join(",");
-                match (set_features, CString::new(joined.as_str())) {
-                    (Some(set), Ok(text)) if set(text.as_ptr()) == 0 => {}
-                    _ => {
-                        let why = format!(
-                            "this graphics backend cannot be given the renderer features {joined}"
-                        );
-                        note = Some(match note {
-                            Some(before) => format!("{before}; {why}"),
-                            None => why,
-                        });
-                    }
+                let set = CString::new(joined.as_str())
+                    .ok()
+                    .map(|text| (entry.set_renderer_features)(text.as_ptr()));
+                if set != Some(0) {
+                    let why =
+                        format!("the renderer could not be given the renderer features {joined}");
+                    note = Some(match note {
+                        Some(before) => format!("{before}; {why}"),
+                        None => why,
+                    });
                 }
             }
 
-            let ret = (fn_init)(1280, 720);
+            let ret = (entry.init)(1280, 720);
             if ret != 0 {
-                FreeLibrary(handle);
                 return Err(format!("dsa_gfx_init failed with code {ret}"));
             }
 
             let backend = NativeBackend {
-                handle,
-                fn_init,
-                fn_teardown,
-                fn_serve_stream,
-                fn_process_pipe,
-                fn_on_process_create,
-                fn_on_process_destroy,
-                fn_set_display_callbacks,
-                fn_get_adapter_luid,
-                fn_get_gpu_info,
-                fn_forget_display,
-                fn_get_memory_stats,
-                fn_get_memory_owners,
-                fn_get_guest_devices,
-                fn_describe_color_buffers,
-                fn_describe_guest_allocations,
-                fn_describe_device_costs,
-                fn_give_back_spare,
-                fn_simulate_device_loss,
-                fn_device_generation,
-                fn_device_losses,
-                fn_set_shared_graphics_memory,
+                entry,
                 shared_graphics: Mutex::new(SharedGraphics::default()),
             };
             backend.share_graphics_memory();
@@ -911,9 +534,7 @@ impl NativeBackend {
     /// the renderer may start before the VM and outlive a boot (each boot's table has a new id).
     /// Why it is not shared is logged once until the reason changes.
     fn share_graphics_memory(&self) {
-        let Some(set) = self.fn_set_shared_graphics_memory else {
-            return;
-        };
+        let set = self.entry.set_shared_graphics_memory;
         let mut shared = self
             .shared_graphics
             .lock()
@@ -1024,60 +645,44 @@ impl NativeBackend {
             shared.retired.push(old);
         }
     }
-
-    unsafe fn get_symbol<T>(handle: HMODULE, symbol: &[u8]) -> Result<T, String> {
-        let proc = GetProcAddress(handle, symbol.as_ptr());
-        if proc.is_none() {
-            let name = CStr::from_bytes_with_nul_unchecked(symbol).to_string_lossy();
-            return Err(format!("missing exported symbol {name}"));
-        }
-        Ok(std::mem::transmute_copy(&proc))
-    }
 }
+
+/// `dsa_gfx_select_gpu`.
+type SelectGpuFn = unsafe extern "C" fn(u32, *const u8, *const c_char) -> c_int;
 
 /// Passes `request` to the backend before it starts. Returns why it could not, if it could
 /// not; the renderer then ranks the GPUs itself.
 ///
 /// # Safety
 /// `select` must be the backend's `dsa_gfx_select_gpu`, called before `dsa_gfx_init`.
-unsafe fn select_gpu(select: Option<SelectGpuFn>, request: &GpuRequest) -> Option<String> {
+unsafe fn select_gpu(select: SelectGpuFn, request: &GpuRequest) -> Option<String> {
     let (no_luid, no_name) = (std::ptr::null(), std::ptr::null());
     let name;
     let (rule, luid, name_ptr) = match request {
         GpuRequest::Ranking => return None,
-        GpuRequest::Luid(Luid(bytes)) => (GPU_LUID, bytes.as_ptr(), no_name),
-        GpuRequest::Integrated => (GPU_INTEGRATED, no_luid, no_name),
-        GpuRequest::Discrete => (GPU_DISCRETE, no_luid, no_name),
+        GpuRequest::Luid(Luid(bytes)) => (dsa_gfx_sys::GPU_LUID, bytes.as_ptr(), no_name),
+        GpuRequest::Integrated => (dsa_gfx_sys::GPU_INTEGRATED, no_luid, no_name),
+        GpuRequest::Discrete => (dsa_gfx_sys::GPU_DISCRETE, no_luid, no_name),
         GpuRequest::Named(text) => match CString::new(text.as_str()) {
             Ok(text) => {
                 name = text;
-                (GPU_NAME, no_luid, name.as_ptr())
+                (dsa_gfx_sys::GPU_NAME, no_luid, name.as_ptr())
             }
             Err(_) => return Some(format!("the GPU name {text:?} holds a NUL character")),
         },
     };
-    let Some(select) = select else {
-        return Some(
-            "this graphics backend cannot be asked for a GPU (no dsa_gfx_select_gpu); the \
-             renderer ranks the GPUs itself"
-                .into(),
-        );
-    };
     match select(rule, luid, name_ptr) {
         0 => None,
         code => Some(format!(
-            "the graphics backend refused the GPU request (dsa_gfx_select_gpu returned \
-             {code}); the renderer ranks the GPUs itself"
+            "the graphics backend refused the GPU request (dsa_gfx_select_gpu returned              {code}); the renderer ranks the GPUs itself"
         )),
     }
 }
 
 impl Drop for NativeBackend {
     fn drop(&mut self) {
-        unsafe {
-            (self.fn_teardown)();
-            FreeLibrary(self.handle);
-        }
+        // SAFETY: the renderer was started, and nothing calls it once its backend is dropped.
+        unsafe { (self.entry.teardown)() }
     }
 }
 
@@ -1088,7 +693,7 @@ impl GfxBackend for NativeBackend {
         write_cb: StreamWriteFn,
         user_data: *mut c_void,
     ) -> Result<(), String> {
-        let ret = (self.fn_serve_stream)(read_cb, write_cb, user_data);
+        let ret = (self.entry.serve_stream)(read_cb, write_cb, user_data);
         if ret == 0 {
             Ok(())
         } else {
@@ -1105,7 +710,7 @@ impl GfxBackend for NativeBackend {
         // A guest process is starting: the VM, and so its graphics memory, may be newer than
         // what the renderer was handed.
         self.share_graphics_memory();
-        let ret = (self.fn_process_pipe)(read_cb, write_cb, user_data);
+        let ret = (self.entry.process_pipe)(read_cb, write_cb, user_data);
         if ret == 0 {
             Ok(())
         } else {
@@ -1114,11 +719,13 @@ impl GfxBackend for NativeBackend {
     }
 
     fn on_process_create(&self) -> u64 {
-        unsafe { (self.fn_on_process_create)() }
+        // SAFETY: takes nothing; the renderer is running while its backend lives.
+        unsafe { (self.entry.on_process_create)() }
     }
 
     fn on_process_destroy(&self, puid: u64) {
-        unsafe { (self.fn_on_process_destroy)(puid) }
+        // SAFETY: the renderer takes any process ID; one it does not know is ignored.
+        unsafe { (self.entry.on_process_destroy)(puid) }
     }
 
     unsafe fn set_display_callbacks(
@@ -1130,136 +737,74 @@ impl GfxBackend for NativeBackend {
             Some((target, frame)) => (Some(target), Some(frame)),
             None => (None, None),
         };
-        let Some(set_display_callbacks) = self.fn_set_display_callbacks else {
-            return Err(
-                "this graphics backend predates the current task window frames (no \
-                 dsa_gfx_set_display_callbacks2); task windows stay empty"
-                    .into(),
-            );
-        };
-        match set_display_callbacks(target, frame, context) {
+        match (self.entry.set_display_callbacks)(target, frame, context) {
             0 => Ok(()),
             code => Err(format!(
-                "the graphics backend cannot present displays (dsa_gfx_set_display_callbacks2 \
-                 returned {code}); task windows stay empty"
+                "the graphics backend cannot present displays (dsa_gfx_set_display_callbacks2                  returned {code}); task windows stay empty"
             )),
         }
     }
 
     fn adapter_luid(&self) -> Option<[u8; 8]> {
-        let get_adapter_luid = self.fn_get_adapter_luid?;
         let mut luid = [0u8; 8];
         // SAFETY: the backend writes at most 8 bytes into `luid`.
-        (unsafe { get_adapter_luid(luid.as_mut_ptr()) } == 0).then_some(luid)
+        (unsafe { (self.entry.get_adapter_luid)(luid.as_mut_ptr()) } == 0).then_some(luid)
     }
 
     fn gpu(&self) -> Option<RendererGpu> {
-        let get_gpu_info = self.fn_get_gpu_info?;
-        let mut info = GpuInfo {
-            name: [0; 256],
-            device_type: 0,
-            luid: [0; 8],
-            luid_valid: 0,
-            preference_matched: -1,
-        };
-        // SAFETY: `info` has the layout the backend fills.
-        if unsafe { get_gpu_info(&mut info) } != 0 {
-            return None;
-        }
-        Some(renderer_gpu(&info))
+        self.entry.gpu_info().map(|info| renderer_gpu(&info))
     }
 
     fn forget_display(&self, display_id: u32) {
-        if let Some(forget_display) = self.fn_forget_display {
-            // SAFETY: the backend takes any display ID; one it does not know is ignored.
-            unsafe { forget_display(display_id) }
-        }
+        // SAFETY: the backend takes any display ID; one it does not know is ignored.
+        unsafe { (self.entry.forget_display)(display_id) }
     }
 
     fn memory(&self) -> Option<RendererMemory> {
-        let get_memory_stats = self.fn_get_memory_stats?;
-        let mut stats = MemoryStats::default();
-        // SAFETY: `stats` has the layout the backend fills.
-        if unsafe { get_memory_stats(&mut stats) } != 0 {
-            return None;
-        }
-        Some(renderer_memory(&stats))
+        self.entry.memory()
     }
 
     fn memory_owners(&self) -> Option<RendererOwners> {
-        let get_memory_owners = self.fn_get_memory_owners?;
-        let mut owners = MemoryOwners::default();
-        // SAFETY: `owners` has the layout the backend fills.
-        if unsafe { get_memory_owners(&mut owners) } != 0 {
-            return None;
-        }
-        let mut read = renderer_owners(&owners);
-        if let Some(get_guest_devices) = self.fn_get_guest_devices {
-            let mut devices = [GuestDeviceRaw::default(); 4];
-            let mut total = 0u32;
-            // SAFETY: `devices` holds the 4 entries the call is told it may fill.
-            if unsafe { get_guest_devices(devices.as_mut_ptr(), 4, &mut total) } == 0 {
-                read.largest_guest_devices = devices
-                    .iter()
-                    .take(total.min(4) as usize)
-                    .map(guest_device)
-                    .collect();
-            }
-        }
-        Some(read)
+        self.entry.memory_owners()
     }
 
     fn color_buffers(&self) -> Option<String> {
-        let colors = describe_text(self.fn_describe_color_buffers?)?;
-        let allocations = self.fn_describe_guest_allocations.and_then(describe_text);
-        Some(color_buffers_with_allocations(colors, allocations))
+        self.entry.color_buffers()
     }
 
     fn device_costs(&self) -> Option<String> {
-        describe_text(self.fn_describe_device_costs?)
+        self.entry.device_costs()
     }
 
     fn give_back_spare(&self) -> Option<(u64, u64)> {
-        let give_back = self.fn_give_back_spare?;
         let (mut before, mut after) = (0u64, 0u64);
-        // SAFETY: two integers the call writes; the renderer is running while the backend is
-        // loaded.
-        (unsafe { give_back(&mut before, &mut after) } == 0).then_some((before, after))
+        // SAFETY: two integers the call writes; the renderer is running while its backend
+        // lives.
+        (unsafe { (self.entry.give_back_spare)(&mut before, &mut after) } == 0)
+            .then_some((before, after))
     }
 
     fn simulate_device_loss(&self) -> bool {
-        // SAFETY: takes nothing; the renderer is running while the backend is loaded.
-        self.fn_simulate_device_loss
-            .is_some_and(|simulate| unsafe { simulate() } == 0)
+        // SAFETY: takes nothing; the renderer is running while its backend lives.
+        unsafe { (self.entry.simulate_device_loss)() == 0 }
     }
 
     fn device_generation(&self) -> u64 {
         // SAFETY: takes nothing.
-        self.fn_device_generation
-            .map_or(0, |generation| unsafe { generation() })
+        unsafe { (self.entry.device_generation)() }
     }
 
     fn device_losses(&self) -> u64 {
         // SAFETY: takes nothing.
-        self.fn_device_losses
-            .map_or(0, |losses| unsafe { losses() })
+        unsafe { (self.entry.device_losses)() }
     }
 }
 
-fn renderer_gpu(info: &GpuInfo) -> RendererGpu {
-    let len = info
-        .name
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(info.name.len());
+fn renderer_gpu(info: &dsa_gfx_sys::GpuInfo) -> RendererGpu {
     RendererGpu {
-        name: String::from_utf8_lossy(&info.name[..len]).into_owned(),
+        name: info.name(),
         luid: (info.luid_valid == 1).then_some(Luid(info.luid)),
-        matched: match info.preference_matched {
-            1 => Some(true),
-            0 => Some(false),
-            _ => None,
-        },
+        matched: info.matched(),
     }
 }
 
@@ -1393,31 +938,28 @@ unsafe extern "C" fn stream_write_trampoline(
 
 /// Adapter connecting guest graphics streams to the native gfxstream host renderer.
 pub struct GfxstreamAdapter {
-    dll_path: Option<PathBuf>,
     backend: Option<Arc<dyn GfxBackend>>,
     /// The sink the backend presents to, boxed so its address stays put while registered.
     sink: Mutex<Option<SinkBox>>,
-    /// Why the backend could not be loaded, or the GPU request not passed on.
+    /// Why the backend could not be started, or the GPU request not passed on.
     notes: Vec<String>,
 }
 
 impl GfxstreamAdapter {
-    /// Creates a new adapter, searching for `gfxstream_backend.dll` at `custom_path`, beside
-    /// the current executable, or in the current directory.
-    /// The renderer ranks the GPUs itself.
-    pub fn new(custom_path: Option<PathBuf>) -> GfxstreamAdapter {
-        Self::on_gpu(custom_path, &GpuRequest::Ranking)
+    /// Starts the renderer `entry` points at (the one linked into this program,
+    /// `dsa_gfx_sys::linked`), letting it rank the GPUs itself.
+    pub fn new(entry: &'static EntryPoints) -> GfxstreamAdapter {
+        Self::on_gpu(entry, &GpuRequest::Ranking)
     }
 
     /// Like [`new`](Self::new), starting the renderer on the GPU `request` asks for.
-    pub fn on_gpu(custom_path: Option<PathBuf>, request: &GpuRequest) -> GfxstreamAdapter {
-        Self::on_gpu_with(custom_path, request, &[])
+    pub fn on_gpu(entry: &'static EntryPoints, request: &GpuRequest) -> GfxstreamAdapter {
+        Self::on_gpu_with(entry, request, &[])
     }
 
     /// An adapter with no backend, for a renderer with nothing to run on: `note` says why.
     pub fn without_backend(note: String) -> GfxstreamAdapter {
         GfxstreamAdapter {
-            dll_path: None,
             backend: None,
             sink: Mutex::new(None),
             notes: vec![note],
@@ -1426,30 +968,22 @@ impl GfxstreamAdapter {
 
     /// Like [`on_gpu`](Self::on_gpu), with gfxstream renderer `features` (`Name:disabled`).
     pub fn on_gpu_with(
-        custom_path: Option<PathBuf>,
+        entry: &'static EntryPoints,
         request: &GpuRequest,
         features: &[String],
     ) -> GfxstreamAdapter {
-        let dll_path = custom_path.or_else(Self::find_backend_dll);
         let mut notes = Vec::new();
-        let backend = if let Some(path) = &dll_path {
-            match NativeBackend::load_with(path, request, features) {
-                Ok((b, note)) => {
-                    notes.extend(note);
-                    Some(Arc::new(b) as Arc<dyn GfxBackend>)
-                }
-                Err(err) => {
-                    notes.push(format!("failed to load gfxstream backend library: {err}"));
-                    None
-                }
+        let backend = match NativeBackend::start_with(entry, request, features) {
+            Ok((backend, note)) => {
+                notes.extend(note);
+                Some(Arc::new(backend) as Arc<dyn GfxBackend>)
             }
-        } else {
-            notes.push(format!("{GFXSTREAM_BACKEND_DLL} was not found"));
-            None
+            Err(err) => {
+                notes.push(format!("the gfxstream renderer did not start: {err}"));
+                None
+            }
         };
-
         GfxstreamAdapter {
-            dll_path,
             backend,
             sink: Mutex::new(None),
             notes,
@@ -1459,7 +993,6 @@ impl GfxstreamAdapter {
     /// Creates an adapter configured with a custom or fake backend for testing.
     pub fn with_backend(backend: Arc<dyn GfxBackend>) -> GfxstreamAdapter {
         GfxstreamAdapter {
-            dll_path: None,
             backend: Some(backend),
             sink: Mutex::new(None),
             notes: Vec::new(),
@@ -1474,11 +1007,6 @@ impl GfxstreamAdapter {
     /// The GPU the renderer runs on, and whether it is the one asked for.
     pub fn renderer_gpu(&self) -> Option<RendererGpu> {
         self.backend.as_ref().and_then(|backend| backend.gpu())
-    }
-
-    /// Returns the resolved path to `gfxstream_backend.dll` if found.
-    pub fn backend_path(&self) -> Option<&Path> {
-        self.dll_path.as_deref()
     }
 
     /// Makes every Vulkan device of the renderer act lost, as a GPU reset leaves them: the
@@ -1541,23 +1069,6 @@ impl GfxstreamAdapter {
     /// Whether the graphics backend is available and ready to serve streams.
     pub fn is_available(&self) -> bool {
         self.backend.is_some()
-    }
-
-    fn find_backend_dll() -> Option<PathBuf> {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let candidate = dir.join(GFXSTREAM_BACKEND_DLL);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-        let local_candidate = PathBuf::from(GFXSTREAM_BACKEND_DLL);
-        if local_candidate.is_file() {
-            Some(local_candidate)
-        } else {
-            None
-        }
     }
 }
 
@@ -1692,7 +1203,7 @@ impl GraphicsRenderer for GfxstreamAdapter {
                 }
             }
         } else {
-            // No backend (no Vulkan device, or no gfxstream library): a guest process still
+            // No backend (no Vulkan device, or a renderer that did not start): a guest process still
             // gets its ID at once, as the guest's driver waits for it with nothing else to go
             // on. Its streams are then kept open and drained; nothing is drawn.
             if kind == GraphicsStreamKind::ProcessPipe {
@@ -1715,41 +1226,6 @@ mod tests {
     use dsa_transport::{Connector, Listener};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
-
-    /// A backend's `dsa_gfx_describe_*` that writes one allocation line, as the C side does:
-    /// at most `capacity` bytes ended with a 0, and the bytes the whole text needs.
-    unsafe extern "C" fn fake_describe_allocations(out: *mut c_char, capacity: usize) -> usize {
-        let text = b"device\tprocess\tkind\tbytes\n0x1\tcom.android.settings (pid 981)\t\
-                     CPU-mapped\t6684672\n";
-        if !out.is_null() && capacity > 0 {
-            let n = text.len().min(capacity - 1);
-            // SAFETY: `out` holds `capacity` bytes, and at most `capacity` are written.
-            unsafe {
-                std::ptr::copy_nonoverlapping(text.as_ptr(), out.cast::<u8>(), n);
-                *out.add(n) = 0;
-            }
-        }
-        text.len() + 1
-    }
-
-    unsafe extern "C" fn fake_describe_nothing(_out: *mut c_char, _capacity: usize) -> usize {
-        0
-    }
-
-    #[test]
-    fn nfr1_the_guest_allocations_follow_the_color_buffers_in_the_snapshot_file() {
-        let allocations = describe_text(fake_describe_allocations).expect("a list");
-        assert!(allocations.ends_with("CPU-mapped\t6684672\n"));
-        assert_eq!(describe_text(fake_describe_nothing), None);
-        let file = color_buffers_with_allocations("# 3 ColorBuffers\n".into(), Some(allocations));
-        assert!(file.starts_with("# 3 ColorBuffers\n\n# The guest devices' Vulkan allocations.\n"));
-        assert!(file.contains("com.android.settings (pid 981)"));
-        // A backend that does not list them leaves the ColorBuffers as they were.
-        assert_eq!(
-            color_buffers_with_allocations("# 3 ColorBuffers\n".into(), None),
-            "# 3 ColorBuffers\n"
-        );
-    }
 
     struct TestFakeBackend {
         process_created: AtomicU64,
@@ -1914,7 +1390,7 @@ mod tests {
         DisplayPresenter::forget_display(&adapter, 7);
         assert_eq!(*backend.forgotten.lock().unwrap(), vec![7]);
         // Without a backend there is nothing to forget, and nothing goes wrong.
-        let none = GfxstreamAdapter::new(Some(PathBuf::from("nonexistent_path_to_dll.dll")));
+        let none = GfxstreamAdapter::without_backend("no renderer in this test".into());
         DisplayPresenter::forget_display(&none, 7);
     }
 
@@ -2008,7 +1484,7 @@ mod tests {
 
     #[test]
     fn fr3_without_a_backend_there_is_nothing_to_present() {
-        let adapter = GfxstreamAdapter::new(Some(PathBuf::from("nonexistent_path_to_dll.dll")));
+        let adapter = GfxstreamAdapter::without_backend("no renderer in this test".into());
         let sink = Arc::new(RecordingSink::default());
         assert!(adapter
             .present_displays(Some(sink as Arc<dyn DisplaySink>))
@@ -2016,8 +1492,8 @@ mod tests {
     }
 
     #[test]
-    fn fr3_missing_backend_dll_logs_and_does_not_panic() {
-        let adapter = GfxstreamAdapter::new(Some(PathBuf::from("nonexistent_path_to_dll.dll")));
+    fn fr3_a_renderer_that_did_not_start_drains_the_guest_and_does_not_panic() {
+        let adapter = GfxstreamAdapter::without_backend("no renderer in this test".into());
         assert!(!adapter.is_available());
 
         let (mut server, mut client) = memory::pair();
@@ -2234,41 +1710,46 @@ mod tests {
     fn pr3_the_render_gpu_request_reaches_the_backend() {
         let luid = Luid([1, 2, 3, 4, 5, 6, 7, 8]);
         let cases = [
-            (GpuRequest::Luid(luid), (GPU_LUID, Some(luid.0), None)),
-            (GpuRequest::Integrated, (GPU_INTEGRATED, None, None)),
-            (GpuRequest::Discrete, (GPU_DISCRETE, None, None)),
+            (
+                GpuRequest::Luid(luid),
+                (dsa_gfx_sys::GPU_LUID, Some(luid.0), None),
+            ),
+            (
+                GpuRequest::Integrated,
+                (dsa_gfx_sys::GPU_INTEGRATED, None, None),
+            ),
+            (
+                GpuRequest::Discrete,
+                (dsa_gfx_sys::GPU_DISCRETE, None, None),
+            ),
             (
                 GpuRequest::Named("RTX".into()),
-                (GPU_NAME, None, Some("RTX".to_string())),
+                (dsa_gfx_sys::GPU_NAME, None, Some("RTX".to_string())),
             ),
         ];
         for (request, expected) in cases {
             *SELECTED.lock().unwrap() = None;
-            assert_eq!(unsafe { select_gpu(Some(fake_select_gpu), &request) }, None);
+            assert_eq!(unsafe { select_gpu(fake_select_gpu, &request) }, None);
             assert_eq!(SELECTED.lock().unwrap().clone(), Some(expected));
         }
 
         // Nothing asked: the backend is not called.
         *SELECTED.lock().unwrap() = None;
         assert_eq!(
-            unsafe { select_gpu(Some(fake_select_gpu), &GpuRequest::Ranking) },
+            unsafe { select_gpu(fake_select_gpu, &GpuRequest::Ranking) },
             None
         );
         assert_eq!(*SELECTED.lock().unwrap(), None);
-
-        // A backend that cannot be asked says so, for the log.
-        let note = unsafe { select_gpu(None, &GpuRequest::Discrete) }.unwrap();
-        assert!(note.contains("ranks the GPUs itself"));
     }
 
     #[test]
     fn pr3_the_renderer_reports_its_gpu_and_whether_it_was_asked_for() {
-        let mut info = GpuInfo {
-            name: [0; 256],
+        let mut info = dsa_gfx_sys::GpuInfo {
             device_type: 1,
             luid: [0x8a, 0x4e, 0x01, 0, 0, 0, 0, 0],
             luid_valid: 1,
             preference_matched: 1,
+            ..Default::default()
         };
         let name = b"Intel(R) Arc(TM) Graphics";
         info.name[..name.len()].copy_from_slice(name);
@@ -2285,81 +1766,5 @@ mod tests {
 
         info.preference_matched = -1;
         assert_eq!(renderer_gpu(&info).matched, None);
-    }
-
-    #[test]
-    fn nfr2_the_renderers_memory_count_is_read_by_kind() {
-        let stats = MemoryStats {
-            device_local_bytes: 64 << 20,
-            host_visible_bytes: 8 << 20,
-            imported_bytes: 2 << 20,
-            largest_bytes: 16 << 20,
-            device_local_count: 9,
-            host_visible_count: 2,
-            imported_count: 1,
-            guest_processes: 5,
-        };
-        let memory = renderer_memory(&stats);
-        assert_eq!(memory.device_local_kb, 64 * 1024);
-        assert_eq!(memory.host_visible_kb, 8 * 1024);
-        assert_eq!(memory.imported_kb, 2 * 1024);
-        assert_eq!(memory.largest_kb, 16 * 1024);
-        assert_eq!(
-            (
-                memory.device_local_count,
-                memory.host_visible_count,
-                memory.imported_count
-            ),
-            (9, 2, 1)
-        );
-        assert_eq!(memory.guest_processes, 5);
-        // The layout matches the backend's `dsa_gfx_memory_stats`: four 64-bit sizes, then
-        // three counts and the process count.
-        assert_eq!(std::mem::size_of::<MemoryStats>(), 48);
-    }
-
-    #[test]
-    fn nfr1_the_renderers_memory_is_read_by_owner() {
-        let owners = MemoryOwners {
-            renderer_bytes: [300 << 20, 0, 159 << 20],
-            guest_bytes: [104 << 20, 116 << 20, 0],
-            largest_guest_device_bytes: [60 << 20, 40 << 20, 0, 0],
-            renderer_count: [120, 0, 126],
-            guest_count: [49, 56, 0],
-            guest_devices: 10,
-            _reserved: 0,
-        };
-        let read = renderer_owners(&owners);
-        assert_eq!(read.renderer[0].kb, 300 * 1024);
-        assert_eq!(read.renderer[2].count, 126);
-        assert_eq!(read.guests[1].kb, 116 * 1024);
-        assert_eq!(read.guest_devices, 10);
-        assert_eq!(read.largest_guest_devices_kb, [60 * 1024, 40 * 1024, 0, 0]);
-        // The layout matches the backend's `dsa_gfx_memory_owners`: ten 64-bit sizes, then
-        // six counts, the device count and a spare.
-        assert_eq!(std::mem::size_of::<MemoryOwners>(), 112);
-    }
-
-    #[test]
-    fn nfr1_a_guest_device_is_read_with_its_process_and_imports() {
-        let mut raw = GuestDeviceRaw {
-            bytes: [10 << 20, 20 << 20, 30 << 20],
-            color_buffer_import_bytes: 12 << 20,
-            grant_bytes: 18 << 20,
-            color_buffer_imports: 3,
-            grants: 5,
-            pid: 4321,
-            ..Default::default()
-        };
-        raw.name[..11].copy_from_slice(b"com.example");
-        let device = guest_device(&raw);
-        assert_eq!(device.name, "com.example");
-        assert_eq!(device.pid, 4321);
-        assert_eq!(device.kb, 60 * 1024);
-        assert_eq!(device.color_buffers.count, 3);
-        assert_eq!(device.grants.kb, 18 * 1024);
-        // The layout matches the backend's `dsa_gfx_guest_device`: six 64-bit values, six
-        // 32-bit values and a 56-byte name.
-        assert_eq!(std::mem::size_of::<GuestDeviceRaw>(), 128);
     }
 }

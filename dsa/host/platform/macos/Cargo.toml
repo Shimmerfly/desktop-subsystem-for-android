@@ -7,11 +7,19 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Links gfxstream's renderer into dsa-gfx (and the tests that play it), from the static library
+# DSA_GFX_BACKEND_DIR names for the one cargo command (dsa/graphics/host/build-macos.sh makes
+# it). Without it dsa-gfx starts and says it has no renderer.
+gfxstream = ["dsa-gfx-sys/link"]
+
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
 dsa-protocol.workspace = true
 dsa-host-unix = { path = "../unix" }
+# The renderer's entry points; only dsa-gfx and the renderer's tests link the renderer.
+dsa-gfx-sys.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

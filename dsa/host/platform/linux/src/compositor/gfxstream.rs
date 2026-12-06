@@ -1,24 +1,25 @@
-//! gfxstream's host renderer (`libgfxstream_backend.so`), which runs the guest's Vulkan on
-//! the host's GPU, and the graphics streams the guest opens to it.
+//! gfxstream's host renderer, which runs the guest's Vulkan on the host's GPU, and the graphics
+//! streams the guest opens to it.
 //!
-//! The renderer runs in a process of its own, `dsa-gfx` (see `crate::renderer`), which loads
-//! this library. The guest opens two kinds of stream over vsock, as on Windows: the command
-//! stream (port 5566), and a process pipe (port 5567) for each guest process that draws. The
-//! renderer serves each on a thread of its own. Each task's finished frame is copied on the GPU
+//! The renderer runs in a process of its own, `dsa-gfx` (see `crate::renderer`), which has it
+//! linked in as a static library; its entry points reach [`Renderer::start`] as the
+//! [`EntryPoints`] table `dsa-gfx` hands over. The guest opens two kinds of stream over vsock,
+//! as on Windows: the command stream (port 5566), and a process pipe (port 5567) for each guest
+//! process that draws. The renderer serves each on a thread of its own. Each task's finished frame is copied on the GPU
 //! into one of the display's dmabufs, or read back where the driver or the desktop cannot take
 //! dmabufs, and handed to a [`RendererFrames`]: in `dsa-gfx`, the connection to the window
 //! manager; in the window manager, the windows ([`FrameSink`]).
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_int, c_void, CString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_gfx_sys::EntryPoints;
 use dsa_host_core::memory::RendererMemory;
-use libloading::Library;
 
 use super::frames::{Frame, GpuFrame, GpuImage, LatestFrames};
 use crate::compositor::wayland::Wake;
@@ -27,36 +28,6 @@ use crate::compositor::wayland::Wake;
 pub const COMMAND_PORT: u32 = 5566;
 /// The process pipe's port.
 pub const PROCESS_PIPE_PORT: u32 = 5567;
-
-type ReadFn = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> c_int;
-type WriteFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int;
-type PixelsFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u8);
-type DmabufFn =
-    unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, c_int, u32, u32, u32, u64) -> c_int;
-type DmabufFrameFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32);
-type SetDmabufFn = unsafe extern "C" fn(
-    Option<DmabufFn>,
-    Option<DmabufFrameFn>,
-    Option<PixelsFn>,
-    *mut c_void,
-) -> c_int;
-type SelectGpuFn = unsafe extern "C" fn(u32, *const u8, *const c_char) -> c_int;
-
-/// What the renderer counts of its memory, as `dsa_gfx_memory_stats` lays it out.
-#[repr(C)]
-#[derive(Default)]
-struct MemoryStats {
-    device_local_bytes: u64,
-    host_visible_bytes: u64,
-    imported_bytes: u64,
-    largest_bytes: u64,
-    device_local_count: u32,
-    host_visible_count: u32,
-    imported_count: u32,
-    guest_processes: i32,
-}
-
-type GetMemoryStatsFn = unsafe extern "C" fn(*mut MemoryStats) -> c_int;
 
 /// Where the renderer's frames go, from its presentation thread.
 pub trait RendererFrames: Send + Sync {
@@ -237,21 +208,10 @@ pub struct GpuChoice {
     pub name: String,
 }
 
-/// The loaded renderer.
+/// The renderer, started.
 pub struct Renderer {
-    _library: Library,
-    serve_stream: unsafe extern "C" fn(ReadFn, WriteFn, *mut c_void) -> c_int,
-    process_pipe: unsafe extern "C" fn(ReadFn, WriteFn, *mut c_void) -> c_int,
-    forget_display: Option<unsafe extern "C" fn(u32)>,
-    memory_stats: Option<GetMemoryStatsFn>,
-    /// Absent from a backend built before it survived a GPU reset.
-    device_generation: Option<unsafe extern "C" fn() -> u64>,
-    /// Absent from a backend built before it made a lost device again on a thread of its own.
-    device_losses: Option<unsafe extern "C" fn() -> u64>,
-    simulate_device_loss: Option<unsafe extern "C" fn() -> c_int>,
-    /// Stops the backend: its render threads, its presentation thread and the thread that
-    /// makes a lost device again are joined, and its Vulkan devices destroyed.
-    teardown: Option<unsafe extern "C" fn()>,
+    /// The renderer's entry points.
+    entry: &'static EntryPoints,
     /// Set by [`Renderer::shutdown`]: every stream ends at its next read or write, and no new
     /// one is served.
     stopping: AtomicBool,
@@ -289,32 +249,11 @@ impl Drop for Serving<'_> {
     }
 }
 
-/// Where the renderer is: `GFXSTREAM_BACKEND_PATH` when set, else beside this program, else
-/// the library path.
-pub fn backend_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("GFXSTREAM_BACKEND_PATH").filter(|path| !path.is_empty()) {
-        return PathBuf::from(path);
-    }
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        let beside = dir.join("libgfxstream_backend.so");
-        if beside.exists() {
-            return beside;
-        }
-    }
-    PathBuf::from("libgfxstream_backend.so")
-}
-
 /// Asks the backend for `gpu` before it starts. Returns why it could not, if it could not.
 ///
 /// # Safety
-/// `select` must be the backend's `dsa_gfx_select_gpu`, called before `dsa_gfx_init`.
-unsafe fn select_gpu(select: Option<SelectGpuFn>, gpu: &GpuChoice) -> Option<String> {
-    let Some(select) = select else {
-        return Some("this renderer cannot be asked for a GPU; it ranks the GPUs itself".into());
-    };
+/// `entry` must be the renderer's, which has not started yet.
+unsafe fn select_gpu(entry: &EntryPoints, gpu: &GpuChoice) -> Option<String> {
     let name = match CString::new(gpu.name.as_str()) {
         Ok(name) => name,
         Err(_) => return Some(format!("the GPU name {:?} holds a NUL character", gpu.name)),
@@ -324,7 +263,7 @@ unsafe fn select_gpu(select: Option<SelectGpuFn>, gpu: &GpuChoice) -> Option<Str
     } else {
         name.as_ptr()
     };
-    match select(gpu.rule, std::ptr::null(), name_ptr) {
+    match (entry.select_gpu)(gpu.rule, std::ptr::null(), name_ptr) {
         0 => None,
         code => Some(format!(
             "the renderer refused the render GPU setting (code {code}); it ranks the GPUs itself"
@@ -333,102 +272,50 @@ unsafe fn select_gpu(select: Option<SelectGpuFn>, gpu: &GpuChoice) -> Option<Str
 }
 
 impl Renderer {
-    /// Loads the renderer at `path`, asks it for the GPU `gpu` names (none: its own ranking),
+    /// Asks the renderer `entry` points at for the GPU `gpu` names (none: its own ranking),
     /// starts it, and hands each task's frames to `frames`.
-    pub fn load(
-        path: &Path,
+    pub fn start(
+        entry: &'static EntryPoints,
         gpu: Option<&GpuChoice>,
         frames: Arc<dyn RendererFrames>,
     ) -> Result<Renderer, String> {
-        // SAFETY: the renderer's library initialises nothing when loaded.
-        let library = unsafe { Library::new(path) }
-            .map_err(|error| format!("cannot load {}: {error}", path.display()))?;
         let mut notes = Vec::new();
-        // SAFETY: each symbol has the type the backend's header gives it.
+        // SAFETY: each entry point is called as dsa_gfx_backend.h describes it: the GPU before
+        // the start, the presentation after it.
         unsafe {
-            let init: unsafe extern "C" fn(u32, u32) -> c_int = *library
-                .get(b"dsa_gfx_init\0")
-                .map_err(|error| format!("the renderer has no dsa_gfx_init: {error}"))?;
-            let serve_stream = *library
-                .get(b"dsa_gfx_serve_stream\0")
-                .map_err(|error| format!("the renderer has no dsa_gfx_serve_stream: {error}"))?;
-            let process_pipe = *library
-                .get(b"dsa_gfx_process_pipe\0")
-                .map_err(|error| format!("the renderer has no dsa_gfx_process_pipe: {error}"))?;
-            let set_pixels: unsafe extern "C" fn(Option<PixelsFn>, *mut c_void) -> c_int = *library
-                .get(b"dsa_gfx_set_display_pixels_callback\0")
-                .map_err(|error| {
-                    format!("the renderer cannot hand frames to this host: {error}")
-                })?;
-            let forget_display: Option<unsafe extern "C" fn(u32)> = library
-                .get(b"dsa_gfx_forget_display\0")
-                .ok()
-                .map(|symbol| *symbol);
-            let memory_stats: Option<GetMemoryStatsFn> = library
-                .get(b"dsa_gfx_get_memory_stats\0")
-                .ok()
-                .map(|symbol| *symbol);
-            let device_generation: Option<unsafe extern "C" fn() -> u64> = library
-                .get(b"dsa_gfx_device_generation\0")
-                .ok()
-                .map(|symbol| *symbol);
-            let device_losses: Option<unsafe extern "C" fn() -> u64> = library
-                .get(b"dsa_gfx_device_losses\0")
-                .ok()
-                .map(|symbol| *symbol);
-            let simulate_device_loss: Option<unsafe extern "C" fn() -> c_int> = library
-                .get(b"dsa_gfx_simulate_device_loss\0")
-                .ok()
-                .map(|symbol| *symbol);
-            let teardown: Option<unsafe extern "C" fn()> = library
-                .get(b"dsa_gfx_teardown\0")
-                .ok()
-                .map(|symbol| *symbol);
             if let Some(gpu) = gpu {
-                let select: Option<SelectGpuFn> = library
-                    .get(b"dsa_gfx_select_gpu\0")
-                    .ok()
-                    .map(|symbol| *symbol);
-                notes.extend(select_gpu(select, gpu));
+                notes.extend(select_gpu(entry, gpu));
             }
-            let code = init(1280, 720);
+            let code = (entry.init)(1280, 720);
             if code != 0 {
                 return Err(format!("the renderer did not start (code {code})"));
             }
-            let set_dmabuf: Option<SetDmabufFn> = library
-                .get(b"dsa_gfx_set_display_dmabuf_callbacks\0")
-                .ok()
-                .map(|symbol| *symbol);
             let gpu_frames = frames.takes_dmabufs();
             // The destination lives as long as the process: the backend may call it until the
             // process ends.
             let context = Box::into_raw(Box::new(frames)) as *mut c_void;
-            let (code, path) = match set_dmabuf {
-                Some(set_dmabuf) if gpu_frames => (
-                    set_dmabuf(
+            let (code, path) = if gpu_frames {
+                (
+                    (entry.set_display_dmabuf_callbacks)(
                         Some(on_dmabuf),
                         Some(on_dmabuf_frame),
                         Some(on_pixels),
                         context,
                     ),
                     FramePath::Gpu,
-                ),
-                _ => (set_pixels(Some(on_pixels), context), FramePath::ReadBack),
+                )
+            } else {
+                (
+                    (entry.set_display_pixels_callback)(Some(on_pixels), context),
+                    FramePath::ReadBack,
+                )
             };
             if code != 0 {
                 drop(Box::from_raw(context as *mut Context));
                 return Err(format!("the renderer cannot present frames (code {code})"));
             }
             Ok(Renderer {
-                _library: library,
-                serve_stream,
-                process_pipe,
-                forget_display,
-                memory_stats,
-                device_generation,
-                device_losses,
-                simulate_device_loss,
-                teardown,
+                entry,
                 stopping: AtomicBool::new(false),
                 torn_down: AtomicBool::new(false),
                 serving: Mutex::new(0),
@@ -452,53 +339,33 @@ impl Renderer {
 
     /// No window shows `display_id` now: the renderer lets go of its images.
     pub fn forget_display(&self, display_id: u32) {
-        if let Some(forget) = self.forget_display {
-            // SAFETY: the backend takes any display ID; one it does not know is ignored.
-            unsafe { forget(display_id) }
-        }
+        // SAFETY: the backend takes any display ID; one it does not know is ignored.
+        unsafe { (self.entry.forget_display)(display_id) }
     }
 
     /// How many times the renderer found its Vulkan device lost (a GPU reset): it counts up
-    /// the moment it does, before the device is made again. 0 when it cannot say.
+    /// the moment it does, before the device is made again.
     pub fn device_losses(&self) -> u64 {
         // SAFETY: takes nothing.
-        self.device_losses.map_or(0, |losses| unsafe { losses() })
+        unsafe { (self.entry.device_losses)() }
     }
 
-    /// How many times the renderer made its Vulkan device again after a loss. 0 when it
-    /// cannot say.
+    /// How many times the renderer made its Vulkan device again after a loss.
     pub fn device_generation(&self) -> u64 {
         // SAFETY: takes nothing.
-        self.device_generation
-            .map_or(0, |generation| unsafe { generation() })
+        unsafe { (self.entry.device_generation)() }
     }
 
     /// Makes every Vulkan device's queue and fence calls fail as a GPU reset does, so a test
-    /// sees the renderer survive one on any driver. False when the renderer cannot.
+    /// sees the renderer survive one on any driver. False when the renderer is not running.
     pub fn simulate_device_loss(&self) -> bool {
         // SAFETY: takes nothing.
-        self.simulate_device_loss
-            .is_some_and(|simulate| unsafe { simulate() } == 0)
+        unsafe { (self.entry.simulate_device_loss)() == 0 }
     }
 
     /// What the renderer holds, as it counts it; `None` when it cannot say.
     pub fn memory(&self) -> Option<RendererMemory> {
-        let stats_of = self.memory_stats?;
-        let mut stats = MemoryStats::default();
-        // SAFETY: `stats` has the layout the backend fills.
-        if unsafe { stats_of(&mut stats) } != 0 {
-            return None;
-        }
-        Some(RendererMemory {
-            device_local_kb: stats.device_local_bytes / 1024,
-            device_local_count: stats.device_local_count,
-            host_visible_kb: stats.host_visible_bytes / 1024,
-            host_visible_count: stats.host_visible_count,
-            imported_kb: stats.imported_bytes / 1024,
-            imported_count: stats.imported_count,
-            largest_kb: stats.largest_bytes / 1024,
-            guest_processes: stats.guest_processes,
-        })
+        self.entry.memory()
     }
 
     /// How many guest streams are being served now.
@@ -549,12 +416,9 @@ impl Renderer {
                 .0;
         }
         drop(serving);
-        let Some(teardown) = self.teardown else {
-            return Err("this renderer cannot be torn down (it has no dsa_gfx_teardown)".into());
-        };
         if !self.torn_down.swap(true, Ordering::SeqCst) {
             // SAFETY: no stream is served and none will be, so nothing uses the backend.
-            unsafe { teardown() };
+            unsafe { (self.entry.teardown)() };
         }
         Ok(())
     }
@@ -582,18 +446,14 @@ impl Renderer {
         // descriptor it names and the renderer it points into, until this returns.
         unsafe {
             if port == PROCESS_PIPE_PORT {
-                (self.process_pipe)(read_stream, write_stream, user);
+                (self.entry.process_pipe)(read_stream, write_stream, user);
             } else {
-                (self.serve_stream)(read_stream, write_stream, user);
+                (self.entry.serve_stream)(read_stream, write_stream, user);
             }
         }
         drop(stream);
     }
 }
-
-// SAFETY: the renderer's entry points may be called from any thread.
-unsafe impl Send for Renderer {}
-unsafe impl Sync for Renderer {}
 
 /// The stream's descriptor, or `None` once the renderer is shutting down, which ends the
 /// stream.

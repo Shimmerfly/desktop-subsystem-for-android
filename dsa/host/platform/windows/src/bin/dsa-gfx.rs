@@ -2,8 +2,8 @@
 //! "Graphics renderer for Android".
 //!
 //! The window manager (`dsa-wm.exe`) starts it, with the pipe to dial back on
-//! (`--window-manager <pipe>`), and starts it again whenever it ends. It loads
-//! `gfxstream_backend.dll` from beside itself, takes the guest's graphics streams on the VM's
+//! (`--window-manager <pipe>`), and starts it again whenever it ends. gfxstream is linked into
+//! it (built with the `gfxstream` feature); it takes the guest's graphics streams on the VM's
 //! Hyper-V sockets, and copies each task's frames on the GPU into the textures the window
 //! manager hands it. It has no window and no console, and ends with its window manager.
 #![windows_subsystem = "windows"]
@@ -17,5 +17,9 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    dsa_host_windows::renderer::process::run(&args)
+    #[cfg(feature = "gfxstream")]
+    let renderer = Some(dsa_gfx_sys::linked());
+    #[cfg(not(feature = "gfxstream"))]
+    let renderer = None;
+    dsa_host_windows::renderer::process::run(&args, renderer)
 }

@@ -9,13 +9,14 @@
 //! comes back, the guest registers its process again and makes its gralloc buffer's
 //! ColorBuffer again under the same handle and size, and its next frame reaches the window.
 //!
-//! The frame tests need gfxstream: `GFXSTREAM_BACKEND_PATH` names `gfxstream_backend.dll`, and
-//! they are skipped without it. The restart test runs everywhere, with no backend loaded.
+//! The frame tests need gfxstream linked into this test program (the `gfxstream` feature, with
+//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
+//! The restart test runs everywhere, with no renderer started.
 
 #![cfg(windows)]
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
@@ -38,13 +39,29 @@ const WAIT: Duration = Duration::from_secs(60);
 /// The display the test's guest posts its frames to.
 const DISPLAY: u32 = 7;
 
+/// What tells the renderer this program is started as whether to start gfxstream.
+const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
+
 /// When this program is started as the renderer (by the tests below), it is the renderer;
 /// otherwise this does nothing.
 #[test]
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
-        dsa_host_windows::renderer::process::run(&[]);
+        let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
+        dsa_host_windows::renderer::process::run(&[], linked().filter(|_| with_renderer));
     }
+}
+
+/// gfxstream, linked into this test program.
+#[cfg(feature = "gfxstream")]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    Some(dsa_gfx_sys::linked())
+}
+
+/// gfxstream is not linked into this test program.
+#[cfg(not(feature = "gfxstream"))]
+fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+    None
 }
 
 /// Reads exactly `buf.len()` bytes from `stream`, giving up after `WAIT`.
@@ -115,8 +132,8 @@ fn ports(slot: u32) -> (u32, u32) {
     (base, base + 1)
 }
 
-/// Starts this program as the renderer, with `backend` as its gfxstream (none: no backend).
-fn launcher(process: RendererProcess, backend: Option<&Path>) -> ProgramLauncher {
+/// Starts this program as the renderer, with gfxstream started when `with_renderer` is set.
+fn launcher(process: RendererProcess, with_renderer: bool) -> ProgramLauncher {
     let mut launcher = ProgramLauncher::new(std::env::current_exe().unwrap(), process);
     launcher.args = Some(vec![
         "nfr5_renderer_child_process".into(),
@@ -125,10 +142,8 @@ fn launcher(process: RendererProcess, backend: Option<&Path>) -> ProgramLauncher
         "--test-threads=1".into(),
     ]);
     launcher.env.push((
-        "GFXSTREAM_BACKEND_PATH".into(),
-        backend
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
+        WITH_RENDERER.into(),
+        if with_renderer { "1" } else { "0" }.into(),
     ));
     launcher
 }
@@ -176,7 +191,7 @@ struct WindowManager {
 }
 
 impl WindowManager {
-    fn start(slot: u32, backend: Option<&Path>, logger: Arc<CompositorLogger>) -> WindowManager {
+    fn start(slot: u32, with_renderer: bool, logger: Arc<CompositorLogger>) -> WindowManager {
         let process: RendererProcess = Arc::default();
         let client = RendererClient::new(
             GpuRequest::Ranking,
@@ -186,7 +201,7 @@ impl WindowManager {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let supervisor = spawn_supervisor(
-            Box::new(launcher(process, backend)),
+            Box::new(launcher(process, with_renderer)),
             Arc::clone(&client) as Arc<dyn RendererHandler>,
             "dsa-wm test".into(),
             Arc::clone(&stop),
@@ -221,7 +236,7 @@ impl Drop for WindowManager {
 #[test]
 fn nfr5_the_window_manager_starts_a_killed_renderer_again_and_says_why() {
     let (path, logger) = log_file("restart");
-    let wm = WindowManager::start(0, None, logger);
+    let wm = WindowManager::start(0, false, logger);
     assert!(wm.client.wait_started(WAIT), "the renderer starts");
     let first = wm.renderer();
     assert_ne!(
@@ -414,27 +429,27 @@ impl Guest {
     }
 }
 
-fn backend() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var("GFXSTREAM_BACKEND_PATH").ok()?);
-    if path.is_file() {
-        Some(path)
-    } else {
-        eprintln!("skipping: no gfxstream backend at {}", path.display());
-        None
+/// Whether gfxstream is linked into this test program; says why the test is skipped when not.
+fn renderer_linked() -> bool {
+    let linked = linked().is_some();
+    if !linked {
+        eprintln!(
+            "skipping: gfxstream is not linked into this test (build it with the gfxstream              feature and DSA_GFX_BACKEND_DIR)"
+        );
     }
+    linked
 }
 
 #[test]
 fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() {
-    let Some(backend) = backend() else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name gfxstream_backend.dll");
+    if !renderer_linked() {
         return;
-    };
+    }
     let (path, logger) = log_file("frames");
     let stage = Arc::new(Mutex::new("the renderer to start"));
     let at = |what: &'static str| *stage.lock().unwrap() = what;
     let _watchdog = watchdog(Duration::from_secs(300), Arc::clone(&stage), path.clone());
-    let wm = WindowManager::start(1, Some(&backend), logger);
+    let wm = WindowManager::start(1, true, logger);
     assert!(wm.client.wait_started(WAIT), "the renderer starts");
     at("a Direct3D device on the renderer's GPU");
     // The window's texture is made on the GPU the renderer runs on.
@@ -600,15 +615,14 @@ fn renderer_threads(pid: u32) -> Vec<ThreadUse> {
 
 #[test]
 fn nfr3_the_renderer_keeps_a_fixed_set_of_threads_and_sleeps_while_the_guest_is_quiet() {
-    let Some(backend) = backend() else {
-        eprintln!("skipping: GFXSTREAM_BACKEND_PATH does not name gfxstream_backend.dll");
+    if !renderer_linked() {
         return;
-    };
+    }
     let (path, logger) = log_file("idle");
     let stage = Arc::new(Mutex::new("the renderer to start"));
     let at = |what: &'static str| *stage.lock().unwrap() = what;
     let _watchdog = watchdog(Duration::from_secs(300), Arc::clone(&stage), path.clone());
-    let wm = WindowManager::start(2, Some(&backend), logger);
+    let wm = WindowManager::start(2, true, logger);
     assert!(wm.client.wait_started(WAIT), "the renderer starts");
     let gpu = Gpu::new(wm.client.adapter_luid()).expect("a Direct3D device");
     let window = Arc::new(Window {
