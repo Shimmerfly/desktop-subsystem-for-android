@@ -4495,3 +4495,37 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 
 - DSA 결과를 긱벤치 서버에 올리지 않아, 화면에서 옮긴 값만 있다.
 - 측정은 한 번씩이다. 편차는 재지 않았다.
+
+## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 계속 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
+
+2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1)에서 Firefox가 YouTube(AV1 1920x1080)를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 9초 동안 33번째 프레임에 머물렀다.
+
+### 본 것
+
+- Firefox GPU 프로세스(pid 11610)의 WebRender Renderer 스레드(tid 11644)가 02:39:50부터 20초마다 한 번씩(13분에 40번) ANGLE의 `vk_cache_utils.cpp` `createPipeline:8302`에서 `Internal Vulkan error (-3)`을 남겼다. 그 줄은 AOSP `external/angle`의 `android17-release` 브랜치에서 `GraphicsPipelineCache::createPipeline`의 `ANGLE_VK_TRY(context, desc.initializePipeline(...))`이다.
+- 렌더러 로그에는 그 실패의 줄이 하나도 없었다. 렌더러의 "GPU shared"는 02:14의 21.7 GB에서 02:55의 30.1 GB까지 줄지 않고 늘었고, "GPU dedicated"는 0이다. 렌더러는 내장 GPU(Intel Arc)에서 돌았다.
+- 같은 스레드가 한 번 `Failed to lock ExternalImage`를 남겼고, 다른 스레드의 `IGraphicBufferProducer` 바인더 호출 하나가 12초 걸렸다.
+
+### 결과가 어디서 오는가 (소스를 읽은 것)
+
+- gfxstream `d047a57228332d995d36600792fa9ccc26cf8ae6`의 `host/vulkan/VkDecoder.cpp` `OP_vkCreateGraphicsPipelines`는 생성 정보 안의 핸들을 읽기 스트림의 unbox 매핑으로 풀고, `VkDecoderGlobalState.cpp`의 `on_vkCreateGraphicsPipelines`(4222행)는 드라이버의 `vkCreateGraphicsPipelines`를 부른 결과가 실패면 로그 없이 그대로 돌려준다. 디코더는 그 결과를 게스트에 쓴다.
+- 장치의 디스패치 표는 렌더러의 감싸개(`dsa/graphics/host/dsa_gfx_memory.cpp`의 `counted_graphics_pipelines`)를 거친다. 감싸개는 장치의 항목을 찾지 못하면 드라이버를 부르지 않고 `VK_ERROR_INITIALIZATION_FAILED`를 로그 없이 돌려줬다. 그러나 장치 표가 채워질 때마다 항목이 생기고, 찾지 못해도 처음 장치의 항목으로 넘어가므로 이 길은 실제로 타지 않는다.
+- 게스트 쪽(Mesa `224e91e39836d3ca31f80df2e0379e55c70574f8`의 `ResourceTracker::on_vkCreateGraphicsPipelines`)은 생성 정보의 쓰지 않는 상태 포인터를 지우고 인코더로 보낼 뿐, 이 결과를 만들지 않는다. 스트림을 잃었을 때 우리 패치가 내는 값은 `VK_ERROR_DEVICE_LOST`다.
+- 그래서 결과는 호스트 드라이버의 것이다. 시작 뒤 몇 분부터 같은 프로세스에서 매번 실패하고 회복하지 않은 것은, 그 프로세스의 장치에 쌓이는 상태(세션 내내 자라고 다음 세션에 앱의 blob 캐시에서 돌아오는 `VkPipelineCache`, 또는 그 장치가 쥔 드라이버 메모리)가 드라이버가 받아들이지 못하는 데까지 간 것과 맞는다. 둘 가운데 어느 것인지는 소유자 PC에서 아래 줄로 가린다.
+- 20초 간격의 원인은 찾지 못했다. ANGLE의 파이프라인 캐시 동기화는 60프레임마다이고, gfxstream 디코더의 순번 대기에는 시간 제한이 없다.
+
+### ANGLE과 WebRender가 실패 뒤 하는 일
+
+- ANGLE(`android17-release`와 `android16-qpr2-release`의 `ContextVk::handleError`)은 모든 오류에서 메모리 표를 찍고(위 로그의 메모리 줄), `VK_ERROR_DEVICE_LOST`일 때만 `handleDeviceLost`로 장치를 잃었다고 표시한다. 그 밖의 결과는 `GL_INVALID_OPERATION`일 뿐이고, 다음 그리기가 같은 파이프라인을 다시 청해 같은 실패를 받는다. 장치를 잃으면 `ContextVk::getResetStatus`가 `UnknownContextReset`을 돌려준다.
+- Firefox 161.0.1(`FIREFOX_161_0_1_RELEASE`)의 `RenderThread`는 갱신 뒤마다 `RendererOGL::CheckGraphicsResetStatus`로 `glGetGraphicsResetStatus`를 보고, 리셋이면 `HandleDeviceReset`으로 GPU 프로세스에 장치 리셋을 알린다. `GPUProcessManager::OnRemoteProcessDeviceReset`은 컴포지터를 다시 만들고, 리셋이 잦으면 안정된 GPU 프로세스를 끝내 새로 띄운다. 그래서 원격 계층이 이런 실패를 장치 손실로 알리면 Firefox는 GPU 상태를 새로 만들고 다시 그린다.
+
+### 결정
+
+- 렌더러는 손님이 청한 파이프라인을 드라이버가 거절하면, 앱의 파이프라인 캐시가 있었을 때 캐시 없이 한 번 더 만든다. 그러면 만들어지면 그 캐시는 그 장치의 다음 파이프라인에서 빠진다(앱이 그 캐시를 없앨 때까지).
+- 캐시 없이도 장치 상태를 말하는 결과(`VK_ERROR_INITIALIZATION_FAILED`, 호스트나 장치 메모리 부족)로 거절되면, 손님의 장치를 잃었다고 알린다. 그 호출은 `VK_ERROR_DEVICE_LOST`를 받고, 장치의 큐와 펜스 호출도 그 뒤로 같은 값을 받는다. 렌더러 자신의 장치는 이렇게 하지 않는다.
+- 거절은 손님 프로세스마다 한 줄로 렌더러 로그에 남는다. 호출, 프로세스, 드라이버의 결과, 렌더러가 한 일이 그 줄에 있다. 매 프레임 같은 줄을 쓰지 않는다.
+- 규칙은 `dsa/graphics/include/dsa_pipeline_failure.h`에 있고, `dsa/graphics/tests/pipeline_failure_test.cpp`가 가짜 드라이버로 시험한다.
+
+### 확인하지 못한 것
+
+- 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다. 다음 측정에서 렌더러 로그의 그 한 줄이 "made without"(캐시)인지 "reported lost"(장치 상태)인지를 보고, 뒤의 경우면 그때의 "GPU shared"와 장치의 할당을 함께 기록한다.
