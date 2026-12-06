@@ -495,7 +495,17 @@ dropped.
   the button, so the right button is `BUTTON_SECONDARY`: a context click, not a long
   press. A second button while one is down is only a button press. Hovering begins with
   `ACTION_HOVER_ENTER` and ends before a press.
-- The wheel is `ACTION_SCROLL` with `AXIS_VSCROLL` and `AXIS_HSCROLL`, in notches.
+- The wheel is `ACTION_SCROLL` with `AXIS_VSCROLL` and `AXIS_HSCROLL`, at the mouse's exact
+  place, in notches and in the parts of a notch a high resolution wheel or a precise touchpad
+  gives (half a notch is 0.5), each sent as it comes, never gathered into whole notches. Its
+  device is the guest's mouse: `dsa-channeld` makes it on uinput at boot ("DSA mouse", with
+  both wheels and their high resolution axes), and the agent finds it through
+  `InputManager`'s device events. The framework's input manager keeps that device for such a
+  scroll (framework patch 0021), where it counts every other injected event as the virtual
+  keyboard's, so `MotionEvent.getDevice()` is a mouse with the wheel axes and their ranges.
+  Nothing is written to the device; the injection carries every event. The framework's
+  `ScrollView`, `HorizontalScrollView`, `ListView` and `GridView` stretch their edge under the
+  wheel and spring back, as under a finger (framework patch 0020).
 - Fingers are `SOURCE_TOUCHSCREEN` and a pen is `SOURCE_STYLUS` (its eraser end
   `TOOL_TYPE_ERASER`). Every finger down goes in each event of a touch: the second finger
   is `ACTION_POINTER_DOWN`, and lifting all but the last is `ACTION_POINTER_UP`.
@@ -510,7 +520,8 @@ dropped.
 
 Injection rather than a uinput device: a uinput device needs `/dev/uinput` opened by a
 process the SELinux policy allows, which an app is not, and a mouse there reports movement,
-not places. Injection takes each event's place, source, tool and buttons as they are.
+not places. Injection takes each event's place, source, tool and buttons as they are. The
+guest's mouse on uinput only names the wheel's device; its events are still injected.
 
 ## Key input
 

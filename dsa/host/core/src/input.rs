@@ -1182,6 +1182,30 @@ mod tests {
     }
 
     #[test]
+    fn fr5_parts_of_a_notch_reach_the_guest_as_they_came_never_gathered() {
+        // A high resolution wheel or a precise touchpad turns less than a notch at a time;
+        // each turn goes to the guest at once, as the part of a notch it is.
+        let mut mapper = PointerMapper::new(7);
+        let mut sent = Vec::new();
+        for notches in [(0.0, 0.5), (0.0, 0.25), (0.125, 0.0), (0.0, -0.5)] {
+            let mapped = mapper.handle(
+                WindowInput::Wheel {
+                    position: (200.0, 100.0),
+                    notches,
+                },
+                geometry(),
+            );
+            assert_eq!(actions(&mapped), vec![(PointerAction::Scroll, 0)]);
+            let control = mapped.events[0].to_control();
+            sent.push((control.scroll_x, control.scroll_y));
+        }
+        assert_eq!(
+            sent,
+            vec![(0.0, 0.5), (0.0, 0.25), (0.125, 0.0), (0.0, -0.5)]
+        );
+    }
+
+    #[test]
     fn fr5_losing_the_mouse_mid_drag_cancels_the_gesture() {
         let mut mapper = PointerMapper::new(7);
         mapper.handle(button(MouseButton::Left, true, (10.0, 10.0)), geometry());

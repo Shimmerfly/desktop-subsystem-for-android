@@ -464,6 +464,11 @@ class FakeInjector : InputInjector {
     var clock = 1000L
     var refuse = false
 
+    /** The guest's mouse's input device ID, as the framework lists it; null for none. */
+    var guestMouse: Int? = null
+
+    override fun wheelDevice(): Int? = guestMouse
+
     private val hovering = HashMap<Int, MutableSet<Int>>()
     private val touching = HashMap<Int, MutableSet<Int>>()
 

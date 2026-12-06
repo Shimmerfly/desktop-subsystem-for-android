@@ -260,6 +260,47 @@ class PointerInputTest {
         )
     }
 
+    private fun wheel(scrollY: Float, scrollX: Float = 0f, x: Float = 20f, y: Float = 30f) =
+        PointerEvent.newBuilder(event(PointerAction.POINTER_ACTION_SCROLL, x, y))
+            .setScrollY(scrollY)
+            .setScrollX(scrollX)
+            .build()
+
+    @Test
+    fun fr5_the_wheel_comes_from_a_mouse_device_in_fractions_of_a_notch() {
+        // The guest's mouse, the uinput device with both wheels the control daemon makes.
+        injector.guestMouse = 0x51
+        input.handle(wheel(1f))
+        input.handle(wheel(-1f))
+        // A high resolution wheel or a precise touchpad: half a notch, then a quarter.
+        input.handle(wheel(0.5f))
+        input.handle(wheel(0f, scrollX = 0.25f))
+
+        val scrolls = injector.injected
+        assertEquals(List(4) { MotionEvent.ACTION_SCROLL }, scrolls.map { it.action })
+        assertTrue(scrolls.all { it.source == InputDevice.SOURCE_MOUSE })
+        assertTrue(scrolls.all { it.deviceId == 0x51 })
+        // Each turn goes as it came, never gathered into whole notches.
+        assertEquals(listOf(1f, -1f, 0.5f, 0f), scrolls.map { it.vscroll })
+        assertEquals(listOf(0f, 0f, 0f, 0.25f), scrolls.map { it.hscroll })
+        // At the pointer's exact place.
+        assertTrue(scrolls.all { it.pointers.single().let { p -> p.x to p.y } == 120f to 80f })
+        assertTrue(scrolls.all { it.pointers.single().toolType == MotionEvent.TOOL_TYPE_MOUSE })
+    }
+
+    @Test
+    fun fr5_without_the_guests_mouse_the_wheel_still_scrolls_and_nothing_else_names_it() {
+        input.handle(wheel(0.5f))
+        assertEquals(PointerInput.MOUSE_DEVICE, injector.injected.single().deviceId)
+
+        // The guest's mouse names only the wheel: hovers and presses stay the injected stream's.
+        injector.guestMouse = 0x51
+        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 5f, 5f, buttons = MotionEvent.BUTTON_SECONDARY))
+        input.handle(event(PointerAction.POINTER_ACTION_UP, 5f, 5f))
+        assertTrue(injector.injected.drop(1).none { it.deviceId == 0x51 })
+    }
+
     private fun touch(action: PointerAction, pointerId: Int, x: Float, y: Float) =
         event(action, x, y, tool = PointerTool.POINTER_TOOL_TOUCH, pointerId = pointerId, pressure = 1f)
 

@@ -2,7 +2,10 @@ package io.github.thisisthepy.dsa.agent.platform
 
 import android.content.Context
 import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -26,9 +29,44 @@ import java.lang.reflect.Method
  * places, so each event would need the pointer's position on the guest kept in step with
  * the host's. Injection takes the place, the source, the tool and the buttons of each event
  * as they are.
+ *
+ * The wheel's device is the one input device that is no injection: the guest's mouse, which
+ * the control daemon makes on uinput at boot ([GUEST_MOUSE]). Its ID is read once here and
+ * again only when the framework says an input device was added, changed or removed, on the
+ * main thread's looper, so nothing is asked per event.
  */
-class AndroidInputInjector(context: Context) : InputInjector {
+class AndroidInputInjector(context: Context) : InputInjector, InputManager.InputDeviceListener {
     private val inputManager: InputManager = context.getSystemService(InputManager::class.java)
+
+    /** The guest's mouse's input device ID; null while there is none. */
+    @Volatile
+    private var guestMouse: Int? = null
+
+    init {
+        inputManager.registerInputDeviceListener(this, Handler(Looper.getMainLooper()))
+        guestMouse = findGuestMouse()
+    }
+
+    /** The guest's mouse: the device of that name with the mouse source and a vertical wheel. */
+    private fun findGuestMouse(): Int? = inputManager.inputDeviceIds.firstOrNull { id ->
+        val device = inputManager.getInputDevice(id) ?: return@firstOrNull false
+        device.name == GUEST_MOUSE && device.supportsSource(InputDevice.SOURCE_MOUSE) &&
+            device.getMotionRange(MotionEvent.AXIS_VSCROLL, InputDevice.SOURCE_MOUSE) != null
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) {
+        if (guestMouse == null) guestMouse = findGuestMouse()
+    }
+
+    override fun onInputDeviceRemoved(deviceId: Int) {
+        if (guestMouse == deviceId) guestMouse = findGuestMouse()
+    }
+
+    override fun onInputDeviceChanged(deviceId: Int) {
+        if (guestMouse == null || guestMouse == deviceId) guestMouse = findGuestMouse()
+    }
+
+    override fun wheelDevice(): Int? = guestMouse
     private val injectInputEvent: Method = InputManager::class.java
         .getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
     private val setActionButton: Method? = try {
@@ -117,6 +155,9 @@ class AndroidInputInjector(context: Context) : InputInjector {
     }
 
     private companion object {
+        /** The name the control daemon gives the guest's mouse (its guest_mouse module). */
+        const val GUEST_MOUSE = "DSA mouse"
+
         // InputManager.INJECT_INPUT_EVENT_MODE_ASYNC: return once the event is queued, without
         // waiting for an app to handle it, so a slow app never holds up the next event.
         const val INJECT_INPUT_EVENT_MODE_ASYNC = 0

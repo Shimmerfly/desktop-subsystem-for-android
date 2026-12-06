@@ -73,8 +73,15 @@ fn fr5_the_wheel_turns_in_notches() {
     let delta = |value: i16| (value as u16 as usize) << 16;
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(120)), Some((0.0, 1.0)));
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(-240)), Some((0.0, -2.0)));
-    // A precise touchpad turns it by less than a notch.
+    // A precise touchpad or a high resolution wheel turns it by less than a notch, which
+    // goes as that part of a notch.
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(30)), Some((0.0, 0.25)));
+    assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(60)), Some((0.0, 0.5)));
+    assert_eq!(
+        wheel_notches(WM_MOUSEWHEEL, delta(-1)),
+        Some((0.0, -1.0 / 120.0))
+    );
+    assert_eq!(wheel_notches(WM_MOUSEHWHEEL, delta(-60)), Some((-0.5, 0.0)));
     assert_eq!(wheel_notches(WM_MOUSEHWHEEL, delta(120)), Some((1.0, 0.0)));
     assert_eq!(wheel_notches(WM_MOUSEMOVE, delta(120)), None);
 }
