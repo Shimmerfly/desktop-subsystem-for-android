@@ -6724,12 +6724,7 @@ fn open_file(
 
 /// The task of `package` that `dsa tap` presses in: its focused task, else its newest.
 pub fn tap_task<'a>(list: &'a TaskList, package: &str) -> Option<&'a Task> {
-    let mut tasks = list
-        .tasks
-        .iter()
-        .filter(|task| task.package_name == package);
-    let newest = tasks.clone().max_by_key(|task| task.task_id);
-    tasks.find(|task| task.focused).or(newest)
+    dsa_host_core::tasks::app_task(&list.tasks, package)
 }
 
 /// How long `dsa tap` holds the button down: about as long as a quick click.

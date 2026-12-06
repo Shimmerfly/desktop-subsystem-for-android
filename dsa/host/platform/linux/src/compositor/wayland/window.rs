@@ -383,6 +383,8 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
+            // The window's key map takes it (Linux's own change).
+            WindowChange::Keys { .. } => {}
         }
     }
 

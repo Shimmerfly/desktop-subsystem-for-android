@@ -101,7 +101,7 @@ use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
 use crate::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
-use crate::keys::KeyEvent;
+use crate::keys::{KeyEvent, WindowKeys};
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
     snapshot_from_wire, snapshot_to_wire, GuestMemoryReport, HostMemory, MemorySnapshot,
@@ -257,6 +257,15 @@ pub trait UserAndroid: Send + Sync {
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
     /// this Android.
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
+    /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
+    /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
+    /// the window manager watches them. An Android that cannot says so.
+    fn window_keys(&self, keys: &WindowKeys) -> Result<(), TaskRequestError> {
+        let _ = keys;
+        Err(TaskRequestError::Failed(
+            "this Android cannot press keys in its windows".into(),
+        ))
+    }
     /// The last report of how this Android uses its memory, if it has sent one since it
     /// started.
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
@@ -1071,6 +1080,10 @@ impl UserAndroid for Session {
     }
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
         Session::captured(self, event).map_err(request_error)
+    }
+    fn window_keys(&self, keys: &WindowKeys) -> Result<(), TaskRequestError> {
+        Session::window_keys(self, keys);
+        Ok(())
     }
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
@@ -2034,6 +2047,11 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
         TaskEvent::PointerCapture { task_id, captured } => {
             Event::PointerCapture(types::PointerCapture { task_id, captured })
         }
+        TaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+        }),
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -2073,6 +2091,11 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             task_id: capture.task_id,
             captured: capture.captured,
         },
+        Event::WindowKeys(keys) => TaskEvent::WindowKeys(WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+        }),
     })
 }
 
@@ -2096,7 +2119,8 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
             | TaskEvent::ImeCursor { .. }
             | TaskEvent::ImeEditor { .. }
             | TaskEvent::PinShortcut(_)
-            | TaskEvent::PointerCapture { .. } => {}
+            | TaskEvent::PointerCapture { .. }
+            | TaskEvent::WindowKeys(_) => {}
         }
     }
     tasks
@@ -7020,6 +7044,7 @@ impl HostApiService {
             Some(request::Body::SetKeyMap(set)) => {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
+            Some(request::Body::PressKeys(press)) => self.press_keys(peer, press),
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -7203,6 +7228,7 @@ impl HostApiService {
                         | request::Body::SetKeyMap(_)
                         | request::Body::WatchKeyMaps(_)
                         | request::Body::WatchGamepadList(_)
+                        | request::Body::PressKeys(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())

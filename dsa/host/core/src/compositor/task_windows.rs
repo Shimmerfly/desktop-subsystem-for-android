@@ -89,6 +89,14 @@ pub enum WindowChange {
     /// motion ([`crate::pointer_lock`]). Comes with every change, and after the window's
     /// [`WindowChange::Open`] for a task that holds it already.
     PointerCapture { task_id: i32, captured: bool },
+    /// Keys `dsa key` presses in the window (`down`), or releases: the window runs them through
+    /// its app's key map as the keyboard's keys
+    /// ([`crate::key_map_windows::KeyMapWindows::press_keys`]), without activating itself.
+    Keys {
+        task_id: i32,
+        key_codes: Vec<u32>,
+        down: bool,
+    },
     /// The tone the app asked its status bar's icons to take, which the window's caption
     /// buttons take, or `None` when the app expressed nothing and the window reads the tone
     /// from the pixels under its band ([`super::caption::shown_tone`]). Comes with every
@@ -1425,6 +1433,15 @@ impl TaskWindows {
             }
             // The window manager asks the user about it apart from the windows.
             TaskEvent::PinShortcut(_) => Vec::new(),
+            // Only a window that is open takes them; nothing of them is kept.
+            TaskEvent::WindowKeys(keys) if self.has_window(keys.task_id) => {
+                vec![WindowChange::Keys {
+                    task_id: keys.task_id,
+                    key_codes: keys.key_codes.clone(),
+                    down: keys.down,
+                }]
+            }
+            TaskEvent::WindowKeys(_) => Vec::new(),
         }
     }
 
@@ -2604,6 +2621,30 @@ mod tests {
             windows.apply(&described),
             vec![WindowChange::ImeEditor { task_id: 1, editor }]
         );
+    }
+
+    #[test]
+    fn fr44_dsa_keys_reach_an_open_window_of_the_task_only() {
+        let mut windows = TaskWindows::new();
+        let keys = |down| {
+            TaskEvent::WindowKeys(crate::keys::WindowKeys {
+                task_id: 1,
+                key_codes: vec![crate::keys::keycode::SPACE],
+                down,
+            })
+        };
+        assert!(windows.apply(&keys(true)).is_empty(), "no window yet");
+        windows.apply(&updated(1, "Game"));
+        assert_eq!(
+            windows.apply(&keys(true)),
+            vec![WindowChange::Keys {
+                task_id: 1,
+                key_codes: vec![crate::keys::keycode::SPACE],
+                down: true,
+            }]
+        );
+        windows.user_closed(1);
+        assert!(windows.apply(&keys(false)).is_empty(), "the window closed");
     }
 
     #[test]

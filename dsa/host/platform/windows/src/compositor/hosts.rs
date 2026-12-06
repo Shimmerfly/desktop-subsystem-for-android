@@ -1967,6 +1967,7 @@ impl Manager {
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
                         | ToHost::PointerCapture { .. }
+                        | ToHost::Keys { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }

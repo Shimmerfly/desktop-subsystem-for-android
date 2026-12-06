@@ -21,7 +21,13 @@ use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
 use crate::games::GameSettings;
 use crate::key_map::{self, KeyMap};
+use crate::keys::{keycode, WindowKeys, MAX_PRESSED_KEYS};
+use crate::session::SessionState;
+use crate::tasks::{app_task, Task, TaskEvent, TaskRequestError};
 use types::ErrorCode;
+
+/// The longest package name a request may name: Android allows no longer.
+const MAX_PACKAGE_NAME: usize = 255;
 
 /// The controllers the Games page lists, and whether a window manager of the user reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +178,107 @@ impl HostApiService {
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
         })
+    }
+
+    /// Answers PressKeys (`dsa key`): hands the keys to the window of the app's task that holds
+    /// the focus in Android, else its newest, holds them for the time asked, releases them, and
+    /// answers once they are released. The window runs them through the app's key map without
+    /// taking the desktop's focus. An app with no task has no open window, and is refused at
+    /// once with the reason.
+    pub(super) fn press_keys(&self, peer: &Peer, press: types::PressKeys) -> response::Body {
+        let package = press.package_name;
+        if package.is_empty() || package.len() > MAX_PACKAGE_NAME {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!("{package:?} does not name an app"),
+            );
+        }
+        let mut seen = Vec::with_capacity(press.key_codes.len());
+        for code in &press.key_codes {
+            if *code == 0 || *code > keycode::MAX {
+                return error(
+                    ErrorCode::InvalidSetting,
+                    format!(
+                        "key code {code} is not one Android has (1 to {})",
+                        keycode::MAX
+                    ),
+                );
+            }
+            if seen.contains(code) {
+                return error(
+                    ErrorCode::InvalidSetting,
+                    format!("key code {code} is named twice; a key is pressed once"),
+                );
+            }
+            seen.push(*code);
+        }
+        if seen.is_empty() || seen.len() > MAX_PRESSED_KEYS {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!(
+                    "{} keys are named; press 1 to {MAX_PRESSED_KEYS} keys together",
+                    seen.len()
+                ),
+            );
+        }
+        let android = match self.androids.android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let tasks: Vec<Task> = android
+            .watch_tasks()
+            .map(|watch| watch.current)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|event| match event {
+                TaskEvent::Updated(task) if !task.is_overlay() => Some(task),
+                _ => None,
+            })
+            .collect();
+        let Some(task_id) = app_task(&tasks, &package).map(|task| task.task_id) else {
+            return match android.state() {
+                SessionState::Stopped | SessionState::Stopping => error(
+                    ErrorCode::NotRunning,
+                    format!(
+                        "Android is not running, so {package} has no open window; \
+                         dsa launch {package} opens one"
+                    ),
+                ),
+                _ => error(
+                    ErrorCode::NoWindow,
+                    format!("{package} has no open window; dsa launch {package} opens one"),
+                ),
+            };
+        };
+        let keys = WindowKeys {
+            task_id,
+            key_codes: seen,
+            down: true,
+        };
+        let refused = |why: TaskRequestError| match why {
+            TaskRequestError::NotRunning(why) => error(ErrorCode::NotRunning, why),
+            TaskRequestError::Failed(why) => error(ErrorCode::Unavailable, why),
+        };
+        if let Err(why) = android.window_keys(&keys) {
+            return refused(why);
+        }
+        // The hold is the time the caller asked the keys to stay down; the release always
+        // follows it, even when the caller has gone meanwhile, so no key stays held.
+        std::thread::sleep(Duration::from_millis(u64::from(press.hold_ms)));
+        let released = WindowKeys {
+            down: false,
+            ..keys
+        };
+        if let Err(why) = android.window_keys(&released) {
+            return refused(why);
+        }
+        eprintln!(
+            "local API: {} pressed {} key(s) in task {task_id} of {package} for {} ms",
+            peer.user,
+            released.key_codes.len(),
+            press.hold_ms
+        );
+        response::Body::Done(types::Done {})
     }
 
     /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
@@ -465,6 +572,30 @@ impl HostApiClient {
                 connection: self.connection,
             },
         ))
+    }
+
+    /// Presses `key_codes` (the guest's key codes) together in a window of `package`, as the
+    /// keyboard would there, holds them for `hold_ms` and releases them (`dsa key`). Returns
+    /// once they are released; an app with no open window is refused with the reason.
+    pub fn press_keys(
+        &mut self,
+        package: &str,
+        key_codes: &[u32],
+        hold_ms: u32,
+    ) -> Result<(), ClientError> {
+        let body = request::Body::PressKeys(types::PressKeys {
+            package_name: package.to_string(),
+            key_codes: key_codes.to_vec(),
+            hold_ms,
+        });
+        // The answer comes once the keys are released, after the hold.
+        let wait = self.timeout + Duration::from_millis(u64::from(hold_ms));
+        match self.exchange(body, wait)? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the keys were pressed".into(),
+            )),
+        }
     }
 
     /// Replaces the caller's key map for one app, and returns every map as it is then.

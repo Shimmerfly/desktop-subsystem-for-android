@@ -367,6 +367,15 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 captured,
             },
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+            } => WindowChange::Keys {
+                task_id: window(task_id),
+                key_codes,
+                down,
+            },
             WindowChange::CaptionTone { task_id, tone } => WindowChange::CaptionTone {
                 task_id: window(task_id),
                 tone,

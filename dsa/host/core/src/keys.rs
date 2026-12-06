@@ -271,6 +271,17 @@ pub fn parse_key_names(words: &[&str]) -> Result<Vec<u32>, String> {
     Ok(codes)
 }
 
+/// Keys `dsa key` presses together in a task's window (`down`), or releases, on their way from
+/// the service to the window, which runs them through its app's key map
+/// ([`crate::key_map_windows::KeyMapWindows::press_keys`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WindowKeys {
+    pub task_id: i32,
+    /// The guest's key codes, in the order they go down; they come up in the reverse order.
+    pub key_codes: Vec<u32>,
+    pub down: bool,
+}
+
 /// The key events of `key_codes` pressed together in their order (`down`), or released in the
 /// reverse order, for task `task_id` at `time_ms` of the host's clock: each carries the
 /// modifiers among them held at that moment, as a keyboard's would.

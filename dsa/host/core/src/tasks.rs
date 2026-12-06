@@ -337,6 +337,18 @@ pub struct PinShortcutRequest {
     pub shortcut: AppShortcut,
 }
 
+/// The task of `package` that input meant for the app as a whole goes to (`dsa tap`,
+/// `dsa key`): the one that holds the input focus in the guest, else the newest, whose ID is
+/// the highest. `None` when the app has no task.
+pub fn app_task<'a>(tasks: impl IntoIterator<Item = &'a Task>, package: &str) -> Option<&'a Task> {
+    let tasks: Vec<&Task> = tasks
+        .into_iter()
+        .filter(|task| task.package_name == package)
+        .collect();
+    let newest = tasks.iter().copied().max_by_key(|task| task.task_id);
+    tasks.iter().copied().find(|task| task.focused).or(newest)
+}
+
 /// The name an app goes by: its label without the spaces around it, or its package when it has
 /// none.
 pub fn app_name<'a>(label: &'a str, package: &'a str) -> &'a str {
@@ -405,6 +417,10 @@ pub enum TaskEvent {
     /// is part of the tasks a late watcher starts from, so a window manager that starts again
     /// knows it.
     PointerCapture { task_id: i32, captured: bool },
+    /// Keys `dsa key` presses in the task's window, or releases: the window runs them through
+    /// its app's key map as the keyboard's keys. Passed on as it comes, and not part of the
+    /// tasks a late watcher starts from.
+    WindowKeys(crate::keys::WindowKeys),
 }
 
 impl TaskEvent {
@@ -417,6 +433,7 @@ impl TaskEvent {
             | TaskEvent::ImeCursor { task_id, .. }
             | TaskEvent::ImeEditor { task_id, .. }
             | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            TaskEvent::WindowKeys(keys) => Some(keys.task_id),
             TaskEvent::App(_) | TaskEvent::Installed(_) | TaskEvent::PinShortcut(_) => None,
         }
     }
@@ -919,6 +936,10 @@ impl TaskTable {
             }
             // Passed on as it comes; nothing of it is kept.
             TaskEvent::PinShortcut(request) => !request.package_name.is_empty(),
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::WindowKeys(keys) => {
+                self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
+            }
         }
     }
 
@@ -1613,6 +1634,36 @@ mod tests {
         table.apply(&TaskEvent::Removed { task_id: 7 });
         table.apply(&TaskEvent::Updated(task(7, "Notes")));
         assert!(table.apply(&cursor(6)), "a new task's cursor is news");
+    }
+
+    #[test]
+    fn fr44_dsa_key_goes_to_the_apps_focused_task_else_its_newest() {
+        let mut other = task(3, "Other");
+        other.package_name = "com.example.other".into();
+        let tasks = vec![task(5, "Old"), task(9, "New"), other];
+        assert_eq!(app_task(&tasks, "com.example").map(|t| t.task_id), Some(9));
+        let mut focused = tasks.clone();
+        focused[0].focused = true;
+        assert_eq!(
+            app_task(&focused, "com.example").map(|t| t.task_id),
+            Some(5)
+        );
+        assert!(app_task(&tasks, "com.example.none").is_none());
+    }
+
+    #[test]
+    fn fr44_window_keys_pass_on_for_a_task_and_are_never_kept() {
+        let mut table = TaskTable::new();
+        let keys = TaskEvent::WindowKeys(crate::keys::WindowKeys {
+            task_id: 7,
+            key_codes: vec![crate::keys::keycode::SPACE],
+            down: true,
+        });
+        assert!(!table.apply(&keys), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&keys));
+        assert!(table.apply(&keys), "each press is passed on");
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
     }
 
     #[test]

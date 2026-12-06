@@ -166,7 +166,7 @@ use crate::guest_log::{
 };
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
 use crate::input::{CaptureInput, PointerAction, PointerEvent};
-use crate::keys::KeyEvent;
+use crate::keys::{KeyEvent, WindowKeys};
 use crate::language;
 use crate::links::{self, LinkGate};
 use crate::location::{LocationEvent, LocationHub, Wanted};
@@ -4787,6 +4787,15 @@ impl Session {
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(Body::KeyEvent(event.to_control())),
         }))
+    }
+
+    /// Hands keys `dsa key` presses (or releases) to the window of their task, through the
+    /// watches of the tasks: the window manager passes them to the window, which runs them
+    /// through its app's key map and sends the guest what comes of them. Keys for a task the
+    /// guest does not have go nowhere.
+    pub fn window_keys(&self, keys: &WindowKeys) {
+        self.shared
+            .publish_task(TaskEvent::WindowKeys(keys.clone()));
     }
 
     /// Passes text composed or committed in a task's window to the guest. Needs an active

@@ -2848,6 +2848,8 @@ impl Ui {
                             }
                         }
                     }
+                    // The window's key map takes it (Windows' own change).
+                    ToHost::Keys { .. } => {}
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}

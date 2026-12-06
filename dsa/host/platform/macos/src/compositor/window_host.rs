@@ -630,6 +630,8 @@ fn handle(message: ToHost) {
                 crate::input::view::pointer_capture(view, captured);
             }
         }
+        // The window's key map takes it (macOS's own change).
+        ToHost::Keys { .. } => {}
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}

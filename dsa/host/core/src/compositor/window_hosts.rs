@@ -132,6 +132,13 @@ pub enum ToHost {
         task_id: i32,
         captured: bool,
     },
+    /// Keys `dsa key` presses in the window (`down`), or releases, which the window runs through
+    /// its app's key map as the keyboard's keys, without activating itself.
+    Keys {
+        task_id: i32,
+        key_codes: Vec<u32>,
+        down: bool,
+    },
     /// The tone of the window's caption buttons, which follows the app's status bar; `None`
     /// when the app expressed nothing, so the window reads it from the pixels under its band.
     /// On the wire, `None` is the tone left unspecified.
@@ -271,6 +278,7 @@ impl ToHost {
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
             | ToHost::PointerCapture { task_id, .. }
+            | ToHost::Keys { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
             | ToHost::Mode { task_id, .. }
             | ToHost::CaptionMode { task_id, .. }
@@ -722,6 +730,15 @@ impl WindowHosts {
                     captured: *captured,
                 })
             }
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+            } => self.forward(ToHost::Keys {
+                task_id: *task_id,
+                key_codes: key_codes.clone(),
+                down: *down,
+            }),
             WindowChange::CaptionTone { task_id, tone } => self.forward(ToHost::CaptionTone {
                 task_id: *task_id,
                 tone: *tone,
@@ -1255,6 +1272,15 @@ pub fn to_wire(message: &ToHost) -> Body {
                 captured,
             })
         }
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+        } => Body::PressWindowKeys(dsa_protocol::window_host::types::PressWindowKeys {
+            task_id,
+            key_codes,
+            down,
+        }),
         ToHost::ShownTask {
             task_id,
             shown_task_id,
@@ -1415,6 +1441,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
             task_id: set.task_id,
             captured: set.captured,
+        },
+        Body::PressWindowKeys(keys) => ToHost::Keys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
         },
         Body::SetShownTask(set) => ToHost::ShownTask {
             task_id: set.task_id,
@@ -2268,6 +2299,11 @@ mod tests {
             ToHost::PointerCapture {
                 task_id: 11,
                 captured: false,
+            },
+            ToHost::Keys {
+                task_id: 11,
+                key_codes: vec![crate::keys::keycode::CTRL_LEFT, crate::keys::keycode::A],
+                down: true,
             },
             ToHost::ShownTask {
                 task_id: 12,
