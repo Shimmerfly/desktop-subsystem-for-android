@@ -51,6 +51,32 @@ fn main() {
     // Tabs never occur in a path or a linker flag the list holds.
     println!("cargo:link_args={}", args.join("\t"));
     println!("cargo:archive={}", archive.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // The platform crate links dsa-gfx for the macOS the archive was built for; rustc's
+        // own default (11.0 on arm64) is older, and the linker then warns on every object.
+        let Some(target) = macos_deployment_target(&text) else {
+            panic!(
+                "{} does not say which macOS the archive was built for: build it again with \
+                 dsa/graphics/host/build-macos.sh",
+                list.display()
+            );
+        };
+        println!("cargo:macos_deployment_target={target}");
+    }
+}
+
+/// The line on which the macOS renderer's list says which macOS its archive was built for.
+const MACOS_TARGET_LINE: &str = "# macos-deployment-target ";
+
+/// The macOS the archive was built for, as its list says.
+fn macos_deployment_target(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix(MACOS_TARGET_LINE.trim_end()))
+        .map(str::trim)
+        .filter(|target| {
+            !target.is_empty() && target.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
 }
 
 /// The linker arguments of the renderer's link list: one a line, blank lines and comments

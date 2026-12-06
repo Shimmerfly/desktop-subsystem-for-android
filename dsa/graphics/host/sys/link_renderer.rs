@@ -24,5 +24,11 @@ fn link_renderer() -> bool {
         println!("cargo:rustc-link-arg-bin=dsa-gfx={arg}");
         println!("cargo:rustc-link-arg-tests={arg}");
     }
+    if let Ok(target) = std::env::var("DEP_DSA_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET") {
+        // rustc links for MACOSX_DEPLOYMENT_TARGET, or its own older default without it: the
+        // crate's programs are linked for the macOS the archive was built for, the one the
+        // app declares, whatever the environment of the cargo command says.
+        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}");
+    }
     true
 }

@@ -516,6 +516,19 @@ class LinkListTests(unittest.TestCase):
         self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")', cmake)
         self.assertIn("dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)", cmake)
 
+    def test_pr3_the_archive_and_dsa_gfx_are_built_for_the_macos_the_app_declares(self):
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        # Read before project(), which takes it, and written into the list.
+        self.assertLess(cmake.index("LSMinimumSystemVersion"), cmake.index("project(host_gfxstream"))
+        self.assertIn("# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}", cmake)
+        sys_dir = HERE / "sys"
+        build = (sys_dir / "build.rs").read_text(encoding="utf-8")
+        self.assertIn('"# macos-deployment-target "', build)
+        self.assertIn("cargo:macos_deployment_target={target}", build)
+        rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
+        self.assertIn("DEP_DSA_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET", rule)
+        self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", rule)
+
     def test_pr3_the_build_script_refuses_a_line_with_several_flags(self):
         build = (HERE / "sys" / "build.rs").read_text(encoding="utf-8")
         self.assertIn("line.starts_with('-') && line.contains(char::is_whitespace)", build)

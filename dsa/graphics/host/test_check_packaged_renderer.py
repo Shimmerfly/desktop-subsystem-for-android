@@ -66,15 +66,28 @@ def elf_with_needed(names: list, marker: bool) -> bytes:
     return bytes(data)
 
 
-def macho_with_dylibs(names: list, marker: bool) -> bytes:
-    """A 64-bit Mach-O file that loads `names`."""
+def packed_version(text: str) -> int:
+    major, minor, patch = check.version_parts(text)
+    return major << 16 | minor << 8 | patch
+
+
+def macho_with_dylibs(names: list, marker: bool, minimum: str = None) -> bytes:
+    """A 64-bit Mach-O file that loads `names`, linked for macOS `minimum` (the app's own
+    when not given; "" for a file that says none)."""
+    if minimum is None:
+        minimum = check.app_macos_version()
     commands = b""
+    count = len(names)
+    if minimum:
+        commands += struct.pack("<IIIIII", 0x32, 24, 1, packed_version(minimum),
+                                packed_version(minimum), 0)
+        count += 1
     for name in names:
         text = name.encode() + b"\0"
         size = (24 + len(text) + 7) // 8 * 8
         commands += struct.pack("<IIIIII", 0xC, size, 24, 2, 0x10000, 0x10000)
         commands += text + b"\0" * (size - 24 - len(text))
-    header = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, len(names), len(commands),
+    header = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, count, len(commands),
                          0, 0)
     data = header + commands
     if marker:
@@ -102,6 +115,37 @@ class PackagedRendererTests(unittest.TestCase):
         self.assertEqual(check.macho_dylibs(macho_with_dylibs(["/usr/lib/libc++.1.dylib"],
                                                               False)),
                          ["/usr/lib/libc++.1.dylib"])
+
+    def test_pr3_a_macos_dsa_gfx_linked_for_another_macos_than_the_app_fails(self):
+        # rustc's own default is macOS 11.0 on arm64, older than the archive's objects, and the
+        # linker warned on every one of them.
+        name = "DSA.app/Contents/MacOS/dsa-gfx"
+        for minimum in ("11.0", "14.0", ""):
+            with self.subTest(minimum or "none"):
+                problems = check.problems_in(self.folder({
+                    name: macho_with_dylibs(["/usr/lib/libSystem.B.dylib"], True, minimum)}))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(check.app_macos_version(), problems[0])
+        self.assertEqual(check.macho_minimum_macos(macho_with_dylibs([], False, "13.0")),
+                         ["13.0.0"])
+
+    def test_pr3_the_app_and_its_helpers_declare_one_macos(self):
+        # The renderer's archive is built for the version the app's Info.plist declares
+        # (dsa/graphics/host/CMakeLists.txt reads it); every other bundle DSA makes says the same.
+        declared = check.app_macos_version()
+        macos = HERE.parents[1] / "host/platform/macos"
+        for plist in sorted((macos / "packaging").glob("*Info.plist")):
+            with self.subTest(plist.name):
+                text = plist.read_text(encoding="utf-8")
+                self.assertIn(f"<key>LSMinimumSystemVersion</key>\n\t<string>{declared}</string>",
+                              text.replace("\r\n", "\n"))
+        stubs = (macos / "src/shell/app_stubs.rs").read_text(encoding="utf-8")
+        self.assertEqual(stubs.count(f"<string>{declared}</string>"),
+                         stubs.count("<key>LSMinimumSystemVersion</key>"))
+        cmake = (HERE / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("packaging/Info.plist", cmake)
+        self.assertNotIn("CMAKE_OSX_DEPLOYMENT_TARGET=",
+                         (HERE / "build-macos.sh").read_text(encoding="utf-8"))
 
     def test_pr3_a_package_with_the_renderer_linked_into_dsa_gfx_passes(self):
         for name, program in (

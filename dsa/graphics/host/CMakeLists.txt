@@ -3,6 +3,26 @@
 
 cmake_minimum_required(VERSION 3.22)
 
+# The oldest macOS the renderer's archive is built for: the one DSA's macOS app declares
+# (LSMinimumSystemVersion). dsa-gfx is linked for the same one (the link list says it, and
+# sys/build.rs hands it to rustc), so no object in the link is newer than the program. It is
+# read before project(), which takes it; other hosts ignore it.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../host/platform/macos/packaging/Info.plist"
+    DSA_GFX_APP_PLIST)
+if(NOT DSA_GFX_APP_PLIST MATCHES
+        "<key>LSMinimumSystemVersion</key>[ \t\r\n]*<string>([0-9.]+)</string>")
+    message(FATAL_ERROR "the macOS app's Info.plist names no LSMinimumSystemVersion")
+endif()
+set(DSA_GFX_MACOS_TARGET "${CMAKE_MATCH_1}")
+if(DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL ""
+        AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL DSA_GFX_MACOS_TARGET)
+    message(FATAL_ERROR
+        "the renderer is built for macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}, but the macOS app "
+        "declares ${DSA_GFX_MACOS_TARGET}: dsa-gfx would link objects newer than itself")
+endif()
+set(CMAKE_OSX_DEPLOYMENT_TARGET "${DSA_GFX_MACOS_TARGET}" CACHE STRING
+    "The oldest macOS the renderer runs on, as the macOS app declares it" FORCE)
+
 project(host_gfxstream LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -278,9 +298,15 @@ set(DSA_GFX_ARCHIVE
 
 # What a program that links the archive must also link, one linker argument a line, in the
 # form its linker takes (dsa/graphics/host/sys/build.rs reads it).
+# On macOS its first line also says which macOS the archive was built for, which the program
+# must be linked for too.
 list(JOIN DSA_GFX_SYSTEM_LIBRARIES "\n" DSA_GFX_LINK_LINES)
+set(DSA_GFX_LINK_HEAD "")
+if(APPLE)
+    set(DSA_GFX_LINK_HEAD "# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}\n")
+endif()
 file(GENERATE OUTPUT "${DIST_DIR}/lib/dsa_gfx_backend.link"
-    CONTENT "${DSA_GFX_LINK_LINES}\n")
+    CONTENT "${DSA_GFX_LINK_HEAD}${DSA_GFX_LINK_LINES}\n")
 
 # One archive from all of them. Each tool keeps every member, also those of the same name in
 # two libraries: lib.exe (or llvm-lib) on Windows, libtool on macOS, and an ar script
