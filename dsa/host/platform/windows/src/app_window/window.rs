@@ -710,6 +710,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             setup.accessibility.clone(),
             setup.input.clone(),
             key_map_frame,
+            key_map_view_lock,
             message_window as isize,
             setup.logger.clone(),
         );
@@ -856,6 +857,17 @@ unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
     })
 }
 
+/// Locks the pointer of a task window for its key map's mouse view, or lets it go.
+///
+/// # Safety
+///
+/// `hwnd` is a task window of this thread.
+unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
+    if let Some(data) = window_data(hwnd) {
+        data.pointer.mouse_view(hwnd, on);
+    }
+}
+
 /// The registered message dsa tap sends before a press it injects through the local API.
 fn trace_press_message() -> u32 {
     thread_local! {
@@ -942,9 +954,9 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
-        // While the pointer is locked for an app's pointer capture, the mouse is the app's
-        // alone: nothing of the window's own (its title bar, its edges, a revealed band) takes
-        // it, and the pointer stays hidden.
+        // While the pointer is locked for an app's pointer capture or the key map's mouse
+        // view, the mouse is theirs alone: nothing of the window's own (its title bar, its
+        // edges, a revealed band) takes it, and the pointer stays hidden.
         if let Some(result) = data.pointer.locked_message(hwnd, message, wparam, lparam) {
             return result;
         }
@@ -1027,6 +1039,10 @@ unsafe extern "system" fn task_window_proc(
                 // A minimized window lets a pointer capture go, and holds the pointer for one
                 // again once it is shown.
                 data.pointer.minimized(hwnd, minimized);
+                // The key map's mouse view turns off with it, and its touches lift.
+                if minimized {
+                    super::key_mapping::ended(hwnd as isize, MapEnd::Minimized);
+                }
                 // A minimized window lets its swapchain go, and a restored one shows its
                 // newest frame again before the frame of its size goes up below.
                 if let Some(presenter) = data.presenter.borrow().clone() {

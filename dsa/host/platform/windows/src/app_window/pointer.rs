@@ -13,7 +13,9 @@
 //! While a pointer capture of the task's app holds the mouse, the window locks the pointer
 //! (`dsa_host_core::pointer_lock`, with the system's calls in [`super::pointer_lock`]): the
 //! mouse's own motion, buttons and wheel go to the app as a captured mouse, and none of the
-//! mouse messages go out as pointer events. Touch and pen go on as before.
+//! mouse messages go out as pointer events. Touch and pen go on as before. The key map's mouse
+//! view locks it the same way while no app holds capture; its motion then goes to the key map
+//! ([`super::key_mapping::view_motion`]), which drags a touch by it.
 //!
 //! The window is never registered for `WM_TOUCH` (`RegisterTouchWindow`). A window that is
 //! gets a finger as `WM_TOUCH` in place of pointer messages, and when it leaves `WM_TOUCH` to
@@ -359,6 +361,16 @@ impl PointerWindow {
         self.lock_step(hwnd, |lock, mapper| lock.guest_capture(captured, mapper));
     }
 
+    /// The key map's mouse view turned on or off: the pointer is locked for it while no app
+    /// holds capture, and its motion goes to the key map.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn mouse_view(&self, hwnd: HWND, on: bool) {
+        self.lock_step(hwnd, |lock, mapper| lock.mouse_view(on, mapper));
+    }
+
     /// The window became the active one, or stopped being it (`WM_ACTIVATE`).
     ///
     /// # Safety
@@ -438,6 +450,12 @@ impl PointerWindow {
             // The sender ends only when the compositor stops; input then has nowhere to go.
             let _ = self.events.send(event);
         }
+        // The app took the mouse's motion from the key map's mouse view (or the lock ended):
+        // its touch lifts. A step the key map itself asked for finds it busy, and it has
+        // already lifted the touch.
+        if step.view_lost {
+            super::key_mapping::view_lost(hwnd as isize);
+        }
     }
 
     /// What the window does with a message while the pointer is locked: the whole window is
@@ -448,10 +466,10 @@ impl PointerWindow {
     ///
     /// # Safety
     ///
-    /// `_hwnd` is the window the message is for, on this thread.
+    /// `hwnd` is the window the message is for, on this thread.
     pub unsafe fn locked_message(
         &self,
-        _hwnd: HWND,
+        hwnd: HWND,
         message: u32,
         _wparam: WPARAM,
         lparam: LPARAM,
@@ -471,12 +489,17 @@ impl PointerWindow {
                     let raw =
                         decoder.decode(report, super::pointer_lock::buttons_swapped(), screen);
                     self.raw.set(decoder);
-                    let events = match self.lock.try_borrow_mut() {
-                        Ok(mut lock) => lock.raw(raw),
-                        Err(_) => Vec::new(),
+                    let (events, view) = match self.lock.try_borrow_mut() {
+                        Ok(mut lock) => (lock.raw(raw), lock.view_motion(&raw)),
+                        Err(_) => (Vec::new(), None),
                     };
                     for event in events {
                         let _ = self.events.send(event);
+                    }
+                    // While the key map's mouse view has the mouse, its motion drags the
+                    // view's touch.
+                    if let Some((dx, dy)) = view {
+                        super::key_mapping::view_motion(hwnd as isize, dx, dy);
                     }
                 }
                 // Windows' own handling of WM_INPUT frees the report.

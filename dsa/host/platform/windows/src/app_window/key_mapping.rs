@@ -18,6 +18,10 @@
 //! through except while the editor is open, and it is destroyed when nothing shows, so it
 //! holds no memory while the user just plays.
 //!
+//! Ctrl+Shift+M turns the map's mouse view on or off: the task window then locks its pointer
+//! (`super::pointer`, the same lock an app's pointer capture takes) and hands the mouse's raw
+//! motion back here ([`view_motion`]), where it drags the view's touch.
+//!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
 
 use std::cell::RefCell;
@@ -83,6 +87,9 @@ const BUILD: &str = "dsa-app-window key map";
 /// What the window says of its task's frame, by window.
 pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 
+/// Locks a window's pointer for its mouse view (`true`), or lets it go.
+pub type ViewLock = unsafe fn(HWND, bool);
+
 /// The windows' maps on the UI thread.
 struct State {
     package: String,
@@ -93,6 +100,7 @@ struct State {
     saver: KeyMapSaver,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
+    view_lock: ViewLock,
     /// The layered window over each task window, while something shows on it.
     overlays: HashMap<isize, Overlay>,
     painter: Option<Painter>,
@@ -128,6 +136,7 @@ pub fn start(
     api: Option<ApiConnect>,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
+    view_lock: ViewLock,
     wake: isize,
     logger: Option<Arc<CompositorLogger>>,
 ) {
@@ -173,6 +182,7 @@ pub fn start(
             saver,
             events,
             frame_of,
+            view_lock,
             overlays: HashMap::new(),
             painter: None,
             logger,
@@ -260,6 +270,32 @@ pub fn ended(window: isize, why: MapEnd) {
         // SAFETY: called on the windows' thread for its windows.
         let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
         let out = state.host.ended(window, why, &frame);
+        // SAFETY: the window is live on this thread.
+        unsafe { state.apply(out) };
+    });
+}
+
+/// The mouse moved by (`dx`, `dy`) of its own counts while the window's pointer is locked for
+/// the mouse view: the view's touch drags by it.
+pub fn view_motion(window: isize, dx: f32, dy: f32) {
+    with_state(|state| {
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.view_motion(window, dx, dy, &frame);
+        // SAFETY: the window is live on this thread.
+        unsafe { state.apply(out) };
+    });
+}
+
+/// The window's pointer lock took the mouse's motion from the mouse view (an app took pointer
+/// capture): the view's touch lifts, and the view stays on.
+pub fn view_lost(window: isize) {
+    with_state(|state| {
+        let frame_of = state.frame_of;
+        // SAFETY: called on the windows' thread for its windows.
+        let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
+        let out = state.host.view_lost(window, &frame);
         // SAFETY: the window is live on this thread.
         unsafe { state.apply(out) };
     });
@@ -451,6 +487,10 @@ impl State {
         self.send(&out.input);
         if let Some(map) = out.save {
             self.saver.save(map);
+        }
+        // The touches the mouse view lifted are out first; then its pointer lock follows.
+        for (window, on) in out.view_lock {
+            (self.view_lock)(window as HWND, on);
         }
         for window in out.timers {
             self.schedule(window as HWND);
@@ -1016,7 +1056,7 @@ impl Painter {
                 };
                 target.FillEllipse(&end, &brush);
             }
-            brush.SetColor(&paint(OverlayStyle::fill(scene.editing)));
+            brush.SetColor(&paint(OverlayStyle::fill_of(mark.kind, scene.editing)));
             target.FillEllipse(&ellipse, &brush);
             let (outline, ring_width) = OverlayStyle::ring(mark.selected, mark.assigned, scale);
             brush.SetColor(&paint(outline));
