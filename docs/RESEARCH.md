@@ -4599,3 +4599,79 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 원인을 가르지 못했다(위). 다음에 같은 거절이 나오면 렌더러 로그의 한 줄에서 장치의 파이프라인 수와 드라이버의 사용량 대 예산을 본다. 사용량이 예산을 넘었으면 메모리 쪽이고, 넘지 않았는데 파이프라인이 수천이면 장치의 파이프라인 자원 쪽이다.
 - 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다.
 - 20초 주기의 원인을 코드에서 찾지 못했다.
+
+## R71. 업로드와 다시 읽기가 많은 GPU 계산이 원격 경로에서 잃는 시간: 코드로 따라간 비용 (PR-3, PR-7)
+
+**질문.** 소유자 PC(Intel Core Ultra 7 155H, Arc, 1.1.1-dev.76, Android 17)의 긱벤치 7 GPU(Vulkan)에서 DSA는 Windows의 81%였다(R68). 그림을 올리고 결과를 다시 읽는 항목(Background Blur 73%, RAW 74%, Face Tracking 75%, Horizon Detection 76%)이 가장 많이 잃고, GPU 안에서 오래 계산하는 항목(Video Filter 95%, Path Tracer 88%)은 적게 잃는다. 그림 하나를 올리고, 디스패치하고, 결과를 다시 읽는 계산 앱의 한 바퀴가 앱에서 호스트 GPU까지 어디서 시간을 쓰는지 코드로 따라가고, 근거가 서는 비용을 없앤다.
+
+**기준.** 소스만 읽었다. 이 PC에서 빌드하거나 실행하지 않았고, 설치된 DSA와 바탕 화면은 건드리지 않았다.
+
+| 자료 | 판 |
+|---|---|
+| gfxstream 호스트 `host/vulkan/VkDecoder.cpp`, `VkDecoderGlobalState.cpp`, `VkDecoderInternalStructs.h` | `d047a572`에 `dsa/graphics/patches/0001`-`0052`(0002, 0003, 0008 제외)를 `git apply --recount`로 붙인 사본 |
+| gfxstream 호스트 `host/ChannelStream.cpp`, `RenderChannelImpl.h/.cpp`, `RenderThread.cpp`(`main`의 앞부분), `renderControl_dec/renderControl_dec.cpp`, `renderControl_opcodes.h` | `d047a572`, android.googlesource.com에서 읽음(`ChannelStream.cpp`와 `RenderChannelImpl.h`는 `?format=TEXT`의 바이트 그대로) |
+| mesa 게스트 `src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp`, `VkEncoder.cpp` | `224e91e3`에 호스트 0002, 0003, 0008과 `patches/guest/mesa/0001`-`0019`를 붙인 사본 |
+| 게스트 전송 `HvSocketStream`(patches/0001, guest/gfxstream 0002), 호스트 백엔드 `dsa/graphics/host/dsa_gfx_backend.cpp`, 전송 `dsa/protocol/transport/src/stream.rs`, Windows 콜백 `dsa/host/platform/windows/src/compositor/adapter.rs` | `origin/develop` `e6f6a9a0` |
+
+줄 번호는 위 사본(패치를 붙인 뒤)의 것이다.
+
+### 한 바퀴의 길
+
+계산 앱의 한 바퀴는 이렇다: 매핑한 메모리에 입력을 쓰고(필요하면 `vkFlushMappedMemoryRanges`), 업로드, 디스패치, 다시 복사를 기록하고, 펜스를 걸어 제출하고, `vkWaitForFences`로 기다린 뒤, 출력을 무효화하고(`vkInvalidateMappedMemoryRanges`) 읽는다.
+
+1. **메모리의 자리.** 호스트 가시 `vkAllocateMemory`는 게스트에서 `askSharedMemory`(장치마다 한 번의 왕복)와 호스트의 할당(동기 왕복), 그리고 허가를 묻는 `vkGetMemoryHostAddressInfoGOOGLE`(동기 왕복)를 거친다(`ResourceTracker.cpp` 3702-3870, 2005-2074). 호스트는 렌더러가 VM과 함께 쓰는 그래픽 메모리 창에서 떼어 `VK_EXT_external_memory_host`로 들인다(`VkDecoderGlobalState.cpp` 5900-5995). 이미지 전용 할당, 가져오기 이상을 바라는 할당, 드라이버가 형식을 받지 않는 경우만 복사 경로(게스트 사본)로 간다. 할당은 처음 한 번이고 바퀴마다 드는 비용이 아니다.
+2. **업로드.** 공유 할당이면 앱이 쓴 바이트가 곧 호스트 GPU가 읽는 페이지다. 복사 경로면 제출 때 `flushShadowedMemory`(1669)가 커널이 본 쓰인 페이지만 비교해 `vkFlushMappedMemoryRanges`로 보낸다. 이 호출은 동기다(`VkEncoder.cpp` 2064-2161: 바이트를 실은 뒤 `VkResult`를 기다린다).
+3. **제출.** `vkQueueSubmitAsyncGOOGLE`로 비동기다(6012-6030). 명령 버퍼 기록(`VulkanQueueSubmitWithCommands`)과 디스크립터 갱신(`VulkanBatchedDescriptorSetUpdate`)도 제출 때 몰아 간다(R21). 호스트는 디코딩 스레드에서 `vkQueueSubmit`을 부른다(`VkDecoderGlobalState.cpp` 6645-6812).
+4. **기다림.** `vkWaitForFences`는 동기 왕복이다. 호스트는 디코딩 스레드에서 드라이버의 `vkWaitForFences`로 기다린다(8083-8152). 폴링은 없다. 게스트는 성공 뒤 복사 경로의 coherent 사본을 다시 읽는다(`ResourceTracker.cpp` 5775-5781, `invalidateShadowedMemory` 1756). 공유 할당만 있으면 다시 읽을 것이 없어 왕복도 없다. `vkGetFenceStatus`는 부를 때마다 동기 왕복이다(5693-5722). `vkQueueWaitIdle`과 `vkDeviceWaitIdle`도 동기 왕복이고, 호스트는 큐의 뮤텍스를 쥔 채 기다린다(6815-6834).
+5. **다시 읽기.** 앱의 `vkInvalidateMappedMemoryRanges`는 동기 왕복이다(`VkEncoder.cpp` 2177-2260). 공유 할당이면 호스트는 크기 0을 답하고(`VkDecoder.cpp` 2070-2074) 드라이버의 `vkInvalidateMappedMemoryRanges`만 부른다.
+6. **매핑.** `vkMapMemory`는 게스트 안에서 끝난다(왕복 없음).
+
+### 이름 붙인 비용
+
+**A. 게스트가 기다리는 호출마다 호스트 스레드 셋이 차례로 깬다.** 게스트 스트림은 호스트에서 `dsa_gfx_serve_stream`(`dsa_gfx_backend.cpp`, 바꾸기 전 619-704)을 거쳤다.
+- 들어오는 길: 창 관리자 스레드가 소켓을 읽고(Windows `stream_read_trampoline`은 `RawStreamConnection::recv`를 부르는데, 이 함수는 읽을 때마다 `setsockopt`로 시간 제한을 다시 정하고 64 KiB를 0으로 채워 할당한다, `stream.rs` 262-292), 그것을 펌프의 64 KiB 버퍼로 복사하고, `RenderChannel::Buffer`로 한 번 더 복사해 채널 큐에 넣는다(`tryWrite`). 렌더 스레드가 깨어 큐에서 꺼내 자기 읽기 버퍼로 복사한다(`ChannelStream::readRaw`).
+- 나가는 길: 렌더 스레드의 답은 `ChannelStream::commitBuffer`에서 쓰기 버퍼째 큐로 옮겨지고(다음 답은 새 버퍼를 할당한다), 두 번째 펌프 스레드(`dsa-gfx-reply`)가 깨어 꺼내 소켓에 쓴다.
+- 그래서 동기 호출 하나에 호스트에서 깨는 스레드가 셋(읽기 펌프, 렌더 스레드, 답 펌프)이고, 들어오는 바이트는 호스트에서 네 번 복사된다(64 KiB `Vec`, 펌프 버퍼, 채널 버퍼, 렌더 스레드의 읽기 버퍼). 잠든 스레드를 깨우는 비용은 Windows에서 코어가 깨어 있으면 수 µs, 깊은 유휴 상태에서 깨면 수십 µs로 본다(추정이고 재지 않았다). 하이브리드 CPU(155H)에서는 깨는 스레드가 효율 코어로 갈 수도 있다.
+- 비용의 크기(추정): 계산 앱의 한 바퀴에는 동기 왕복이 적어도 하나(펜스)이고, 비coherent 형식을 쓰면 플러시와 무효화로 둘이 더한다. 바퀴마다 호스트의 깨움이 3-9번에서 1-3번으로 준다. 복사 경로의 4 MiB 업로드는 호스트에서 4 MiB 복사 셋, 64 KiB 할당 64번, `setsockopt` 64번이 빠진다.
+
+**B. 공유 할당의 플러시와 무효화가 아무 일도 하지 않는 왕복이다.** 호스트는 게스트에 보이는 모든 형식에서 `HOST_COHERENT`를 뗀다(R42, PR91410 보고 1.1). 그래서 Arc에서 게스트가 보는 형식은 `DL`, `DL|HV`, `DL|HV|cached`, 그리고 0012가 더한 `DL|HV|cached|coherent` 쌍둥이다. 쓰기를 위해 `HOST_COHERENT`를 요구하지 않는 앱은 1번을, 다시 읽기를 위해 `HOST_CACHED`를 고르는 앱은 2번을 받고, Vulkan이 요구하는 대로 쓴 뒤 플러시하고 읽기 전에 무효화한다. 공유 할당이면 호스트는 바이트를 옮기지 않고(`VkDecoder.cpp` 1953-1958, 2070-2074), 들인 호스트 형식이 `HOST_COHERENT`면(Arc, NVIDIA, Lavapipe의 호스트 가시 형식은 모두 그렇다, R42 2의 2) 드라이버의 두 호출도 아무 일을 하지 않는다. 그래도 게스트는 그때마다 답을 기다렸다. 바퀴마다 왕복이 1-2번이다.
+
+**C. 복사 경로의 해시와 다시 읽기.** 공유 영역을 쓰지 못하는 할당(위 1)은 펜스마다 호스트가 매핑을 해시하고(`dsa_shadow_record.h`, R29), 게스트가 64 KiB 조각마다 묻는 다시 읽기 왕복이 한 번 더 든다. 공유 영역이 켜진 부팅의 일반 버퍼에는 해당하지 않는다. 이번 변경은 이 경로의 호스트 복사(A)만 줄이고 해시는 그대로 둔다.
+
+**D. `vkGetFenceStatus` 폴링.** 부를 때마다 왕복이다. 펜스의 상태를 공유 메모리에서 읽게 하면 없앨 수 있지만, 그것은 PR-7에 새 대상을 더하는 일이고, 그 범위는 소유자의 합의가 필요한 `Draft`다. 긱벤치가 펜스를 폴링하는지도 알 수 없다(`vkWaitForFences`로 기다리면 해당하지 않는다).
+
+**E. 그 밖에 본 것.** 제출 때의 `flushShadowedMemory`는 공유 할당만 있으면 잠금 하나와 할당 목록 한 바퀴뿐이다. `uploadForGpu`와 `readBackForCpu`는 gralloc 버퍼가 없으면 곧 돌아간다. 게스트 소켓(`HvSocketStream`)은 동기 호출마다 `send` 한 번과 `recv`로 기다린다. 이것은 바꿀 것이 없다.
+
+### 고친 것
+
+1. **렌더 스레드가 게스트 소켓을 스스로 읽고 답한다(A, 호스트 패치 0053, `dsa_direct_stream.h`).** `dsa_gfx_serve_stream`은 채널마다 직접 스트림(읽기와 쓰기 콜백)을 등록하고 빈 버퍼 하나로 렌더 스레드를 깨운다. `ChannelStream::readRaw`는 등록된 스트림이 있으면 소켓에서 렌더 스레드의 읽기 버퍼로 바로 읽고, `commitBuffer`는 쓰기 버퍼를 그대로 소켓에 쓴다. 펌프 스레드 둘(`dsa-gfx-reply`와 읽기 루프)이 없어지고, 부르는 스레드는 채널이 멈출 때까지 잠든다. 스트림이 끝나면(게스트가 닫음, 렌더러가 끝냄, 쓰기 실패) 렌더 스레드가 채널을 멈추고, 부르는 스레드가 스트림을 닫은 뒤 렌더 스레드가 끝나기를 기다려 콜백이 더 불리지 않게 한다. 직접 스트림이 없는 채널은 예전처럼 동작한다. Linux와 macOS 호스트의 읽기 콜백은 이미 렌더러의 버퍼로 바로 읽으므로 같은 이득을 그대로 받는다.
+2. **원시 스트림을 부르는 쪽의 버퍼로 읽는다(A, `Connection::recv_into`).** Windows의 읽기 콜백은 `RawStreamConnection::recv_into`로 렌더 스레드의 버퍼에 바로 읽는다. 읽기 시간 제한은 바뀔 때만 정한다(읽기마다 `setsockopt`가 없다). 프레임을 쓰는 연결은 이 읽기가 없고 예전처럼 받는다.
+3. **coherent 공유 할당의 플러시와 무효화는 보내지 않는다(B, 호스트 패치 0054, guest/mesa 0020, `dsa_shared_coherence.h`).** 게스트는 허가를 물을 때 오프셋 자리에 질문(`kGraphicsGrantAsksCoherence`)을 넣고, 렌더러는 들인 호스트 형식이 `HOST_COHERENT`면 오프셋의 0번 비트를 세워 답한다(허가는 64 KiB 경계에서 시작하므로 그 비트는 오프셋이 쓰지 않는다). 게스트 인코더는 앱의 플러시와 무효화에서 그런 할당의 범위를 빼고, 남는 범위가 없으면 아무것도 보내지 않는다. 다른 범위(복사 경로, 비coherent 호스트 형식)는 그대로 간다. 묻지 않는 게스트와 질문을 모르는 렌더러는 서로 오프셋만 주고받아 예전처럼 동작한다. 해제한 할당은 표에서 빠져, 같은 핸들 값이 다시 나와도 다른 메모리로 다룬다.
+
+열쇠, 소유권, 놓음 확인, 커밋 뒤에 허가를 주는 순서, 복사 경로의 대체는 바꾸지 않았다. 타이머, 폴링, 고정 지연은 없다. 쉬는 동안 깨는 것도 없다: 부르는 스레드와 렌더 스레드 모두 소켓이나 채널의 사건에서만 깬다.
+
+### 시험
+
+- `tests/direct_stream_test.cpp`(`pr3_*`): 소켓이 잘라 받는 답을 모두 쓰기, 한 번의 읽기만 하고 더 기다리지 않기, 채널마다의 스트림 찾기와 찾은 뒤 더 묻지 않기.
+- `test_direct_stream_patch.py`, `test_trim_wake_patch.py`: 0053이 채널 스트림만 바꾸고 지우는 줄이 없음, 펌프 스레드가 없음, 렌더 스레드를 깨우기 전에 등록함, 렌더 스레드가 끝난 뒤에만 등록을 지움.
+- `host/test_host_renderer.py`의 `pr3_a_call_the_guest_waits_on_wakes_one_renderer_thread`: CI의 Vulkan 장치(Lavapipe, Windows는 같은 러너의 장치)에서 실제 렌더러에 소켓 쌍으로 게스트 스트림을 하나 열고, 렌더 컨트롤 호출 2000번(`rcGetRendererVersion`, 동기 왕복), 1024x1024 RGBA(4 MiB) 업로드(`rcUpdateColorBuffer`)와 다시 읽기(`rcReadColorBuffer`) 20번씩의 시간을 재어 찍는다. 다시 읽은 바이트가 올린 것과 같은지, 그리고 읽기와 답이 한 스레드(렌더 스레드)에서만 일어나고 그것이 스트림을 맡은 스레드가 아닌지 확인한다. 답이 다시 다른 스레드를 거치게 되면 실패한다. 시간에는 시험의 Python 콜백이 들어 있으므로 렌더러 몫의 상한이다.
+- `tests/shared_coherence_test.cpp`(`pr7_*`, `pr3_*`): 묻는 게스트만 coherent 표시를 받음, 섞인 판은 오프셋만 주고받음, coherent 할당의 범위만 게스트에 남음, 해제한 할당은 잊음. 계산 앱 한 바퀴의 왕복 수 모형이 3에서 1(펜스)로 주는지 확인하고, 다시 셋이 되면 실패한다.
+- `test_shared_coherence_patch.py`: 0054가 질문을 받은 게스트에만 표시를 주고, 0020이 매핑 전에 오프셋을 되돌리고, 두 호출 모두에서 잠금 전에 범위를 거르는지.
+- `dsa/protocol/transport/tests/stream.rs`의 `pr3_a_raw_stream_reads_into_the_callers_buffer_with_one_call_a_read`, `pr3_a_framed_connection_has_no_raw_read`.
+
+### 긱벤치 7 항목에 기대하는 것
+
+- 변경 1과 2(호스트 깨움과 복사)는 동기 호출이 많은 항목을 움직인다. 그림을 올리고 결과를 다시 읽는 Background Blur, RAW, Face Tracking, Horizon Detection, 그리고 Super Resolution, Photo Filter, Particle Physics가 대상이다. 한 바퀴가 짧을수록(작은 그림, 많은 디스패치) 비중이 크다. GPU 안에서 오래 계산하는 Path Tracer, Fluid Simulation, Feature Matching, Video Filter는 거의 움직이지 않을 것으로 본다.
+- 변경 3은 비coherent 형식(`HOST_CACHED`로 다시 읽기, `HOST_COHERENT`를 요구하지 않는 업로드)을 쓰는 항목에서만 움직인다. 긱벤치가 어떤 형식을 고르는지는 알 수 없다.
+- 바퀴마다의 GPU 일과 펜스 기다림은 남는다. 손실 19% 가운데 얼마가 왕복인지는 재지 않았으므로, 이 변경 뒤의 점수로 판단한다.
+
+### 확인하지 못한 것
+
+- C++(헤더, 패치 0053과 0054, guest/mesa 0020, 백엔드)의 컴파일과 시험. 이 PC에는 수단이 없고 CI가 처음 돌린다. 0053과 0054, 0020은 위 사본에 적용되는 것까지 확인했다. `RenderThread::waitForFinished`가 공개 멤버인지는 `RenderChannelImpl`의 소멸자가 그것을 부르는 것에서 끌어낸 것이다.
+- 측정값. 위 Lavapipe 시험이 찍는 왕복과 처리량은 CI의 Graphics test에서 처음 나온다.
+- 소유자 PC의 1.1.1-dev.76 부팅에서 긱벤치의 호스트 가시 메모리가 공유 영역에 있었는지. logcat의 `host-visible memory is mapped from`(공유) 또는 `host-visible memory is copied through the stream`(복사) 줄과 렌더러 로그의 `graphics memory:` 줄로 확인한다. 복사였다면 C의 해시가 손실의 큰 몫일 수 있다.
+- 긱벤치가 펜스를 폴링하는지, 어떤 메모리 형식을 고르는지.
+
+### 결정
+
+SPEC과 INTENT는 바꾸지 않았다. D(펜스 상태를 공유 메모리로 읽기)는 PR-7의 다음 대상으로 소유자에게 묻는다.
