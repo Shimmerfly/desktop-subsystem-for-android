@@ -2395,6 +2395,63 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("(allow dsa_channeld uhid_device (chr_file (ioctl read write open getattr)))", policy)
         self.assertIn("group system readproc uhid", (repo / "dsa/guest/image/dsa-channeld.rc").read_text())
 
+    def test_fr5_captured_mouse_events_come_from_the_guests_mouse(self):
+        # Framework patch 0025 (services.jar) keeps the guest's mouse as the device of the
+        # captured mouse events the agent injects while a window holds pointer capture, as 0021
+        # does for the wheel and 0023 for the keys, whose lines it stacks on. The image takes
+        # services.jar from the framework build, which applies every patch of its release. Each
+        # release's case: the names the patch uses, read at the frameworks/base commits the
+        # images are built from (16: 45034f06, 17: 94b4c163), and those it takes from 0021 and
+        # 0023 of the same release.
+        names = {"InputManagerService.getInputDevice(int)", "InputDevice.SOURCE_MOUSE",
+                 "InputDevice.SOURCE_MOUSE_RELATIVE", "InputDevice.isVirtual()",
+                 "InputDevice.supportsSource(int)", "InputEvent.isFromSource(int)",
+                 "WindowManagerPolicy.FLAG_FILTERED", "WindowManagerPolicy.FLAG_INTERACTIVE",
+                 "WindowManagerPolicy.FLAG_PASS_TO_USER", "android.view.Display"}
+        declared = {16: names, 17: names}
+        uses = {
+            "InputManagerService.getInputDevice(int)": "getInputDevice(motion.getDeviceId())",
+            "InputDevice.SOURCE_MOUSE": "device.supportsSource(InputDevice.SOURCE_MOUSE)",
+            "InputDevice.SOURCE_MOUSE_RELATIVE": "motion.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
+            "InputDevice.isVirtual()": "device.isVirtual()",
+            "InputDevice.supportsSource(int)": "device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
+            "InputEvent.isFromSource(int)": "motion.isFromSource(",
+            "WindowManagerPolicy.FLAG_FILTERED": "WindowManagerPolicy.FLAG_FILTERED",
+            "WindowManagerPolicy.FLAG_INTERACTIVE": "WindowManagerPolicy.FLAG_INTERACTIVE",
+            "WindowManagerPolicy.FLAG_PASS_TO_USER": "WindowManagerPolicy.FLAG_PASS_TO_USER",
+            "android.view.Display": "Display.INVALID_DISPLAY",
+        }
+        repo = make_image.REPO
+        supported = json.loads((repo / "dsa/android-versions.json").read_text())
+        base = repo / "dsa/guest/framework/patches/frameworks/base"
+        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
+        self.assertIn('SERVICES_JAR: ["services"]', (repo / "dsa/guest/framework/framework_lock.py").read_text())
+        for major in supported["supported_majors"]:
+            with self.subTest(android=major):
+                self.assertIn(major, declared)
+                (captured,) = (base / f"android{major}").glob("0025-*.patch")
+                (keys,) = (base / f"android{major}").glob("0023-*.patch")
+                (wheel,) = (base / f"android{major}").glob("0021-keep-*.patch")
+                text = captured.read_text().replace("\r\n", "\n")
+                self.assertIn("+++ b/services/core/java/com/android/server/input/InputManagerService.java", text)
+                for name, written in uses.items():
+                    self.assertIn(name, declared[major])
+                    self.assertIn(written, text, name)
+                # The interactivity it reads is kept by 0021, and the helper it calls added by 0023.
+                self.assertIn("private volatile int[] mDsaNonInteractiveDisplays", wheel.read_text())
+                self.assertIn("private boolean dsaDisplayInteractive(int displayId) {", keys.read_text())
+                self.assertIn("dsaDisplayInteractive(displayId)", text)
+        # The device the patch keeps is the one the daemon makes and the agent names.
+        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text()
+        agent = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+                 "AndroidInputInjector.kt").read_text()
+        capture = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/input/"
+                   "PointerCapture.kt").read_text()
+        name = re.search(r'pub const NAME: &str = "([^"]+)";', daemon).group(1)
+        self.assertIn(f'const val GUEST_MOUSE = "{name}"', agent)
+        self.assertIn("InputDevice.SOURCE_MOUSE_RELATIVE", agent)
+        self.assertIn("deviceId = injector.mouseDevice()", capture)
+
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

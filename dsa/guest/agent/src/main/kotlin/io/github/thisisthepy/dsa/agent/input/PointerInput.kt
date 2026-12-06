@@ -79,10 +79,10 @@ interface InputInjector {
 
     /**
      * The input device ID of the guest's mouse, a real mouse with wheel axes that the wheel's
-     * scrolls name as their device, so an app's MotionEvent.getDevice() finds a mouse with a
-     * wheel; null while the guest has none.
+     * scrolls and every captured mouse event name as their device, so an app's
+     * MotionEvent.getDevice() finds a mouse, as on Android; null while the guest has none.
      */
-    fun wheelDevice(): Int? = null
+    fun mouseDevice(): Int? = null
 
     /**
      * The input device ID of the guest's keyboard, a physical alphabetic keyboard that every
@@ -137,7 +137,7 @@ fun interface KeyMapTouchscreen {
  *   they never touch what is under the pointer.
  * - The wheel is ACTION_SCROLL with AXIS_VSCROLL and AXIS_HSCROLL at the mouse's position, in
  *   notches and the parts of a notch the host gives (half a notch is 0.5), never gathered into
- *   whole notches. It names the guest's mouse ([InputInjector.wheelDevice]) as its device.
+ *   whole notches. It names the guest's mouse ([InputInjector.mouseDevice]) as its device.
  * - Fingers are SOURCE_TOUCHSCREEN, and a pen is SOURCE_STYLUS. Every finger that is down
  *   goes in each event of the touch: the second finger is ACTION_POINTER_DOWN, a move carries
  *   them all, and lifting all but the last is ACTION_POINTER_UP.
@@ -401,7 +401,7 @@ class PointerInput(
         action = action,
         source = InputDevice.SOURCE_MOUSE,
         // The wheel comes from the guest's mouse; the rest is the injected stream's.
-        deviceId = if (action == MotionEvent.ACTION_SCROLL) injector.wheelDevice() ?: MOUSE_DEVICE else MOUSE_DEVICE,
+        deviceId = if (action == MotionEvent.ACTION_SCROLL) injector.mouseDevice() ?: MOUSE_DEVICE else MOUSE_DEVICE,
         downTime = if (mouse.down) mouse.downTime else injector.now(),
         buttonState = buttons,
         actionButton = actionButton,

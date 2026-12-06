@@ -70,7 +70,10 @@ fun interface CaptureListener {
  *   A move is ACTION_MOVE, with or without a button; then each button released is
  *   ACTION_BUTTON_RELEASE, the first of the primary, secondary and middle buttons to go down is
  *   ACTION_DOWN and the last to go up ACTION_UP, each button pressed is ACTION_BUTTON_PRESS, and
- *   the wheel is ACTION_SCROLL with AXIS_VSCROLL and AXIS_HSCROLL. The back and forward buttons
+ *   the wheel is ACTION_SCROLL with AXIS_VSCROLL and AXIS_HSCROLL. Each names the guest's mouse
+ *   ([InputInjector.mouseDevice]) as its device, as a real mouse's captured events name it, so the
+ *   app's MotionEvent.getDevice() is that mouse, which the reader lists with
+ *   SOURCE_MOUSE_RELATIVE and the relative axes while capture is held. The back and forward buttons
  *   are also Back and Forward keys, as the reader makes them. The framework hands these events
  *   to the capturing view's onCapturedPointerEvent. A CapturedPointer for a task that does not
  *   hold capture is dropped.
@@ -270,7 +273,7 @@ class PointerCapture(
         val motion = InjectedMotion(
             action = action,
             source = InputDevice.SOURCE_MOUSE_RELATIVE,
-            deviceId = injector.wheelDevice() ?: 0,
+            deviceId = injector.mouseDevice() ?: PointerInput.MOUSE_DEVICE,
             downTime = downTime,
             buttonState = buttonState,
             actionButton = actionButton,

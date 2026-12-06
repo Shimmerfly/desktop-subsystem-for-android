@@ -108,6 +108,22 @@ class PointerCaptureTest {
     }
 
     @Test
+    fun fr5_captured_events_come_from_the_guests_mouse() {
+        // On Android a captured event comes from the mouse's input device, which games read
+        // (getDevice(), its sources and its motion ranges): every captured event names the
+        // guest's mouse, its motion, its buttons and its wheel alike.
+        injector.guestMouse = 0x51
+        capture.changed(game, true, 10123)
+        capture.handle(captured(dx = 3f, dy = -2f))
+        capture.handle(captured(buttons = MotionEvent.BUTTON_PRIMARY))
+        capture.handle(captured(buttons = 0))
+        capture.handle(captured(scrollY = 0.5f))
+        assertTrue(injector.injected.size >= 5)
+        assertEquals(setOf(0x51), injector.injected.map { it.deviceId }.toSet())
+        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_MOUSE_RELATIVE })
+    }
+
+    @Test
     fun fr5_captured_buttons_go_down_and_up_as_the_input_reader_reports_them() {
         capture.changed(game, true, 10123)
         // The primary button goes down with a move, the secondary joins, both go up.

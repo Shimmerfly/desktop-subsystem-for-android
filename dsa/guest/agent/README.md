@@ -541,7 +541,8 @@ dropped.
 Injection rather than a uinput device: a uinput device needs `/dev/uinput` opened by a
 process the SELinux policy allows, which an app is not, and a mouse there reports movement,
 not places. Injection takes each event's place, source, tool and buttons as they are. The
-guest's mouse on uinput only names the wheel's device; its events are still injected.
+guest's mouse on uinput only names the device of the wheel and of a captured mouse; its events
+are still injected.
 
 ## Pointer capture
 
@@ -561,6 +562,12 @@ game does to turn its view with the mouse (`input/PointerCapture.kt`).
   the pointer's place, `ACTION_MOVE`, `ACTION_DOWN`, `ACTION_UP`, `ACTION_BUTTON_PRESS`,
   `ACTION_BUTTON_RELEASE` and `ACTION_SCROLL` in the reader's order. The framework hands them to
   the view's `onCapturedPointerEvent`. A captured event for a task without capture is dropped.
+- Each captured event names the guest's mouse ("DSA mouse") as its device, as a real mouse's
+  captured events do, and the framework's input manager keeps that device for it (framework
+  patch 0025). So `MotionEvent.getDevice()` is that mouse, which the input reader lists with
+  `SOURCE_MOUSE_RELATIVE` and the ranges of `AXIS_RELATIVE_X` and `AXIS_RELATIVE_Y` while a
+  window holds capture, and with `SOURCE_MOUSE` otherwise; the agent knows it as the same
+  device either way.
 - When the window loses the focus, is minimized or closes, the host lets the capture go. The
   agent ends it as Android does when a window loses the focus
   (`InputManager.requestPointerCapture` with `UNCAPTURED`), so the app is told

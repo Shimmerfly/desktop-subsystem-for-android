@@ -64,11 +64,12 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
             device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
     }
 
-    /** The guest's mouse: the device of that name with the mouse source and a vertical wheel. */
+    /** The guest's mouse ([isGuestMouse]). */
     private fun findGuestMouse(): Int? = inputManager.inputDeviceIds.firstOrNull { id ->
         val device = inputManager.getInputDevice(id) ?: return@firstOrNull false
-        device.name == GUEST_MOUSE && device.supportsSource(InputDevice.SOURCE_MOUSE) &&
-            device.getMotionRange(MotionEvent.AXIS_VSCROLL, InputDevice.SOURCE_MOUSE) != null
+        isGuestMouse(device.name, device.sources) { source ->
+            device.getMotionRange(MotionEvent.AXIS_VSCROLL, source) != null
+        }
     }
 
     override fun onInputDeviceAdded(deviceId: Int) {
@@ -86,7 +87,7 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
         if (guestKeyboard == null || guestKeyboard == deviceId) guestKeyboard = findGuestKeyboard()
     }
 
-    override fun wheelDevice(): Int? = guestMouse
+    override fun mouseDevice(): Int? = guestMouse
 
     override fun keyboardDevice(): Int? = guestKeyboard
     private val injectInputEvent: Method = InputManager::class.java
@@ -178,9 +179,24 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
         null
     }
 
-    private companion object {
+    companion object {
         /** The name the control daemon gives the guest's mouse (its guest_mouse module). */
         const val GUEST_MOUSE = "DSA mouse"
+
+        /**
+         * Whether a device named [name] with [sources] is the guest's mouse: the device of that
+         * name that is a mouse with a vertical wheel ([hasWheel] of the mouse's source). The
+         * input reader lists a mouse with SOURCE_MOUSE, and with SOURCE_MOUSE_RELATIVE and its
+         * ranges under that source while a window holds pointer capture. It says the device
+         * changed each time, and the mouse is the same device all the while: its captured events
+         * name it too.
+         */
+        fun isGuestMouse(name: String, sources: Int, hasWheel: (source: Int) -> Boolean): Boolean {
+            if (name != GUEST_MOUSE) return false
+            return listOf(InputDevice.SOURCE_MOUSE, InputDevice.SOURCE_MOUSE_RELATIVE).any { source ->
+                sources and source == source && hasWheel(source)
+            }
+        }
 
         /** The name the control daemon gives the guest's keyboard (its guest_keyboard module). */
         const val GUEST_KEYBOARD = "DSA keyboard"

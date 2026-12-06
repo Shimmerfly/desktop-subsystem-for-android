@@ -500,7 +500,7 @@ class FakeInjector : InputInjector {
     /** The guest's mouse's input device ID, as the framework lists it; null for none. */
     var guestMouse: Int? = null
 
-    override fun wheelDevice(): Int? = guestMouse
+    override fun mouseDevice(): Int? = guestMouse
 
     /** The guest's keyboard's input device ID, as the framework lists it; null for none. */
     var guestKeyboard: Int? = null
