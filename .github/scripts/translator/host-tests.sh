@@ -11,9 +11,15 @@ set -euo pipefail
 top="$(cd "$1" && pwd)"
 mkdir -p "$2"
 report="$(cd "$2" && pwd)"
-binary="$(find "$top/out/host" -type f -name berberis_arm64_host_tests -perm -u+x -print -quit)"
-if [[ -z "$binary" ]]; then
-  echo "the build made no berberis_arm64_host_tests" >&2
+# The tests read their data files (the decoder corpus, the undefined baseline, the tier
+# table) from the directory the binary runs from, and Soong installs those files only
+# beside the installed test, nativetest64/<name>/. The build also leaves an unstripped
+# copy under symbols/nativetest64/<name>/ with no data beside it, so the binary is named
+# by its installed path rather than found: a search returns whichever copy the
+# directory order lists first, and the symbols copy fails every test that reads data.
+binary="$top/out/host/linux-x86/nativetest64/berberis_arm64_host_tests/berberis_arm64_host_tests"
+if [[ ! -x "$binary" ]]; then
+  echo "the build installed no berberis_arm64_host_tests at $binary" >&2
   exit 1
 fi
 echo "running $binary"
