@@ -70,7 +70,7 @@ data class InstallToCheck(
 class InstallVerification(
     private val port: InstallPolicyPort,
     private val send: (Envelope) -> Boolean,
-    private val connected: () -> Boolean,
+    private val hostConnected: () -> Boolean,
     private val log: Log,
 ) {
     private var nextId = 1L
@@ -79,7 +79,7 @@ class InstallVerification(
     /** Asks the host about [install], or decides it alone while the host cannot be asked. */
     fun check(install: InstallToCheck) {
         val id = nextId++
-        if (connected() && send(envelopeOf(id, install))) {
+        if (hostConnected() && send(envelopeOf(id, install))) {
             pending[id] = install
             return
         }

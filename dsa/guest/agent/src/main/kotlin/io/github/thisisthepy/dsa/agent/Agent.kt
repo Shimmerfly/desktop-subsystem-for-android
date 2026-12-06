@@ -488,7 +488,7 @@ class Agent(
     private val installVerification = io.github.thisisthepy.dsa.agent.install.InstallVerification(
         port = installPolicy,
         send = { channel.send(it.toByteArray()) },
-        connected = { channel.connected },
+        hostConnected = { channel.connected },
         log = log,
     )
 
