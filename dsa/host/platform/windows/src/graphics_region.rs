@@ -277,6 +277,19 @@ mod system {
     /// name that is still open (a renderer kept a view of it) is refused rather than taken: its
     /// pages are not this boot's.
     pub fn create_section(name: &str, sddl: &str, length: u64) -> io::Result<Section> {
+        let (section, existed) = create_or_open_section(name, sddl, length)?;
+        if existed {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a section named {name} is still open from before"),
+            ));
+        }
+        Ok(section)
+    }
+
+    /// [`create_section`], taking a section of that name that is still open as it is, and
+    /// saying so.
+    fn create_or_open_section(name: &str, sddl: &str, length: u64) -> io::Result<(Section, bool)> {
         let sddl_w = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
@@ -316,14 +329,7 @@ mod system {
         if handle.is_null() {
             return Err(error);
         }
-        let section = Section(handle);
-        if existed {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("a section named {name} is still open from before"),
-            ));
-        }
-        Ok(section)
+        Ok((Section(handle), existed))
     }
 
     /// This process's view of a whole section, unmapped when dropped.
@@ -395,11 +401,22 @@ mod system {
     impl GraphicsSections {
         /// Makes the first unit's section of `region`, which `sddl` admits, committed whole
         /// (576 KiB, for as long as the VM runs), and writes the table's header with a new id.
-        /// Fails, and the boot goes without graphics memory, when a section of that name is
-        /// still open from a boot before or the system will not commit it.
+        /// Fails, and the boot goes without graphics memory, when the system will not commit
+        /// it.
         pub fn create(region: &GraphicsRegion, sddl: &str) -> io::Result<GraphicsSections> {
-            let first_unit = create_section(&region.grants_section, sddl, TABLE_UNIT_BYTES)?;
+            // The renderer keeps the views of the boots before for as long as it runs, so the
+            // first unit of the last boot's table is still open when Android starts again. It
+            // is taken as it is, as the shared memory regions are: cleared whole, then given the
+            // new boot's header, so no entry or slot of that boot reaches this one, and the
+            // renderer finds the new id and takes the table over.
+            let (first_unit, existed) =
+                create_or_open_section(&region.grants_section, sddl, TABLE_UNIT_BYTES)?;
             let view = SectionMemory::map(&first_unit, TABLE_UNIT_BYTES)?;
+            if existed {
+                // SAFETY: the whole view, committed (a section of this name is committed at
+                // least this far in either layout); the VM it was made for is gone.
+                unsafe { std::ptr::write_bytes(view.as_ptr(), 0, view.len()) };
+            }
             let id = new_region_id();
             // SAFETY: the table's part of the view, committed; nothing else maps it yet.
             let table =
