@@ -899,6 +899,157 @@ class PointerInputTest {
         assertEquals(3, keyMapDevice.given.count { it.second == KeyMapTouchscreen.UP })
     }
 
+    /** The display's frames, which the test runs one at a time. */
+    private class FakeFrames : FrameSource {
+        private val waiting = mutableListOf<(Long) -> Unit>()
+        var asked = 0
+
+        override fun next(onFrame: (frameTimeNanos: Long) -> Unit) {
+            asked++
+            waiting += onFrame
+        }
+
+        /** Whether a frame is asked for and not run yet. */
+        val wanted: Boolean get() = waiting.isNotEmpty()
+
+        /** Runs the frame whose vsync was at [vsyncNanos] (just now, unless said). */
+        fun frame(vsyncNanos: Long = System.nanoTime() + 1) {
+            val due = waiting.toList()
+            waiting.clear()
+            due.forEach { it(vsyncNanos) }
+        }
+    }
+
+    private val frames = FakeFrames()
+    private val paced = PointerInput(injector, { bounds[it] }, log, keyMapDevice, frames)
+
+    @Test
+    fun fr44_a_tap_releases_after_the_app_has_the_press() {
+        val first = PointerInput.KEY_MAP_POINTERS
+        // The host sends the tap's press and lift together.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f))
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        assertTrue("the press waits on the display's next frame", frames.wanted)
+
+        // A frame whose vsync came before the press was written is not one the app had it in.
+        frames.frame(vsyncNanos = 0L)
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        // The app takes the press in its next frame; the lift is not in that frame.
+        frames.frame()
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        // The frame after it: the lift goes, at the tap's point.
+        frames.frame()
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN, first to KeyMapTouchscreen.UP), keyMapDevice.given)
+        assertEquals(110f to 70f, keyMapDevice.at.last())
+
+        // The next press waits for the app to have the lift in turn, then nothing is asked for.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        assertEquals(2, keyMapDevice.given.size)
+        frames.frame()
+        frames.frame()
+        assertEquals(first to KeyMapTouchscreen.DOWN, keyMapDevice.given.last())
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f))
+        frames.frame()
+        frames.frame()
+        assertEquals(first to KeyMapTouchscreen.UP, keyMapDevice.given.last())
+        frames.frame()
+        frames.frame()
+        assertTrue("nothing waits, so no frame is asked for", !frames.wanted)
+        assertTrue(injector.injected.isEmpty())
+    }
+
+    @Test
+    fun fr44_a_joysticks_move_comes_after_the_app_has_the_press() {
+        val first = PointerInput.KEY_MAP_POINTERS
+        // The joystick lands on its centre and moves, in one call of the host's.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_MOVE, 0, 40f, 20f))
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        frames.frame()
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        frames.frame()
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN, first to KeyMapTouchscreen.MOVE), keyMapDevice.given)
+        assertEquals(140f to 70f, keyMapDevice.at.last())
+        assertTrue("a move starts no wait", !frames.wanted)
+        // Once the app has the press, the joystick's moves and its lift go at once.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_MOVE, 0, 10f, 50f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 50f))
+        assertEquals(
+            listOf(KeyMapTouchscreen.DOWN, KeyMapTouchscreen.MOVE, KeyMapTouchscreen.MOVE, KeyMapTouchscreen.UP),
+            keyMapDevice.given.map { it.second },
+        )
+    }
+
+    @Test
+    fun fr44_a_waiting_contact_holds_up_no_other() {
+        val first = PointerInput.KEY_MAP_POINTERS
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f))
+        // A hold's press and the mouse go while the tap's lift waits.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 30f, 40f))
+        paced.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN, first + 1 to KeyMapTouchscreen.DOWN), keyMapDevice.given)
+        assertEquals(listOf(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE), actions())
+        // One frame is asked for both.
+        assertEquals(1, frames.asked)
+        frames.frame()
+        frames.frame()
+        assertEquals(first to KeyMapTouchscreen.UP, keyMapDevice.given.last())
+    }
+
+    @Test
+    fun fr44_taps_faster_than_the_app_reads_are_kept_to_one_waiting_tap() {
+        val first = PointerInput.KEY_MAP_POINTERS
+        // A repeat taps ten times before the display shows a frame.
+        repeat(10) {
+            paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+            paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 0, 10f, 20f))
+        }
+        repeat(20) { frames.frame() }
+        // The first tap, then one tap for the nine the app could not have told apart.
+        assertEquals(
+            listOf(KeyMapTouchscreen.DOWN, KeyMapTouchscreen.UP, KeyMapTouchscreen.DOWN, KeyMapTouchscreen.UP),
+            keyMapDevice.given.map { it.second },
+        )
+        assertTrue(keyMapDevice.given.all { it.first == first })
+        assertTrue(!frames.wanted)
+        // Moves that wait in a row are one move, to the newest place.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 20f))
+        for (step in 1..50) paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_MOVE, 1, 10f + step, 20f))
+        frames.frame()
+        frames.frame()
+        assertEquals(listOf(KeyMapTouchscreen.DOWN, KeyMapTouchscreen.MOVE), keyMapDevice.given.takeLast(2).map { it.second })
+        assertEquals(160f to 70f, keyMapDevice.at.last())
+    }
+
+    @Test
+    fun fr44_a_cancel_or_an_ended_task_leaves_nothing_held_back() {
+        val first = PointerInput.KEY_MAP_POINTERS
+        // A cancel goes at once and takes the waiting move with it.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_MOVE, 0, 40f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_CANCEL, 0, 40f, 20f))
+        assertEquals(listOf(first to KeyMapTouchscreen.DOWN, first to KeyMapTouchscreen.CANCEL), keyMapDevice.given)
+        // A task that ends while a tap's lift and the next press wait: the touch is called
+        // off, and the press that waited never goes.
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_UP, 1, 10f, 20f))
+        paced.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 20f))
+        paced.retainTasks(emptySet())
+        repeat(6) { frames.frame() }
+        assertEquals(
+            listOf(
+                first to KeyMapTouchscreen.DOWN,
+                first to KeyMapTouchscreen.CANCEL,
+                first + 1 to KeyMapTouchscreen.DOWN,
+                first + 1 to KeyMapTouchscreen.CANCEL,
+            ),
+            keyMapDevice.given,
+        )
+        assertTrue(!frames.wanted)
+    }
+
     @Test
     fun fr44_a_window_that_goes_away_cancels_the_key_map_touches_on_it() {
         mapped.handle(keyMapTouch(PointerAction.POINTER_ACTION_DOWN, 0, 10f, 20f, taskId = 7))

@@ -86,6 +86,7 @@ class AgentApplication : Application() {
             shortcuts = AndroidShortcuts(this, log),
             memory = AndroidMemorySource(this),
             inputScheduler = HandlerScheduler(input.looper),
+            inputFrames = AndroidFrames(AndroidLog),
             inputTrace = InputTrace(log, enabled = traced),
             frameTrace = frameTrace,
             touchSounds = AndroidTouchSounds(this),

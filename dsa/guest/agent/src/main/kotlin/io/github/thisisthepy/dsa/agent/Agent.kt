@@ -196,6 +196,11 @@ class Agent(
     private val shortcuts: ShortcutSource = ShortcutSource.NONE,
     memory: MemorySource? = null,
     private val inputScheduler: Scheduler = scheduler,
+    /**
+     * The display's frames on [inputScheduler]'s thread, which pace the key map's touches so
+     * an app has each press in a frame before its lift; null sends them at once.
+     */
+    inputFrames: io.github.thisisthepy.dsa.agent.input.FrameSource? = null,
     private val inputTrace: InputTrace = InputTrace(log),
     private val frameTrace: FrameStatsTrace? = null,
     private val touchSounds: TouchSounds = TouchSounds.NONE,
@@ -332,6 +337,7 @@ class Agent(
         { taskId -> taskBounds[taskId] },
         log,
         keyMapTouchscreen,
+        inputFrames,
     ) { taskId, keyCode, down ->
         // Keys belong to the scheduler's thread.
         scheduler.post {
