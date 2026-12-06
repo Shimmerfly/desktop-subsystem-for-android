@@ -152,11 +152,12 @@ pub fn section_kb(role: HostRole, process: &ProcessInfo, section_committed_kb: u
     }
 }
 
-/// The names of the sections the VM of `user_sid` shares: the graphics data region, its
-/// grants table and the video pictures.
-pub fn section_names(user_sid: &str) -> [String; 3] {
+/// The names of the sections the VM of `user_sid` shares under fixed names: the graphics
+/// memory's first unit of its grants table and release slots, and the video pictures. The
+/// pieces of the graphics memory and the table's further units have names of their own and are
+/// counted apart (`crate::graphics_device::backed_bytes`).
+pub fn section_names(user_sid: &str) -> [String; 2] {
     [
-        crate::graphics_region::data_section_name(user_sid),
         crate::graphics_region::grants_section_name(user_sid),
         crate::picture_region::section_name(user_sid),
     ]
@@ -204,7 +205,8 @@ impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
                 let committed = section_names(user)
                     .iter()
                     .map(|name| system::section_committed_kb(name))
-                    .sum();
+                    .sum::<u64>()
+                    + crate::graphics_device::backed_bytes(user) / 1024;
                 select(&list, user, vm_id, committed)
             }
             Err(error) => {

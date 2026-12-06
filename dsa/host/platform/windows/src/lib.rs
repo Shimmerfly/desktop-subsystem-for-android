@@ -105,6 +105,8 @@ pub mod disk_return;
 pub mod dns_resolver;
 #[cfg(windows)]
 pub mod file_share;
+#[cfg(windows)]
+pub mod graphics_device;
 pub mod graphics_region;
 #[cfg(windows)]
 pub mod guest_communication_services;

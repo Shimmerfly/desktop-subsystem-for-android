@@ -1577,6 +1577,13 @@ impl Manager {
                 ));
                 self.windows.window_held(task_id, held);
             }
+            // How large the window may turn on its monitor, for the size Android is told in
+            // advance for an activity of the other orientation.
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::MenuChosen { task_id, action } => {
                 let window = self.resets.window_of(task_id);
                 match self.hosts.menu_chosen(window, action) {
@@ -1963,6 +1970,7 @@ impl Manager {
                         | ToHost::AppIcon { .. }
                         | ToHost::AppMedia { .. }
                         | ToHost::Resize { .. }
+                        | ToHost::Turn { .. }
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }

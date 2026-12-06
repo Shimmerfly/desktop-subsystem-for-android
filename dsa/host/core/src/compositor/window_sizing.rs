@@ -308,6 +308,35 @@ pub fn maximized_outer(work: (i32, i32), frame: (i32, i32)) -> (i32, i32) {
     ((work.0 + frame.0).max(1), (work.1 + frame.1).max(1))
 }
 
+/// Where a window goes when it turns to the orientation its task's top activity declares, or
+/// back from it: `old` is its outer rectangle now, `client` the client area it turns to, `frame`
+/// what its frame adds around the client area (width, height), and `area` its monitor's work
+/// area. Rectangles are (x, y, width, height), all in one unit and one direction of y.
+///
+/// The client area keeps its shape and shrinks only as far as the window must to fit in the
+/// work area. The window keeps its centre, and moves only as far as an edge would leave the
+/// work area. Returns the outer rectangle and the client area it holds.
+pub fn turned_rect(
+    old: (i32, i32, i32, i32),
+    client: (u32, u32),
+    frame: (i32, i32),
+    area: (i32, i32, i32, i32),
+) -> ((i32, i32, i32, i32), (u32, u32)) {
+    let room = (
+        (area.2 - frame.0).max(1) as u32,
+        (area.3 - frame.1).max(1) as u32,
+    );
+    let client = super::task_windows::fit_within(client, room);
+    let outer = (client.0 as i32 + frame.0, client.1 as i32 + frame.1);
+    let place = |old_start: i32, old_length: i32, length: i32, start: i32, room: i32| {
+        let centred = old_start + old_length / 2 - length / 2;
+        centred.min(start + room - length).max(start)
+    };
+    let x = place(old.0, old.2, outer.0, area.0, area.2);
+    let y = place(old.1, old.3, outer.1, area.1, area.3);
+    ((x, y, outer.0, outer.1), client)
+}
+
 /// What the window system is doing with a window when a size is proposed for it, as far as
 /// whose size it is goes ([`size_is_held`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -797,6 +826,22 @@ impl WindowSizing {
     /// task's size ([`tick`](Self::tick)).
     pub fn set_held(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// Whether the window keeps the size the desktop gave it: it is maximised, snapped or full
+    /// screen ([`set_held`](Self::set_held)).
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the user is dragging the window now.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// The window's client size, as it last reported it or was last given.
+    pub fn view(&self) -> (u32, u32) {
+        self.view
     }
 
     /// Asks the guest for `size` from `now`: a new size, which a window that keeps its size
@@ -1758,6 +1803,33 @@ pub mod vectors {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr30_a_turned_window_keeps_its_centre_within_the_work_area() {
+        // A portrait window of 671 x 1197 with 16 x 8 of frame, in the middle of a 2560 x 1400
+        // work area: it turns about its centre.
+        let old = (937, 97, 687, 1205);
+        let ((x, y, width, height), client) =
+            super::turned_rect(old, (1197, 671), (16, 8), (0, 0, 2560, 1400));
+        assert_eq!(client, (1197, 671));
+        assert_eq!((width, height), (1213, 679));
+        assert_eq!(x + width / 2, old.0 + old.2 / 2);
+        assert_eq!(y + height / 2, old.1 + old.3 / 2);
+        // Near the left edge, it moves right only as far as the work area needs.
+        let ((x, _, _, _), _) = super::turned_rect(
+            (10, 97, 687, 1205),
+            (1197, 671),
+            (16, 8),
+            (0, 0, 2560, 1400),
+        );
+        assert_eq!(x, 0);
+        // A work area too small for the turned window: it shrinks with its shape kept, and fits.
+        let ((x, y, width, height), client) =
+            super::turned_rect(old, (1197, 671), (16, 8), (0, 0, 1016, 1400));
+        assert_eq!(client, (1000, 561));
+        assert_eq!((x, width), (0, 1016));
+        assert!(y >= 0 && y + height <= 1400);
+    }
+
     use super::*;
     use crate::tasks::Bounds;
 

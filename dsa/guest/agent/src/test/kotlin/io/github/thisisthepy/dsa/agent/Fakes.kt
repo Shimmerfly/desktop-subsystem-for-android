@@ -212,6 +212,17 @@ class FakePinRequest(
 }
 
 class FakeActions : TaskActions {
+    /** Whether the framework can give a task its turned size, and each size it was given. */
+    var turnSizes: Boolean = false
+    val turned = mutableListOf<Triple<Int, Int, Int>>()
+
+    override fun turnSizeSupported(): Boolean = turnSizes
+
+    override fun setTurnSize(taskId: Int, width: Int, height: Int): Boolean {
+        turned += Triple(taskId, width, height)
+        return true
+    }
+
     /** Each change of windowing mode asked for: the task, and its freeform bounds (null for fullscreen). */
     val windowing = mutableListOf<Pair<Int, TaskBounds?>>()
 

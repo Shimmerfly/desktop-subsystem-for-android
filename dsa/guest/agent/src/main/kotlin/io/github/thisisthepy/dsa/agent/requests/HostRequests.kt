@@ -146,6 +146,36 @@ interface TaskActions {
     fun setKeepFocus(packages: Set<String>): Boolean = false
 
     /**
+     * Whether the framework can give a task a size while the activity on top of it finishes,
+     * before the activity below resumes ([setReturnSize]). Only an image whose framework carries
+     * that change can. False when it cannot, or this cannot tell.
+     */
+    fun returnSizeSupported(): Boolean = false
+
+    /**
+     * Tells the framework the size task [taskId] returns to, [width] x [height] pixels, when the
+     * activity on top of it now finishes; 0 by 0 takes that activity's size away. The framework
+     * gives the task the size before the activity below resumes. False when the framework has
+     * no such change or refused.
+     */
+    fun setReturnSize(taskId: Int, width: Int, height: Int): Boolean = false
+
+    /**
+     * Whether the framework can give a task a size when an activity of another fixed
+     * orientation starts on it, before that activity is first laid out ([setTurnSize]). Only an
+     * image whose framework carries that change can. False when it cannot, or this cannot tell.
+     */
+    fun turnSizeSupported(): Boolean = false
+
+    /**
+     * Tells the framework the size task [taskId] takes, [width] x [height] pixels, when an
+     * activity that declares a fixed orientation the task's size does not have starts on it; 0
+     * by 0 takes it away. The framework gives the task the size before the activity is first
+     * laid out. False when the framework has no such change or refused.
+     */
+    fun setTurnSize(taskId: Int, width: Int, height: Int): Boolean = false
+
+    /**
      * Whether the framework can draw one app overlay window at another density than its app's
      * ([setOverlayDensity]). Only an image whose framework carries that change can. False when
      * it cannot, or this cannot tell.
@@ -245,6 +275,18 @@ sealed interface RequestResult {
     data class FullScreen(val taskId: Int, val inWindow: Boolean) : RequestResult
 
     /**
+     * The size the task returns to when the activity on top of it now finishes, [width] x
+     * [height] pixels; 0 by 0 for none.
+     */
+    data class ReturnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
+
+    /**
+     * The size the task takes when an activity of another fixed orientation starts on it,
+     * [width] x [height] pixels; 0 by 0 for none.
+     */
+    data class TurnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
+
+    /**
      * The apps whose tasks start below the title bar, as the host's user chose for each, and
      * the apps that keep their focus while another app's window has it ([keepFocus], "keep
      * game focus").
@@ -323,6 +365,12 @@ class HostRequests(
                     RequestResult.SizeRefused(it.taskId, "the host was never told about this task")
                 }
             }
+            Envelope.BodyCase.SET_TASK_RETURN_SIZE -> envelope.setTaskReturnSize.let {
+                returnSize(it.taskId, it.width, it.height)
+            }
+            Envelope.BodyCase.SET_TASK_TURN_SIZE -> envelope.setTaskTurnSize.let {
+                turnSize(it.taskId, it.width, it.height)
+            }
             Envelope.BodyCase.BODY_NOT_SET, null -> RequestResult.Malformed("the frame carries no message")
             else -> RequestResult.NotForTheAgent(envelope.bodyCase)
         }
@@ -386,6 +434,22 @@ class HostRequests(
             RequestResult.Malformed("ResizeTask asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
         !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
         else -> RequestResult.Resize(taskId, Size(width, height), live)
+    }
+
+    // 0 by 0 takes the size away. The lengths are unsigned on the wire.
+    private fun returnSize(taskId: Int, width: Int, height: Int): RequestResult = when {
+        (width == 0) != (height == 0) || width < 0 || height < 0 || width > MAX_LENGTH || height > MAX_LENGTH ->
+            RequestResult.Malformed("SetTaskReturnSize asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
+        !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
+        else -> RequestResult.ReturnSize(taskId, width, height)
+    }
+
+    // 0 by 0 takes the size away. The lengths are unsigned on the wire.
+    private fun turnSize(taskId: Int, width: Int, height: Int): RequestResult = when {
+        (width == 0) != (height == 0) || width < 0 || height < 0 || width > MAX_LENGTH || height > MAX_LENGTH ->
+            RequestResult.Malformed("SetTaskTurnSize asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
+        !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
+        else -> RequestResult.TurnSize(taskId, width, height)
     }
 
     private fun density(taskId: Int, densityDpi: Int, forced: Boolean): RequestResult = when {

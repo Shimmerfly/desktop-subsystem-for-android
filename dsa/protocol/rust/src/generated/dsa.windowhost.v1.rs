@@ -86,6 +86,8 @@ pub struct SetTitle {
     pub title: ::prost::alloc::string::String,
 }
 /// Window manager to window host: Android resized the task; the window's client area follows.
+/// With `turn`, the window turns instead to the orientation its task's top activity declares, or
+/// back from it: it takes the size with its centre kept, within its monitor's work area.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetSize {
     #[prost(int32, tag = "1")]
@@ -94,6 +96,8 @@ pub struct SetSize {
     pub width: u32,
     #[prost(uint32, tag = "3")]
     pub height: u32,
+    #[prost(bool, tag = "4")]
+    pub turn: bool,
 }
 /// Window manager to window host: the task ended; close its window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -282,6 +286,21 @@ pub struct WindowHeld {
     pub task_id: i32,
     #[prost(bool, tag = "2")]
     pub held: bool,
+}
+/// Window host to window manager: the largest client area the task's window can have within its
+/// monitor's work area, with its frame around it, in client pixels. Sent when the window opens
+/// and whenever that changes: a move to another monitor, a change of scale or of the work area.
+/// A window that turns to the orientation its task's top activity declares takes no more than
+/// this, so the size Android is told in advance for such a turn is the size the window takes. A
+/// window host that cannot know its monitor's work area does not send it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowRoom {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Window host to window manager: the task's window draws its title bar over the top
 /// `height` client pixels, where the app's content continues underneath. Sent when the window
@@ -659,7 +678,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -739,6 +758,8 @@ pub mod envelope {
         SurfaceAnswer(super::SurfaceAnswer),
         #[prost(message, tag = "69")]
         WindowHeld(super::WindowHeld),
+        #[prost(message, tag = "70")]
+        WindowRoom(super::WindowRoom),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

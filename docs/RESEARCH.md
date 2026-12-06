@@ -4496,6 +4496,65 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - DSA 결과를 긱벤치 서버에 올리지 않아, 화면에서 옮긴 값만 있다.
 - 측정은 한 번씩이다. 편차는 재지 않았다.
 
+## R69. 그래픽 공유 메모리를 쓰는 만큼 늘리고 줄이기: Windows가 허락하는 것 (PR-7, NFR-1, NFR-2)
+
+**질문.** 2026-12-06 소유자 결정(PR-7 그래픽 경로의 "메모리" 항목)은 그래픽 메모리 영역에 고정 상한을 두지 않고, 앱이 놓은 조각의 물리 페이지와 커밋을 VM이 도는 동안 호스트에 돌려주라고 한다. 그런데 R42 "측정: 섹션의 이름과 커밋"의 4에서 본 대로 페이지 파일 기반 섹션의 뷰는 `VirtualFree(MEM_DECOMMIT)`을 거절하고, 커밋은 섹션이 닫힐 때만 돌아온다. HCS `SharedMemory` 영역의 게스트 주소 범위도 VM을 만들 때 정해진다. 실행 중인 VM에 메모리를 붙이고 떼는 길이 Windows에 있는가, 있다면 무엇으로 하는가.
+
+**기준.** 문서와 소스만 읽었다(2026-12-06). 이 PC에서 빌드하거나 VM을 띄우지 않았다. 읽은 것:
+
+| 자료 | 어디서 | 본 것 |
+|---|---|---|
+| HCS 스키마 참조 `SchemaReference.md` | MicrosoftDocs/Virtualization-Documentation, `virtualization/api/hcs` | `ModifySettingRequest`(`ResourcePath`, `RequestType` Add/Remove/Update, `Settings`), `FlexibleIoDevice`(`EmulatorId`, `HostingModel`, `Configuration`, 2.1), `FlexibleIoDeviceHostingModel`(`Internal`, `External`), `VirtualMachineMemory`의 `HighMmioBaseInMB`, `HighMmioGapInMB`(2.3) |
+| HDV API 참조 `Reference/hdv/*.md` | 같은 저장소 | `HdvInitializeDeviceHost`, `HdvCreateDeviceInstance`, `HdvCreateSectionBackedMmioRange`, `HdvDestroySectionBackedMmioRange`, `HDV_PCI_DEVICE_INTERFACE`, `HdvPciDeviceGetDetails`(`ProbedBars`), `HdvPciReadInterceptedMemory` |
+| hcsshim `internal/hcs/resourcepaths/virtualmachine.go` | microsoft/hcsshim `main` | `SharedMemoryRegionResourcePath = "VirtualMachine/Devices/SharedMemory/Regions"`, `FlexibleIovResourceFormat = "VirtualMachine/Devices/FlexibleIov/%s"`. 앞의 것은 정의만 있고 저장소 어디서도 쓰지 않는다(코드 검색) |
+| WSL `src/windows/common/DeviceHostProxy.{h,cpp}` | microsoft/WSL `master` | virtio-fs, virtio-net, virtio-pmem 장치를 `FlexibleIov`(`ExternalRestricted`)로 붙이고, 장치 호스트의 `CreateSectionBackedMmioRange`, `DestroySectionBackedMmioRange` 요청을 VM 작업자의 `IVmFiovGuestMmioMappings`로 넘긴다. 장치 제거는 "best effort since not all versions of Windows support it"라고 적혀 있다 |
+| Win32 DevNotes `ivmfiovguestmmiomappings-*.md` | MicrosoftDocs/win32 | 같은 두 호출이 FlexibleIov 장치의 BAR에 섹션을 붙이고 뗀다 |
+| jlagedo/hyperv-virtiofs `docs/hotplug-spike.md`, `docs/hdv-proxy-abi.md` | GitHub, 2026-06-02 결론 | 실행 중인 VM에 `FlexibleIov` 장치를 `HcsModifyComputeSystem` Add로 더하는 것은 된다. Remove는 그 Windows 판에서 `ERROR_NOT_SUPPORTED`다. 한 VM에 장치 호스트는 하나만 등록된다(둘째는 `0xC0370030`). 게스트에서 장치는 VMBus의 가상 PCI(`hv_vmbus`, `pci-hyperv`)로 보인다 |
+| rderaison/bromure `win/gpu/spike/hdv-spike.c`, `make-doc.py`, `WINDOWS_BROWSER_PLAN.md` | GitHub | 배포되는 Windows 제품이 같은 방식을 쓴다: 문서에 `Devices.FlexibleIov.{instance}: {EmulatorId, HostingModel: "External"}`, `HcsCreateComputeSystem`과 시작 사이에 `HdvInitializeDeviceHost`(VM마다 한 번)와 `HdvCreateDeviceInstance`, 게스트는 `pci-hyperv`로 장치를 본다. `ExternalRestricted`는 Initialize가 실패하고 `Internal`은 등록된 COM 에뮬레이터를 요구한다고 적었다 |
+| windows-sys 0.61 `Win32::System::Hypervisor` | crates.io 원본 | Hdv 함수가 `vmdevicehost.dll`에 있고, `HdvMmioMappingFlagWriteable = 1`, `HdvMmioMappingFlagNone = 0`이다 |
+| DSA 커널 설정 | `dsa/kernel/dxg.config`, `build.sh` | x86_64와 arm64 빌드 모두에 `CONFIG_PCI_HYPERV=y`가 이미 있다(dxg 조각) |
+
+### 찾은 것
+
+1. 섹션의 커밋은 섹션이 닫혀야 돌아온다. R42에서 잰 대로 뷰의 `MEM_DECOMMIT`은 거절되고 `DiscardVirtualMemory`는 물리 페이지만 돌려준다. 그래서 섹션 하나를 영역으로 쓰는 한, 커밋은 그 섹션이 닫히는 VM 정지까지 최고 수위로 남는다. 커밋을 돌려주려면 조각마다 섹션이 따로 있어야 하고, 그 섹션을 VM에서 뗄 수 있어야 한다.
+2. `SharedMemory` 영역은 실행 중에 붙이거나 떼는 길이 확인되지 않는다. 스키마에 Add/Remove가 있고 hcsshim에 경로 상수가 있지만 그 경로를 쓰는 코드가 공개된 어디에도 없다. R42 1의 3에 적은 LookingGlass 실험은 실행 중인 VM에 영역 더하기가 `0x80070032`(ERROR_NOT_SUPPORTED)로 실패했다. 이 길은 쓰지 않는다.
+3. 실행 중에 섹션을 붙이고 떼는 공개 API가 있다. HDV의 `HdvCreateSectionBackedMmioRange(장치, BAR, BAR 안 페이지 위치, 페이지 수, 쓰기 허용 여부, 섹션 핸들, 섹션 안 위치)`와 `HdvDestroySectionBackedMmioRange(장치, BAR, 페이지 위치)`다. 문서는 "Maps a section into device MMIO space, so that accesses to those addresses are backed by the section"이라고 적는다. WSL이 virtio-fs의 DAX 창과 virtio-pmem을 바로 이것으로 한다. 섹션이 붙지 않은 BAR 부분에 게스트가 닿으면 장치의 `ReadInterceptedMemory`, `WriteInterceptedMemory` 콜백으로 온다. 곧 커밋되지 않은 페이지가 게스트에 보이는 일이 없다.
+4. 장치는 VM을 만들 때 문서에 넣고, 서비스가 장치 호스트가 된다. `Devices.FlexibleIov`에 `{EmulatorId, HostingModel: "External"}`을 두고, `HcsCreateComputeSystem` 뒤 `HcsStartComputeSystem` 앞에서 `HdvInitializeDeviceHost`와 `HdvCreateDeviceInstance`를 부른다. 장치를 실행 중에 더하는 것도 되지만(hyperv-virtiofs) DSA는 그럴 까닭이 없다. 장치 하나의 BAR 안에서 조각을 붙이고 떼면 되기 때문이다. 장치 제거(Remove)가 되지 않는 판이 있다는 제약도 이 방식에는 걸리지 않는다.
+5. BAR의 크기는 장치가 `GetDetails`의 `ProbedBars`로 알리고, 게스트의 `pci-hyperv`가 VMBus의 높은 MMIO 창에서 그 크기에 맞춘 자리를 고른다. 그래서 VM 문서의 `HighMmioGapInMB`가 BAR를 담을 만큼 커야 한다. BAR는 주소 공간일 뿐이라 크게 잡아도 메모리를 쓰지 않는다. 다만 게스트 물리 주소 폭 안에 들어야 하므로 크기는 호스트의 물리 메모리를 올린 2의 거듭제곱으로 잡는다(39비트 주소 CPU에서도 64 GiB 호스트가 128 GiB 창과 MMIO 여유로 512 GiB 안에 든다).
+
+### 결정과 구현
+
+조각마다 섹션 하나를 만들고, HDV PCI 장치의 데이터 BAR에 실행 중에 붙였다 뗀다. 공유 메모리 영역(`Devices.SharedMemory`)은 그래픽 메모리에 더는 쓰지 않는다(동영상과 인쇄는 그대로다).
+
+- 장치(`dsa/host/platform/windows/src/graphics_device.rs`). 서비스가 HDV로 PCI 장치 하나를 흉내 낸다(VID `0x1af4`, DID `0x10fd`, 서브시스템 `0x1af4:0x4447`, virtio의 어느 범위에도 들지 않는다). BAR 0은 허가 표(게스트 읽기 전용), BAR 2는 확인 칸, BAR 4는 데이터 창이다. 셋 다 64비트 BAR이고 창은 프리페치 가능이다. 표와 확인 칸의 BAR는 아래 단위가 가장 많이 늘었을 때를 담는 크기다(32 GiB 창이면 64 MiB와 8 MiB). 설정 공간 흉내(크기 알아내기, 주소 쓰기)는 플랫폼 중립이라 `dsa_host_core::graphics_memory::ConfigSpace`에 두었다. VM이 시작되면 표의 첫 단위 섹션을 BAR 0과 2의 앞에 붙인다. 그 전에 게스트가 닿으면 콜백이 서비스의 같은 섹션 뷰에서 읽고 쓴다.
+- 장치가 거절될 때. 장치는 VM 문서에 있으므로 HCS가 VM을 만들 때, 서비스가 장치 호스트가 될 때(`HdvInitializeDeviceHost`, `HdvCreateDeviceInstance`), VM이 시작할 때 거절될 수 있다. 셋 다 호출의 결과로 알 수 있으므로, 같은 시작이 곧바로 장치만 빼고 다시 VM을 만든다(`StartAttempt::WithoutGraphicsDevice`). 인쇄 영역 같은 공유 메모리 영역은 그대로 둔다. 그 부팅의 호스트 가시 메모리는 복사 경로로 가고, 실패한 시작으로 기록되지 않는다. 까닭은 서비스 로그와 `ListGraphicsMemory`의 답(`GraphicsMemoryPieces.unavailable`), 창이 없어 거절된 `GrowGraphicsMemory`의 `detail`에 남는다. `vmdevicehost.dll`을 읽지 못하는 Windows에서는 문서에 장치를 처음부터 넣지 않는다.
+- 창의 크기(`dsa_host_core::graphics_memory::data_window`). `graphics_shared_memory_mb`가 없으면 상한이 없고 창은 호스트 물리 메모리를 올린 2의 거듭제곱이다. 값이 있으면 그 값이 상한이고 창은 그 상한을 담는 2의 거듭제곱이다. 0이면 끈다. 창은 주소 공간이라 메모리를 쓰지 않는다. 그래서 호스트에 메모리가 있는 동안은 창이 차서 복사 경로로 가는 일이 없다. 창이 차는 것은 할당된 그래픽 메모리가 이미 호스트 물리 메모리만큼일 때뿐이다.
+- 조각(`GraphicsPieces`, 로컬 API의 `GrowGraphicsMemory`, `ShrinkGraphicsMemory`, `ListGraphicsMemory`). 렌더러는 할당마다 창의 빈 범위와 허가 표의 빈 칸을 고르고 서비스에 그 범위를 청한다. 서비스는 `Global\DSA-GraphicsPiece-<SID>-<부팅 id>-<위치>` 섹션을 `SEC_COMMIT`으로 만들고(커밋 한도에 닿으면 실패하고, 그 할당은 복사 경로로 간다), 데이터 BAR의 그 위치에 붙인다. 렌더러는 같은 섹션을 이름으로 열어 창 예약(`VirtualAlloc2`의 자리 표시)의 같은 위치에 매핑하고(`MapViewOfFile3`, `MEM_REPLACE_PLACEHOLDER`), Vulkan으로 들인 뒤 허가 표에 열쇠를 마지막으로 쓴다. 게스트가 놓았다는 확인을 본 뒤 렌더러는 뷰를 풀고(`UnmapViewOfFile2`, 자리 표시는 남긴다) 서비스에 떼라고 한다. 서비스가 BAR에서 떼고 핸들을 닫으면 마지막 참조가 없어져 Windows가 그 섹션의 페이지와 커밋을 모두 돌려받는다. 새 할당은 늘 새 섹션을 받으므로 0으로 채우는 일(스크럽)도 없어졌다.
+- 허가 표의 모양(`DSAGRNT3`). 창이 호스트 메모리만큼 크므로 64 KiB마다 칸을 미리 두면 표가 수십 MiB가 되고 그만큼 커밋을 늘 쥔다. 그래서 칸을 허가마다 두고, 표와 확인 칸을 조각처럼 쓰는 만큼 늘리고 줄인다. 칸마다 64바이트(열쇠, 창 안 위치, 길이, 순번, 주인)이고 확인 칸은 칸마다 8바이트다. 칸 n은 표의 (n + 1) × 64, 확인 칸은 (n + 1) × 8에 있어서(첫 자리는 머리와 쓰지 않는 확인 칸) 칸과 그 확인 칸이 늘 같은 단위에 든다. 단위는 8192칸이고 섹션 하나(표 부분 512 KiB, 확인 칸 부분 64 KiB)다. 첫 단위는 머리를 담고 부팅 내내 있다. 렌더러는 모든 칸이 쓰이고 있을 때 다음 단위를 서비스에 청하고(`GrowGraphicsTable`), 마지막 단위의 칸이 하나도 쓰이지 않으면 머리의 칸 수를 먼저 줄인 뒤 그 단위를 돌려준다(`ShrinkGraphicsTable`). 빈 칸은 가장 낮은 것부터 주므로 마지막 단위부터 빈다. 표가 가장 많이 늘 수 있는 단위 수는 창의 64 KiB마다 허가 하나를 담는 만큼이다(`table_units_max`: 창 ÷ 64 KiB ÷ 8192 + 1). 커널은 묶을 때 머리가 센 칸까지만 열쇠로 찾고 위치와 길이를 맞춰 본다.
+- 커널(`dsa-shared-memory.patch`의 `dsa_graphics_memory.c`). 위 PCI 장치에 묶이는 드라이버를 더했다. 장치가 나타나는 것이 사건이고, init의 매개변수도 제어 채널의 알림도 기다리지 않는다. 창 전체를 `memremap`하지 않는다(호스트 메모리만큼 큰 창의 페이지 표가 수십 MiB가 된다). 묶은 허가의 범위만 묶여 있는 동안 write-back으로 매핑해 그 페이지의 메모리 형식을 정한다. 표도 통째로 매핑하지 않는다. 묶을 때 찾기가 닿은 단위만 매핑하고, 머리의 칸 수가 담지 않는 단위는 그때 푼다. 묶인 칸은 표만 한 비트맵 대신 xarray에 칸마다 둔다. 고정 영역을 매개변수로 알리는 길은 다른 호스트를 위해 남겼다(확인 칸은 그 영역의 앞 128 KiB, 두 단위). 두 아키텍처 모두 `android.config`에 `CONFIG_PCI_HYPERV=y`를 두었다.
+- 사건. 늘리는 것은 할당이고, 줄이는 것은 게스트의 놓음(확인 칸과 #1220의 놓음 알림), 프로세스 끝, 렌더러 다시 시작이다. 렌더러가 다시 시작하면 서비스에 조각 목록을 묻고, 게스트가 쥐지 않은 조각과 어느 허가에도 속하지 않은 조각을 바로 돌려준다. 타이머, 주기적 확인, 고정 지연은 없다. Android가 Doze여도 아무것도 깨지 않는다.
+
+### 기대(재지 않았다)와 확인하지 못한 것
+
+| 기대 | 근거 |
+|---|---|
+| 앱을 닫은 뒤 렌더러의 커밋과 작업 집합, `vmmem`의 상주가 앱을 열기 전 수준으로 돌아온다 | 조각의 섹션이 닫히면 커밋과 페이지가 함께 돌아온다(위 1, 3) |
+| 4090x2300 창의 3DMark Wild Life에서 "공유 메모리가 찼다"는 줄이 없다 | 창이 호스트 메모리만큼 크다 |
+| 할당마다 서비스 왕복 하나가 더 든다(수백 마이크로초), 8192칸을 넘을 때마다 하나 더 | 앱의 호스트 가시 할당(`vkAllocateMemory`)과 준비 허가는 프레임마다가 아니다 |
+
+- DSA의 VM(`LinuxKernelDirect`, 스키마 2.3)에서 `FlexibleIov` + `External` 장치와 `HdvInitializeDeviceHost`가 받아들여지는지: 공개된 성공은 bromure(Linux 게스트, HCS)와 WSL(`ExternalRestricted`)이다. 거절되면 같은 시작이 장치 없이 곧바로 이어지고 그 부팅은 복사 경로로 간다(위 "장치가 거절될 때"). 소유자 PC에서 확인해야 한다.
+- 섹션으로 받친 BAR를 게스트가 write-back으로 매핑할 때 SLAT 매핑의 속도(복사 대역폭)와, `pci-hyperv`가 64비트 프리페치 BAR를 높은 MMIO 창에 놓는지. 실기에서 잰다.
+- `HdvDestroySectionBackedMmioRange` 뒤 VM 작업자가 섹션의 참조를 바로 놓는지(놓지 않으면 커밋이 VM 정지까지 남는다). WSL의 DAX 창이 같은 호출로 창을 갈아 끼우므로 놓는다고 보지만 재지 않았다. 소유자 PC에서 앱을 닫기 전후의 시스템 커밋(`GetPerformanceInfo`)으로 확인한다.
+- ARM64 Windows에서 HDV PCI 장치가 되는지는 알려진 것이 없다. 안 되면 같은 시작이 장치 없이 이어지고 그 부팅은 복사 경로로 간다.
+
+### 허가 칸 수: 고정 16383칸에 닿을 수 있었는가
+
+첫 구현은 칸을 16383개로 고정했다. 닿을 수 있는지 코드로 확인했다(2026-12-06).
+
+- 허가 하나는 앱의 호스트 가시 `vkAllocateMemory` 하나다. 게스트 Mesa 패치(`guest/mesa/0015`)는 직접 매핑을 쓰지 않는 경로에서 할당마다 `mapSharedMemory`로 허가를 하나 받는다. 16 MiB 덩어리로 나눠 주는 것은 직접 매핑 경로(`CoherentMemory`)뿐이고, DSA는 그 경로를 쓰지 않는다. 가장 작은 허가는 64 KiB 한 알이다.
+- 한 장치가 쥘 수 있는 할당 수는 `maxMemoryAllocationCount`이고, Vulkan 명세는 그 최솟값을 4096으로 정한다. 이 한도는 장치마다, 곧 게스트 프로세스마다 따로다. 최솟값만 주는 드라이버에서도 앱 넷이 작은 할당을 다 쓰면 16384개로 고정 칸을 넘는다. gralloc 준비 허가는 장치마다 하나씩 더해진다.
+- 그래서 닿을 수 있다. 칸 수를 고정하지 않고 위의 단위로 늘리고 줄인다. 64 KiB 허가 16383개는 1 GiB여서, 고정 칸은 호스트에 메모리가 넉넉한데도 복사 경로로 보낼 수 있었다. 지금 표는 창이 담을 수 있는 가장 많은 허가(창 ÷ 64 KiB)까지 늘 수 있으므로 창보다 먼저 차지 않는다.
+
 ## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 계속 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
 
 2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1)에서 Firefox가 YouTube(AV1 1920x1080)를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 9초 동안 33번째 프레임에 머물렀다.

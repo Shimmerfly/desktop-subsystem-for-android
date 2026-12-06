@@ -1702,6 +1702,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.SetTaskFullScreen getSetTaskFullScreen();
 
   /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   * @return Whether the setTaskReturnSize field is set.
+   */
+  boolean hasSetTaskReturnSize();
+  /**
+   * <code>.dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;</code>
+   * @return The setTaskReturnSize.
+   */
+  io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize getSetTaskReturnSize();
+
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   * @return Whether the setTaskTurnSize field is set.
+   */
+  boolean hasSetTaskTurnSize();
+  /**
+   * <code>.dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;</code>
+   * @return The setTaskTurnSize.
+   */
+  io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize getSetTaskTurnSize();
+
+  /**
    * <code>.dsa.control.v1.SystemSettings system_settings = 340;</code>
    * @return Whether the systemSettings field is set.
    */

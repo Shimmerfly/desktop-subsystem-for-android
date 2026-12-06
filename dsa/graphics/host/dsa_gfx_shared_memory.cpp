@@ -3,112 +3,43 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The graphics memory the host shares with the guest (dsa_graphics_memory.h): handing the
- * embedder's mapping of the two sections to the renderer's allocator, committing the pages of
- * a grant before the guest hears of it (the sections only reserve their size), and giving the
- * pages of a range nothing maps any more back to the system.
+ * embedder's reservations of the grants table, the release slots and the data window, and its
+ * way of backing and dropping pieces of the window and units of the table, to the renderer's
+ * allocator.
  *
- * Kept apart from dsa_gfx_backend.cpp so the platform headers it needs meet no gfxstream
- * header.
+ * The embedder backs each piece and each unit with memory of its own (on Windows a section the
+ * service makes and maps into the VM), so a piece the guest lets go of, or a unit of the table
+ * none of whose entries is in use, gives its pages and its commit back to the host at once;
+ * nothing here keeps a high-water mark or scrubs memory for reuse, since a new grant always
+ * gets new memory.
+ *
+ * Kept apart from dsa_gfx_backend.cpp so the allocator's header meets no gfxstream header.
  */
 
 #include "dsa_gfx_backend.h"
 #include "dsa_gfx_memory.h"
 
-#include <atomic>
 #include <cstdio>
-#include <cstring>
 
 #include "dsa_graphics_memory.h"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
-
 void dsa_gfx_log_line(char severity, const char* message);
 
-namespace {
-
-std::atomic<bool> s_scrub_failure_said{false};
-
-/* Zeroes the range, so the next app it is granted to never reads what the last one wrote, and
- * gives its pages back: Windows may then take them, and a page it took reads as zeros. */
-void scrub(void*, uint8_t* at, uint64_t length) {
-    std::memset(at, 0, length);
-#ifdef _WIN32
-    const DWORD code = DiscardVirtualMemory(at, static_cast<SIZE_T>(length));
-    if (code != ERROR_SUCCESS && !s_scrub_failure_said.exchange(true)) {
-        char line[160];
-        std::snprintf(line, sizeof(line),
-                      "graphics memory: freed shared pages were zeroed but not given back to "
-                      "Windows (error %lu); they go with the VM",
-                      static_cast<unsigned long>(code));
-        dsa_gfx_log_line('W', line);
-    }
-#elif defined(MADV_REMOVE)
-    /* A shared mapping of a memfd: punching the range out frees its pages, which then read as
-     * zeros. */
-    if (madvise(at, length, MADV_REMOVE) != 0 && !s_scrub_failure_said.exchange(true)) {
-        dsa_gfx_log_line('W',
-                         "graphics memory: freed shared pages were zeroed but not given back; "
-                         "they go with the VM");
-    }
-#else
-    /* No hole punching here (macOS, where no host shares this region yet): the zeroed pages
-     * stay until the mapping goes. */
-#endif
-}
-
-std::atomic<bool> s_commit_failure_said{false};
-
-/* Commits the pages of a range of this process's view of a section that only reserves its
- * size, before anything touches them: what a grant covers, before the guest hears of it. A
- * page committed already costs nothing more. False when Windows refuses (the system's commit
- * limit is reached); the allocation then takes the copy path. */
-bool commit(void*, uint8_t* at, uint64_t length) {
-#ifdef _WIN32
-    if (VirtualAlloc(at, static_cast<SIZE_T>(length), MEM_COMMIT, PAGE_READWRITE) != nullptr) {
-        return true;
-    }
-    if (!s_commit_failure_said.exchange(true)) {
-        char line[200];
-        std::snprintf(line, sizeof(line),
-                      "graphics memory: Windows would not commit %llu KiB of the memory shared "
-                      "with the guest (error %lu); what does not fit is copied through the stream",
-                      static_cast<unsigned long long>(length >> 10),
-                      static_cast<unsigned long>(GetLastError()));
-        dsa_gfx_log_line('W', line);
-    }
-    return false;
-#else
-    /* A shared mapping of a memfd: its pages come in when they are touched. */
-    (void)at;
-    (void)length;
-    return true;
-#endif
-}
-
-}  // namespace
-
-extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory(uint8_t* data,
-                                                                 uint64_t data_length,
-                                                                 uint8_t* grants,
-                                                                 uint64_t grants_length) {
+extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory3(
+    uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
+    uint64_t table_units, uint8_t* window, uint64_t window_length,
+    const uint64_t* piece_offsets, const uint64_t* piece_lengths, uint32_t piece_count,
+    dsa_gfx_grow_piece_fn grow, dsa_gfx_shrink_piece_fn shrink,
+    dsa_gfx_grow_table_fn grow_table, dsa_gfx_shrink_table_fn shrink_table, void* context) {
     dsa::GraphicsMemory& memory = dsa::graphicsMemory();
-    if (!data || !grants || data_length == 0) {
+    if (!grants || !slots || !window || window_length == 0) {
         memory.detach();
         return 0;
     }
     const char* failure = nullptr;
-    if (!memory.attach(data, data_length, grants, grants_length, scrub, nullptr, commit, nullptr,
-                       &failure)) {
+    if (!memory.attach(grants, grants_length, slots, slots_length, table_units, window,
+                       window_length, piece_offsets, piece_lengths, piece_count, grow, shrink,
+                       grow_table, shrink_table, context, &failure)) {
         char line[240];
         std::snprintf(line, sizeof(line),
                       "graphics memory: %s; host-visible memory is copied through the stream",
@@ -119,7 +50,7 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory(uint8_t* data,
     /* Grants an earlier renderer made were revoked by the attach: the trim takes them back
      * once the guest lets go. */
     dsa_gfx_trim_work();
-    /* The embedder says in its own log that the region is in use. */
+    /* The embedder says in its own log that the window is in use. */
     return 0;
 }
 
