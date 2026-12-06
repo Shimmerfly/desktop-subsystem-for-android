@@ -471,3 +471,44 @@ fn fr5_a_pens_tilt_is_read_only_on_the_axes_it_measures() {
     pen.tiltX = 300;
     assert_eq!(pen_tilt(&pen), (90.0, -20.0));
 }
+
+#[test]
+fn fr5_a_windows_touch_is_a_touch_and_a_pen_a_pen_on_the_control_channel() {
+    // A finger's and a pen's pointer messages, as Windows gives a touch screen's contacts,
+    // reach the control channel as the touch tool and the pen tool, which the guest's agent
+    // injects as SOURCE_TOUCHSCREEN with TOOL_TYPE_FINGER and as TOOL_TYPE_STYLUS.
+    let origin = (300, 200);
+    let geometry = WindowGeometry::one_to_one((800, 600), (800, 600));
+    let mut mapper = PointerMapper::new(4);
+    let mut sent = Vec::new();
+    let finger = touch_input(WM_POINTERDOWN, &touch_info(41, DOWN, (340, 260)), origin)
+        .expect("a touching finger");
+    sent.extend(mapper.handle(finger, geometry).events);
+    let lifted = touch_input(WM_POINTERUP, &touch_info(41, LIFTED, (340, 260)), origin)
+        .expect("a lifted finger");
+    sent.extend(mapper.handle(lifted, geometry).events);
+    // SAFETY: plain data, for which all zero is a valid value.
+    let mut pen: POINTER_PEN_INFO = unsafe { std::mem::zeroed() };
+    pen.pointerInfo.pointerType = PT_PEN;
+    pen.pointerInfo.pointerId = 42;
+    pen.pointerInfo.pointerFlags = DOWN;
+    pen.pointerInfo.ptPixelLocation = POINT { x: 360, y: 280 };
+    pen.penMask = PEN_MASK_PRESSURE;
+    pen.pressure = 512;
+    let pen_down = pen_input(WM_POINTERDOWN, &pen, origin).expect("a touching pen");
+    sent.extend(mapper.handle(pen_down, geometry).events);
+
+    let sent: Vec<_> = sent.iter().map(|event| event.to_control()).collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0].tool, control::PointerTool::Touch as i32);
+    assert_eq!(sent[0].action, control::PointerAction::Down as i32);
+    assert_eq!((sent[0].x, sent[0].y), (40.0, 60.0));
+    assert_eq!(sent[1].tool, control::PointerTool::Touch as i32);
+    assert_eq!(sent[1].action, control::PointerAction::Up as i32);
+    assert_eq!(sent[2].tool, control::PointerTool::Pen as i32);
+    assert_eq!(sent[2].action, control::PointerAction::Down as i32);
+    assert_eq!(sent[2].pressure, 0.5);
+    assert!(sent
+        .iter()
+        .all(|event| event.task_id == 4 && event.buttons == 0));
+}

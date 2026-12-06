@@ -500,6 +500,29 @@ class PointerInputTest {
     }
 
     @Test
+    fun fr5_a_windows_touch_is_a_finger_on_the_touchscreen_and_a_pen_a_stylus() {
+        // What the Windows host sends for a touch screen's finger and a pen (the touch and the
+        // pen tools on the control channel) reaches the app as a touchscreen's finger and as a
+        // stylus, never as the mouse.
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 41, 40f, 60f))
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 41, 40f, 60f))
+        input.handle(event(PointerAction.POINTER_ACTION_DOWN, 60f, 80f, tool = PointerTool.POINTER_TOOL_PEN, pointerId = 42, pressure = 0.5f))
+
+        val (fingerDown, fingerUp, penDown) = injector.injected
+        assertEquals(MotionEvent.ACTION_DOWN, fingerDown.action)
+        assertEquals(MotionEvent.ACTION_UP, fingerUp.action)
+        for (finger in listOf(fingerDown, fingerUp)) {
+            assertEquals(InputDevice.SOURCE_TOUCHSCREEN, finger.source)
+            assertEquals(MotionEvent.TOOL_TYPE_FINGER, finger.pointers.single().toolType)
+        }
+        assertEquals(140f to 110f, fingerDown.pointers.single().let { it.x to it.y })
+        assertEquals(MotionEvent.ACTION_DOWN, penDown.action)
+        assertEquals(InputDevice.SOURCE_STYLUS, penDown.source)
+        assertEquals(MotionEvent.TOOL_TYPE_STYLUS, penDown.pointers.single().toolType)
+        assertEquals(0.5f, penDown.pointers.single().pressure)
+    }
+
+    @Test
     fun fr5_a_pens_tilt_is_the_angle_from_upright_and_the_direction_it_leans() {
         val pen = PointerTool.POINTER_TOOL_PEN
         fun tilted(x: Float, y: Float) = event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f, tool = pen)
