@@ -739,13 +739,25 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         match mapped.editor.take() {
             Some(editor) => {
                 if keep {
-                    let made = editor.finished();
+                    let (made, left_out) = editor.finished();
+                    if left_out > 0 {
+                        // A control with no key or mouse button would do nothing: it is not
+                        // kept, and the note over the game says so.
+                        out.log.push(format!(
+                            "key map: left out {left_out} control(s) of {package} with no key                              or mouse button"
+                        ));
+                        if let Some(mapped) = self.windows.get_mut(&window) {
+                            mapped.note = Some((self.text.not_kept.to_string(), now + NOTE_TIME));
+                        }
+                        out.timer(window);
+                    }
                     if made != current {
                         // Saved as edited, on or off as it was: a map stays off until the user
-                        // turns it on, so a map that is off says how.
+                        // turns it on, so a map that is off says how, unless the note already
+                        // says what was not kept.
                         match made.checked() {
                             Ok(map) => {
-                                if !map.on && !map.controls.is_empty() {
+                                if !map.on && !map.controls.is_empty() && left_out == 0 {
                                     let note = format!(
                                         "{} ({})",
                                         self.text.off,
@@ -1150,6 +1162,31 @@ mod tests {
         assert_eq!(saved.controls[0].keys, vec![keycode::SPACE]);
         assert!(!saved.on, "a new map stays off until the user turns it on");
         assert!(!windows.editing(1));
+    }
+
+    #[test]
+    fn fr44_the_editor_keeps_no_control_without_a_key_and_says_so() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[space_tap(true)], &frame);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        // A hold is added and closed over with no key given to it.
+        let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
+        windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Hold), &frame, now);
+        assert_eq!(windows.scene(1, &frame, now).unwrap().marks.len(), 2);
+        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        assert!(!windows.editing(1));
+        // The map stays as it was: nothing to save, and the window keeps only the tap.
+        assert_eq!(out.save, None);
+        assert_eq!(windows.map(GAME).controls.len(), 1);
+        assert!(out.log.iter().any(|line| line.contains("no key")));
+        let text = key_map_text(UiLanguage::English);
+        assert_eq!(
+            windows.scene(1, &frame, now).and_then(|scene| scene.note),
+            Some(text.not_kept.to_string())
+        );
     }
 
     #[test]

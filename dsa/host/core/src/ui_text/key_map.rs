@@ -1,6 +1,7 @@
 //! The words of the keyboard to touch map on a game's window: the window menu item that opens
 //! the editor, the editor's instructions and menu, and the notes shown when the shortcut turns
-//! the map on or off, in each of the languages the interface is shown in.
+//! the map on or off or the editor left out a control, in each of the languages the interface
+//! is shown in.
 
 use crate::ui_language::UiLanguage;
 
@@ -28,6 +29,9 @@ pub struct KeyMapText {
     pub on: &'static str,
     /// The note when the shortcut turns the map off.
     pub off: &'static str,
+    /// The note when the editor closed and left out controls it could not keep: those with no
+    /// key or mouse button, which would do nothing.
+    pub not_kept: &'static str,
 }
 
 /// The key map's words in `language`.
@@ -50,6 +54,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Close without saving",
             on: "Key mapping on",
             off: "Key mapping off",
+            not_kept: "Controls with no key or button were not kept",
         },
         UiLanguage::Korean => KeyMapText {
             menu_item: "키 매핑",
@@ -68,6 +73,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "저장하지 않고 닫기",
             on: "키 매핑 켜짐",
             off: "키 매핑 꺼짐",
+            not_kept: "키나 단추가 없는 컨트롤은 저장되지 않았습니다",
         },
         UiLanguage::Japanese => KeyMapText {
             menu_item: "キー割り当て",
@@ -86,6 +92,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "保存せずに閉じる",
             on: "キー割り当てオン",
             off: "キー割り当てオフ",
+            not_kept: "キーやボタンのないコントロールは保存されませんでした",
         },
         UiLanguage::ChineseSimplified => KeyMapText {
             menu_item: "按键映射",
@@ -103,6 +110,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "关闭但不保存",
             on: "按键映射已开启",
             off: "按键映射已关闭",
+            not_kept: "未分配按键或按钮的控件未保存",
         },
         UiLanguage::ChineseTraditional => KeyMapText {
             menu_item: "按鍵對應",
@@ -120,6 +128,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "關閉但不儲存",
             on: "按鍵對應已開啟",
             off: "按鍵對應已關閉",
+            not_kept: "未指派按鍵或按鈕的控制項未儲存",
         },
         UiLanguage::Spanish => KeyMapText {
             menu_item: "Asignación de teclas",
@@ -138,6 +147,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Cerrar sin guardar",
             on: "Asignación de teclas activada",
             off: "Asignación de teclas desactivada",
+            not_kept: "No se guardaron los controles sin tecla ni botón",
         },
         UiLanguage::French => KeyMapText {
             menu_item: "Mappage des touches",
@@ -157,6 +167,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Fermer sans enregistrer",
             on: "Mappage des touches activé",
             off: "Mappage des touches désactivé",
+            not_kept: "Les commandes sans touche ni bouton n'ont pas été enregistrées",
         },
         UiLanguage::German => KeyMapText {
             menu_item: "Tastenbelegung",
@@ -176,6 +187,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Schließen ohne Speichern",
             on: "Tastenbelegung ein",
             off: "Tastenbelegung aus",
+            not_kept: "Steuerelemente ohne Taste oder Maustaste wurden nicht gespeichert",
         },
         UiLanguage::PortugueseBrazil => KeyMapText {
             menu_item: "Mapeamento de teclas",
@@ -195,6 +207,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Fechar sem salvar",
             on: "Mapeamento de teclas ativado",
             off: "Mapeamento de teclas desativado",
+            not_kept: "Os controles sem tecla ou botão não foram salvos",
         },
         UiLanguage::Russian => KeyMapText {
             menu_item: "Назначение клавиш",
@@ -214,6 +227,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Закрыть без сохранения",
             on: "Назначение клавиш включено",
             off: "Назначение клавиш выключено",
+            not_kept: "Элементы без клавиши или кнопки не сохранены",
         },
         UiLanguage::Italian => KeyMapText {
             menu_item: "Mappatura dei tasti",
@@ -233,6 +247,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Chiudi senza salvare",
             on: "Mappatura dei tasti attivata",
             off: "Mappatura dei tasti disattivata",
+            not_kept: "I controlli senza tasto o pulsante non sono stati salvati",
         },
         UiLanguage::Vietnamese => KeyMapText {
             menu_item: "Gán phím",
@@ -251,6 +266,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Đóng không lưu",
             on: "Đã bật gán phím",
             off: "Đã tắt gán phím",
+            not_kept: "Các điều khiển chưa gán phím hoặc nút không được lưu",
         },
         UiLanguage::Indonesian => KeyMapText {
             menu_item: "Pemetaan tombol",
@@ -270,6 +286,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Tutup tanpa menyimpan",
             on: "Pemetaan tombol aktif",
             off: "Pemetaan tombol nonaktif",
+            not_kept: "Kontrol tanpa tombol tidak disimpan",
         },
         UiLanguage::Turkish => KeyMapText {
             menu_item: "Tuş eşleme",
@@ -288,6 +305,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             discard: "Kaydetmeden kapat",
             on: "Tuş eşleme açık",
             off: "Tuş eşleme kapalı",
+            not_kept: "Tuşu veya düğmesi olmayan denetimler kaydedilmedi",
         },
     }
 }
@@ -296,7 +314,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
 mod tests {
     use super::*;
 
-    fn fields(text: KeyMapText) -> [&'static str; 14] {
+    fn fields(text: KeyMapText) -> [&'static str; 15] {
         [
             text.menu_item,
             text.instructions,
@@ -312,6 +330,7 @@ mod tests {
             text.discard,
             text.on,
             text.off,
+            text.not_kept,
         ]
     }
 

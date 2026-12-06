@@ -335,7 +335,12 @@ pub fn keymap(
         KeyMapAction::Import(file) => {
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("reading {file}: {e}"))?;
-            let map = key_map::import(&text)?;
+            let (map, left_out) = key_map::import(&text)?;
+            if left_out > 0 {
+                eprintln!(
+                    "Left out {left_out} control(s) of {file} with no key or mouse button, which                      would do nothing"
+                );
+            }
             client.set_key_map(&map).map_err(|e| e.to_string())?
         }
     };

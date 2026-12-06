@@ -198,6 +198,12 @@ impl KeyControl {
     }
 
     fn checked(&self) -> Result<(), String> {
+        if !self.is_assigned() {
+            return Err(format!(
+                "a {} control has no key or mouse button, so it would do nothing",
+                self.kind.name()
+            ));
+        }
         let unit = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
         let signed_unit = |value: f32| value.is_finite() && (-1.0..=1.0).contains(&value);
         if !unit(self.x) || !unit(self.y) {
@@ -334,8 +340,8 @@ impl KeyMap {
     }
 
     /// Checks the map, as a client sent it: an Android package name, at most
-    /// [`MAX_CONTROLS`] controls, each within the window and of a valid shape, and no key or
-    /// mouse button that works two controls.
+    /// [`MAX_CONTROLS`] controls, each with a key or mouse button, within the window and of a
+    /// valid shape, and no key or mouse button that works two controls.
     pub fn checked(self) -> Result<KeyMap, String> {
         if !crate::compositor::window_hosts::is_valid_package(&self.package_name) {
             return Err(format!(
@@ -449,13 +455,18 @@ impl KeyMap {
         map
     }
 
-    /// The map without the controls that cannot work (a joystick that gave up its keys), for
-    /// saving what the editor made.
-    pub fn without_broken(&self) -> KeyMap {
+    /// The map without the controls that cannot work, and how many it left out: a control
+    /// with no key or mouse button (its mark shows "?"), which would do nothing, and a joystick
+    /// that gave up its keys. What the editor made, a map read from a file and a map read from
+    /// the settings are kept this way, so no map anyone keeps holds such a control.
+    pub fn without_broken(&self) -> (KeyMap, usize) {
         let mut map = self.clone();
-        map.controls
-            .retain(|control| control.kind != ControlKind::Joystick || control.keys.len() == 4);
-        map
+        map.controls.retain(|control| {
+            control.is_assigned()
+                && (control.kind != ControlKind::Joystick || control.keys.len() == 4)
+        });
+        let left_out = self.controls.len() - map.controls.len();
+        (map, left_out)
     }
 }
 
@@ -511,8 +522,10 @@ pub fn export(map: &KeyMap) -> String {
     serde_json::to_string_pretty(&exported).unwrap_or_default() + "\n"
 }
 
-/// The map a file made by [`export`] holds, checked as the service checks a map.
-pub fn import(text: &str) -> Result<KeyMap, String> {
+/// The map a file made by [`export`] holds, checked as the service checks a map, and how many
+/// controls it left out because they could not work ([`KeyMap::without_broken`]): a file
+/// exported before such controls were refused may hold some.
+pub fn import(text: &str) -> Result<(KeyMap, usize), String> {
     let exported: Exported = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("this is not a DSA key map file: {e}"))?;
     if exported.format != EXPORT_FORMAT {
@@ -527,7 +540,8 @@ pub fn import(text: &str) -> Result<KeyMap, String> {
             exported.version
         ));
     }
-    exported.map.checked()
+    let (map, left_out) = exported.map.without_broken();
+    Ok((map.checked()?, left_out))
 }
 
 /// How a key or button is written on its control's mark: short, as on a key cap.
@@ -1462,8 +1476,9 @@ impl KeyMapEditor {
         EditorKey::Changed
     }
 
-    /// What the editor made, to keep: the map without a joystick that gave up its keys.
-    pub fn finished(&self) -> KeyMap {
+    /// What the editor made, to keep, and how many controls it left out: the map without the
+    /// controls that cannot work ([`KeyMap::without_broken`]).
+    pub fn finished(&self) -> (KeyMap, usize) {
         self.map.without_broken()
     }
 }
@@ -1502,7 +1517,8 @@ mod tests {
         assert_eq!(editor.key(keycode::FORWARD_DEL), EditorKey::Changed);
         assert_eq!(editor.map.controls.len(), 1);
         assert_eq!(editor.key(keycode::ESCAPE), EditorKey::Close);
-        let kept = editor.finished();
+        let (kept, left_out) = editor.finished();
+        assert_eq!(left_out, 0);
         assert!(kept.clone().checked().is_ok());
         assert_eq!(kept.controls[0].kind, ControlKind::Joystick);
         // The marks follow the frame.
@@ -1942,12 +1958,34 @@ mod tests {
         let map = game_map();
         let text = export(&map);
         assert!(text.contains("\"format\": \"dsa-key-map\""));
-        assert_eq!(import(&text).unwrap(), map);
+        assert_eq!(import(&text).unwrap(), (map.clone(), 0));
         assert!(import("{}").is_err());
         assert!(import(&text.replace("dsa-key-map", "something-else")).is_err());
         assert!(import(&text.replace("\"version\": 1", "\"version\": 9")).is_err());
         // It survives the local API as well.
         assert_eq!(KeyMap::from_wire(&map.to_wire()), map);
+    }
+
+    #[test]
+    fn fr44_a_control_without_a_key_is_never_kept() {
+        let mut map = game_map();
+        map.controls
+            .push(KeyControl::new(ControlKind::Hold, 0.3, 0.3));
+        // Sent as it is, the map is refused.
+        assert!(map.clone().checked().is_err());
+        // A file that holds one imports without it, and says how many it left out.
+        let (imported, left_out) = import(&export(&map)).unwrap();
+        assert_eq!(left_out, 1);
+        assert_eq!(imported, game_map());
+        // The editor leaves it out of what it keeps.
+        let mut editor = KeyMapEditor::new(game_map());
+        assert!(editor.add(ControlKind::Tap, (300.0, 150.0), (1000.0, 500.0)));
+        let (kept, left_out) = editor.finished();
+        assert_eq!((kept, left_out), (game_map(), 1));
+        // A joystick that gave up its keys is not kept either.
+        let mut broken = game_map();
+        broken.controls[1].keys.clear();
+        assert_eq!(broken.without_broken().1, 1);
     }
 
     #[test]
@@ -1982,13 +2020,17 @@ mod tests {
         let moved = map.assigned(2, Trigger::Key(SPACE));
         assert_eq!(moved.controls[2].keys, vec![SPACE]);
         assert!(moved.controls[0].keys.is_empty());
-        assert!(moved.clone().checked().is_ok());
+        // The tap, left with no key, is not kept.
+        assert!(moved.clone().checked().is_err());
+        let (kept, left_out) = moved.without_broken();
+        assert_eq!(left_out, 1);
+        assert!(kept.checked().is_ok());
         // An arrow makes the joystick the arrows; S on a tap takes the joystick's WASD away.
         let arrows = map.assigned(1, Trigger::Key(keycode::DPAD_LEFT));
         assert_eq!(arrows.controls[1].keys, ARROWS.to_vec());
         let broken = map.assigned(0, Trigger::Key(key('s')));
         assert!(broken.controls[1].keys.is_empty());
-        assert_eq!(broken.without_broken().controls.len(), 5);
+        assert_eq!(broken.without_broken().0.controls.len(), 5);
         // A mouse button replaces a key.
         let mouse = map.assigned(0, Trigger::Mouse(4));
         assert_eq!(mouse.controls[0].mouse_button, 4);
