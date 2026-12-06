@@ -1178,6 +1178,11 @@ impl UserAndroid for UpdatingAndroid {
     fn freeze_when_idle(&self, on: bool) {
         UserAndroid::freeze_when_idle(&*self.session, on)
     }
+    fn graphics_memory(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        UserAndroid::graphics_memory(&*self.session)
+    }
     fn links_in_android(&self, on: bool) {
         UserAndroid::links_in_android(&*self.session, on)
     }

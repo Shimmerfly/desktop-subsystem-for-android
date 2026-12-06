@@ -380,21 +380,31 @@ DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(char* out, size_t capacity);
  * not say). Returns 0. */
 DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after);
 
-/* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's mapping of the
- * two sections the service attaches to the VM, the data region (`data`, `data_length` bytes)
- * and its grants table (`grants`, `grants_length` bytes). The renderer then puts a guest's
- * host-visible memory there, where the driver imports it, and the guest maps those pages
- * instead of keeping a copy that the stream carries; gralloc buffers' CPU uploads and read
- * backs go through staging grants there too. The mapping must stay valid until this is called
- * again with NULLs. Returns 0, or -1 when the table is not one the service wrote (nothing is
- * then shared, and every allocation is copied as before). */
-DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory(uint8_t* data,
-                                                      uint64_t data_length,
-                                                      uint8_t* grants,
-                                                      uint64_t grants_length);
+/* Graphics memory shared with the guest (dsa_graphics_memory.h): the embedder's views of the
+ * grants table (`grants`, `grants_length` bytes) and the release slots (`slots`), its
+ * reservation of the data window (`window`, `window_length` bytes), the pieces of the window
+ * the platform backs now (`piece_count` offsets and lengths, from a renderer before this one),
+ * and how to back a piece and drop one. `grow(context, offset, length)` backs `length` bytes at
+ * `offset` with new memory mapped at `window + offset` and answers 0, or 1 when the cap set in
+ * the settings is reached, 2 when the host would not commit the memory, 3 when it failed
+ * otherwise; `shrink(context, offset, tell)` drops the piece at `offset`, its pages and commit
+ * going back to the host, and with `tell` 0 only unmaps it here. Both are called with no lock
+ * of the renderer's held. The renderer then puts a guest's host-visible memory in the window,
+ * where the driver imports it, and the guest maps those pages instead of keeping a copy that
+ * the stream carries; gralloc buffers' CPU uploads and read backs go through staging grants
+ * there too. The views must stay valid until this is called again. Returns 0, or -1 when the
+ * table is not one the service wrote (nothing is then shared, and every allocation is copied
+ * as before). */
+typedef int (*dsa_gfx_grow_piece_fn)(void* context, uint64_t offset, uint64_t length);
+typedef void (*dsa_gfx_shrink_piece_fn)(void* context, uint64_t offset, int tell);
+DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory2(
+    uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
+    uint8_t* window, uint64_t window_length, const uint64_t* piece_offsets,
+    const uint64_t* piece_lengths, uint32_t piece_count, dsa_gfx_grow_piece_fn grow,
+    dsa_gfx_shrink_piece_fn shrink, void* context);
 
 /* How much of that memory is granted: to live allocations, and revoked but still held by the
- * guest. */
+ * guest. `region_bytes` is the window's size; only what is granted or held is backed. */
 typedef struct dsa_gfx_shared_memory_stats {
     uint64_t region_bytes;
     uint64_t granted_bytes;

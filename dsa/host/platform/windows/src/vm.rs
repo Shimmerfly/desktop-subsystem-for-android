@@ -200,9 +200,10 @@ pub struct AndroidVmConfig {
     /// `crate::picture_region`). `None` attaches none, and every picture goes through the
     /// video port.
     pub picture_region: Option<crate::picture_region::PictureRegion>,
-    /// The sections the VM shares with the renderer for graphics memory, attached as two
-    /// shared memory regions (see `crate::graphics_region`). `None` attaches neither, and every
-    /// host-visible byte goes through the graphics stream.
+    /// The graphics memory the VM shares with the renderer, attached as a PCI device the
+    /// service emulates, whose data window grows and shrinks with use (see
+    /// `crate::graphics_region`). `None` attaches none, and every host-visible byte goes
+    /// through the graphics stream.
     pub graphics_region: Option<crate::graphics_region::GraphicsRegion>,
     /// The section the VM shares with the window manager for the PDFs apps print, attached as a
     /// shared memory region the guest writes (see `crate::print_section`). `None` attaches none,
@@ -845,10 +846,12 @@ impl AndroidVmConfig {
         }
         if let Some(shared) = crate::graphics_region::shared_memory_device(
             self.picture_region.as_ref(),
-            self.graphics_region.as_ref(),
             self.print_region.as_ref(),
         ) {
             devices["SharedMemory"] = shared;
+        }
+        if let Some(graphics) = &self.graphics_region {
+            devices["FlexibleIov"] = graphics.to_flexible_iov();
         }
         let mut memory = json!({
             "SizeInMB": memory_mb,
@@ -867,10 +870,18 @@ impl AndroidVmConfig {
         if let Some(suffix) = &self.hosting_process_name_suffix {
             memory["HostingProcessNameSuffix"] = Value::String(suffix.clone());
         }
+        // Only the window's size: HCS places it. WSL also pins its base below a 36-bit guest
+        // address space, which would cap a VM that grows its memory to the host's. The
+        // graphics memory device's bars, its data window above all, need room there too.
+        let mut high_mmio_gap_mb = 0;
         if self.gpu_paravirtualization {
-            // Only the window's size: HCS places it. WSL also pins its base below a 36-bit
-            // guest address space, which would cap a VM that grows its memory to the host's.
-            memory["HighMmioGapInMB"] = json!(GPU_HIGH_MMIO_GAP_MB);
+            high_mmio_gap_mb += GPU_HIGH_MMIO_GAP_MB;
+        }
+        if let Some(graphics) = &self.graphics_region {
+            high_mmio_gap_mb += graphics.high_mmio_gap_mb();
+        }
+        if high_mmio_gap_mb > 0 {
+            memory["HighMmioGapInMB"] = json!(high_mmio_gap_mb);
         }
         let mut chipset = json!({ "UseUtc": true });
         chipset[boot_key] = boot;

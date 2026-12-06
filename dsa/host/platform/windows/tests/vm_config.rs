@@ -129,57 +129,68 @@ fn pr7_the_hcs_document_shares_the_picture_section_read_only_with_the_guest() {
 }
 
 #[test]
-fn pr7_the_hcs_document_shares_the_graphics_memory_and_its_read_only_grants() {
+fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that_follows_use() {
     use dsa_host_windows::graphics_region::{
-        data_section_name, grants_section_name, graphics_region,
+        grants_section_name, graphics_region, slots_section_name, EMULATOR_ID, INSTANCE_ID,
     };
     use dsa_host_windows::picture_region::{hcs_section_name, picture_region};
+    const GIB: u64 = 1 << 30;
     let mut vm = config();
-    vm.graphics_region = graphics_region(Some(USER_SID), None);
+    vm.graphics_region = graphics_region(Some(USER_SID), None, 32 * GIB);
     let region = vm.graphics_region.clone().expect("on by default");
-    assert_eq!(region.data_section, data_section_name(USER_SID));
     assert_eq!(region.grants_section, grants_section_name(USER_SID));
-    assert!(region.data_section.starts_with(r"Global\") && region.data_section.ends_with(USER_SID));
-    assert_ne!(region.data_section, region.grants_section);
-    assert_eq!(region.data_length, 256 << 20);
-    assert_eq!(region.grants_length, 2 << 20);
+    assert_eq!(region.slots_section, slots_section_name(USER_SID));
+    assert!(
+        region.grants_section.starts_with(r"Global\") && region.grants_section.ends_with(USER_SID)
+    );
+    // No cap: the window is the host's memory, far past the 512 MiB the region once was.
+    assert_eq!(region.window.window_bytes, 32 * GIB);
+    assert_eq!(region.window.cap_bytes, None);
     let doc = document(&vm);
-    let regions = &doc["VirtualMachine"]["Devices"]["SharedMemory"]["Regions"];
-    assert_eq!(regions.as_array().map(Vec::len), Some(2));
-    // The guest writes its host-visible memory, and only reads the grants.
-    assert_eq!(regions[0]["Length"], 256u64 << 20);
-    assert_eq!(regions[0]["AllowGuestWrite"], true);
-    assert_eq!(regions[1]["AllowGuestWrite"], false);
-    // HCS opens each section by its kernel object path; the Win32 `Global\` name fails to
-    // start the VM.
+    let devices = &doc["VirtualMachine"]["Devices"];
+    // No shared memory region of a fixed size: the device, whose host the service is.
+    assert!(devices.get("SharedMemory").is_none(), "{devices}");
     assert_eq!(
-        regions[0]["SectionName"],
-        format!(r"\BaseNamedObjects\DSA-GraphicsMemory-{USER_SID}")
+        devices["FlexibleIov"][INSTANCE_ID]["EmulatorId"],
+        EMULATOR_ID
     );
     assert_eq!(
-        regions[1]["SectionName"],
-        format!(r"\BaseNamedObjects\DSA-GraphicsGrants-{USER_SID}")
+        devices["FlexibleIov"][INSTANCE_ID]["HostingModel"],
+        "External"
     );
-    // With the pictures' region too: all three, the pictures' first.
+    // Room in the high MMIO window for the data bar wherever HCS places it.
+    let gap = doc["VirtualMachine"]["ComputeTopology"]["Memory"]["HighMmioGapInMB"]
+        .as_u64()
+        .unwrap();
+    assert!(gap * (1 << 20) >= 2 * 32 * GIB, "{gap}");
+    // With the pictures' region: that region alone in SharedMemory, under its kernel path.
     vm.picture_region = picture_region(Some(USER_SID), None);
     let doc = document(&vm);
     let regions = &doc["VirtualMachine"]["Devices"]["SharedMemory"]["Regions"];
-    assert_eq!(regions.as_array().map(Vec::len), Some(3));
+    assert_eq!(regions.as_array().map(Vec::len), Some(1));
     assert_eq!(
         regions[0]["SectionName"],
         hcs_section_name(&vm.picture_region.unwrap().section_name)
     );
-    for entry in regions.as_array().unwrap() {
-        let name = entry["SectionName"].as_str().unwrap();
-        assert!(name.starts_with(r"\BaseNamedObjects\"), "{name}");
-    }
-    // 0 turns it off; a size is whole 2 MiB; no user, none.
-    assert_eq!(graphics_region(Some(USER_SID), Some(0)), None);
-    assert_eq!(
-        graphics_region(Some(USER_SID), Some(33)).map(|r| r.data_length),
-        Some(34 << 20)
+    // A cap is kept as set; 0 turns it off; no user, none.
+    let capped = graphics_region(Some(USER_SID), Some(768), 32 * GIB).unwrap();
+    assert_eq!(capped.window.cap_bytes, Some(768 << 20));
+    assert_eq!(capped.window.window_bytes, GIB);
+    assert_eq!(graphics_region(Some(USER_SID), Some(0), 32 * GIB), None);
+    assert_eq!(graphics_region(None, None, 32 * GIB), None);
+}
+
+#[test]
+fn pr7_each_piece_has_a_section_name_of_its_own_boot_and_offset() {
+    use dsa_host_windows::graphics_region::piece_section_name;
+    let a = piece_section_name(USER_SID, 0x1234, 0x10000);
+    assert!(
+        a.starts_with(r"Global\DSA-GraphicsPiece-") && a.contains(USER_SID),
+        "{a}"
     );
-    assert_eq!(graphics_region(None, None), None);
+    assert_ne!(a, piece_section_name(USER_SID, 0x1234, 0x20000));
+    // A piece a renderer kept from the boot before is never this boot's.
+    assert_ne!(a, piece_section_name(USER_SID, 0x1235, 0x10000));
 }
 
 #[test]
@@ -205,25 +216,6 @@ fn pr7_the_guest_address_of_the_picture_section_is_read_from_the_vms_properties(
     assert_eq!(guest_address_from_properties(reported, name), Some(131072));
     assert_eq!(guest_address_from_properties("not json", name), None);
     assert_eq!(guest_address_from_properties("{}", name), None);
-}
-
-#[test]
-fn pr7_the_graphics_sections_are_found_under_the_kernel_paths_hcs_reports() {
-    use dsa_host_windows::graphics_region::{data_section_name, grants_section_name};
-    use dsa_host_windows::picture_region::guest_address_from_properties;
-    let data = data_section_name(USER_SID);
-    let grants = grants_section_name(USER_SID);
-    let properties = format!(
-        r#"{{"SharedMemoryRegionInfo":[{{"SectionName":"\\BaseNamedObjects\\DSA-GraphicsMemory-{USER_SID}","GuestPhysicalAddress":131072}},{{"SectionName":"\\BaseNamedObjects\\DSA-GraphicsGrants-{USER_SID}","GuestPhysicalAddress":196608}}]}}"#
-    );
-    assert_eq!(
-        guest_address_from_properties(&properties, &data),
-        Some(131072)
-    );
-    assert_eq!(
-        guest_address_from_properties(&properties, &grants),
-        Some(196608)
-    );
 }
 
 fn document(config: &AndroidVmConfig) -> Value {
@@ -292,8 +284,11 @@ fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
     // RAM and faulted writing its page tables into the grants table; told its RAM (the size
     // HCS gives, rounded down to 2 MiB), it leaves everything above alone.
     let mut shared = arm64_config();
-    shared.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    shared.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     let doc = arm64_document(&shared);
     assert_eq!(
         doc["VirtualMachine"]["ComputeTopology"]["Memory"]["SizeInMB"],
@@ -1066,8 +1061,11 @@ fn fr2_a_windows_10_host_gets_a_document_with_schema_2_3_settings_only() {
     let mut config = config();
     config.picture_region =
         dsa_host_windows::picture_region::picture_region(Some("S-1-5-21-1-2-3-1001"), None);
-    config.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    config.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     for (build, ubr) in [(19041, 1), (19044, 6456), (19045, 3392)] {
         let mut fitted = config.clone();
         assert!(fitted.fit_to_build(build, ubr));
@@ -1103,8 +1101,11 @@ fn pr3_without_gpu_paravirtualization_the_vm_has_no_gpu_settings() {
 #[test]
 fn fr2_a_newer_host_keeps_sparse_disks_and_shared_memory() {
     let mut config = config();
-    config.graphics_region =
-        dsa_host_windows::graphics_region::graphics_region(Some("S-1-5-21-1-2-3-1001"), None);
+    config.graphics_region = dsa_host_windows::graphics_region::graphics_region(
+        Some("S-1-5-21-1-2-3-1001"),
+        None,
+        16 << 30,
+    );
     assert!(!config.fit_to_build(26100, 1));
     let doc = document(&config);
     let vm = &doc["VirtualMachine"];
@@ -1112,7 +1113,7 @@ fn fr2_a_newer_host_keeps_sparse_disks_and_shared_memory() {
         vm["Devices"]["Scsi"]["0"]["Attachments"]["1"]["AlwaysAllowSparseFiles"],
         true
     );
-    assert!(vm["Devices"].get("SharedMemory").is_some());
+    assert!(vm["Devices"].get("FlexibleIov").is_some());
     assert_eq!(
         vm["ComputeTopology"]["Memory"]["HostingProcessNameSuffix"],
         HOSTING_PROCESS_NAME_SUFFIX
