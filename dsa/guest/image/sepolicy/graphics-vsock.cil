@@ -16,6 +16,14 @@
 (allow system_server gpu_device (dir (search)))
 (allow system_server gpu_device (chr_file (open read write ioctl getattr map)))
 
+; gpuservice answers `cmd gpu vkjson` (and the GPU stats a bug report collects) by loading the
+; Vulkan driver in its own process and listing the device: its memory types, heaps and limits.
+; The driver reaches the host renderer over vsock and maps the graphics memory the host shares
+; (a gpu_device). Refused the socket, the driver finds no device and vkjson prints {}.
+(allow gpuservice self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+(allow gpuservice gpu_device (dir (search)))
+(allow gpuservice gpu_device (chr_file (open read write ioctl getattr map)))
+
 ; The allocator (minigbm) allocates buffers on the guest's DRM device, which is
 ; vgem under Hyper-V and labelled graphics_device, not the gpu_device the
 ; Cuttlefish policy grants it.

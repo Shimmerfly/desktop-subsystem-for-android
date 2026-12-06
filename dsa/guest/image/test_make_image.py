@@ -897,6 +897,54 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("connect", rule)
         self.assertIn("(allow system_server gpu_device (chr_file (open read write ioctl getattr map)))", patched)
 
+    def test_pr3_gpuservice_can_reach_the_host_renderer_on_each_android_release(self):
+        # `cmd gpu vkjson` loads the Vulkan driver in gpuservice to list the device's memory
+        # types and heaps. Refused vsock, the driver found no device and vkjson printed {}.
+        # Android 16 and 17 both declare gpuservice in the platform policy.
+        for release, plat_cil in (
+            ("16", "(type gpuservice)\n(type gpu_device)\n(type system_server)\n"),
+            ("17", "(type gpuservice)\n(type gpu_device)\n(type system_server)\n"
+                   "(type platform_app_36)\n"),
+        ):
+            with self.subTest(android=release):
+                patched = make_image.patch_plat_sepolicy(plat_cil, make_image.SEPOLICY_FRAGMENT.read_text())
+                self.assertIn("(allow gpuservice self (vsock_socket (create connect read write getattr "
+                              "setopt getopt shutdown)))", patched)
+                self.assertIn("(allow gpuservice gpu_device (chr_file (open read write ioctl getattr map)))",
+                              patched)
+                self.assertIn("(allow gpuservice gpu_device (dir (search)))", patched)
+        # A policy without the domain gets no rule it cannot compile.
+        patched = make_image.patch_plat_sepolicy("(type system_server)\n", make_image.SEPOLICY_FRAGMENT.read_text())
+        self.assertNotIn("(allow gpuservice", patched)
+
+    def test_pr3_check_image_rejects_a_gpuservice_without_vsock(self):
+        check_script = Path(__file__).with_name("check-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "image"
+            img_dir.mkdir()
+            keys_dir = root / "keys"
+            keys_dir.mkdir()
+            (keys_dir / "test.x509.pem").write_text("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+            (img_dir / "image.json").write_text(json.dumps({"files": {}, "kernel_cmdline": ""}))
+            (img_dir / "initrd.img").write_bytes(gzip.compress(b""))
+            with zipfile.ZipFile(img_dir / "signed-target_files.zip", "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.debuggable=0\n")
+                archive.writestr("META/apkcerts.txt", "")
+                archive.writestr(
+                    "SYSTEM/etc/selinux/plat_sepolicy.cil",
+                    "(allow appdomain self (vsock_socket (create connect read write)))\n"
+                    "(allow system_server self (vsock_socket (create connect read write)))\n",
+                )
+            proc = subprocess.run(
+                [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("does not allow gpuservice to connect vsock_socket", proc.stdout)
+            self.assertNotIn("does not allow system_server to connect", proc.stdout)
+
     def test_nfr2_pr3_the_driver_may_scan_its_own_pagemap_and_nothing_else(self):
         # The Vulkan driver lists the pages an app wrote with PAGEMAP_SCAN on /proc/self/pagemap;
         # the platform allows only FIOCLEX and FIONCLEX on a domain's own /proc files.

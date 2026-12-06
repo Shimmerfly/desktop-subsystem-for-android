@@ -27,8 +27,9 @@
  * once no copy used it for a while), and, a moment after a guest's device went away, what that
  * device left in the renderer's command pool and heaps. It sleeps until something that can
  * leave it such work happens (a guest's graphics stream carries commands, a guest process ends,
- * a window's display is let go of), and looks once a second only while something it saw waits
- * for its time (dsa_trim_wake.h). */
+ * a window's display is let go of, the renderer revokes shared graphics memory, the guest kernel
+ * lets go of memory the renderer revoked), and looks once a second only while something it saw
+ * waits for its time (dsa_trim_wake.h). */
 
 #include "dsa_allocation_note.h"
 #include "dsa_device_gone_trim.h"
@@ -462,13 +463,12 @@ bool trim_look() {
         emu->releaseIdleStaging(kStagingIdle);
         waiting |= emu->hasRetiredOrStaging();
     }
-    /* Graphics memory shared with the guest that the renderer revoked while a guest file
-     * still held it: once the guest kernel says it let go, the pages are zeroed and given
-     * back here, rather than when the next allocation looks (dsa_graphics_memory.h). The guest
-     * kernel says so only in the shared region, which sends no event, so the trim looks again
-     * while some is still held. */
+    /* Graphics memory shared with the guest that the renderer revoked: what the guest has let
+     * go of is zeroed and given back here, rather than when the next allocation looks
+     * (dsa_graphics_memory.h). What a guest file still holds waits for no time: the revoke
+     * woke this look, and the guest kernel's note when it lets go wakes the next one, so the
+     * trim sleeps meanwhile. */
     dsa::graphicsMemory().reclaim();
-    waiting |= dsa::graphicsMemory().stats().heldBytes > 0;
     /* What a guest's device that went away left behind, while windows may still be open:
      * before, the heaps were compacted only once no task window was left. */
     trim_after_devices_gone();
@@ -546,9 +546,13 @@ void dsa_gfx_memory_install(void) {
     wrap_device_table(emu->getDevice(), emu->getDeviceDispatch());
     gfxstream::vk::setDeviceDispatchHook(wrap_device_table);
     start_trim();
+    /* A revoke of shared graphics memory wakes the trim after it: the guest's stream woke it
+     * before the command that freed the memory was decoded. */
+    dsa::graphicsMemory().setRevokeWake([] { dsa_gfx_trim_work(); });
 }
 
 void dsa_gfx_memory_uninstall(void) {
+    dsa::graphicsMemory().setRevokeWake(nullptr);
     /* Before the renderer is torn down, which the trim must not reach into. */
     stop_trim();
     /* The wrapped entries stay: they forward to the driver, and the teardown still calls
