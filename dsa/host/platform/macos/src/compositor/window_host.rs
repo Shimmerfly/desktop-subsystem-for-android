@@ -41,7 +41,7 @@ use super::window::{TaskWindow, WindowEvents};
 use super::window_menu::{self, WindowMenuItem};
 use super::{menu_bar, screenshot};
 use crate::input::view::InputSink;
-use crate::objc::{class, on_main, string_of};
+use crate::objc::{class, ns_string, on_main, string_of};
 use crate::shell::app_stubs::{PACKAGE_KEY, SHORTCUT_KEY};
 
 /// The build named in the handshake.
@@ -475,6 +475,65 @@ fn window_view_changed(state: &mut State, task_id: i32) {
     if let Some(window) = windows.get_mut(&task_id) {
         window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
         report_held(reports.as_ref(), task_id, window);
+        report_room(reports.as_ref(), task_id, window);
+    }
+}
+
+/// Tells the window manager how large the window can turn on its screen, when that changed.
+fn report_room(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow) {
+    if let (Some((width, height)), Some(reports)) = (window.room_change(), reports) {
+        report(
+            reports,
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            },
+        );
+    }
+}
+
+/// Watches the screens for as long as the window host runs: when the Dock or the menu bar
+/// changes a screen's visible frame, or the screens are arranged anew, each window may turn to
+/// another size there, and says so.
+fn watch_screen_parameters() {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    unsafe {
+        let Ok(centers) = class(c"NSNotificationCenter") else {
+            return;
+        };
+        let center: *mut AnyObject = msg_send![centers, defaultCenter];
+        let Ok(queues) = class(c"NSOperationQueue") else {
+            return;
+        };
+        let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+        if center.is_null() || main_queue.is_null() {
+            return;
+        }
+        let changed = RcBlock::new(|_note: *mut AnyObject| {
+            STATE.with(|state| {
+                let Ok(mut state) = state.try_borrow_mut() else {
+                    return;
+                };
+                let State {
+                    windows, reports, ..
+                } = &mut *state;
+                for (task_id, window) in windows.iter_mut() {
+                    report_room(reports.as_ref(), *task_id, window);
+                }
+            });
+        });
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let observer: Option<Retained<AnyObject>> = msg_send![
+            center,
+            addObserverForName: &*ns_string("NSApplicationDidChangeScreenParametersNotification"),
+            object: none,
+            queue: main_queue,
+            usingBlock: &*changed
+        ];
+        // The window host watches until it quits, which ends the process.
+        std::mem::forget(observer);
     }
 }
 
@@ -508,6 +567,17 @@ fn handle(message: ToHost) {
             let mut state = state.borrow_mut();
             if let Some(window) = state.windows.get_mut(&task_id) {
                 window.resize_to((width, height));
+            }
+            window_view_changed(&mut state, task_id);
+        }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            if let Some(window) = state.windows.get_mut(&task_id) {
+                window.turn_to((width, height));
             }
             window_view_changed(&mut state, task_id);
         }),
@@ -1012,6 +1082,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         state.files = Some(files);
         state.drags = Some(drags);
     });
+    watch_screen_parameters();
 
     std::thread::Builder::new()
         .name("dsa-app-window-messages".into())

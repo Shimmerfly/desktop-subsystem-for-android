@@ -593,8 +593,10 @@ public  final class TaskUpdated extends
   private int orientation_;
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -606,8 +608,10 @@ public  final class TaskUpdated extends
   }
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -620,8 +624,10 @@ public  final class TaskUpdated extends
   }
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -632,8 +638,10 @@ public  final class TaskUpdated extends
   }
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -645,8 +653,10 @@ public  final class TaskUpdated extends
   }
   /**
    * <pre>
-   * The orientation the task's top activity is locked to, if any. A task locked to portrait
-   * opens as a window taller than it is wide.
+   * The orientation the task's top activity is locked to, if any: the last one it asked for
+   * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+   * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+   * than it is wide, and an open task's window turns when its top activity locks another.
    * </pre>
    *
    * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -2024,8 +2034,10 @@ public  final class TaskUpdated extends
 
     /**
      * <pre>
-     * The orientation the task's top activity is locked to, if any. A task locked to portrait
-     * opens as a window taller than it is wide.
+     * The orientation the task's top activity is locked to, if any: the last one it asked for
+     * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+     * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+     * than it is wide, and an open task's window turns when its top activity locks another.
      * </pre>
      *
      * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -2037,8 +2049,10 @@ public  final class TaskUpdated extends
     }
     /**
      * <pre>
-     * The orientation the task's top activity is locked to, if any. A task locked to portrait
-     * opens as a window taller than it is wide.
+     * The orientation the task's top activity is locked to, if any: the last one it asked for
+     * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+     * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+     * than it is wide, and an open task's window turns when its top activity locks another.
      * </pre>
      *
      * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -2052,8 +2066,10 @@ public  final class TaskUpdated extends
     }
     /**
      * <pre>
-     * The orientation the task's top activity is locked to, if any. A task locked to portrait
-     * opens as a window taller than it is wide.
+     * The orientation the task's top activity is locked to, if any: the last one it asked for
+     * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+     * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+     * than it is wide, and an open task's window turns when its top activity locks another.
      * </pre>
      *
      * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -2065,8 +2081,10 @@ public  final class TaskUpdated extends
     }
     /**
      * <pre>
-     * The orientation the task's top activity is locked to, if any. A task locked to portrait
-     * opens as a window taller than it is wide.
+     * The orientation the task's top activity is locked to, if any: the last one it asked for
+     * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+     * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+     * than it is wide, and an open task's window turns when its top activity locks another.
      * </pre>
      *
      * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>
@@ -2080,8 +2098,10 @@ public  final class TaskUpdated extends
     }
     /**
      * <pre>
-     * The orientation the task's top activity is locked to, if any. A task locked to portrait
-     * opens as a window taller than it is wide.
+     * The orientation the task's top activity is locked to, if any: the last one it asked for
+     * while it runs, else its manifest's, also when Android ignores the manifest's on a large
+     * screen because of the app's target SDK. A task locked to portrait opens as a window taller
+     * than it is wide, and an open task's window turns when its top activity locks another.
      * </pre>
      *
      * <code>.dsa.control.v1.TaskOrientation orientation = 20;</code>

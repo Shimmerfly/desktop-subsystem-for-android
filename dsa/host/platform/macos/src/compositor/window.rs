@@ -22,7 +22,7 @@ use dsa_host_core::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
 use dsa_host_core::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
-    FrameRectRequest, KeptFrame, MoveLoop,
+    turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
 };
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_text::caption::back_name;
@@ -654,6 +654,12 @@ unsafe extern "C-unwind" fn did_change_backing(_this: &AnyObject, _: Sel, note: 
     report_band(window);
 }
 
+unsafe extern "C-unwind" fn did_change_screen(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
+    // On another screen the window can turn to another size.
+    let window: *mut AnyObject = msg_send![note, object];
+    with_events(window, |events| events.view_changed());
+}
+
 unsafe extern "C-unwind" fn did_miniaturize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     with_events(window, |events| events.shown(false));
@@ -709,6 +715,10 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
             builder.add_method(
                 sel!(windowDidChangeBackingProperties:),
                 did_change_backing as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(windowDidChangeScreen:),
+                did_change_screen as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
                 sel!(windowDidMiniaturize:),
@@ -777,6 +787,9 @@ pub struct TaskWindow {
     /// Whether the window manager was last told the window keeps its size
     /// ([`held_change`](Self::held_change)).
     told_held: bool,
+    /// The largest content area the window manager was last told the window can have on its
+    /// screen ([`room_change`](Self::room_change)); 0 by 0 until it has been.
+    told_room: (u32, u32),
     /// A frame of another size than the window's, kept out of sight until the window takes
     /// its size: its texture and the task's part of it.
     kept: Option<(u64, (u32, u32))>,
@@ -890,6 +903,7 @@ impl TaskWindow {
                 overlay: false,
                 follow: FrameFollow::new(task_pixels((rect.size.width, rect.size.height), scale)),
                 told_held: false,
+                told_room: (0, 0),
                 kept: None,
                 waiting: None,
                 on_screen: None,
@@ -987,6 +1001,37 @@ impl TaskWindow {
     pub fn held_change(&mut self) -> Option<bool> {
         let held = self.follow.held() && !self.overlay;
         (std::mem::replace(&mut self.told_held, held) != held).then_some(held)
+    }
+
+    /// The largest content area, in pixels, the window can have within its screen's visible
+    /// frame with its title bar and frame around it, when that changed since the window manager
+    /// was last told: a window that turns ([`turn_to`](Self::turn_to)) takes no more, so the
+    /// size Android is told in advance for a turn is the size the window takes.
+    pub fn room_change(&mut self) -> Option<(u32, u32)> {
+        if self.overlay {
+            return None;
+        }
+        let room = unsafe {
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            if screen.is_null() {
+                return None;
+            }
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let backing = if backing > 0.0 { backing } else { 1.0 };
+            let frame: CGRect = msg_send![&*self.window, frame];
+            let content: CGRect = msg_send![&*self.window, contentRectForFrameRect: frame];
+            let px = |points: f64| (points * backing).round() as i32;
+            let around = (
+                px(frame.size.width) - px(content.size.width),
+                px(frame.size.height) - px(content.size.height),
+            );
+            (
+                (px(visible.size.width) - around.0).max(1) as u32,
+                (px(visible.size.height) - around.1).max(1) as u32,
+            )
+        };
+        (std::mem::replace(&mut self.told_room, room) != room).then_some(room)
     }
 
     /// The window's content may have changed size, or whether it holds its size may have
@@ -1258,6 +1303,56 @@ impl TaskWindow {
     pub fn resize_to(&mut self, pixels: (u32, u32)) {
         self.task = to_task_size(pixels, self.frame_scale);
         self.set_content_pixels(pixels);
+    }
+
+    /// Turns the window to a content area of `pixels`, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre, and fits the visible frame of its screen
+    /// ([`turned_rect`]). AppKit counts y from the bottom, which turning about a centre and
+    /// keeping within an area do not mind.
+    pub fn turn_to(&mut self, pixels: (u32, u32)) {
+        unsafe {
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            if screen.is_null() {
+                self.resize_to(pixels);
+                return;
+            }
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let backing = if backing > 0.0 { backing } else { 1.0 };
+            let frame: CGRect = msg_send![&*self.window, frame];
+            let content: CGRect = msg_send![&*self.window, contentRectForFrameRect: frame];
+            let px = |points: f64| (points * backing).round() as i32;
+            let old = (
+                px(frame.origin.x),
+                px(frame.origin.y),
+                px(frame.size.width),
+                px(frame.size.height),
+            );
+            let around = (
+                px(frame.size.width) - px(content.size.width),
+                px(frame.size.height) - px(content.size.height),
+            );
+            let area = (
+                px(visible.origin.x),
+                px(visible.origin.y),
+                px(visible.size.width),
+                px(visible.size.height),
+            );
+            let ((x, y, width, height), client) = turned_rect(old, pixels, around, area);
+            let points = |pixels: i32| f64::from(pixels) / backing;
+            let target = CGRect {
+                origin: CGPoint {
+                    x: points(x),
+                    y: points(y),
+                },
+                size: CGSize {
+                    width: points(width),
+                    height: points(height),
+                },
+            };
+            self.task = to_task_size(client, self.frame_scale);
+            let _: () = msg_send![&*self.window, setFrame: target, display: true];
+        }
     }
 
     /// Enters or leaves full screen in its own space.

@@ -68,7 +68,7 @@ use dsa_host_core::compositor::window_monitor::{
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
     maximized_position, min_client_size, rescaled_rect, size_is_held, to_task_position,
-    to_task_size, to_window_position, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
+    to_task_size, to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
     SizeProposal,
 };
 use dsa_host_core::compositor::window_tasks::WindowTasks;
@@ -503,6 +503,9 @@ struct WindowData {
     scale: Cell<(u32, u32)>,
     /// Whether the window reports its size: not until it has been given the task's.
     reporting: Cell<bool>,
+    /// The largest client area the window can have within its monitor's work area, as the
+    /// window manager was last told ([`report_room`]); 0 by 0 until it has been.
+    reported_room: Cell<(u32, u32)>,
     /// Whether the window is minimized, so a restore is reported once.
     minimized: Cell<bool>,
     /// Which edges the user drags (left, top), so a window that takes the size of a frame
@@ -1341,6 +1344,9 @@ unsafe extern "system" fn task_window_proc(
             // place it had.
             if let Some(data) = window_data(hwnd) {
                 if IsIconic(hwnd) == 0 {
+                    // A move to another monitor, or a new scale, changes how large the window
+                    // can turn there.
+                    report_room(hwnd, data);
                     let mut client: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut client);
                     let (_, size) = rect_parts(&client);
@@ -1475,10 +1481,12 @@ unsafe extern "system" fn task_window_proc(
                     .repaint(hwnd, data.presenter.borrow().as_deref());
                 sync_caption_buttons(hwnd, data);
             }
-            // A screen reader may have been turned on or off.
+            // A screen reader may have been turned on or off, and the work area may have
+            // changed (the taskbar moved or resized).
             if message == WM_SETTINGCHANGE {
                 if let Some(data) = window_data(hwnd) {
                     tree_may_be_due(hwnd, data);
+                    report_room(hwnd, data);
                 }
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
@@ -2368,6 +2376,10 @@ fn size_change_reason(why: &str) -> String {
         "frame_arrived" => "the app drew a frame of another size, and the window took its size",
         "guest_size" => "Android gave the task another size",
         "guest_size_fullscreen" => "Android gave the task another size in full screen",
+        "turn" => {
+            "the activity on top of the task declares another orientation, or the one that did \
+             finished, and the window turned about its centre"
+        }
         "mode_titled" => "the window got its title bar back",
         "mode_untopmost" => "the window left picture in picture",
         "mode_pip" => "the window went to picture in picture",
@@ -2596,6 +2608,68 @@ unsafe fn usable_client_area(hwnd: HWND, dpi: u32) -> (u32, u32) {
     )
 }
 
+/// Tells the window manager the largest client area `hwnd` can have within its monitor's work
+/// area with its title bar's frame around it, when that changed since it last said: a window
+/// that turns ([`apply_turn`]) takes no more, so the size Android is told in advance for a turn
+/// is the size the window takes. Nothing is said before the window reports its size.
+unsafe fn report_room(hwnd: HWND, data: &WindowData) {
+    if !data.reporting.get() {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        return;
+    };
+    let frame = outer_size((0, 0), GetDpiForWindow(hwnd).max(96), false);
+    let room = (
+        (work.right - work.left - frame.0).max(1) as u32,
+        (work.bottom - work.top - frame.1).max(1) as u32,
+    );
+    if data.reported_room.replace(room) != room {
+        (data.report)(FromHost::Room {
+            task_id: data.task_id,
+            width: room.0,
+            height: room.1,
+        });
+    }
+}
+
+/// Turns `hwnd` to a client area of `size` pixels, the orientation its task's top activity
+/// declares or back from it: the window keeps its centre and fits its monitor's work area
+/// ([`turned_rect`]). It reports the size it takes as any size it gives itself, which asks
+/// Android for it. A maximized, snapped or full screen window keeps the size the desktop gave
+/// it; the window manager does not turn one, and one that became so meanwhile stays as it is.
+unsafe fn apply_turn(hwnd: HWND, size: (u32, u32)) {
+    if IsZoomed(hwnd) != 0 || window_data(hwnd).is_some_and(|data| data.held.get() || !titled(data))
+    {
+        return;
+    }
+    let Some(work) = window_work_area(hwnd) else {
+        apply_size(hwnd, size);
+        return;
+    };
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let frame = outer_size((0, 0), dpi, false);
+    let ((x, y), (width, height)) = window_rect(hwnd);
+    let (rect, _) = turned_rect(
+        (x, y, width as i32, height as i32),
+        size,
+        frame,
+        (
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+        ),
+    );
+    place_self(
+        hwnd,
+        std::ptr::null_mut(),
+        rect,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+        "turn",
+    );
+}
+
 /// Sizes `hwnd` so its client area is `size` pixels, or the largest of that shape that fits
 /// its monitor. Returns the client area it got.
 unsafe fn apply_size(hwnd: HWND, size: (u32, u32)) -> (u32, u32) {
@@ -2689,6 +2763,22 @@ impl Ui {
                                 }
                             }
                             apply_size(*hwnd, (width, height));
+                        }
+                    }
+                    ToHost::Turn {
+                        task_id,
+                        width,
+                        height,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                let task = to_task_size((width, height), data.scale.get());
+                                data.pointer.task_resized(task);
+                                if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
+                                    tree.task_resized(task);
+                                }
+                            }
+                            apply_turn(*hwnd, (width, height));
                         }
                     }
                     ToHost::Close { task_id } => self.close(task_id),
@@ -2957,6 +3047,7 @@ impl Ui {
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
             reporting: Cell::new(false),
+            reported_room: Cell::new((0, 0)),
             minimized: Cell::new(false),
             caption: CaptionWindow::new(
                 task_id,
@@ -3105,6 +3196,8 @@ impl Ui {
         });
         // Then the title bar's height, which becomes the task's top inset.
         if let Some(data) = window_data(hwnd) {
+            // And how large the window can turn on its monitor.
+            report_room(hwnd, data);
             data.caption.extend_frame(hwnd);
             data.caption.report_height(hwnd, &*self.setup.report);
             data.caption
