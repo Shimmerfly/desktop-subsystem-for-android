@@ -415,7 +415,8 @@ enum GraphicsMemoryRefusal {
   GRAPHICS_MEMORY_REFUSAL_CAP_REACHED = 2;
   // The host would not commit the memory: its commit limit is reached.
   GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED = 3;
-  // The caller's Android runs without the window, or is not running.
+  // The caller's Android runs without the window, or is not running. `detail` says why when
+  // something refused the window this boot.
   GRAPHICS_MEMORY_REFUSAL_NO_WINDOW = 4;
   // Something else, which `detail` says.
   GRAPHICS_MEMORY_REFUSAL_FAILED = 5;
@@ -430,11 +431,16 @@ message GraphicsMemoryGrowth {
 }
 
 // The answer to ListGraphicsMemory: the window's size, the cap (0 for none but the host's
-// memory), and every piece backed now.
+// memory), and every piece backed now. All three are 0 or empty while the caller's Android
+// runs without the window; `unavailable` then says why when something refused it this boot
+// (the host would not take the device the window comes through, say), in which case Android
+// started without it and host-visible memory is copied through the graphics stream. Empty
+// while the window is there, while Android is not running, and when the settings turn it off.
 message GraphicsMemoryPieces {
   uint64 window = 1;
   uint64 cap = 2;
   repeated GraphicsMemoryPiece pieces = 3;
+  string unavailable = 4;
 }
 
 // Freezes the caller's Android: its processes stop until a task window is shown again. Its

@@ -319,6 +319,12 @@ pub trait UserAndroid: Send + Sync {
     fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
         None
     }
+    /// Why this Android's running VM has no graphics memory window although one was
+    /// configured: what refused it this boot. `None` by default, while the window is there,
+    /// while the VM is not running, and when the settings turn it off.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
     /// The http and https links this Android opens from now on, while they go to the host.
     /// `None` when this Android does not send its links.
     fn watch_links(&self) -> Option<Receiver<String>> {
@@ -1159,6 +1165,9 @@ impl UserAndroid for Session {
     }
     fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
         Session::graphics_memory(self)
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        Session::graphics_memory_unavailable(self)
     }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
@@ -8619,6 +8628,11 @@ impl HostApiService {
             Some(memory) => memory.grow(offset, length),
             None => Err(PieceRefusal::NoWindow),
         };
+        // Without a window, the detail says what refused it this boot, when something did.
+        let unavailable = match &grown {
+            Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
+            _ => None,
+        };
         let growth = match grown {
             Ok(piece) => types::GraphicsMemoryGrowth {
                 piece: Some(graphics_piece_to_wire(&piece)),
@@ -8634,7 +8648,10 @@ impl HostApiService {
                     PieceRefusal::NoWindow => Refusal::NoWindow,
                     PieceRefusal::Failed(_) => Refusal::Failed,
                 } as i32,
-                detail: why.text(),
+                detail: match unavailable {
+                    Some(reason) => format!("{}: {reason}", why.text()),
+                    None => why.text(),
+                },
             },
         };
         response::Body::GraphicsMemoryGrowth(growth)
@@ -8643,14 +8660,29 @@ impl HostApiService {
     /// The caller's graphics memory window and the pieces backed in it now.
     fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
         let Some(memory) = self.graphics_memory_of(peer) else {
-            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces::default());
+            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+                unavailable: self
+                    .graphics_memory_unavailable_of(peer)
+                    .unwrap_or_default(),
+                ..types::GraphicsMemoryPieces::default()
+            });
         };
         let window = memory.window();
         response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
             window: window.window_bytes,
             cap: window.cap_bytes.unwrap_or(0),
             pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
+            unavailable: String::new(),
         })
+    }
+
+    /// Why the caller's running Android has no graphics memory window, when something refused
+    /// it this boot.
+    fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
+        self.androids
+            .android(&peer.user)
+            .ok()
+            .and_then(|android| android.graphics_memory_unavailable())
     }
 
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
@@ -9494,6 +9526,20 @@ fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::Graph
     }
 }
 
+/// The caller's graphics memory window, as the service answers ListGraphicsMemory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphicsMemoryList {
+    /// The window's size in bytes; 0 while Android runs without one.
+    pub window: u64,
+    /// The cap the user's settings set, in bytes; 0 for none but the host's memory.
+    pub cap: u64,
+    /// Every piece backed now.
+    pub pieces: Vec<GraphicsPiece>,
+    /// Why Android runs without the window, when something refused it this boot: Android
+    /// started without it, and host-visible memory is copied through the graphics stream.
+    pub unavailable: Option<String>,
+}
+
 /// Why the service did not back a piece of graphics memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsRefusal {
@@ -9634,19 +9680,20 @@ impl HostApiClient {
         ))
     }
 
-    /// The caller's graphics memory window: its size, its cap (0 for none) and every piece
-    /// backed now.
-    pub fn list_graphics_memory(&mut self) -> Result<(u64, u64, Vec<GraphicsPiece>), ClientError> {
+    /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
+    /// now, and why there is none when something refused it this boot.
+    pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError> {
         let timeout = self.timeout;
         match self.exchange(
             request::Body::ListGraphicsMemory(types::ListGraphicsMemory {}),
             timeout,
         )? {
-            response::Body::GraphicsMemoryPieces(list) => Ok((
-                list.window,
-                list.cap,
-                list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
-            )),
+            response::Body::GraphicsMemoryPieces(list) => Ok(GraphicsMemoryList {
+                window: list.window,
+                cap: list.cap,
+                pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
+                unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
+            }),
             _ => Err(ClientError::Malformed(
                 "expected graphics memory pieces".into(),
             )),

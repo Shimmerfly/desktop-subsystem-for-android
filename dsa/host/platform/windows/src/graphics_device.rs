@@ -96,6 +96,13 @@ unsafe impl Send for Module {}
 // SAFETY: as above.
 unsafe impl Sync for Module {}
 
+/// Whether this Windows build has the device virtualization API the graphics memory device is
+/// hosted through, and why not. Asked before the VM is described, so a build without it starts
+/// Android without the device rather than having the VM refused first.
+pub fn available() -> Result<(), String> {
+    api().map(|_| ())
+}
+
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(load).as_ref().map_err(Clone::clone)

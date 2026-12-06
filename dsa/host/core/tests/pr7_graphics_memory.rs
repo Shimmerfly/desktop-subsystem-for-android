@@ -356,3 +356,92 @@ fn pr7_a_host_with_fixed_regions_tells_the_guest_both_in_one_kernel_parameter() 
         None
     );
 }
+
+/// A VM whose host refused the graphics memory device this boot: it started without it, and
+/// says what refused it.
+struct DeviceRefusedLauncher;
+
+const DEVICE_REFUSED: &str = "Android did not start with the device it comes through (HCS \
+                              would not let the service host the VM's devices (0x80070032))";
+
+impl dsa_host_core::session::GuestLauncher for DeviceRefusedLauncher {
+    fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&mut self, _: std::time::Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn vm_id(&self) -> Option<String> {
+        Some("a3c1e2f0-0000-4000-8000-000000000001".into())
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        Some(DEVICE_REFUSED.into())
+    }
+}
+
+#[test]
+fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_failed_start() {
+    use dsa_host_core::handshake::ControlHandshake;
+    use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
+    use dsa_host_core::host_api_conformance::RunningService;
+    use dsa_host_core::session::{Session, SessionConfig, SessionState};
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_secs(10);
+
+    let (control, _guest) = dsa_transport::memory::pair();
+    let session = Arc::new(Session::new(
+        DeviceRefusedLauncher,
+        Box::new(control),
+        ControlHandshake::new("dsa-host test", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    let android = session.clone();
+    let (listener, mut connector) = dsa_transport::local::pair();
+    let _service = RunningService::start(
+        Box::new(listener),
+        Arc::new(PerUser::new(move |_: &str| {
+            Ok(android.clone() as Arc<dyn UserAndroid>)
+        })),
+    );
+    session.start();
+    let deadline = Instant::now() + WAIT;
+    while session.vm_id().is_none() {
+        assert!(Instant::now() < deadline, "the VM never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The VM runs; no failed start is recorded.
+    assert_ne!(session.state(), SessionState::Stopped);
+    assert!(
+        session.last_reason().is_none(),
+        "{:?}",
+        session.last_reason()
+    );
+    assert!(session.graphics_memory().is_none());
+    assert_eq!(
+        session.graphics_memory_unavailable().as_deref(),
+        Some(DEVICE_REFUSED)
+    );
+
+    // The renderer and the user read why, and every allocation takes the copy path.
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    let list = client.list_graphics_memory().unwrap();
+    assert_eq!(list.window, 0);
+    assert!(list.pieces.is_empty());
+    assert_eq!(list.unavailable.as_deref(), Some(DEVICE_REFUSED));
+    let refusal = client
+        .grow_graphics_memory(0, GRANULE)
+        .unwrap()
+        .expect_err("no window, so the copy path");
+    assert!(!refusal.cap_reached && !refusal.commit_refused);
+    assert!(
+        refusal.detail.contains(DEVICE_REFUSED),
+        "{}",
+        refusal.detail
+    );
+    session.stop();
+}

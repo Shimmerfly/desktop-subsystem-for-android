@@ -1272,21 +1272,97 @@ fn start_against(
     Vec<String>,
     Result<(), String>,
 ) {
+    let (attempts, log, result) = start_with_device_against(false, graphics, pictures, answers);
+    (
+        attempts.into_iter().map(|(attempt, _)| attempt).collect(),
+        log,
+        result,
+    )
+}
+
+/// An attempt at starting the VM, with the refusal of the attempt before.
+type AttemptHeard = (dsa_host_windows::vm::StartAttempt, Option<String>);
+
+/// As [`start_against`], with the graphics memory device or without it; each attempt comes
+/// with the refusal it was told of.
+fn start_with_device_against(
+    graphics_device: bool,
+    graphics: bool,
+    pictures: bool,
+    answers: &[Result<(), &str>],
+) -> (Vec<AttemptHeard>, Vec<String>, Result<(), String>) {
     use dsa_host_windows::vm::start_dropping_shared_memory;
     let mut attempts = Vec::new();
     let mut log = Vec::new();
     let result = start_dropping_shared_memory(
         "dsa-android-test",
+        graphics_device,
         graphics,
         pictures,
-        &mut |attempt| {
+        &mut |attempt, refused| {
             let answer = answers[attempts.len()];
-            attempts.push(attempt);
+            attempts.push((attempt, refused.map(str::to_string)));
             answer.map_err(str::to_string)
         },
         &mut |line| log.push(line.to_string()),
     );
     (attempts, log, result)
+}
+
+#[test]
+fn pr7_a_refused_graphics_memory_device_still_starts_android_with_the_copy_path() {
+    use dsa_host_windows::vm::StartAttempt;
+    // HDV would not let the service host the device: the same start goes on at once without
+    // it, the shared memory regions kept, and nothing is reported as a failed start.
+    let refused = "HCS would not let the service host the VM's devices (0x80070032)";
+    let (attempts, log, result) =
+        start_with_device_against(true, true, true, &[Err(refused), Ok(())]);
+    assert_eq!(result, Ok(()), "no failed start");
+    assert_eq!(
+        attempts,
+        [
+            (StartAttempt::AsConfigured, None),
+            (
+                StartAttempt::WithoutGraphicsDevice,
+                Some(refused.to_string())
+            ),
+        ],
+        "only the device is left out, and the attempt hears why"
+    );
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains(refused), "{log:?}");
+    assert!(
+        log[0].contains("copied through the graphics stream"),
+        "{log:?}"
+    );
+
+    // A VM that HCS refuses as it is created with the device, or as it starts, goes the same way.
+    let refused = "HcsCreateComputeSystem failed (HRESULT 0x80070057)";
+    let (attempts, _, result) =
+        start_with_device_against(true, false, false, &[Err(refused), Ok(())]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].0, StartAttempt::WithoutGraphicsDevice);
+
+    // A host that refuses every VM is not blamed on the device: every step is tried, and the
+    // reason keeps the first and the last.
+    let refused = Err(HYPER_V_NOT_INSTALLED);
+    let (attempts, log, result) =
+        start_with_device_against(true, true, true, &[refused, refused, refused, refused]);
+    assert_eq!(
+        attempts
+            .iter()
+            .map(|(attempt, _)| *attempt)
+            .collect::<Vec<_>>(),
+        [
+            StartAttempt::AsConfigured,
+            StartAttempt::WithoutGraphicsDevice,
+            StartAttempt::WithoutGraphicsMemory,
+            StartAttempt::WithoutPictureMemory
+        ]
+    );
+    assert_eq!(log.len(), 4, "{log:?}");
+    assert!(result.unwrap_err().contains("all 4 attempts"));
 }
 
 #[test]

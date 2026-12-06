@@ -853,7 +853,7 @@ impl NativeBackend {
             std::time::Duration::from_secs(5),
         )
         .and_then(|mut client| client.list_graphics_memory())
-        .map(|(_, _, pieces)| pieces)
+        .map(|list| list.pieces)
         .unwrap_or_default();
         let offsets: Vec<u64> = pieces.iter().map(|piece| piece.offset).collect();
         let lengths: Vec<u64> = pieces.iter().map(|piece| piece.length).collect();

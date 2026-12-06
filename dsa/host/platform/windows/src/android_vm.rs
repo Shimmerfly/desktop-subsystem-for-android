@@ -99,6 +99,10 @@ pub struct AndroidVmLauncher {
     /// The device the running VM's graphics memory comes through, with the pieces of its data
     /// window, held while the VM runs (see `crate::graphics_device`).
     graphics_device: Option<crate::graphics_device::GraphicsDevice>,
+    /// Why this boot runs without the graphics memory device although the settings ask for
+    /// it: what refused it, for the renderer and the user to read (see
+    /// `GuestLauncher::graphics_memory_unavailable`).
+    graphics_unavailable: Option<String>,
     /// The section the VM shares for print documents, with the service's view of it, held while
     /// the VM runs (see `crate::print_section`).
     print_section: Option<crate::print_section::PrintSection>,
@@ -342,6 +346,7 @@ impl AndroidVmLauncher {
             picture_section: None,
             graphics_sections: None,
             graphics_device: None,
+            graphics_unavailable: None,
             print_section: None,
             shared_memory: Vec::new(),
             data_partition_bytes: 0,
@@ -440,15 +445,24 @@ impl AndroidVmLauncher {
             config.graphics_region = None;
             return;
         };
-        let sddl = crate::picture_region::section_sddl(user);
-        match crate::graphics_region::GraphicsSections::create(&region, &sddl) {
+        // A build without the device virtualization API would refuse the VM that names the
+        // device; it is left out of the document instead, and Android starts at once.
+        let made = crate::graphics_device::available()
+            .map_err(|why| format!("this Windows cannot host the device it comes through ({why})"))
+            .and_then(|()| {
+                let sddl = crate::picture_region::section_sddl(user);
+                crate::graphics_region::GraphicsSections::create(&region, &sddl)
+                    .map_err(|why| format!("the memory shared for it could not be made ({why})"))
+            });
+        match made {
             Ok(sections) => self.graphics_sections = Some(sections),
             Err(why) => {
                 eprintln!(
                     "{}: host-visible graphics memory goes through the graphics stream this boot: \
-                     the memory shared for it could not be made ({why})",
+                     {why}",
                     self.id
                 );
+                self.graphics_unavailable = Some(why);
                 config.graphics_region = None;
             }
         }
@@ -754,8 +768,8 @@ impl AndroidVmLauncher {
         let system =
             ComputeSystem::create(&self.id, &document, CALL_TIMEOUT).map_err(|e| e.to_string())?;
         // The document names the graphics memory device; its host must be there before the VM
-        // starts. A host that cannot be made fails this attempt, and the next one leaves the
-        // device out.
+        // starts. A host that cannot be made fails this attempt, and the same start goes on at
+        // once without the device (`start_dropping_shared_memory`).
         self.graphics_device = None;
         if let Some(region) = &config.graphics_region {
             let sections = self.graphics_sections.take().ok_or_else(|| {
@@ -989,8 +1003,15 @@ impl GuestLauncher for AndroidVmLauncher {
         // document from the start, so the first attempt is one the host accepts. A build that
         // cannot be read keeps the shared memory, and the attempts below drop it if refused.
         config.fine_grained_memory = false;
+        self.graphics_unavailable = None;
         if let Some((build, ubr)) = windows_build() {
+            let had_graphics = config.graphics_region.is_some();
             if config.fit_to_build(build, ubr) {
+                if had_graphics {
+                    self.graphics_unavailable = Some(format!(
+                        "Windows build {build} cannot share memory with a VM"
+                    ));
+                }
                 eprintln!(
                     "{}: Windows build {build} cannot share memory with a VM; Android starts \
                      without memory shared for graphics and decoded video pictures",
@@ -1026,24 +1047,47 @@ impl GuestLauncher for AndroidVmLauncher {
         self.make_picture_section(&mut config);
         self.make_graphics_sections(&mut config);
         self.make_print_section(&mut config);
-        // A Windows build whose HCS does not take the shared memory regions refuses the whole
-        // VM: Android then starts without the graphics regions first, then without any. Every
-        // attempt's reason goes to the log, and the session reports the first and the last.
+        // A host that refuses the graphics memory device refuses the whole VM: Android then
+        // starts at once without the device alone. A Windows build whose HCS does not take the
+        // shared memory regions refuses the whole VM too: Android then starts without the
+        // regions the guest writes, then without any. Every attempt's reason goes to the log,
+        // and the session reports the first and the last.
         let id = self.id.clone();
-        // The print documents' region goes with the graphics regions: both are written by the
+        // The print documents' region goes with the graphics memory: both are written by the
         // guest.
-        let (graphics, pictures) = (
+        let (graphics_device, graphics, pictures) = (
+            config.graphics_region.is_some(),
             config.graphics_region.is_some() || config.print_region.is_some(),
             config.picture_region.is_some(),
         );
         let mut started = start_dropping_shared_memory(
             &id,
+            graphics_device,
             graphics,
             pictures,
-            &mut |attempt| {
+            &mut |attempt, refused| {
                 match attempt {
                     StartAttempt::AsConfigured => {}
+                    StartAttempt::WithoutGraphicsDevice => {
+                        // What refused it is what the renderer and the user read.
+                        self.graphics_unavailable = refused.map(|why| {
+                            format!(
+                                "Android did not start with the device it comes through ({why})"
+                            )
+                        });
+                        config.graphics_region = None;
+                        self.graphics_sections = None;
+                        self.graphics_device = None;
+                        self.renew_network(&mut config);
+                    }
                     StartAttempt::WithoutGraphicsMemory => {
+                        if config.graphics_region.is_some() {
+                            self.graphics_unavailable = refused.map(|why| {
+                                format!(
+                                    "Android did not start with memory shared with the VM ({why})"
+                                )
+                            });
+                        }
                         config.graphics_region = None;
                         self.graphics_sections = None;
                         self.graphics_device = None;
@@ -1199,6 +1243,14 @@ impl GuestLauncher for AndroidVmLauncher {
         &self,
     ) -> Option<std::sync::Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
         self.graphics_device.as_ref().map(|device| device.host())
+    }
+
+    /// What refused the graphics memory device this boot, while the VM runs without it.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        if self.graphics_device.is_some() || self.system.is_none() {
+            return None;
+        }
+        self.graphics_unavailable.clone()
     }
 
     /// The service's view of the print documents' section, while HCS has said where the VM sees

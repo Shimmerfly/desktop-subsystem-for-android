@@ -1183,6 +1183,9 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
         UserAndroid::graphics_memory(&*self.session)
     }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        UserAndroid::graphics_memory_unavailable(&*self.session)
+    }
     fn links_in_android(&self, on: bool) {
         UserAndroid::links_in_android(&*self.session, on)
     }
