@@ -357,7 +357,7 @@ namespace Dsa.Setup
             this.HeroTitle.Text = Text.Title;
             this.HeroPublisher.Text = Text.Publisher;
             this.VersionChip.Text = string.Format(Text.VersionChip, this.app.Version);
-            this.ArchitectureChip.Text = Text.Architecture;
+            this.ArchitectureChip.Text = Text.Architecture(this.app.PackageArchitecture);
             if (string.IsNullOrEmpty(this.app.AndroidMajor))
             {
                 this.AndroidChipFrame.Visibility = Visibility.Collapsed;
