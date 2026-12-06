@@ -43,16 +43,16 @@ struct FakeDriver {
     }
     void dropPartial() { live = 0; }
 
-    dsa::PipelineOutcome run(bool cacheGiven, bool cacheRefusedBefore, bool guestDevice) {
+    dsa::PipelineOutcome run(bool cacheGiven, bool cacheRefusedBefore) {
         return dsa::createPipelines(
-            cacheGiven, cacheRefusedBefore, guestDevice, [&](bool cache) { return create(cache); },
+            cacheGiven, cacheRefusedBefore, [&](bool cache) { return create(cache); },
             [&] { dropPartial(); });
     }
 };
 
 static void pr3_a_pipeline_the_driver_makes_goes_back_untouched() {
     FakeDriver driver;
-    const auto outcome = driver.run(/*cacheGiven=*/true, false, true);
+    const auto outcome = driver.run(/*cacheGiven=*/true, false);
     EXPECT(outcome.result == r::kSuccess);
     EXPECT(outcome.recovery == PipelineRecovery::None);
     EXPECT(driver.calls == 1);
@@ -61,7 +61,7 @@ static void pr3_a_pipeline_the_driver_makes_goes_back_untouched() {
     // A deferred compile is a success too: nothing is tried again.
     FakeDriver deferred;
     deferred.withCache = r::kPipelineCompileRequired;
-    const auto later = deferred.run(true, false, true);
+    const auto later = deferred.run(true, false);
     EXPECT(later.result == r::kPipelineCompileRequired);
     EXPECT(later.recovery == PipelineRecovery::None);
     EXPECT(deferred.calls == 1);
@@ -72,7 +72,7 @@ static void pr3_a_pipeline_refused_with_the_apps_cache_is_made_without_it() {
     // same create infos make the pipeline.
     FakeDriver driver;
     driver.withCache = r::kInitializationFailed;
-    const auto outcome = driver.run(true, false, true);
+    const auto outcome = driver.run(true, false);
     EXPECT(outcome.result == r::kSuccess);
     EXPECT(outcome.recovery == PipelineRecovery::WithoutCache);
     EXPECT(outcome.driverResult == r::kInitializationFailed);
@@ -84,7 +84,7 @@ static void pr3_a_pipeline_refused_with_the_apps_cache_is_made_without_it() {
 static void pr3_a_refused_cache_is_left_out_of_later_pipelines() {
     FakeDriver driver;
     driver.withCache = r::kInitializationFailed;
-    const auto outcome = driver.run(true, /*cacheRefusedBefore=*/true, true);
+    const auto outcome = driver.run(true, /*cacheRefusedBefore=*/true);
     EXPECT(outcome.result == r::kSuccess);
     EXPECT(outcome.recovery == PipelineRecovery::None);
     EXPECT(driver.callsWithCache == 0);
@@ -97,53 +97,67 @@ static void pr3_a_failed_try_leaves_no_pipeline_behind() {
     FakeDriver driver;
     driver.withCache = r::kInitializationFailed;
     driver.made = 2;
-    driver.run(true, false, true);
+    driver.run(true, false);
     EXPECT(driver.live == 1);
 
     FakeDriver lost;
     lost.withCache = r::kInitializationFailed;
     lost.withoutCache = r::kInitializationFailed;
     lost.made = 2;
-    lost.run(true, false, true);
+    lost.run(true, false);
     EXPECT(lost.live == 0);
 }
 
-static void nfr5_a_refusal_with_and_without_the_cache_reports_the_guest_device_lost() {
+static void nfr5_a_refusal_that_is_not_a_lost_device_is_never_reported_as_one() {
+    // The driver refuses for its own reasons: the app keeps its device, and gets the driver's
+    // result, with and without its cache, so the refusal stays visible.
     for (const int32_t refusal :
          {r::kInitializationFailed, r::kOutOfHostMemory, r::kOutOfDeviceMemory}) {
         FakeDriver driver;
         driver.withCache = refusal;
         driver.withoutCache = refusal;
-        const auto outcome = driver.run(true, false, /*guestDevice=*/true);
-        EXPECT(outcome.result == r::kDeviceLost);
-        EXPECT(outcome.recovery == PipelineRecovery::DeviceLost);
+        const auto outcome = driver.run(true, false);
+        EXPECT(outcome.result == refusal);
+        EXPECT(outcome.recovery == PipelineRecovery::Refused);
         EXPECT(outcome.driverResult == refusal);
         EXPECT(driver.calls == 2);
     }
 
-    // With no cache to leave out there is one try.
     FakeDriver noCache;
     noCache.withoutCache = r::kInitializationFailed;
-    const auto outcome = noCache.run(/*cacheGiven=*/false, false, true);
-    EXPECT(outcome.result == r::kDeviceLost);
-    EXPECT(outcome.recovery == PipelineRecovery::DeviceLost);
+    const auto outcome = noCache.run(/*cacheGiven=*/false, false);
+    EXPECT(outcome.result == r::kInitializationFailed);
+    EXPECT(outcome.recovery == PipelineRecovery::Refused);
     EXPECT(noCache.calls == 1);
     EXPECT(!outcome.triedWithCache);
 }
 
-static void nfr5_the_renderers_own_device_is_never_reported_lost() {
+static void nfr5_a_lost_device_goes_to_the_app_as_lost_without_another_try() {
+    // A device the driver lost answers every call with VK_ERROR_DEVICE_LOST: the app sees it
+    // at once, and nothing is tried again on it.
     FakeDriver driver;
-    driver.withCache = r::kInitializationFailed;
-    driver.withoutCache = r::kInitializationFailed;
-    const auto outcome = driver.run(true, false, /*guestDevice=*/false);
-    EXPECT(outcome.result == r::kInitializationFailed);
-    EXPECT(outcome.recovery == PipelineRecovery::Refused);
+    driver.withCache = r::kDeviceLost;
+    driver.made = 1;
+    const auto outcome = driver.run(true, false);
+    EXPECT(outcome.result == r::kDeviceLost);
+    EXPECT(outcome.recovery == PipelineRecovery::DeviceLost);
+    EXPECT(driver.calls == 1);
+    EXPECT(driver.live == 0);
+
+    // Lost on the try without the cache: the same.
+    FakeDriver later;
+    later.withCache = r::kInitializationFailed;
+    later.withoutCache = r::kDeviceLost;
+    const auto second = later.run(true, false);
+    EXPECT(second.result == r::kDeviceLost);
+    EXPECT(second.recovery == PipelineRecovery::DeviceLost);
+    EXPECT(second.driverResult == r::kInitializationFailed);
 }
 
 static void nfr5_a_refused_shader_goes_back_to_the_app_as_it_is() {
     FakeDriver driver;
     driver.withoutCache = r::kInvalidShaderNv;
-    const auto outcome = driver.run(false, false, true);
+    const auto outcome = driver.run(false, false);
     EXPECT(outcome.result == r::kInvalidShaderNv);
     EXPECT(outcome.recovery == PipelineRecovery::Refused);
 }
@@ -173,7 +187,8 @@ static void nfr5_the_log_line_says_what_the_renderer_did() {
     EXPECT(dsa::pipelineRecoveryText(outcome).find("without") != std::string::npos);
     outcome.recovery = PipelineRecovery::DeviceLost;
     outcome.triedWithCache = true;
-    EXPECT(dsa::pipelineRecoveryText(outcome).find("reported lost") != std::string::npos);
+    EXPECT(dsa::pipelineRecoveryText(outcome).find("lost the app's Vulkan device") !=
+           std::string::npos);
     outcome.recovery = PipelineRecovery::Refused;
     EXPECT(!dsa::pipelineRecoveryText(outcome).empty());
     outcome.recovery = PipelineRecovery::None;
@@ -183,16 +198,32 @@ static void nfr5_the_log_line_says_what_the_renderer_did() {
     EXPECT(std::string(dsa::vkResultName(12345)) == "an unlisted VkResult");
 }
 
+static void nfr5_the_log_line_gives_the_state_the_refusal_may_come_from() {
+    dsa::PipelineState state;
+    EXPECT(dsa::pipelineStateText(state).empty());
+    state.devicePipelines = 4180;
+    EXPECT(dsa::pipelineStateText(state) == "; the device holds 4180 pipelines");
+    state.heapUsageBytes = uint64_t(17) << 30;
+    state.heapBudgetBytes = uint64_t(16) << 30;
+    state.heapSizeBytes = (uint64_t(18) << 30) - (uint64_t(40) << 20);
+    EXPECT(dsa::pipelineStateText(state) ==
+           "; the device holds 4180 pipelines; the driver counts 17408 MiB of the 18392 MiB "
+           "heap for this process, against a budget of 16384 MiB");
+    state.devicePipelines = -1;
+    EXPECT(dsa::pipelineStateText(state).find("pipelines") == std::string::npos);
+}
+
 int main() {
     pr3_a_pipeline_the_driver_makes_goes_back_untouched();
     pr3_a_pipeline_refused_with_the_apps_cache_is_made_without_it();
     pr3_a_refused_cache_is_left_out_of_later_pipelines();
     pr3_a_failed_try_leaves_no_pipeline_behind();
-    nfr5_a_refusal_with_and_without_the_cache_reports_the_guest_device_lost();
-    nfr5_the_renderers_own_device_is_never_reported_lost();
+    nfr5_a_refusal_that_is_not_a_lost_device_is_never_reported_as_one();
+    nfr5_a_lost_device_goes_to_the_app_as_lost_without_another_try();
     nfr5_a_refused_shader_goes_back_to_the_app_as_it_is();
     nfr5_a_refused_pipeline_is_logged_once_per_process();
     nfr5_the_log_line_says_what_the_renderer_did();
+    nfr5_the_log_line_gives_the_state_the_refusal_may_come_from();
     if (failures) {
         std::fprintf(stderr, "pipeline_failure_test: %d failure(s)\n", failures);
         return 1;

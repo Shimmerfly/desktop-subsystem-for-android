@@ -1,17 +1,17 @@
 """Tests for what the host renderer does when the GPU driver refuses a guest's pipeline.
 
 On the owner's PC (1.1.1-dev.76, Android 17 x86_64, Firefox 161.0.1) Firefox's GPU process got
-VK_ERROR_INITIALIZATION_FAILED from vkCreateGraphicsPipelines for one pipeline from some minutes
-into the session on, at every try, while the window showed the page without its video and
-stopped updating. The renderer handed the driver's result back without a log line, and ANGLE
-turns that result into GL_INVALID_OPERATION only, so WebRender asked for the same pipeline
-again and again.
+VK_ERROR_INITIALIZATION_FAILED from vkCreateGraphicsPipelines once every 20 s, while the window
+showed the page without its video and stopped updating. The renderer handed the driver's result
+back without a log line.
 
 The rule itself (dsa_pipeline_failure.h) is tested in C++ against a fake driver
 (tests/pipeline_failure_test.cpp). These check that the renderer's wrapper of every device's
 table uses it: the pipeline is made again without the app's cache, a refused cache is left out
-afterwards and forgotten with its handle, a guest device the driver cannot make pipelines on is
-reported lost through its queue and fence calls, and each guest process gets one log line."""
+afterwards and forgotten with its handle, no device is reported lost that the driver did not
+lose, the dispatch tables guest threads read are written only before the device reaches the
+guest, and each guest process gets one log line with the device's pipelines and the driver's
+memory budget."""
 
 import unittest
 from pathlib import Path
@@ -63,12 +63,51 @@ class PipelineFailureTests(unittest.TestCase):
         self.assertIn("entries.destroy_pipeline(device, pipelines[i], callbacks);", create)
         self.assertIn("pipelines[i] = VK_NULL_HANDLE;", create)
 
-    def test_nfr5_only_a_guest_device_is_reported_lost(self):
+    def test_nfr5_no_device_is_reported_lost_that_the_driver_did_not_lose(self):
+        # The only lost device the rule reports is the driver's own answer.
+        self.assertIn("result == vk_result::kDeviceLost ? PipelineRecovery::DeviceLost", self.rule)
+        self.assertNotIn("outcome.result = vk_result::kDeviceLost;", self.rule)
+        self.assertNotIn("refusalIsDeviceState", self.rule)
+        self.assertNotIn("guestDevice", self.rule)
+
+    def test_nfr5_guest_threads_read_dispatch_tables_no_thread_rewrites(self):
+        # A table a guest's threads call through is written only in wrap_device_table, which
+        # gfxstream runs before it hands the device to the guest. Rewriting an entry later,
+        # while another thread calls through it, is a data race (a plain pointer written and
+        # read at once), so nothing in the wrapper does it.
+        self.assertNotIn("makeDispatchLoseDevice", self.memory)
+        wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
+        outside = self.memory.replace(wrap, "")
+        for line in outside.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(("/*", "*", "//")):
+                continue
+            self.assertNotRegex(stripped, r"dispatch->vk\w+\s*=[^=]", line)
+            self.assertNotRegex(stripped, r"table->vk(?!DestroyDevice)\w+\s*=[^=]", line)
+
+    def test_nfr5_the_log_line_gives_the_devices_pipelines_and_the_drivers_budget(self):
+        log = function(self.memory, "void log_pipeline_failure(")
+        self.assertIn("state.devicePipelines = held != s_device_pipelines.end() ? held->second : -1;", log)
+        self.assertIn("driver_heap_state(&state);", log)
+        self.assertIn("dsa::pipelineStateText(state).c_str()", log)
+        # The driver is asked for its budget outside the lock, and only for this line.
+        self.assertLess(log.index("}\n    /* Asked once"), log.index("driver_heap_state(&state);"))
+        heap = function(self.memory, "void driver_heap_state(dsa::PipelineState* state)")
+        self.assertIn("VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT", heap)
+        self.assertIn("if (!s_memory_budget || !emu) {", heap)
+        self.assertIn("s_memory_budget = reports_memory_budget(", self.memory)
+        self.assertIn("VK_EXT_MEMORY_BUDGET_EXTENSION_NAME", function(self.memory, "bool reports_memory_budget("))
+
+    def test_nfr5_a_devices_pipelines_are_counted_until_destroyed(self):
         create = function(self.memory, "VkResult create_pipelines(")
-        self.assertIn("const bool guest_device = process != 0 && !own_device && entries.table != nullptr;", create)
-        lost = create[create.index("dsa::PipelineRecovery::DeviceLost) {"):]
-        self.assertIn("gfxstream::vk::makeDispatchLoseDevice(entries.table);", lost)
-        self.assertIn("outcome.result = vk_result::kDeviceLost;", self.rule)
+        self.assertIn("count_device_pipelines_locked(device, count, pipelines);", create)
+        destroy = function(self.memory, "VKAPI_ATTR void VKAPI_CALL counted_destroy_pipeline(")
+        self.assertIn("held->second--;", destroy)
+        self.assertIn("entries.destroy_pipeline(device, pipeline, callbacks);", destroy)
+        wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
+        self.assertIn("dispatch->vkDestroyPipeline = counted_destroy_pipeline;", wrap)
+        forget = function(self.memory, "void forget_device(VkDevice device)")
+        self.assertIn("s_device_pipelines.erase(device);", forget)
 
     def test_nfr5_a_refused_pipeline_is_logged_once_per_process(self):
         log = function(self.memory, "void log_pipeline_failure(")

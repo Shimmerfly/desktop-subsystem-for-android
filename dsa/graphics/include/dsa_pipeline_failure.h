@@ -6,40 +6,38 @@
 // A guest's vkCreateGraphicsPipelines and vkCreateComputePipelines reach the host driver with
 // the app's create infos and the app's VkPipelineCache, and gfxstream hands the driver's result
 // back unchanged and without a word in the log. On the owner's PC Firefox's GPU process got
-// VK_ERROR_INITIALIZATION_FAILED for one pipeline from some minutes into a session on, at every
-// try and for as long as the process lived, while the window showed the page without its video
-// and stopped updating. ANGLE turns that result into GL_INVALID_OPERATION and nothing more: the
-// draw is dropped, the context stays as it was, and the next frame asks for the same pipeline
-// and gets the same refusal. Only VK_ERROR_DEVICE_LOST makes ANGLE report a context reset,
-// which is what WebRender, HWUI and SurfaceFlinger's RenderEngine look for to build their GPU
-// state again.
+// VK_ERROR_INITIALIZATION_FAILED for one pipeline once every 20 s for 20 minutes, while its
+// window showed the page without its video and stopped updating, and the refusals stopped by
+// themselves once the window was made smaller and moved to the other monitor. ANGLE turns that
+// result into GL_INVALID_OPERATION and asks for the same pipeline at the next draw that needs
+// it; it keeps no list of refused pipelines.
 //
 // So a refused pipeline goes through these steps, each run once for the call that failed:
 //
 //  1. Made with the app's pipeline cache, unless that cache made the driver refuse before.
-//  2. Refused with a cache: made once more without it. The cache is the one thing every
-//     pipeline the process makes shares, grows for the whole session and comes back from the
-//     app's blob cache in the next one, so a cache the driver no longer takes makes every later
-//     pipeline fail. If the driver makes the pipeline without it, the cache is left out of
-//     every later pipeline of that device (the app still reads and fills it; the driver keeps
-//     its own cache on disk).
-//  3. Still refused with a result that speaks of the device's state rather than the app's
-//     shader (initialization failed, out of host or device memory): the app's device is
-//     reported lost. The call returns VK_ERROR_DEVICE_LOST, and so do the device's queue and
-//     fence calls from then on, so the app drops the device and makes a new one, and the
-//     driver state the old device built up goes with it.
-//  4. Anything else is the app's to see, as the driver gave it.
+//  2. Refused with a cache, for any reason but a lost device: made once more without it. The
+//     cache is the one input every pipeline of the process shares, and it grows for the whole
+//     session and comes back from the app's blob cache in the next one. If the driver makes the
+//     pipeline without it, the cache is left out of every later pipeline of that device (the
+//     app still reads and fills it; the driver keeps its own cache on disk).
+//  3. The driver says the device is lost (VK_ERROR_DEVICE_LOST): that is the app's answer. A
+//     lost device answers every later call with the same result, its queue and fence calls
+//     among them, so ANGLE reports a context reset and the app makes a new device. Nothing in
+//     the renderer rewrites the device's dispatch table for it: the table is filled once,
+//     before the device reaches the guest, and only read after that.
+//  4. Anything else is the app's to see, as the driver gave it. A refusal that is not a lost
+//     device is never reported as one: the app would drop a device that still works, and the
+//     refusal's cause would be hidden behind a recovery.
 //
-// The renderer's own device (its compositor, its texture decoders) is never reported lost from
-// here: it has its own recovery, and its callers handle a refusal.
-//
-// A refusal is written to the log once per guest process, with the call, the driver's result
-// and what the renderer did. A refusal that repeats every frame would otherwise write a line
-// every frame.
+// A refusal is written to the log once per guest process, with the call, the driver's result,
+// what the renderer did, and the state the refusal may come from: how many pipelines the device
+// holds, and how much of the GPU memory heap the driver says this process uses against its
+// budget. A refusal that repeats would otherwise write a line each time.
 
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <set>
 #include <string>
 
@@ -81,20 +79,13 @@ inline const char* vkResultName(int32_t result) {
 // asked not to wait for a compile.
 inline bool pipelineFailed(int32_t result) { return result < 0; }
 
-// Whether a refusal speaks of the device's state rather than of what the app asked for, so the
-// same call keeps failing on that device and a new device is the way out.
-inline bool refusalIsDeviceState(int32_t result) {
-    return result == vk_result::kInitializationFailed ||
-           result == vk_result::kOutOfHostMemory || result == vk_result::kOutOfDeviceMemory;
-}
-
 // What the renderer did about a call.
 enum class PipelineRecovery {
     // Made at the first try: nothing to say.
     None,
     // Refused with the app's pipeline cache, made without it; that cache is left out from now on.
     WithoutCache,
-    // Refused, with and without the cache, for the device's state: the device is reported lost.
+    // The driver lost the device: the app gets VK_ERROR_DEVICE_LOST and makes a new one.
     DeviceLost,
     // Refused, and the driver's result goes back to the app.
     Refused,
@@ -114,11 +105,10 @@ struct PipelineOutcome {
 // `dropPartial()` destroys whatever pipelines a failed try still made (a call with several
 // create infos may make some of them) and clears their handles, so a try after it starts clean
 // and nothing it made is left behind. `cacheGiven` is whether the app named a pipeline cache,
-// `cacheRefusedBefore` whether that cache made the driver refuse before, and `guestDevice`
-// whether the device is a guest app's (only those are reported lost).
+// and `cacheRefusedBefore` whether that cache made the driver refuse before.
 template <typename Create, typename DropPartial>
-PipelineOutcome createPipelines(bool cacheGiven, bool cacheRefusedBefore, bool guestDevice,
-                                Create&& create, DropPartial&& dropPartial) {
+PipelineOutcome createPipelines(bool cacheGiven, bool cacheRefusedBefore, Create&& create,
+                                DropPartial&& dropPartial) {
     PipelineOutcome outcome;
     outcome.triedWithCache = cacheGiven && !cacheRefusedBefore;
     int32_t result = create(outcome.triedWithCache);
@@ -127,23 +117,19 @@ PipelineOutcome createPipelines(bool cacheGiven, bool cacheRefusedBefore, bool g
         outcome.result = result;
         return outcome;
     }
-    if (outcome.triedWithCache) {
-        dropPartial();
+    dropPartial();
+    if (outcome.triedWithCache && result != vk_result::kDeviceLost) {
         result = create(false);
         if (!pipelineFailed(result)) {
             outcome.result = result;
             outcome.recovery = PipelineRecovery::WithoutCache;
             return outcome;
         }
-    }
-    if (guestDevice && refusalIsDeviceState(result)) {
         dropPartial();
-        outcome.result = vk_result::kDeviceLost;
-        outcome.recovery = PipelineRecovery::DeviceLost;
-        return outcome;
     }
     outcome.result = result;
-    outcome.recovery = PipelineRecovery::Refused;
+    outcome.recovery =
+        result == vk_result::kDeviceLost ? PipelineRecovery::DeviceLost : PipelineRecovery::Refused;
     return outcome;
 }
 
@@ -156,13 +142,8 @@ inline std::string pipelineRecoveryText(const PipelineOutcome& outcome) {
             return "the driver refused it with the app's pipeline cache and made it without; "
                    "that cache is left out of this device's pipelines from now on";
         case PipelineRecovery::DeviceLost:
-            return std::string(outcome.triedWithCache
-                                   ? "the driver refused it with and without the app's "
-                                     "pipeline cache (the second time with "
-                                   : "the driver refused it, with no pipeline cache to leave "
-                                     "out (") +
-                   "a result that speaks of the device's state); the app's Vulkan device is "
-                   "reported lost, so the app makes a new one and its drawing comes back";
+            return "the driver lost the app's Vulkan device; the app gets VK_ERROR_DEVICE_LOST "
+                   "and makes a new one";
         case PipelineRecovery::Refused:
             return outcome.triedWithCache
                        ? "the driver refused it with and without the app's pipeline cache; the "
@@ -170,6 +151,40 @@ inline std::string pipelineRecoveryText(const PipelineOutcome& outcome) {
                        : "the driver refused it; the result goes back to the app";
     }
     return "";
+}
+
+// The state a refusal may come from, as the log line gives it: what the device holds, and the
+// GPU memory the driver counts for this process. A value not known is left out.
+struct PipelineState {
+    // The pipelines the app's device holds now (made and not destroyed); -1 for not known.
+    int64_t devicePipelines = -1;
+    // The driver's own numbers for the heap the device's memory is in (VK_EXT_memory_budget):
+    // what this process uses of it and what it may use. 0 for not known.
+    uint64_t heapUsageBytes = 0;
+    uint64_t heapBudgetBytes = 0;
+    uint64_t heapSizeBytes = 0;
+};
+
+// "; the device holds N pipelines; the driver counts X MiB of the Y MiB heap for this process,
+// against a budget of Z MiB", or as much of it as is known.
+inline std::string pipelineStateText(const PipelineState& state) {
+    std::string text;
+    char part[200];
+    if (state.devicePipelines >= 0) {
+        std::snprintf(part, sizeof(part), "; the device holds %lld pipelines",
+                      static_cast<long long>(state.devicePipelines));
+        text += part;
+    }
+    if (state.heapBudgetBytes != 0) {
+        std::snprintf(part, sizeof(part),
+                      "; the driver counts %llu MiB of the %llu MiB heap for this process, "
+                      "against a budget of %llu MiB",
+                      static_cast<unsigned long long>(state.heapUsageBytes >> 20),
+                      static_cast<unsigned long long>(state.heapSizeBytes >> 20),
+                      static_cast<unsigned long long>(state.heapBudgetBytes >> 20));
+        text += part;
+    }
+    return text;
 }
 
 // The guest processes whose refusal is already in the log. Not thread safe: the caller locks.
