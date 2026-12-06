@@ -106,8 +106,10 @@ pub struct TaskUpdated {
     /// transparent. Used only while the appearance is unspecified.
     #[prost(fixed32, tag = "12")]
     pub status_bar_color: u32,
-    /// The orientation the task's top activity is locked to, if any. A task locked to portrait
-    /// opens as a window taller than it is wide.
+    /// The orientation the task's top activity is locked to, if any: the last one it asked for
+    /// while it runs, else its manifest's, also when Android ignores the manifest's on a large
+    /// screen because of the app's target SDK. A task locked to portrait opens as a window taller
+    /// than it is wide, and an open task's window turns when its top activity locks another.
     #[prost(enumeration = "TaskOrientation", tag = "20")]
     pub orientation: i32,
     /// Whether the task's app asked to fill the screen, in either of the ways
@@ -430,6 +432,48 @@ pub struct SetTaskFullScreen {
     pub task_id: i32,
     #[prost(bool, tag = "2")]
     pub in_window: bool,
+}
+/// Host to guest: the size the task returns to when the activity on top of it now finishes, in
+/// guest display pixels, so that the activity below comes back at the size it had and is not
+/// relaunched. The host gives it when the window took another size for that activity: the
+/// window's size before the activity's clear request to fill the screen, or before the window
+/// turned to the fixed orientation the activity declares. A size of 0 by 0 takes it away.
+///
+/// The agent ties the size to the task's top activity when the message arrives, and gives it to
+/// the framework (the window manager's shell command dsa-return-size), which gives the task that
+/// size while the activity finishes, in whatever way it finishes, before the activity below
+/// resumes. Only on an image whose framework lacks that change does the agent give the task the
+/// size itself, as soon as it reads that the activity has gone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskReturnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
+/// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+/// task's size does not have starts on top of it, in guest display pixels: the window's client
+/// area turned on its side, within what the guest can draw and within its monitor's work area.
+/// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+/// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+/// away (0 by 0) otherwise.
+///
+/// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+/// gives the task that size when such an activity starts in it, before the activity is first
+/// laid out, so the activity starts at that size and is not relaunched when the window turns.
+/// The host then turns the window to the size the guest reports. On an image whose framework
+/// lacks that change the host turns the window when the guest reports the activity, and the
+/// task takes the turned size after the activity has started.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskTurnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Guest to host, from the agent: the name and launcher icon of an app the host shows a task
 /// of. The host's window for the app carries them, in the taskbar and the task list. The
@@ -4485,7 +4529,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4801,6 +4845,10 @@ pub mod envelope {
         SetTaskCaption(super::SetTaskCaption),
         #[prost(message, tag = "156")]
         SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "834")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "835")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
         #[prost(message, tag = "340")]
         SystemSettings(super::SystemSettings),
         #[prost(message, tag = "383")]
