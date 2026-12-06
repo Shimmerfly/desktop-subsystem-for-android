@@ -43,14 +43,20 @@ for wxl in "$root"/dsa/host/platform/windows/installer/dsa.*.wxl; do
   count=$((count + 1))
 done
 [[ $count -gt 0 ]] || fail "no Windows .wxl files found"
-# The disk image window: a 1x and 2x background of the window's size, joined and laid out
-# by build-app.sh through make-dmg-store.swift.
-# A PNG's width and height are the big-endian words at bytes 16 and 20 (portable, no sips).
-size() { od -An -tu1 -j16 -N8 "$1" | awk 'NF == 8 { printf "%d %d ", $1*16777216+$2*65536+$3*256+$4, $5*16777216+$6*65536+$7*256+$8 }'; }
-[[ "$(size "$dir/dmg/dmg-background.png")" == "600 400 " ]] || fail "dmg-background.png is not 600x400"
-[[ "$(size "$dir/dmg/dmg-background@2x.png")" == "1200 800 " ]] || fail "dmg-background@2x.png is not 1200x800"
+# The disk image window: a 1x and 2x background of the window's size, drawn when the disk image
+# is built (make-dmg-art.swift) with the line that says to open the package, joined and laid out
+# by build-app.sh through make-dmg-store.swift around the one package it holds.
+grep -Fq 'width: 600 * scale, height: 400 * scale' "$dir/make-dmg-art.swift" \
+  || fail "make-dmg-art.swift does not draw the 600x400 window at each scale"
+grep -Fq 'background("dmg-background@2x.png", scale: 2)' "$dir/make-dmg-art.swift" \
+  || fail "make-dmg-art.swift draws no 2x background"
+grep -Fq 'Double-click Install DSA' "$dir/make-dmg-art.swift" || fail "the disk image does not say to open the package"
+grep -Fq 'installer/make-dmg-art.swift"' "$dir/../build-app.sh" || fail "build-app.sh does not draw the disk image's background"
 grep -Fq 'windowWidth = 600, windowHeight = 400' "$dir/make-dmg-store.swift" \
   || fail "make-dmg-store.swift's window is not the background's size"
+grep -Fq '("Install DSA.pkg", 300, 170)' "$dir/make-dmg-store.swift" \
+  || fail "make-dmg-store.swift does not place the installer package"
+grep -Fq '"$staging/Install DSA.pkg"' "$dir/../build-app.sh" || fail "the disk image does not hold the installer package"
 grep -Fq 'tiffutil -cathidpicheck' "$dir/../build-app.sh" || fail "build-app.sh does not join the backgrounds"
 grep -Fq 'installer/make-dmg-store.swift" "$mount"' "$dir/../build-app.sh" \
   || fail "build-app.sh does not write the disk image's .DS_Store"

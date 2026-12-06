@@ -43,7 +43,7 @@ has() {
 shopt -s nullglob
 macos_rows=""
 if has "DSA-v$version-macos-arm64.pkg"; then
-    macos_rows+="| **DSA-v$version-macos-arm64.pkg** | A Mac with Apple silicon and macOS 13 or later. It installs DSA.app, the newest Android (Android $newest) and the service's configuration. |"$'\n'
+    macos_rows+="| **DSA-v$version-macos-arm64.pkg** | A Mac with Apple silicon and macOS 13 or later. It installs DSA.app, the newest Android (Android $newest) and the service's configuration; each user's DSA then updates the Android image without asking for a password. |"$'\n'
 fi
 majors=()
 for file in "$dir"/DSA-v"$version"-a*-macos-arm64.pkg; do
@@ -63,17 +63,17 @@ if [[ ${#dmgs[@]} -gt 0 ]]; then
     for file in "${dmgs[@]}"; do
         names+="${names:+, }**$(basename "$file")**"
     done
-    macos_rows+="| $names | DSA.app alone, to drag into Applications. A disk image cannot place the Android image and the service's configuration outside the app, so install the .pkg of the same name instead; the disk image is for replacing DSA.app by hand. |"$'\n'
+    macos_rows+="| $names | The .pkg of the same name inside a disk image: open it and double-click **Install DSA**. It installs the same thing as that .pkg. |"$'\n'
 fi
 linux_rows=""
 for arch in x64 arm64; do
     label="x86_64"
     [[ "$arch" == arm64 ]] && label="ARM64"
     if has "DSA-v$version-linux-$arch.deb"; then
-        linux_rows+="| **DSA-v$version-linux-$arch.deb** | Debian and Ubuntu on $label. It carries Android $newest. |"$'\n'
+        linux_rows+="| **DSA-v$version-linux-$arch.deb** | Debian and Ubuntu on $label. It carries Android $newest, and the DSA service updates the Android image from then on. |"$'\n'
     fi
     if has "DSA-v$version-linux-$arch.rpm"; then
-        linux_rows+="| **DSA-v$version-linux-$arch.rpm** | Fedora and openSUSE on $label. It carries Android $newest. |"$'\n'
+        linux_rows+="| **DSA-v$version-linux-$arch.rpm** | Fedora and openSUSE on $label. It carries Android $newest, and the DSA service updates the Android image from then on. |"$'\n'
     fi
 done
 [[ -n "$macos_rows$linux_rows" ]] || die "$dir holds no macOS or Linux file of DSA $version"

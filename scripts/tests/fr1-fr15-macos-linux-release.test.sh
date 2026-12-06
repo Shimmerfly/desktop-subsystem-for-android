@@ -95,10 +95,49 @@ for stray in DSA-1.2.0.pkg DSA-1.2.0-a17.dmg desktop-subsystem-for-android_1.2.0
     rm "$dir/$stray"
 done
 
+# fr1_a_dmg_that_does_not_carry_what_its_pkg_installs_fails
+# A disk image's contents stand in for the mounted image: the check takes a folder in its place.
+dmg_check="$release/macos-dmg.sh"
+pairs="$scratch/dmg-pairs"
+mkdir -p "$pairs/DSA-v1.2.0-macos-arm64.dmg" "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg"
+printf 'the default package' > "$pairs/DSA-v1.2.0-macos-arm64.pkg"
+printf 'the a16 package' > "$pairs/DSA-v1.2.0-a16-macos-arm64.pkg"
+cp "$pairs/DSA-v1.2.0-macos-arm64.pkg" "$pairs/DSA-v1.2.0-macos-arm64.dmg/Install DSA.pkg"
+cp "$pairs/DSA-v1.2.0-a16-macos-arm64.pkg" "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/Install DSA.pkg"
+bash "$dmg_check" pairs "$pairs" >/dev/null || fail "disk images that hold their own packages were refused"
+# DSA.app alone, as the disk images held before: no configuration and no image.
+mv "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/Install DSA.pkg" "$scratch/held.pkg"
+mkdir -p "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/DSA.app/Contents"
+if out="$(bash "$dmg_check" pairs "$pairs" 2>&1)"; then
+    fail "a disk image holding DSA.app alone was accepted"
+fi
+[[ "$out" == *"does not hold Install DSA.pkg"* ]] || fail "the missing package is not named: $out"
+[[ "$out" == *"holds DSA.app"* ]] || fail "DSA.app beside the package is not named: $out"
+rm -rf "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/DSA.app"
+# The default package inside the a16 disk image: it would install another Android.
+cp "$pairs/DSA-v1.2.0-macos-arm64.pkg" "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/Install DSA.pkg"
+if out="$(bash "$dmg_check" pairs "$pairs" 2>&1)"; then
+    fail "a disk image holding another package was accepted"
+fi
+[[ "$out" == *"is not DSA-v1.2.0-a16-macos-arm64.pkg"* ]] || fail "the wrong package is not named: $out"
+mv "$scratch/held.pkg" "$pairs/DSA-v1.2.0-a16-macos-arm64.dmg/Install DSA.pkg"
+rm "$pairs/DSA-v1.2.0-a16-macos-arm64.pkg"
+if bash "$dmg_check" pairs "$pairs" >/dev/null 2>&1; then
+    fail "a disk image without a package of its name was accepted"
+fi
+job_text="$(awk '$0 == "  macos-package:" { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { exit } on' "$workflow")"
+grep -Fq 'macos-dmg.sh pairs "$out"' <<<"$job_text" || fail "the release does not check each disk image holds its package"
+grep -Fq 'macos-dmg.sh" pairs .' "$macos_test" || fail "the macOS package test does not check the disk image holds its package"
+grep -Eq '^make_image "\$package" ' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+    || fail "the default disk image is not made from its package"
+grep -Eq '^    make_image "\$preset_package" ' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+    || fail "a preset disk image is not made from its package"
+
 # fr1_the_release_notes_say_the_hosts_are_previews_and_how_to_open_the_macos_files
 section="$(bash "$notes" --version 1.2.0 --newest-major 17 --repo-key no "$dir")"
 for text in "preview" "may not work fully" "not notarized" "Open Anyway" "Control-click" \
-    "register no package repository" "SHA256SUMS.txt" "<!-- dsa-macos-linux:start -->" "<!-- dsa-macos-linux:end -->"; do
+    "register no package repository" "SHA256SUMS.txt" "<!-- dsa-macos-linux:start -->" "<!-- dsa-macos-linux:end -->" \
+    "double-click **Install DSA**" "installs the same thing as that .pkg" "updates the Android image"; do
     [[ "$section" == *"$text"* ]] || fail "the notes do not say \"$text\": $section"
 done
 while read -r name; do
@@ -136,6 +175,11 @@ if grep -Eq '(a1[0-9]|"1[0-9] 1[0-9]"|--major 1[0-9])' <<<"$macos_job"; then
     fail "the macOS job writes an Android major by hand"
 fi
 grep -Fq 'DSA_IMAGES' "$root/dsa/host/platform/macos/packaging/build-app.sh" || fail "build-app.sh puts no image in the package"
+# fr14_the_macos_package_configures_image_updates (the macOS host's tests read the same file)
+grep -Fq '"$here/installer/dsa-hostd.json.in"' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+    || fail "the macOS package does not write its configuration from dsa-hostd.json.in"
+grep -Fq '"list_url": "@IMAGE_LIST_URL@"' "$root/dsa/host/platform/macos/packaging/installer/dsa-hostd.json.in" \
+    || fail "the macOS package's configuration names no image list"
 grep -Fq '@IMAGE_CHOICE@' "$root/dsa/host/platform/macos/packaging/installer/Distribution.xml" \
     || fail "the installer package has no place for the image component"
 
@@ -151,6 +195,22 @@ grep -Fq 'kernel: ${{ env.KERNEL }}' <<<"$linux_job" || fail "the Linux packages
 grep -Fq 'secrets.DSA_REPO_GPG_KEY' <<<"$linux_job" || fail "the Linux packages never register the signed repository"
 grep -Fq -- '--no-repo' "$root/.github/actions/linux-packages/action.yml" \
     || fail "without the repository key the Linux packages are not built at all"
+
+# fr15_the_linux_packages_service_updates_the_image_from_its_architectures_list
+packaging="$root/dsa/host/platform/linux/packaging"
+grep -Fq '"$here/dsa-hostd.json.in"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
+for key in '"images_dir": "/var/lib/dsa"' '"first_image"' '"list_url": "@IMAGE_LIST_URL@"' '"trusted_keys": ["@TRUSTED_KEY@"]' '"channel": "@CHANNEL@"'; do
+    grep -Fq "$key" "$packaging/dsa-hostd.json.in" || fail "the Linux package's configuration lacks $key"
+done
+if grep -Eq '"image_dir"|"system_image"' "$packaging/dsa-hostd.json.in"; then
+    fail "the Linux package boots a fixed image folder instead of its update store"
+fi
+grep -Fq 'store_image="$stage/var/lib/dsa/images/$image_version"' "$packaging/build-packages.sh" \
+    || fail "the Linux package does not put its image in the service's update store"
+grep -Fq 'image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images${{ matrix.image_arch == '"'arm64'"' && '"'-arm64'"' || '"''"' }}.json' <<<"$linux_job" \
+    || fail "the release's Linux packages do not name their architecture's image list"
+grep -Fq 'trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}' <<<"$linux_job" \
+    || fail "the release's Linux packages do not name the image lists' key"
 
 # fr1_a_failing_macos_or_linux_build_never_stops_the_windows_installers
 for windows in installer installer-arm64 dev-installer; do

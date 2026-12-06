@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts the macOS host's programs together as DSA.app, signs it with the virtualization
-# entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg).
+# entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg) that holds
+# that same package, so either file installs the same thing.
 #
 # Usage: build-app.sh <version> <programs folder> <output folder> [renderer dylib]
 #
@@ -414,21 +415,39 @@ make_package() {
     rm -rf "$work"
 }
 
-# make_image <app> <image> <volume name>: the disk image with the window's design: one TIFF
-# holding the 1x and 2x background, and a .DS_Store that make-dmg-store.swift writes on the
-# mounted read-write image (no Finder involved), because the background's alias names the
-# volume's creation date and the file's catalog ID. A placeholder of the store's size keeps
-# room for it on the tightly sized image.
+# The disk image window's background, drawn once (installer/make-dmg-art.swift): the line that
+# says to open the package, in the installer artwork's colours, at 1x and 2x in one TIFF.
+dmg_background=""
+dmg_background() {
+    if [[ -z "$dmg_background" ]]; then
+        local art="$out/dmg-art"
+        rm -rf "$art"
+        swift "$here/installer/make-dmg-art.swift" \
+            "$root/dsa/host/platform/windows/installer/setup-ui/assets/logo.png" "$art"
+        tiffutil -cathidpicheck "$art/dmg-background.png" "$art/dmg-background@2x.png" \
+            -out "$art/background.tiff"
+        dmg_background="$art/background.tiff"
+    fi
+}
+
+# make_image <package> <image> <volume name>: the disk image of an installer package, which
+# holds that same package as Install DSA.pkg and nothing else to open, so the disk image and
+# the package of one name install the same thing: DSA.app, and with an image the configuration
+# and the first Android image in the computer's DSA folder, which dragging an app could never
+# place. The window's design is one TIFF holding the 1x and 2x background, and a .DS_Store that
+# make-dmg-store.swift writes on the mounted read-write image (no Finder involved), because
+# the background's alias names the volume's creation date and the file's catalog ID. A
+# placeholder of the store's size keeps room for it on the tightly sized image.
 make_image() {
-    local bundle="$1" target="$2" volume="$3"
+    local package="$1" target="$2" volume="$3"
     local staging="$out/dmg"
     local writable="${target%.dmg}-rw.dmg"
+    dmg_background
     rm -rf "$staging" "$target" "$writable"
     mkdir -p "$staging/.background"
-    cp -R "$bundle" "$staging/"
-    ln -s /Applications "$staging/Applications"
-    tiffutil -cathidpicheck "$here/installer/dmg/dmg-background.png" \
-        "$here/installer/dmg/dmg-background@2x.png" -out "$staging/.background/background.tiff"
+    # A hard link: the package with an image is gigabytes, and hdiutil copies it in anyway.
+    ln -f "$package" "$staging/Install DSA.pkg" 2>/dev/null || cp "$package" "$staging/Install DSA.pkg"
+    cp "$dmg_background" "$staging/.background/background.tiff"
     head -c 8196 /dev/zero > "$staging/.DS_Store"
     hdiutil create -volname "$volume" -srcfolder "$staging" -fs HFS+ -format UDRW "$writable"
     rm -rf "$staging"
@@ -448,7 +467,7 @@ fi
 package="$out/DSA-$version.pkg"
 make_package "$app" "$package" "$default_image_pkg"
 image="$out/DSA-$version.dmg"
-make_image "$app" "$image" "DSA $version"
+make_image "$package" "$image" "DSA $version"
 
 echo "Built $app"
 echo "Built $package"
@@ -474,10 +493,10 @@ for major in ${DSA_PRESET_MAJORS:-}; do
     preset_package="$out/DSA-$version-a$major.pkg"
     make_package "$preset_app" "$preset_package" "$preset_image_pkg"
     preset_image="$out/DSA-$version-a$major.dmg"
-    make_image "$preset_app" "$preset_image" "DSA $version (Android $major)"
+    make_image "$preset_package" "$preset_image" "DSA $version (Android $major)"
     rm -rf "$preset_root"
     echo "Built $preset_package"
     echo "Built $preset_image"
 done
 # The image components are inside the packages now.
-rm -rf "$out/components"
+rm -rf "$out/components" "$out/dmg-art"

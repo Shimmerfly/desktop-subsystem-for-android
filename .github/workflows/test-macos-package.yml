@@ -224,16 +224,17 @@ jobs:
           test -f expanded/Resources/LICENSE.txt
           rm -rf expanded
 
-      - name: Check the disk image holds DSA.app
+      # The disk image holds the installer package of its name, so either installs the same.
+      - name: Check the disk image holds the installer package
         working-directory: .scratch/macos-package
         run: |
           hdiutil verify DSA-0.1.0.dmg
+          "$GITHUB_WORKSPACE/.github/scripts/release/macos-dmg.sh" pairs .
           mount="$(mktemp -d "$RUNNER_TEMP/dsa-dmg.XXXXXX")"
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" DSA-0.1.0.dmg
-          test -x "$mount/DSA.app/Contents/Helpers/DSA App Window.app/Contents/MacOS/dsa-app-window"
-          test -x "$mount/DSA.app/Contents/MacOS/dsa-settings"
-          test -s "$mount/DSA.app/Contents/Resources/DSA.icns"
-          codesign --verify --strict "$mount/DSA.app"
+          # The window's layout and the background with the line that says to open it.
+          test -s "$mount/.DS_Store"
+          test -s "$mount/.background/background.tiff"
           hdiutil detach "$mount"
 
       - name: Keep the package and the disk image

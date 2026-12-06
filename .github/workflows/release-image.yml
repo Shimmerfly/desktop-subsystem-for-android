@@ -2208,6 +2208,8 @@ jobs:
             done
           done
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --macos "$PRESET_MAJORS" "$out"
+          # Each disk image holds the package of its name, so the two install the same thing.
+          .github/scripts/release/macos-dmg.sh pairs "$out"
           ls -l "$out"
 
       - name: Keep the macOS packages
