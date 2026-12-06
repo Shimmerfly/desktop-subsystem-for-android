@@ -342,6 +342,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if not re.search(r"\(allow\s+system_server\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
             problems.append("the SELinux policy does not allow system_server to connect vsock_socket, "
                             "so any window system_server draws aborts it")
+        # gpuservice loads the same driver for `cmd gpu vkjson`; without the socket the driver
+        # finds no device and the memory types an app sees cannot be read.
+        if not re.search(r"\(allow\s+gpuservice\s+self\s+\(\s*vsock_socket\s*\(.*connect", plat_sepolicy):
+            problems.append("the SELinux policy does not allow gpuservice to connect vsock_socket, "
+                            "so `cmd gpu vkjson` finds no Vulkan device")
         # The guest kernel puts every wakeup source under /sys/devices/virtual/wakeup. The
         # suspend service may read them only there and through /sys/class/wakeup, as
         # sysfs_wakeup; anywhere else they are plain sysfs and each read is refused.

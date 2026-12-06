@@ -19,6 +19,11 @@
 //! window filling the monitor resized it across Android's size classes (smallest width and
 //! screen layout) right after it opened, and Android relaunched it for that.
 //!
+//! Before the apps it reads `cmd gpu vkjson`, which lists the memory types and heaps an app's
+//! Vulkan sees: there must be a device, a device-local type an app need not map, and a
+//! host-visible coherent type, each in a heap with a size. The answer stays in the folder as
+//! `vkjson.json`.
+//!
 //! The CTS subset runs through `dsa/graphics/verify/verify.py cts --software-vulkan`, the same
 //! command a PC runs, which keeps each case's result and the dEQP log in the test's folder.
 //! It fails on any case that does not pass, except those the subset file excuses on Lavapipe
@@ -634,6 +639,186 @@ fn fr4_the_boot_check_finds_an_apps_relaunch_in_the_events_log() {
 
 /// Runs the Vulkan CTS subset through verify.py for `limit` at most, with each case's result
 /// kept in `results`. Returns what it printed, and fails when it did not pass.
+/// Vulkan's memory property bits the memory check reads.
+const DEVICE_LOCAL: u64 = 0x1;
+const HOST_VISIBLE: u64 = 0x2;
+const HOST_COHERENT: u64 = 0x4;
+const HOST_CACHED: u64 = 0x8;
+
+/// A memory type's flags as the check names them.
+fn memory_flags_text(flags: u64) -> String {
+    let words: Vec<&str> = [
+        (DEVICE_LOCAL, "device-local"),
+        (HOST_VISIBLE, "host-visible"),
+        (HOST_COHERENT, "coherent"),
+        (HOST_CACHED, "cached"),
+    ]
+    .iter()
+    .filter(|(bit, _)| flags & bit != 0)
+    .map(|(_, word)| *word)
+    .collect();
+    if words.is_empty() {
+        "none".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Reads the memory types and heaps of the first device in `cmd gpu vkjson`'s answer, which
+/// is what an app's Vulkan sees, and says what is wrong with them: no device (the driver did
+/// not reach the host renderer), no device-local type an app need not map (its images would
+/// take the graphics memory the host shares), no host-visible coherent type (Vulkan requires
+/// one), or a type in a heap that is not there or has no size. On success, one line that
+/// lists them.
+fn memory_types_report(vkjson: &str) -> Result<String, String> {
+    let json: serde_json::Value = serde_json::from_str(vkjson.trim())
+        .map_err(|why| format!("cmd gpu vkjson printed no JSON ({why}): {}", vkjson.trim()))?;
+    let device = json
+        .get("devices")
+        .and_then(|devices| devices.as_array())
+        .and_then(|devices| devices.first())
+        .ok_or_else(|| {
+            format!(
+                "cmd gpu vkjson lists no Vulkan device, so the driver did not reach the host renderer: {}",
+                vkjson.trim()
+            )
+        })?;
+    let memory = device
+        .get("memory")
+        .ok_or("cmd gpu vkjson lists the device without its memory")?;
+    let types = memory
+        .get("memoryTypes")
+        .and_then(|types| types.as_array())
+        .filter(|types| !types.is_empty())
+        .ok_or("cmd gpu vkjson lists no memory types")?;
+    let heaps: Vec<u64> = memory
+        .get("memoryHeaps")
+        .and_then(|heaps| heaps.as_array())
+        .map(|heaps| {
+            heaps
+                .iter()
+                .map(|heap| heap.get("size").and_then(|size| size.as_u64()).unwrap_or(0))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(count) = memory
+        .get("memoryTypeCount")
+        .and_then(|count| count.as_u64())
+    {
+        if count != types.len() as u64 {
+            return Err(format!(
+                "cmd gpu vkjson says {count} memory types and lists {}",
+                types.len()
+            ));
+        }
+    }
+    let mut listed = Vec::new();
+    let mut device_only = false;
+    let mut coherent = false;
+    for (index, kind) in types.iter().enumerate() {
+        let flags = kind
+            .get("propertyFlags")
+            .and_then(|flags| flags.as_u64())
+            .unwrap_or(0);
+        let heap = kind
+            .get("heapIndex")
+            .and_then(|heap| heap.as_u64())
+            .unwrap_or(u64::MAX);
+        let size = usize::try_from(heap)
+            .ok()
+            .and_then(|heap| heaps.get(heap))
+            .copied()
+            .unwrap_or(0);
+        if size == 0 {
+            return Err(format!(
+                "memory type {index} ({}) is in heap {heap}, which vkjson lists with no size",
+                memory_flags_text(flags)
+            ));
+        }
+        device_only |= flags & DEVICE_LOCAL != 0 && flags & HOST_VISIBLE == 0;
+        coherent |= flags & (HOST_VISIBLE | HOST_COHERENT) == HOST_VISIBLE | HOST_COHERENT;
+        listed.push(format!(
+            "{index}: {} (heap {heap}, {} MiB)",
+            memory_flags_text(flags),
+            size >> 20
+        ));
+    }
+    if !device_only {
+        return Err(format!(
+            "no memory type is device-local without being host-visible, so an app's images take \
+             host-visible memory: {}",
+            listed.join("; ")
+        ));
+    }
+    if !coherent {
+        return Err(format!(
+            "no memory type is host-visible and coherent, which Vulkan requires: {}",
+            listed.join("; ")
+        ));
+    }
+    Ok(format!(
+        "the guest's Vulkan lists {} memory types: {}",
+        listed.len(),
+        listed.join("; ")
+    ))
+}
+
+/// What `cmd gpu vkjson` says of the memory an app's Vulkan sees on the booted image.
+fn check_vulkan_memory(adb: &Adb, dir: &Path) -> Result<String, String> {
+    let vkjson = adb.shell("cmd gpu vkjson")?;
+    let _ = std::fs::write(dir.join("vkjson.json"), &vkjson);
+    memory_types_report(&vkjson)
+}
+
+#[test]
+fn pr3_vkjson_lists_the_memory_types_an_app_sees() {
+    // Lavapipe's one type, as the renderer reports it: a device-only type before it, the type
+    // itself without coherence, and the guest driver's coherent twin after it.
+    let vkjson = r#"{"apiVersion": 4206592, "devices": [{"properties": {"deviceName": "x"},
+        "memory": {"memoryTypeCount": 3, "memoryTypes": [
+            {"propertyFlags": 1, "heapIndex": 0},
+            {"propertyFlags": 11, "heapIndex": 0},
+            {"propertyFlags": 15, "heapIndex": 0}],
+          "memoryHeapCount": 1, "memoryHeaps": [{"size": 8589934592, "flags": 1}]}}]}"#;
+    let report = memory_types_report(vkjson).expect("a good list fails");
+    assert!(report.contains("3 memory types"), "{report}");
+    assert!(
+        report.contains("0: device-local (heap 0, 8192 MiB)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("2: device-local host-visible coherent cached"),
+        "{report}"
+    );
+}
+
+#[test]
+fn pr3_vkjson_without_a_device_fails_the_memory_check() {
+    // What the owner's PC printed while gpuservice could not reach the host renderer.
+    let why = memory_types_report("{}").expect_err("an empty answer passes");
+    assert!(why.contains("no Vulkan device"), "{why}");
+    let why = memory_types_report("Error: no such service").expect_err("an error passes");
+    assert!(why.contains("no JSON"), "{why}");
+}
+
+#[test]
+fn pr7_vkjson_without_a_device_only_type_fails_the_memory_check() {
+    let vkjson = r#"{"devices": [{"memory": {"memoryTypeCount": 2, "memoryTypes": [
+            {"propertyFlags": 3, "heapIndex": 0}, {"propertyFlags": 15, "heapIndex": 0}],
+          "memoryHeapCount": 1, "memoryHeaps": [{"size": 2147483648, "flags": 1}]}}]}"#;
+    let why = memory_types_report(vkjson).expect_err("only host-visible types pass");
+    assert!(
+        why.contains("device-local without being host-visible"),
+        "{why}"
+    );
+    // A type in a heap vkjson does not list fails too.
+    let vkjson = r#"{"devices": [{"memory": {"memoryTypes": [
+            {"propertyFlags": 1, "heapIndex": 1}, {"propertyFlags": 7, "heapIndex": 0}],
+          "memoryHeaps": [{"size": 2147483648, "flags": 1}]}}]}"#;
+    let why = memory_types_report(vkjson).expect_err("a missing heap passes");
+    assert!(why.contains("heap 1"), "{why}");
+}
+
 fn run_cts(adb: &Adb, results: &Path, limit: Duration) -> Result<String, String> {
     let verify = std::env::var_os("DSA_GRAPHICS_VERIFY")
         .map(PathBuf::from)
@@ -904,6 +1089,14 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
     // Each check that fails is noted and the others still run, so one failure does not hide
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
+    // The memory types and heaps an app's Vulkan sees, as `cmd gpu vkjson` lists them.
+    match check_vulkan_memory(&adb, &dir) {
+        Ok(said) => eprintln!("{said}"),
+        Err(why) => {
+            eprintln!("vulkan memory: {why}");
+            failures.push(why);
+        }
+    }
     for app in &APPS {
         match check_app(&socket, &mut api, &adb, &dir, &apps, app) {
             Ok(done) => eprintln!("{done}"),
