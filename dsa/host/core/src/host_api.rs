@@ -6937,6 +6937,21 @@ impl HostApiService {
                     desktop_caption: compat.desktop_caption,
                 },
             ),
+            Some(request::Body::SetCaptionGeometry(geometry)) => self.request(
+                peer,
+                TaskRequest::CaptionGeometry {
+                    bands: geometry
+                        .caption
+                        .into_iter()
+                        .map(|band| crate::tasks::DensityCaption {
+                            density_dpi: band.density_dpi,
+                            height: band.height,
+                            start_width: band.start_width,
+                            end_width: band.end_width,
+                        })
+                        .collect(),
+                },
+            ),
             Some(request::Body::SetTaskCaption(caption)) => self.request(
                 peer,
                 TaskRequest::SetCaption {
@@ -7110,6 +7125,7 @@ impl HostApiService {
                         | request::Body::SetOverlayDensity(_)
                         | request::Body::LaunchPlacement(_)
                         | request::Body::SetCaptionCompat(_)
+                        | request::Body::SetCaptionGeometry(_)
                         | request::Body::SetTaskCaption(_)
                         | request::Body::SetTaskFullScreen(_)
                         | request::Body::SetTaskReturnSize(_)
@@ -10519,6 +10535,27 @@ impl HostApiClient {
         }))
     }
 
+    /// Tells the caller's Android the title bar band the task windows draw at each density a
+    /// task can draw at on the host's monitors.
+    pub fn set_caption_geometry(
+        &mut self,
+        bands: &[crate::tasks::DensityCaption],
+    ) -> Result<(), ClientError> {
+        self.done(request::Body::SetCaptionGeometry(
+            types::SetCaptionGeometry {
+                caption: bands
+                    .iter()
+                    .map(|band| types::DensityCaption {
+                        density_dpi: band.density_dpi,
+                        height: band.height,
+                        start_width: band.start_width,
+                        end_width: band.end_width,
+                    })
+                    .collect(),
+            },
+        ))
+    }
+
     /// Asks the caller's Android to give a task a top inset of `height` pixels, which its
     /// window's title bar covers.
     pub fn set_task_caption(
@@ -10643,6 +10680,7 @@ impl HostApiClient {
                 title_bar_contract,
                 desktop_caption,
             ),
+            TaskRequest::CaptionGeometry { bands } => self.set_caption_geometry(bands),
             TaskRequest::WindowsShown { shown } => self.set_windows_shown(*shown),
             TaskRequest::TasksShown { task_ids } => self.set_tasks_shown(task_ids),
             TaskRequest::StopApp { package_name } => self.stop_app(package_name),

@@ -208,6 +208,9 @@ struct State {
     /// The host's last `CaptionCompat`, for a client that subscribes after it: the host sends
     /// it as soon as it connects, which is before the agent has started.
     caption_compat_frame: Option<Vec<u8>>,
+    /// The host's last `CaptionGeometry`, for a client that subscribes after it, for the same
+    /// reason: the agent gives a task its band when the task starts.
+    caption_geometry_frame: Option<Vec<u8>>,
     /// The host's last `DisplaySize`, for a hwcomposer that restarts: it starts at the size
     /// Android booted with, and grows to this one again.
     display_size_frame: Option<Vec<u8>>,
@@ -802,6 +805,11 @@ impl Router {
                 return id;
             }
         }
+        if let Some(frame) = &state.caption_geometry_frame {
+            if listener.deliver(frame) == Delivery::Gone {
+                return id;
+            }
+        }
         // Before the tasks, so a restarted hwcomposer lays them out on the display they are on.
         if let Some(frame) = &state.display_size_frame {
             if listener.deliver(frame) == Delivery::Gone {
@@ -1011,6 +1019,7 @@ impl Router {
             // The agent settles a task's insets when the task starts, and it starts after the
             // host has said this: a client that subscribes later is told the last word.
             Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
+            Some(Body::CaptionGeometry(_)) => state.caption_geometry_frame = Some(frame.to_vec()),
             // The display only grows, so the last size is the largest.
             Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => state.screen_off = !screen.on,

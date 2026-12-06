@@ -3096,6 +3096,57 @@ fn next_caption_compat(daemon: &mut Box<dyn Connection>) -> Body {
     }
 }
 
+fn next_caption_geometry(daemon: &mut Box<dyn Connection>) -> Body {
+    loop {
+        let body = next_body(daemon);
+        if matches!(body, Body::CaptionGeometry(_)) {
+            return body;
+        }
+    }
+}
+
+#[test]
+fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_and_on_each_change() {
+    let band = |density_dpi, height, start_width, end_width| dsa_host_core::tasks::DensityCaption {
+        density_dpi,
+        height,
+        start_width,
+        end_width,
+    };
+    let geometry = |bands: &[dsa_host_core::tasks::DensityCaption]| {
+        Body::CaptionGeometry(dsa_protocol::control::CaptionGeometry {
+            caption: bands
+                .iter()
+                .map(|band| dsa_protocol::control::DensityCaption {
+                    density_dpi: band.density_dpi,
+                    height: band.height,
+                    start_width: band.start_width,
+                    end_width: band.end_width,
+                })
+                .collect(),
+        })
+    };
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    // Said before the guest runs: told as soon as it connects, so the first task at a density
+    // is given its icon cell and caption buttons before its window opens.
+    let first = vec![band(130, 32, 48, 138), band(196, 48, 72, 207)];
+    session
+        .request(TaskRequest::CaptionGeometry {
+            bands: first.clone(),
+        })
+        .unwrap();
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    assert_eq!(next_caption_geometry(&mut daemon), geometry(&first));
+    // The same bands again are not news; another monitor's are.
+    session.caption_geometry(first).unwrap();
+    let second = vec![band(262, 64, 96, 276)];
+    session.caption_geometry(second.clone()).unwrap();
+    assert_eq!(next_caption_geometry(&mut daemon), geometry(&second));
+}
+
 #[test]
 fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_and_on_each_change()
 {

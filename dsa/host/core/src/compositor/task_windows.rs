@@ -24,7 +24,9 @@ use crate::app_windows::{
     title_bar_contract_packages, top_edge_reveals, AppWindowSettings, DpiScaling,
     FullScreenDefaults, FullScreenPlace,
 };
-use crate::tasks::{Bounds, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest};
+use crate::tasks::{
+    Bounds, DensityCaption, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest,
+};
 
 /// The display the guest's whole freeform screen is posted to. Its frames are never shown,
 /// whatever the guest says about it.
@@ -516,6 +518,11 @@ pub struct TaskWindows {
     /// focus, draw in the title bar with the contract forced, and get the desktop caption
     /// insets (a [`TaskRequest::CaptionCompat`]); `None` when it must be told again.
     told_below_title_bar: Option<TaskRequest>,
+    /// The title bar band the windows draw at each density a task can draw at on the host's
+    /// monitors, as the platform last said ([`TaskWindows::set_caption_geometry`]).
+    caption_geometry: Vec<DensityCaption>,
+    /// Whether the guest was told [`Self::caption_geometry`] as it is now.
+    caption_geometry_told: bool,
     /// Where every app without its own choice shows its full screen.
     fullscreen_defaults: FullScreenDefaults,
     /// Whether each task was last told to keep a clear full screen request inside its window.
@@ -1910,6 +1917,7 @@ impl TaskWindows {
     pub fn reconfigures(&mut self, now: Instant) -> Vec<TaskRequest> {
         let banded: Vec<i32> = self.bands.keys().copied().collect();
         let mut requests: Vec<TaskRequest> = self.caption_compat().into_iter().collect();
+        requests.extend(self.caption_geometry_request());
         requests.extend(
             banded
                 .into_iter()
@@ -1950,6 +1958,50 @@ impl TaskWindows {
         }
         self.told_below_title_bar = Some(request.clone());
         Some(request)
+    }
+
+    /// Notes the title bar band the platform's task windows draw on each of the host's
+    /// monitors: each monitor's DPI with the band a window shows there, in its pixels. The
+    /// platform says it when its window manager starts and whenever the monitors or their
+    /// scales change, events its OS gives. A task drawing at a monitor's density is shown one
+    /// pixel to one there, so the band is the same in the task's pixels, and the guest is told
+    /// the bands by density ([`Self::reconfigures`]) when they differ from what it was last
+    /// told, and again when it starts or the service comes back. It gives a task the band of its
+    /// density before the task's window opens, the icon cell and the caption buttons included,
+    /// so an app that decides from its first insets whether it has room in the title bar
+    /// (Chrome) finds it in its first window. Two monitors of one density give one band, the
+    /// first one's; a monitor that shows no band gives none.
+    pub fn set_caption_geometry(&mut self, monitors: impl IntoIterator<Item = (u32, CaptionBand)>) {
+        let mut bands: BTreeMap<u32, DensityCaption> = BTreeMap::new();
+        for (dpi, band) in monitors {
+            if band.height == 0 {
+                continue;
+            }
+            let density = density_for_dpi(dpi);
+            bands.entry(density).or_insert(DensityCaption {
+                density_dpi: density,
+                height: band.height,
+                start_width: band.start_width,
+                end_width: band.end_width,
+            });
+        }
+        let bands: Vec<DensityCaption> = bands.into_values().collect();
+        if bands != self.caption_geometry {
+            self.caption_geometry = bands;
+            self.caption_geometry_told = false;
+        }
+    }
+
+    /// The request that tells the guest the title bar band at each density, when it was not
+    /// told the bands as they are now.
+    fn caption_geometry_request(&mut self) -> Option<TaskRequest> {
+        if self.caption_geometry_told || self.caption_geometry.is_empty() {
+            return None;
+        }
+        self.caption_geometry_told = true;
+        Some(TaskRequest::CaptionGeometry {
+            bands: self.caption_geometry.clone(),
+        })
     }
 
     /// The caption inset again, when `task_id`'s window shows its task at another scale than
@@ -2299,6 +2351,7 @@ impl TaskWindows {
         self.frame_requests.clear();
         // The service that comes back may have a guest that was never told.
         self.told_below_title_bar = None;
+        self.caption_geometry_told = false;
         changes
     }
 
@@ -2339,6 +2392,7 @@ impl TaskWindows {
         self.told_turns.clear();
         // A new watch may be of an Android that started again and was never told.
         self.told_below_title_bar = None;
+        self.caption_geometry_told = false;
         self.displays.clear();
         for event in current {
             changes.extend(self.apply(event));
@@ -2555,6 +2609,63 @@ mod tests {
             .apply(&updated(2, "Notes"))
             .iter()
             .all(|change| !matches!(change, WindowChange::CaptionMode { .. })));
+    }
+
+    #[test]
+    fn fr22_the_guest_is_told_the_title_bar_band_at_each_monitor_density() {
+        let now = Instant::now();
+        let band = |height, start_width, end_width| CaptionBand {
+            height,
+            start_width,
+            end_width,
+        };
+        let geometry = |bands: &[(u32, u32, u32, u32)]| TaskRequest::CaptionGeometry {
+            bands: bands
+                .iter()
+                .map(
+                    |&(density_dpi, height, start_width, end_width)| DensityCaption {
+                        density_dpi,
+                        height,
+                        start_width,
+                        end_width,
+                    },
+                )
+                .collect(),
+        };
+        let mut windows = TaskWindows::new();
+        // Nothing is said before the platform says what its windows draw.
+        assert!(windows.reconfigures(now).is_empty());
+        // A 150% monitor and a 100% one, and a second 100% monitor: one band for each density,
+        // by density, and none for a monitor that shows no band.
+        windows.set_caption_geometry([
+            (144, band(48, 72, 207)),
+            (96, band(32, 48, 138)),
+            (96, band(32, 48, 138)),
+            (120, band(0, 0, 0)),
+        ]);
+        let told = geometry(&[(130, 32, 48, 138), (196, 48, 72, 207)]);
+        assert_eq!(windows.reconfigures(now), vec![told.clone()]);
+        // Told once, and again only when the monitors change.
+        assert!(windows.reconfigures(now).is_empty());
+        windows.set_caption_geometry([(96, band(32, 48, 138)), (144, band(48, 72, 207))]);
+        assert!(windows.reconfigures(now).is_empty());
+        windows.set_caption_geometry([(192, band(64, 96, 276))]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![geometry(&[(262, 64, 96, 276)])]
+        );
+        // A new watch may be of an Android that started again, and a service that came back
+        // of a guest that never heard: both are told again.
+        windows.sync(&[]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![geometry(&[(262, 64, 96, 276)])]
+        );
+        windows.reset();
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![geometry(&[(262, 64, 96, 276)])]
+        );
     }
 
     #[test]

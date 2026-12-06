@@ -311,6 +311,24 @@ message SetCaptionCompat {
   repeated string desktop_caption = 4;
 }
 
+// The title bar band the caller's task windows draw at each density a task can draw at on the
+// host's monitors, so the caller's Android gives a task its band, its icon cell and caption
+// buttons included, before the task's window opens and says it (SetTaskCaption). The window
+// manager sends it when it starts and whenever the monitors or their scales change; the list
+// replaces the one before, and the service tells Android when it connects too.
+message SetCaptionGeometry {
+  repeated DensityCaption caption = 1;
+}
+
+// One density's title bar band, in that density's pixels: its height, how far the icon cell
+// reaches in from its left end and the caption buttons from its right end.
+message DensityCaption {
+  uint32 density_dpi = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
+}
+
 // Where a task's window shows a clear full screen request of its app: asks the caller's
 // Android to keep a task that leaves freeform for fullscreen inside its window, at the bounds
 // it had (`in_window`), or to let it fill the screen.
@@ -3784,6 +3802,7 @@ message Request {
     RemoveWidevine remove_widevine = 702;
     LaunchPlacement launch_placement = 710;
     SetCaptionCompat set_caption_compat = 715;
+    SetCaptionGeometry set_caption_geometry = 717;
     GetWidgetPreviews get_widget_previews = 740;
     ArrangeWidgetStack arrange_widget_stack = 741;
     ListGamepads list_gamepads = 760;

@@ -295,6 +295,30 @@ message CaptionCompat {
   repeated string desktop_caption = 4;
 }
 
+// Host to guest: the title bar band the host's task windows draw at each density a task can
+// draw at on the host's monitors, so a task is given its band before its window opens and
+// says it (SetTaskCaption). An app that draws in the title bar by Android's desktop caption
+// contract (CaptionCompat's `desktop_caption`, Chrome) decides from its first insets whether
+// it has room there, and the icon cell and caption buttons are what tells it where; without
+// them the first window at a density would start with its tab strip below the band and move up
+// once its window said. The host sends it when the agent connects and whenever its monitors
+// or their scales change, and the list replaces the one before. Each entry is the band a
+// window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
+// in that density's pixels: its height, how far the icon cell reaches in from the band's left
+// end (`start_width`), and how far the caption buttons reach in from its right end
+// (`end_width`), as SetTaskCaption says them for a window.
+message CaptionGeometry {
+  repeated DensityCaption caption = 1;
+}
+
+// One density's title bar band (CaptionGeometry).
+message DensityCaption {
+  uint32 density_dpi = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
+}
+
 // How a task's app asks to fill the screen.
 enum FullScreenRequest {
   // It does not.
@@ -4464,6 +4488,7 @@ message Envelope {
     DnsAnswer dns_answer = 691;
     LaunchPlacement launch_placement = 710;
     CaptionCompat caption_compat = 715;
+    CaptionGeometry caption_geometry = 716;
     GetWidgetPreviews get_widget_previews = 740;
     WidgetPreviews widget_previews = 741;
     BluetoothUse bluetooth_use = 800;
