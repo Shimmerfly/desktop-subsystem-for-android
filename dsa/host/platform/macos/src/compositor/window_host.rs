@@ -630,8 +630,26 @@ fn handle(message: ToHost) {
                 crate::input::view::pointer_capture(view, captured);
             }
         }
-        // The window's key map takes it (macOS's own change).
-        ToHost::Keys { .. } => {}
+        // `dsa key`: the window's key map takes the keys as the keyboard's; the window is not
+        // made the key window or brought forward for them.
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+        } => {
+            let view = STATE.with(|state| {
+                state
+                    .borrow()
+                    .windows
+                    .get(&task_id)
+                    .map(|window| window.view() as *const objc2::runtime::AnyObject)
+            });
+            // SAFETY: the window, and its view, stay in the state on this thread meanwhile;
+            // the state is not borrowed while the view sends the keys on.
+            if let Some(view) = view.and_then(|view| unsafe { view.as_ref() }) {
+                crate::input::view::press_keys(view, &key_codes, down);
+            }
+        }
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}

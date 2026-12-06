@@ -26,7 +26,7 @@ use dsa_host_core::input::{
 };
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::key_map_windows::TaskFrame;
-use dsa_host_core::keys::{keycode, KeyInput, KeyMapper};
+use dsa_host_core::keys::{chord_events, keycode, KeyInput, KeyMapper};
 use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
 use dsa_host_core::tasks::Bounds;
 use objc2::msg_send;
@@ -281,6 +281,38 @@ fn lock_step(
 /// Whether a view of the task's app holds pointer capture now, as the guest says.
 pub fn pointer_capture(view: &AnyObject, captured: bool) {
     lock_step(view, |lock, mapper| lock.guest_capture(captured, mapper));
+}
+
+/// Keys `dsa key` presses in the view's window (`down`), or releases: through the app's key map
+/// as the keyboard's keys, or, where no key map runs, to the app as key events with the
+/// modifiers among them held. The window is neither made the key window nor brought forward.
+pub fn press_keys(view: &AnyObject, key_codes: &[u32], down: bool) {
+    let Some(task_id) = task_of(view) else {
+        return;
+    };
+    if key_map::press_keys(task_id, key_codes, down) {
+        return;
+    }
+    // SAFETY: reads the process's information object on the main thread.
+    let time = unsafe { uptime_ms() };
+    with_state(view, |state| {
+        for event in chord_events(state.task_id, key_codes, down, time) {
+            send(state, event);
+        }
+    });
+}
+
+/// The system's uptime in milliseconds, which wraps: the clock of AppKit's events.
+unsafe fn uptime_ms() -> u32 {
+    let Ok(process) = class(c"NSProcessInfo") else {
+        return 0;
+    };
+    let info: *mut AnyObject = msg_send![process, processInfo];
+    if info.is_null() {
+        return 0;
+    }
+    let seconds: f64 = msg_send![info, systemUptime];
+    ((seconds * 1000.0) as u64 & u64::from(u32::MAX)) as u32
 }
 
 /// The key map's mouse view turned on or off: the pointer is locked for it while no app holds
