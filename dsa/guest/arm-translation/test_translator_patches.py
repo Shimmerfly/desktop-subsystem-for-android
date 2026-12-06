@@ -5,6 +5,11 @@ build" workflow.
 The SHA-512 patch is checked here as well, by meaning: the formulas it writes into the
 interpreter, read back out of the patch and run in Python on the instructions' own register
 layout, give FIPS 180-4's SHA-512 for every message, and the formulas it removes do not.
+
+So is the GLsync change: the proxy tables the patch writes are read back, and a model of the
+trampoline's pointer check (it applies only to a pointer first parameter) shows that a GLsync
+of 0x1 reaches the host unchanged and makes no "BAD proxy" line, while a real pointer
+parameter keeps its check, reported once per process.
 """
 
 import hashlib
@@ -21,6 +26,26 @@ import digitalis_lock  # noqa: E402
 
 SHA512_PATCH = "0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch"
 PROXY_LOG_PATCH = "0002-name-the-host-function-in-bad-proxy-lines.patch"
+PROXY_ONCE_PATCH = "0003-report-a-bad-first-pointer-argument-once-per-process.patch"
+TRANSLATOR_PATCHES = [
+    SHA512_PATCH,
+    PROXY_LOG_PATCH,
+    PROXY_ONCE_PATCH,
+]
+NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
+GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
+
+# The GLES functions whose first parameter is a sync object: a GLsync, or for the KHR_debug
+# pointer-label functions the ptr that identifies one.
+SYNC_FIRST = ["glClientWaitSync", "glDeleteSync", "glGetSynciv", "glIsSync", "glWaitSync",
+              "glObjectPtrLabel", "glGetObjectPtrLabel"]
+SYNC_FIRST = sorted(SYNC_FIRST + [n + "APPLE" for n in SYNC_FIRST[:5]]
+                    + [n + "KHR" for n in SYNC_FIRST[5:]])
+# The three tables: libGLESv2 and libGLESv3 for symbols the app links or looks up, libEGL's
+# for the functions eglGetProcAddress returns (Unity takes GLES 3 entry points this way).
+GL_TABLES = ["android_api/libGLESv2/proxy/trampolines_arm64_to_x86_64-inl.h",
+             "android_api/libGLESv3/proxy/trampolines_arm64_to_x86_64-inl.h",
+             "android_api/libEGL/proxy/opengl_trampolines-inl.h"]
 
 # The lines of the SHA512H and SHA512H2 cases, as the patch writes them and as the pinned
 # translator had them.
@@ -191,6 +216,58 @@ def patch_lines(patch, sign):
             if line.startswith(sign) and not line.startswith(sign * 3)]
 
 
+def file_lines(patch, path_end, sign):
+    """The lines a patch adds or removes in the file whose path ends with `path_end`."""
+    found, current = [], None
+    for line in patch.read_text(encoding="utf-8").splitlines():
+        if line.startswith("diff --git "):
+            current = line.split(" b/", 1)[1]
+        elif current and current.endswith(path_end) and line.startswith(sign) \
+                and not line.startswith(sign * 3):
+            found.append(line[1:].rstrip())
+    return found
+
+
+def project_patches(android):
+    """{(project path, patch name): patch file} for one Android version."""
+    return {(project, patch.name): patch for project, patch in digitalis_lock.patch_files(android)}
+
+
+TABLE_ENTRY = re.compile(r'^\{"(\w+)", GetTrampolineFunc<(?:auto|[\w*]+)\(([^)]*)\)')
+
+
+def table_entries(lines):
+    """{function name: [parameter types]} for the proxy table lines given."""
+    entries = {}
+    for line in lines:
+        match = TABLE_ENTRY.match(line)
+        if match:
+            entries[match.group(1)] = [p.strip() for p in match.group(2).split(",") if p.strip()]
+    return entries
+
+
+class Trampoline:
+    """What TrampolineFuncGenerator::FuncImpl does with the first argument, as the patches
+    leave it: the register goes to the host function unchanged whatever its type, and only a
+    pointer first parameter is checked. Before patch 0003 every bad value was logged (two
+    lines); after it, only the first in the process (one line)."""
+
+    def __init__(self, once_per_process):
+        self.once_per_process = once_per_process
+        self.reported = False
+        self.log = []
+
+    def call(self, params, x0):
+        first = params[0] if params else None
+        if first is not None and first.endswith("*") and 0 < x0 < 0x10000:
+            if not self.once_per_process:
+                self.log += ["BAD proxy PRE-EXTRACT", "  x0=..."]
+            elif not self.reported:
+                self.reported = True
+                self.log.append("BAD proxy PRE-EXTRACT")
+        return x0  # what the host function receives
+
+
 class TranslatorPatchTests(unittest.TestCase):
     def setUp(self):
         self.lock = digitalis_lock.load()
@@ -240,6 +317,82 @@ class TranslatorPatchTests(unittest.TestCase):
                 text = patch.read_text(encoding="utf-8")
                 self.assertTrue(text.startswith("Subject: "), patch.name)
                 self.assertGreater(text.index("diff --git"), text.index("\n\n"), patch.name)
+
+    def test_fr25_every_android_version_carries_the_same_patches(self):
+        expected = {(digitalis_lock.TRANSLATOR_PATH, name) for name in TRANSLATOR_PATCHES}
+        expected.add((NATIVE_BRIDGE_SUPPORT, GL_SYNC_PATCH))
+        for version in self.lock["versions"]:
+            self.assertEqual(set(project_patches(version["android"])), expected, version["android"])
+
+    def test_fr25_every_sync_object_parameter_is_an_integer_in_every_table(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(NATIVE_BRIDGE_SUPPORT, GL_SYNC_PATCH)]
+            for table in GL_TABLES:
+                where = f"{version['android']} {table}"
+                before = table_entries(file_lines(patch, table, "-"))
+                after = table_entries(file_lines(patch, table, "+"))
+                # Exactly the sync object functions change, and only their first parameter.
+                self.assertEqual(sorted(before), SYNC_FIRST, where)
+                self.assertEqual(sorted(after), SYNC_FIRST, where)
+                for name in SYNC_FIRST:
+                    self.assertEqual(before[name][0], "void*", f"{where} {name}")
+                    self.assertEqual(after[name][0], "uint64_t", f"{where} {name}")
+                    self.assertEqual(before[name][1:], after[name][1:], f"{where} {name}")
+
+    def test_fr25_a_gl_sync_of_0x1_passes_unchanged_and_makes_no_bad_proxy_line(self):
+        # The owner's log: a glClientWaitSync and a glDeleteSync of GLsync 0x1 every frame.
+        frames = 60
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(NATIVE_BRIDGE_SUPPORT, GL_SYNC_PATCH)]
+            for table in GL_TABLES:
+                where = f"{version['android']} {table}"
+                before = table_entries(file_lines(patch, table, "-"))
+                after = table_entries(file_lines(patch, table, "+"))
+                old, new = Trampoline(once_per_process=False), Trampoline(once_per_process=True)
+                for _ in range(frames):
+                    for name in ("glClientWaitSync", "glDeleteSync"):
+                        self.assertEqual(old.call(before[name], 0x1), 0x1, where)
+                        self.assertEqual(new.call(after[name], 0x1), 0x1, where)
+                # What the log showed: two lines per call, four per frame.
+                self.assertEqual(len(old.log), frames * 4, where)
+                self.assertEqual(new.log, [], where)
+
+    def test_fr25_a_bad_first_pointer_is_reported_once_per_process(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[
+                (digitalis_lock.TRANSLATOR_PATH, PROXY_ONCE_PATCH)]
+            added = file_lines(patch, "function_wrappers.h", "+")
+            removed = file_lines(patch, "function_wrappers.h", "-")
+            # The check stays for a pointer first parameter, and logs only for the first bad
+            # value in the process, in one line.
+            self.assertTrue(any("&& TakeFirstBadProxyReport()" in line for line in added))
+            self.assertEqual(sum("TRACE_AND_ALOGE(" in line for line in added), 1)
+            self.assertTrue(any('"  x0=0x%lx' in line for line in removed))
+            self.assertTrue(any("exchange(true" in line
+                                for line in file_lines(patch, "base/tracing.cc", "+")))
+            tests = "\n".join(file_lines(patch, "trampoline_func_generator_test_arm64.cc", "+"))
+            for name in ("Fr25SyncHandleOfOnePassesThroughUnchanged",
+                         "Fr25DeleteSyncOfOneReachesTheHost",
+                         "Fr25SmallFirstPointerIsPassedOnAndReportedOnce"):
+                self.assertIn(name, tests, version["android"])
+        # The model: three small pointers in a row pass unchanged, and one line is logged.
+        trampoline = Trampoline(once_per_process=True)
+        for _ in range(3):
+            self.assertEqual(trampoline.call(["void*"], 0x10), 0x10)
+        self.assertEqual(len(trampoline.log), 1)
+
+    def test_fr25_patch_texts_cite_no_planning_ids(self):
+        # The patches end up in a tree outside this repository, where those IDs mean nothing.
+        # (scripts/tests/no-em-dash.test.sh already checks every tracked file for em dashes.)
+        planning_id = re.compile(r"\b(?:FR|NFR|PR)-\d+|\bINTENT\b|\bRESEARCH\b")
+        for version in self.lock["versions"]:
+            for (_, name), patch in project_patches(version["android"]).items():
+                if name in (SHA512_PATCH, PROXY_LOG_PATCH):
+                    continue
+                text = patch.read_text(encoding="utf-8")
+                header = text[:text.index("diff --git")]
+                for line in [header] + patch_lines(patch, "+"):
+                    self.assertIsNone(planning_id.search(line), f"{name}: {line[:80]}")
 
 
 if __name__ == "__main__":

@@ -83,6 +83,13 @@ before the patches changed. Each patch begins with what it changes and why.
 |---|---|
 | `0001-interpreter-sha512h-and-sha512h2-as-the-arm-arm-defines-them.patch` | The interpreter computed SHA512H and SHA512H2 wrongly. OpenSSL runs one to decide whether to use them, so every SHA-512 an ARM app's bundled OpenSSL made was wrong, and SQLCipher databases failed to open ("file is not a database") |
 | `0002-name-the-host-function-in-bad-proxy-lines.patch` | Digitalis' `BAD proxy PRE-EXTRACT` debug line gave only an address; it now names the host function and its library |
+| `0003-report-a-bad-first-pointer-argument-once-per-process.patch` | The trampoline logged two lines on every call that passed a small value as its first pointer argument; a game that does it every frame wrote them every frame. It now logs one line, once per process. The call always goes ahead with the value unchanged |
+
+`native_bridge_support` (the generated proxy tables) carries one patch:
+
+| Patch | Why |
+|---|---|
+| `0001-gles-proxies-pass-sync-object-handles-as-integers.patch` | `GLsync` is an opaque handle (ANGLE hands out 0x1 for the first one), but the GLES proxy tables declared it `void*`, so every `glClientWaitSync` and `glDeleteSync` was checked as a pointer and logged as a bad proxy. The sync object parameters are now integers, in the libGLESv2 and libGLESv3 tables and in libEGL's table for `eglGetProcAddress` |
 
 | File | What it is |
 |---|---|
