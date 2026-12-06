@@ -27,14 +27,15 @@ class HostGraphicsBuildTests(unittest.TestCase):
     def test_pr3_host_build_keeps_the_renderers_symbols_in_the_static_library(self):
         # A crash in the renderer or in the GPU driver it calls is only readable with them. The
         # static library is linked into dsa-gfx.exe in another job, where a compile-time PDB
-        # would not be found, so each object carries its own (line tables only with clang-cl),
-        # and dsa-gfx.exe's PDB is written from them.
+        # would not be found, so each object carries its own, in full on Windows, and
+        # dsa-gfx.exe's PDB is written from them. macOS and Linux keep line tables only.
         script = BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('$DebugInformationFormat = "Embedded"', script)
         self.assertNotIn('"ProgramDatabase"', script)
         self.assertIn("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$DebugInformationFormat", script)
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
         self.assertIn("set(DSA_GFX_DEBUG_INFO -gline-tables-only)", cmake)
+        self.assertIn('AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")', cmake)
         self.assertIn("set(DSA_GFX_DEBUG_INFO -g1)", cmake)
         self.assertLess(cmake.index("add_compile_options(${DSA_GFX_DEBUG_INFO})"),
                         cmake.index('add_subdirectory("${AEMU_DIR}" aemu_build)'))

@@ -41,12 +41,15 @@ if(WIN32)
     )
 endif()
 
-# Debug information as line tables only: a crash's functions and lines stay readable, at a
-# fraction of the full information's size. The renderer's static archive carries it into
-# dsa-gfx's link, and a CI artifact carries the archive. The option comes after the flags
-# gfxstream sets for itself (/Zi, -g3), so it decides the kind.
+# On macOS and Linux, debug information as line tables only, in place of the -g3 gfxstream
+# sets for itself: the static archive carries it into dsa-gfx's link and into a CI artifact
+# and cache, where full DWARF with macros would take gigabytes, while neither host's shipped
+# dsa-gfx keeps more (macOS leaves DWARF in the objects; the release build strips it on
+# Linux) and a crash's functions and lines stay readable. Windows keeps the full information
+# (/Z7), from which dsa-gfx.exe's PDB is written. The option comes after gfxstream's own
+# flags, so it decides the kind.
 set(DSA_GFX_DEBUG_INFO "")
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     set(DSA_GFX_DEBUG_INFO -gline-tables-only)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set(DSA_GFX_DEBUG_INFO -g1)

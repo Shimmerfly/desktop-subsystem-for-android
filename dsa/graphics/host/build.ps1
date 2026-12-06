@@ -113,12 +113,11 @@ if ($VsPath) {
 }
 $HasClangCl = [bool](Get-Command clang-cl.exe -ErrorAction SilentlyContinue)
 
-# Each object carries its own debug information (/Z7, line tables only with clang-cl): the
-# static library is linked into dsa-gfx.exe elsewhere, often in another CI job, where a
-# compile-time PDB would not be found, and a compiler cache (ccache in CI) can cache such
-# objects. dsa-gfx.exe's PDB then names the renderer's functions and lines, so a crash in it,
-# or in a GPU driver it calls, can be read with the debugger. The test library gets a PDB of
-# its own.
+# Each object carries its own debug information (/Z7): the static library is linked into
+# dsa-gfx.exe elsewhere, often in another CI job, where a compile-time PDB would not be found,
+# and a compiler cache (ccache in CI) can cache such objects. dsa-gfx.exe's PDB is written from
+# them, as gfxstream_backend.pdb was, so a crash in the renderer, or in a GPU driver it calls,
+# can be read with the debugger. The test library gets a PDB of its own.
 $DebugInformationFormat = "Embedded"
 $ConfigureArgs += @(
     "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW",
