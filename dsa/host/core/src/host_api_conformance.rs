@@ -1492,6 +1492,12 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::press_keys_reach_the_apps_window(&mut || $make);
         }
         #[test]
+        fn fr44_dsa_key_stops_waiting_when_its_caller_goes() {
+            $crate::host_api_conformance::press_keys_stop_waiting_when_the_caller_goes(
+                &mut || $make,
+            );
+        }
+        #[test]
         fn fr44_dsa_key_is_refused_while_the_key_map_editor_is_open() {
             $crate::host_api_conformance::press_keys_refused_while_the_editor_is_open(
                 &mut || $make,
@@ -2740,6 +2746,54 @@ pub fn fake_window_manager(connector: &mut dyn Connector, answer: Option<KeysOut
             Err(_) => return,
         }
     });
+}
+
+/// A window manager of the caller's that is given the presses of `dsa key` and never answers
+/// them, as one whose window host froze: it watches until the stream it returns is dropped.
+pub fn silent_window_manager(connector: &mut dyn Connector) -> crate::host_api::TaskStream {
+    connect(connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager")
+}
+
+pub fn press_keys_stop_waiting_when_the_caller_goes(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    let _manager = silent_window_manager(&mut *connector);
+    // A caller that gives up: its answer does not come in time, and it goes away.
+    let impatient =
+        HostApiClient::connect(&mut *connector, "test client", Duration::from_millis(500))
+            .expect("connecting to the service");
+    let w = keycode::letter('w').unwrap();
+    assert!(matches!(
+        impatient.press_keys("com.example.app", &[w], 0),
+        Err(ClientError::Transport(_))
+    ));
+    // The service stops waiting for it as its connection closes, though the window never
+    // answered: what it pressed for the caller is released, and nothing is held for it.
+    let deadline = Instant::now() + WAIT;
+    while android.window_keys.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let given = android.window_keys.lock().unwrap().clone();
+    assert_eq!(given.len(), 2, "pressed, then released: {given:?}");
+    let (down, up) = (&given[0].0, &given[1].0);
+    assert!(down.down && !up.down);
+    assert_eq!((up.task_id, up.press_id), (4, down.press_id));
+    // The press waits for nothing now: a later press goes the same way, and the service still
+    // serves it, so the thread of the first was freed rather than left waiting.
+    let again = HostApiClient::connect(&mut *connector, "test client", Duration::from_millis(500))
+        .expect("connecting to the service");
+    assert!(again.press_keys("com.example.app", &[w], 0).is_err());
+    let deadline = Instant::now() + WAIT;
+    while android.window_keys.lock().unwrap().len() < 4 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(android.window_keys.lock().unwrap().len(), 4);
 }
 
 /// The refusal a press got: its code and its reason.

@@ -3500,6 +3500,9 @@ message WatchKeyMaps {}
 // manager shows none for the task. ERROR_CODE_KEYS_REFUSED says the window took no key (its
 // key map editor is open), ERROR_CODE_NOT_RUNNING that the caller's Android is not running,
 // and ERROR_CODE_INVALID_SETTING that the keys cannot be taken. A refused press holds nothing.
+// PressKeys takes the connection it comes on: the client sends nothing more on it. Closing the
+// connection before the answer ends the press: the service stops waiting for the window, ends
+// the hold, and releases what was pressed.
 message PressKeys {
   string package_name = 1;
   // The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as

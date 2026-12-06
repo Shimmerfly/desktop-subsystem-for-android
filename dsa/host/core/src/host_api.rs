@@ -3740,6 +3740,9 @@ impl HostApiService {
                     memory,
                 );
             }
+            if let Some(request::Body::PressKeys(press)) = &request.body {
+                return self.serve_press_keys(connection, &peer, request.id, press.clone());
+            }
             if let Some(request::Body::StreamInput(_)) = request.body {
                 return self.stream_input(connection, &peer, request.id);
             }
@@ -7073,7 +7076,10 @@ impl HostApiService {
             Some(request::Body::SetKeyMap(set)) => {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
-            Some(request::Body::PressKeys(press)) => self.press_keys(peer, press),
+            Some(request::Body::PressKeys(_)) => error(
+                ErrorCode::UnknownRequest,
+                "a key press is served on a connection of its own".into(),
+            ),
             Some(request::Body::AnswerWindowKeys(answer)) => self.answer_window_keys(peer, answer),
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.

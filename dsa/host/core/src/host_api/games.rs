@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, Response};
@@ -17,7 +17,7 @@ use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Connection, FrameSender, TransportError};
 
-use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService};
+use super::{error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid};
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
 use crate::games::GameSettings;
 use crate::key_map::{self, KeyMap};
@@ -180,54 +180,135 @@ impl HostApiService {
         })
     }
 
-    /// Answers PressKeys (`dsa key`): hands the keys to the window of the app's task that holds
-    /// the focus in Android, else its newest, and waits for the window manager's answer of how
-    /// the window took them. Pressed, they are held for the time asked and released, and the
-    /// answer comes once they are released. The press is refused at once with the reason when
-    /// the app has no task, when no window manager of the caller's watches the tasks, when the
-    /// window manager shows no window for the task or goes away before it answers, and when
-    /// the window refused the keys (its key map editor is open). The window runs the keys
-    /// through the app's key map without taking the desktop's focus.
-    pub(super) fn press_keys(&self, peer: &Peer, press: types::PressKeys) -> response::Body {
+    /// Serves PressKeys (`dsa key`) on the connection it came on, which carries nothing else:
+    /// hands the keys to the window of the app's task that holds the focus in Android, else its
+    /// newest, and waits for the window manager's answer of how the window took them. Pressed,
+    /// they are held for the time asked and released, and the answer comes once they are
+    /// released. The press is refused at once with the reason when the app has no task, when
+    /// no window manager of the caller's watches the tasks, when the window manager shows no
+    /// window for the task or goes away before it answers, and when the window refused the
+    /// keys (its key map editor is open). The window runs the keys through the app's key map
+    /// without taking the desktop's focus.
+    ///
+    /// The caller going away (its connection closing, as when `dsa key` gave up or was ended)
+    /// ends the wait: whatever the window pressed for it is released at once, and the thread
+    /// is free. So a window that never answers holds nothing here past its caller.
+    pub(super) fn serve_press_keys(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        press: types::PressKeys,
+    ) {
+        let answered = |connection: &mut dyn Connection, body: response::Body| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(body),
+                }),
+            );
+        };
+        let placed = match self.place_press(peer, press) {
+            Ok(placed) => placed,
+            Err(body) => return answered(&mut *connection, *body),
+        };
+        let (Some(mut sender), Ok(closer)) = (connection.try_clone_sender(), connection.closer())
+        else {
+            // The wait could not end with its caller: nothing is pressed for it.
+            self.key_presses.cancel(&peer.user, placed.keys.press_id);
+            placed.release();
+            eprintln!(
+                "local API: the connection of a client of {} cannot send while it receives, so \
+                 its key press is not waited on",
+                peer.user
+            );
+            return answered(
+                &mut *connection,
+                error(
+                    ErrorCode::Unavailable,
+                    "this connection cannot carry a key press".into(),
+                ),
+            );
+        };
+        let caller_gone = placed.signal.clone();
+        std::thread::scope(|scope| {
+            let waited = std::thread::Builder::new()
+                .name("dsa-host-api-key-press".into())
+                .spawn_scoped(scope, move || {
+                    let body = self.finish_press(peer, placed);
+                    let frame = encode(&Envelope {
+                        body: Some(Body::Response(Response {
+                            id,
+                            body: Some(body),
+                        })),
+                    });
+                    let _ = sender.send(&frame);
+                    // The press is over: the caller's side of the wait below ends with it.
+                    closer.close();
+                });
+            if let Err(why) = waited {
+                eprintln!(
+                    "local API: could not start the thread that waits for a key press of {} \
+                     ({why}); closing its connection",
+                    peer.user
+                );
+                return;
+            }
+            // The client sends nothing more: whatever comes, or its connection's end, means
+            // the caller is gone, and the press stops waiting for it.
+            while let Err(TransportError::Timeout) = connection.recv(None) {}
+            let _ = caller_gone.send(PressAnswer::CallerGone);
+        });
+        connection.close();
+    }
+
+    /// Checks a press, finds the app's task, and hands its keys down to the task's window;
+    /// the answer to give at once when it cannot.
+    fn place_press(
+        &self,
+        peer: &Peer,
+        press: types::PressKeys,
+    ) -> Result<Placed, Box<response::Body>> {
         let package = press.package_name;
         if package.is_empty() || package.len() > MAX_PACKAGE_NAME {
-            return error(
+            return Err(Box::new(error(
                 ErrorCode::InvalidSetting,
                 format!("{package:?} does not name an app"),
-            );
+            )));
         }
         let mut seen = Vec::with_capacity(press.key_codes.len());
         for code in &press.key_codes {
             if *code == 0 || *code > keycode::MAX {
-                return error(
+                return Err(Box::new(error(
                     ErrorCode::InvalidSetting,
                     format!(
                         "key code {code} is not one Android has (1 to {})",
                         keycode::MAX
                     ),
-                );
+                )));
             }
             if seen.contains(code) {
-                return error(
+                return Err(Box::new(error(
                     ErrorCode::InvalidSetting,
                     format!("key code {code} is named twice; a key is pressed once"),
-                );
+                )));
             }
             seen.push(*code);
         }
         if seen.is_empty() || seen.len() > MAX_PRESSED_KEYS {
-            return error(
+            return Err(Box::new(error(
                 ErrorCode::InvalidSetting,
                 format!(
                     "{} keys are named; press 1 to {MAX_PRESSED_KEYS} keys together",
                     seen.len()
                 ),
-            );
+            )));
         }
-        let android = match self.androids.android(&peer.user) {
-            Ok(android) => android,
-            Err(why) => return error(ErrorCode::Unavailable, why),
-        };
+        let android = self
+            .androids
+            .android(&peer.user)
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let tasks: Vec<Task> = android
             .watch_tasks()
             .map(|watch| watch.current)
@@ -239,7 +320,7 @@ impl HostApiService {
             })
             .collect();
         let Some(task_id) = app_task(&tasks, &package).map(|task| task.task_id) else {
-            return match android.state() {
+            return Err(Box::new(match android.state() {
                 SessionState::Stopped | SessionState::Stopping => error(
                     ErrorCode::NotRunning,
                     format!(
@@ -251,16 +332,13 @@ impl HostApiService {
                     ErrorCode::NoWindow,
                     format!("{package} has no open window; dsa launch {package} opens one"),
                 ),
-            };
+            }));
         };
-        let no_window = |why: &str| {
-            error(
-                ErrorCode::NoWindow,
-                format!("{package} has no open window: {why}"),
-            )
-        };
-        let Some((press_id, answer)) = self.key_presses.begin(&peer.user) else {
-            return no_window("no window manager of yours shows windows; sign in to your desktop");
+        let Some((press_id, signal, answer)) = self.key_presses.begin(&peer.user) else {
+            return Err(Box::new(no_window(
+                &package,
+                "no window manager of yours shows windows; sign in to your desktop",
+            )));
         };
         let keys = WindowKeys {
             task_id,
@@ -269,22 +347,37 @@ impl HostApiService {
             press_id,
         };
         match android.window_keys(&keys) {
-            Ok(true) => {}
+            Ok(true) => Ok(Placed {
+                package,
+                hold_ms: press.hold_ms,
+                keys,
+                android,
+                signal,
+                answer,
+            }),
             Ok(false) => {
                 self.key_presses.cancel(&peer.user, press_id);
-                return no_window("its task has just ended");
+                Err(Box::new(no_window(&package, "its task has just ended")))
             }
             Err(why) => {
                 self.key_presses.cancel(&peer.user, press_id);
-                return match why {
+                Err(Box::new(match why {
                     TaskRequestError::NotRunning(why) => error(ErrorCode::NotRunning, why),
                     TaskRequestError::Failed(why) => error(ErrorCode::Unavailable, why),
-                };
+                }))
             }
         }
+    }
+
+    /// Waits for the window manager's answer to a placed press, holds the keys it took for the
+    /// time asked, and releases them; the caller going away ends either wait, and the keys are
+    /// released then. The answer to give the caller.
+    fn finish_press(&self, peer: &Peer, placed: Placed) -> response::Body {
+        let package = placed.package.clone();
+        let task_id = placed.keys.task_id;
         // The window manager answers once its window placed the keys, or goes away; a window
-        // manager that leaves answers every press it was given.
-        let pressed = match answer.recv() {
+        // manager that leaves answers every press it was given, and so does the caller.
+        let pressed = match placed.answer.recv() {
             Ok(PressAnswer::Window(KeysOutcome::Pressed(pressed))) => pressed,
             Ok(PressAnswer::Window(KeysOutcome::EditorOpen)) => {
                 return error(
@@ -296,35 +389,51 @@ impl HostApiService {
                 );
             }
             Ok(PressAnswer::Window(KeysOutcome::NoWindow)) => {
-                return no_window(&format!(
-                    "the window manager shows none for task {task_id}; dsa launch {package} \
-                     opens one"
-                ));
+                return no_window(
+                    &package,
+                    &format!(
+                        "the window manager shows none for task {task_id}; dsa launch \
+                         {package} opens one"
+                    ),
+                );
             }
-            Ok(PressAnswer::ManagerGone) | Err(_) => {
-                return no_window("the window manager went away before its window took the keys");
+            Ok(PressAnswer::ManagerGone) => {
+                return no_window(
+                    &package,
+                    "the window manager went away before its window took the keys",
+                );
+            }
+            Ok(PressAnswer::CallerGone) | Err(_) => {
+                // The window may still take the keys: their release follows them to it, so
+                // nothing stays held for a caller that is gone.
+                self.key_presses.cancel(&peer.user, placed.keys.press_id);
+                placed.release();
+                eprintln!(
+                    "local API: {} went away before the window of task {task_id} of {package} \
+                     took its keys; released them",
+                    peer.user
+                );
+                return no_window(&package, "the caller went away");
             }
         };
-        // The hold is the time the caller asked the keys to stay down; the release always
-        // follows it, even when the caller has gone meanwhile, so no key stays held.
-        std::thread::sleep(Duration::from_millis(u64::from(press.hold_ms)));
-        let released = WindowKeys {
-            down: false,
-            ..keys
-        };
-        if let Err(why) = android.window_keys(&released) {
-            eprintln!(
-                "local API: the keys {} pressed in task {task_id} of {package} could not be \
-                 released: {why}",
-                peer.user
-            );
-        }
+        // The hold is the time the caller asked the keys to stay down. It ends early when the
+        // caller goes away; the release follows either way, so no key stays held.
+        let hold = Duration::from_millis(u64::from(placed.hold_ms));
+        let early = matches!(
+            placed.answer.recv_timeout(hold),
+            Ok(PressAnswer::CallerGone)
+        );
+        placed.release();
         eprintln!(
-            "local API: {} pressed {} key(s) in task {task_id} of {package} for {} ms: {} \
-             through the key map, {} as key events",
+            "local API: {} pressed {} key(s) in task {task_id} of {package}{}: {} through the \
+             key map, {} as key events",
             peer.user,
-            released.key_codes.len(),
-            press.hold_ms,
+            placed.keys.key_codes.len(),
+            if early {
+                ", and went away before the hold ended".to_string()
+            } else {
+                format!(" for {} ms", placed.hold_ms)
+            },
             pressed.mapped,
             pressed.key_events
         );
@@ -482,6 +591,44 @@ pub(super) enum PressAnswer {
     Window(KeysOutcome),
     /// Every window manager that was given the press went away without taking it.
     ManagerGone,
+    /// The caller went away: its connection closed.
+    CallerGone,
+}
+
+/// A press handed down to its task's window, waiting for the window manager's answer.
+struct Placed {
+    package: String,
+    hold_ms: u32,
+    /// The keys as they went down.
+    keys: WindowKeys,
+    android: Arc<dyn UserAndroid>,
+    /// Where the press hears that its caller went away.
+    signal: std::sync::mpsc::Sender<PressAnswer>,
+    answer: std::sync::mpsc::Receiver<PressAnswer>,
+}
+
+impl Placed {
+    /// Hands the keys up to the window. A window that did not take them has nothing to lift.
+    fn release(&self) {
+        let released = WindowKeys {
+            down: false,
+            ..self.keys.clone()
+        };
+        if let Err(why) = self.android.window_keys(&released) {
+            eprintln!(
+                "local API: the keys pressed in task {} of {} could not be released: {why}",
+                self.keys.task_id, self.package
+            );
+        }
+    }
+}
+
+/// The refusal of a press for `package`, which has no open window, saying why.
+fn no_window(package: &str, why: &str) -> response::Body {
+    error(
+        ErrorCode::NoWindow,
+        format!("{package} has no open window: {why}"),
+    )
 }
 
 /// One press that waits: where its answer goes, and how many window managers given it may
@@ -541,16 +688,22 @@ impl KeyPresses {
         }
     }
 
-    /// A new press of `user`, and where its answer comes; `None` while no window manager of
-    /// the user watches the tasks.
+    /// A new press of `user`, a second way into its answer (for its caller going away), and
+    /// where its answer comes; `None` while no window manager of the user watches the tasks.
+    #[allow(clippy::type_complexity)]
     pub(super) fn begin(
         &self,
         user: &str,
-    ) -> Option<(u64, std::sync::mpsc::Receiver<PressAnswer>)> {
+    ) -> Option<(
+        u64,
+        std::sync::mpsc::Sender<PressAnswer>,
+        std::sync::mpsc::Receiver<PressAnswer>,
+    )> {
         let mut users = self.lock();
         let presses = users.get_mut(user).filter(|presses| presses.managers > 0)?;
         let press_id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (answer, answered) = std::sync::mpsc::channel();
+        let signal = answer.clone();
         presses.waiting.insert(
             press_id,
             Waiting {
@@ -558,7 +711,7 @@ impl KeyPresses {
                 managers: presses.managers,
             },
         );
-        Some((press_id, answered))
+        Some((press_id, signal, answered))
     }
 
     /// The press `press_id` of `user` went nowhere, and waits for nothing.
@@ -767,9 +920,10 @@ impl HostApiClient {
     /// keyboard would there, holds them for `hold_ms` and releases them (`dsa key`). Returns
     /// once they are released, with how many went through the app's key map and how many as
     /// key events; an app with no open window, or a window that refused them, is refused with
-    /// the reason.
+    /// the reason. The connection carries nothing else, so the client is used up; dropping it
+    /// before the answer ends the press, and what it pressed is released.
     pub fn press_keys(
-        &mut self,
+        mut self,
         package: &str,
         key_codes: &[u32],
         hold_ms: u32,

@@ -179,7 +179,7 @@ pub fn parse_key(words: &[String], hold: Option<&str>) -> Result<KeyPress, Strin
 /// released, and says what it pressed. An app with no open window is refused with the reason.
 pub fn press_key(
     invocation: &Invocation,
-    mut client: HostApiClient,
+    client: HostApiClient,
     press: KeyPress,
 ) -> Result<String, String> {
     let pressed = client
