@@ -922,6 +922,23 @@ impl Dispatch<XdgToplevel, i32> for State {
                     state.redraw(task_id);
                 }
             }
+            // xdg-shell 4 and later: the largest size the compositor suggests for the window,
+            // its output's work area as the compositor sees it. A window that turns takes no
+            // more, so Android is told in advance a turned size the window can have.
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+                let Some(window) = state.windows.get(&task_id) else {
+                    return;
+                };
+                let (width, height) = window.model.to_pixels((width, height));
+                state.report(FromHost::Room {
+                    task_id,
+                    width,
+                    height,
+                });
+            }
             xdg_toplevel::Event::Close => {
                 state.report(FromHost::Closed { task_id });
             }
