@@ -21,11 +21,14 @@
  * allocations were never counted. A few allocations made while the renderer started are not
  * seen, and a free of one of them is ignored.
  *
- * And the trim: a thread that, once a second, lets go of what nothing uses any more without
- * waiting for the guest's next call (the color buffers the guest closed whose close delay has
- * passed, the Vulkan objects of destroyed color buffers, whose GPU work has finished, and the
- * staging buffer once no copy used it for a while), and, a moment after a guest's device went
- * away, what that device left in the renderer's command pool and heaps. */
+ * And the trim: a thread that lets go of what nothing uses any more without waiting for the
+ * guest's next call (the color buffers the guest closed whose close delay has passed, the
+ * Vulkan objects of destroyed color buffers, whose GPU work has finished, and the staging buffer
+ * once no copy used it for a while), and, a moment after a guest's device went away, what that
+ * device left in the renderer's command pool and heaps. It sleeps until something that can
+ * leave it such work happens (a guest's graphics stream carries commands, a guest process ends,
+ * a window's display is let go of), and looks once a second only while something it saw waits
+ * for its time (dsa_trim_wake.h). */
 
 #include "dsa_allocation_note.h"
 #include "dsa_device_gone_trim.h"
@@ -33,6 +36,7 @@
 #include "dsa_gfx_memory.h"
 #include "dsa_graphics_memory.h"
 #include "dsa_stencil_format.h"
+#include "dsa_trim_wake.h"
 
 #include <algorithm>
 #include <atomic>
@@ -317,8 +321,11 @@ VKAPI_ATTR void VKAPI_CALL counted_destroy_through_decoder(VkDevice device,
     s_decoder_destroy(device, callbacks);
     /* Only a guest's device is destroyed through the decoder. The trim thread gives back what
      * it left once no other device has gone for a moment; nothing waits for it here. */
-    std::lock_guard<std::mutex> lock(s_gone_mutex);
-    s_gone.deviceGone(dsa::DeviceGoneTrim::Clock::now());
+    {
+        std::lock_guard<std::mutex> lock(s_gone_mutex);
+        s_gone.deviceGone(dsa::DeviceGoneTrim::Clock::now());
+    }
+    dsa_gfx_trim_work();
 }
 
 VKAPI_ATTR void VKAPI_CALL counted_destroy_through_instance(VkDevice device,
@@ -375,14 +382,12 @@ void wrap_destroy(VulkanDispatch* table, PFN_vkDestroyDevice wrapper,
     table->vkDestroyDevice = wrapper;
 }
 
-/* The trim's thread, and how it is told to end. */
+/* The trim's thread, and when it looks (dsa_trim_wake.h): it sleeps until something that can
+ * leave it work happens, and looks again a second later only while a look left something
+ * waiting for its time. s_trim_mutex guards s_trim. */
 std::mutex s_trim_mutex;
-std::condition_variable s_trim_wake;
-bool s_trim_stop = false;
+dsa::TrimWake s_trim_wake;
 std::thread s_trim;
-
-/* How often the trim looks. Freeing waits for nothing, so a look costs a lock and a check. */
-constexpr std::chrono::seconds kTrimInterval{1};
 
 /* How long the staging buffer stays with no copy using it. A video whose frames a guest CPU
  * writes uses it every frame and keeps it; a screenshot makes it again in a millisecond. */
@@ -428,10 +433,11 @@ void trim_after_devices_gone() {
     dsa_gfx_log_line('N', line);
 }
 
-void trim_run() {
-    std::unique_lock<std::mutex> lock(s_trim_mutex);
-    while (!s_trim_wake.wait_for(lock, kTrimInterval, [] { return s_trim_stop; })) {
-        lock.unlock();
+/* One look of the trim: gives back what can go now, and returns whether something it saw still
+ * waits for its time (a close delay, the GPU, the guest, the moment after a device went). */
+bool trim_look() {
+    bool waiting = false;
+    {
         if (FrameBuffer* fb = FrameBuffer::getFB()) {
             /* The color buffers the guest closed last wait for their close delay on a list that
              * was looked at only when the next buffer closed: a video's whole queue, closed in
@@ -442,26 +448,40 @@ void trim_run() {
                 INFO("Destroyed %d color buffers the guest closed and nothing opened again.",
                      closed);
             }
+            waiting |= fb->hasDelayedColorBuffers();
         }
-        if (VkEmulation* emu = emulation()) {
-            /* A destroyed color buffer's image and memory are freed once the GPU is done with
-             * them; without this they waited for the next color buffer to be made or
-             * destroyed, so those of a window that closed last stayed. */
-            emu->freeFinishedRetired();
-            /* The staging buffer of CPU reads and writes of color buffers, made as large as
-             * the copy that needed it, goes when no copy used it for a while. It used to be
-             * 128 MiB of host-visible memory held from the start. */
-            emu->releaseIdleStaging(kStagingIdle);
-        }
-        /* Graphics memory shared with the guest that the renderer revoked while a guest file
-         * still held it: once the guest kernel says it let go, the pages are zeroed and given
-         * back here, rather than when the next allocation looks (dsa_graphics_memory.h). */
-        dsa::graphicsMemory().reclaim();
-        /* What a guest's device that went away left behind, while windows may still be open:
-         * before, the heaps were compacted only once no task window was left. */
-        trim_after_devices_gone();
-        lock.lock();
     }
+    if (VkEmulation* emu = emulation()) {
+        /* A destroyed color buffer's image and memory are freed once the GPU is done with
+         * them; without this they waited for the next color buffer to be made or
+         * destroyed, so those of a window that closed last stayed. */
+        emu->freeFinishedRetired();
+        /* The staging buffer of CPU reads and writes of color buffers, made as large as
+         * the copy that needed it, goes when no copy used it for a while. It used to be
+         * 128 MiB of host-visible memory held from the start. */
+        emu->releaseIdleStaging(kStagingIdle);
+        waiting |= emu->hasRetiredOrStaging();
+    }
+    /* Graphics memory shared with the guest that the renderer revoked while a guest file
+     * still held it: once the guest kernel says it let go, the pages are zeroed and given
+     * back here, rather than when the next allocation looks (dsa_graphics_memory.h). The guest
+     * kernel says so only in the shared region, which sends no event, so the trim looks again
+     * while some is still held. */
+    dsa::graphicsMemory().reclaim();
+    waiting |= dsa::graphicsMemory().stats().heldBytes > 0;
+    /* What a guest's device that went away left behind, while windows may still be open:
+     * before, the heaps were compacted only once no task window was left. */
+    trim_after_devices_gone();
+    {
+        std::lock_guard<std::mutex> lock(s_gone_mutex);
+        waiting |= s_gone.pending();
+    }
+    return waiting;
+}
+
+void trim_run() {
+    dsa_gfx_name_thread("dsa-gfx-trim");
+    s_trim_wake.run(trim_look);
 }
 
 void start_trim() {
@@ -469,7 +489,7 @@ void start_trim() {
     if (s_trim.joinable()) {
         return;
     }
-    s_trim_stop = false;
+    s_trim_wake.reset();
     s_trim = std::thread(trim_run);
 }
 
@@ -477,10 +497,9 @@ void stop_trim() {
     std::thread trim;
     {
         std::lock_guard<std::mutex> lock(s_trim_mutex);
-        s_trim_stop = true;
         trim.swap(s_trim);
     }
-    s_trim_wake.notify_all();
+    s_trim_wake.stop();
     if (trim.joinable()) {
         trim.join();
     }
@@ -541,7 +560,13 @@ void dsa_gfx_memory_uninstall(void) {
 
 void dsa_gfx_memory_process_started(void) { s_processes.fetch_add(1, std::memory_order_relaxed); }
 
-void dsa_gfx_memory_process_ended(void) { s_processes.fetch_sub(1, std::memory_order_relaxed); }
+void dsa_gfx_memory_process_ended(void) {
+    s_processes.fetch_sub(1, std::memory_order_relaxed);
+    /* Its grants were revoked and its objects destroyed: the trim gives them back. */
+    dsa_gfx_trim_work();
+}
+
+void dsa_gfx_trim_work(void) { s_trim_wake.work(); }
 
 extern "C" DSA_GFX_EXPORT int dsa_gfx_get_memory_stats(dsa_gfx_memory_stats* out) {
     if (!out) {

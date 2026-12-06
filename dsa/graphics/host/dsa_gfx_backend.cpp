@@ -496,7 +496,7 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_process_pipe(dsa_stream_read_fn read_cb,
             if (!read_bytes(read_cb, user_data, rest, sizeof(identity) - sizeof(op))) {
                 break;
             }
-            identity.name[sizeof(identity.name) - 1] = ' ';
+            identity.name[sizeof(identity.name) - 1] = '\0';
             dsa_gfx_memory_process_identified(puid, identity.pid, identity.name);
             continue;
         }
@@ -620,31 +620,41 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
     }
 
     std::atomic<bool> stopped{false};
+    const auto channel_stopped = [&channel] {
+        return (channel->state() & gfxstream::RenderChannel::State::Stopped) !=
+               gfxstream::RenderChannel::State::Empty;
+    };
 
-    /* Thread 1: pump Host -> Guest */
+    /* Thread 1: pump Host -> Guest. It sleeps until the render thread has an answer for the
+     * guest or the channel stops: a guest process that sends nothing wakes nothing here. */
     std::thread host_to_guest([&]() {
-        while (!stopped.load(std::memory_order_relaxed)) {
+        dsa_gfx_name_thread("dsa-gfx-reply");
+        for (;;) {
             gfxstream::RenderChannel::Buffer out_buf;
-            const gfxstream::RenderChannel::Duration kWaitUs = 10000; /* 10ms */
-            auto deadline = android::base::getUnixTimeUs() + kWaitUs;
-            auto res = channel->readBefore(&out_buf, deadline);
-            if (res == gfxstream::RenderChannel::IoResult::Ok) {
-                if (out_buf.size() > 0) {
-                    int written = write_cb(user_data, out_buf.data(), out_buf.size());
-                    if (written < 0) {
-                        stopped.store(true, std::memory_order_relaxed);
-                        channel->stop();
-                        break;
-                    }
+            const auto res = channel->tryRead(&out_buf);
+            if (res == gfxstream::RenderChannel::IoResult::TryAgain) {
+                if (channel_stopped()) {
+                    break;
                 }
-            } else if (res == gfxstream::RenderChannel::IoResult::Error) {
-                stopped.store(true, std::memory_order_relaxed);
+                channel->waitUntilReadable();
+                continue;
+            }
+            if (res != gfxstream::RenderChannel::IoResult::Ok) {
+                break;
+            }
+            if (out_buf.size() > 0 && write_cb(user_data, out_buf.data(), out_buf.size()) < 0) {
                 break;
             }
         }
+        stopped.store(true, std::memory_order_relaxed);
+        channel->stop();
+        /* The calling thread may be waiting for the guest's next bytes, with no time limit:
+         * closing the stream ends that wait (dsa_stream_write_fn). */
+        write_cb(user_data, nullptr, 0);
     });
 
-    /* Calling thread: pump Guest -> Host */
+    /* Calling thread: pump Guest -> Host. Its reads wait for the guest with no time limit and
+     * end when the stream closes. */
     std::vector<char> in_buf(64 * 1024);
     while (!stopped.load(std::memory_order_relaxed)) {
         int n = read_cb(user_data, in_buf.data(), in_buf.size());
@@ -656,11 +666,14 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
         if (n == 0) {
             continue;
         }
+        /* The guest's commands may leave the renderer's trim work (buffers it closed, objects
+         * it destroyed): the trim wakes, if it sleeps (dsa_trim_wake.h). */
+        dsa_gfx_trim_work();
         gfxstream::RenderChannel::Buffer buf(in_buf.data(), in_buf.data() + n);
         auto res = channel->tryWrite(std::move(buf));
         while (res == gfxstream::RenderChannel::IoResult::TryAgain && !stopped.load(std::memory_order_relaxed)) {
             channel->waitUntilWritable();
-            if ((channel->state() & gfxstream::RenderChannel::State::Stopped) != gfxstream::RenderChannel::State::Empty) {
+            if (channel_stopped()) {
                 stopped.store(true, std::memory_order_relaxed);
                 break;
             }
@@ -673,6 +686,7 @@ extern "C" DSA_GFX_EXPORT int dsa_gfx_serve_stream(dsa_stream_read_fn read_cb,
     }
 
     stopped.store(true, std::memory_order_relaxed);
+    /* Wakes the host to guest pump from its wait, which then ends. */
     channel->stop();
     if (host_to_guest.joinable()) {
         host_to_guest.join();
