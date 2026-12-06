@@ -693,6 +693,7 @@ std::map<std::string, v1::Envelope> Cases() {
     space->set_free_bytes(500ULL << 30);
     space->set_reserve_bytes(200ULL << 30);
     space->set_unwritten_bytes(64ULL << 20);
+    space->set_used_bytes(12ULL << 30);
   }
   cases["guest_disk_space_error"].mutable_guest_disk_space()->set_error(
       "/data could not be read: Permission denied");

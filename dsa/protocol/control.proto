@@ -1028,6 +1028,10 @@ message GuestDiskSpace {
   uint64 unwritten_bytes = 4;
   // Why /data could not be read, when it could not; the other fields are zero then.
   string error = 5;
+  // The ext4 blocks in use on /data and /metadata, the reserve file's left out: what the
+  // guest's disk file must hold at least. Both are mounted with minixdf, so this counts each
+  // file system's own metadata (inode tables, bitmaps, journal) as well as the files.
+  uint64 used_bytes = 6;
 }
 
 // Host to guest, to the control daemon: how large /data may be and how much of its free space
