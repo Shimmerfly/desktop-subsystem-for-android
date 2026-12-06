@@ -1,5 +1,5 @@
-"""Tests for the framework patches of the mouse wheel: 0020 (framework.jar), which gives a
-framework list's edge the stretch under a mouse's wheel that it has under a finger, and 0021
+"""Tests for the framework patches of the mouse wheel: 0023 (framework.jar), which gives a
+framework list's edge the stretch under a mouse's wheel that it has under a finger, and 0024
 (services.jar), which keeps the guest's mouse as the device of the wheel the agent injects.
 
 ScrollView, HorizontalScrollView and AbsListView (ListView, GridView) stretched their edge for a
@@ -88,14 +88,14 @@ class MouseWheelPatchTests(unittest.TestCase):
         for android in versions():
             with self.subTest(android=android):
                 self.assertIn(android, COMMITS)
-                for number in ("0020", "0021"):
+                for number in ("0023", "0024"):
                     text = patch(android, number)
                     self.assertIn(f"Applies to frameworks/base at\n{COMMITS[android]}", text)
 
     def test_fr5_a_framework_lists_edge_stretches_under_a_mouses_wheel(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0020")
+                text = patch(android, "0023")
                 # framework.jar only: the widgets, nothing else.
                 self.assertEqual(paths(text), [f"{WIDGETS}/AbsListView.java",
                                                f"{WIDGETS}/HorizontalScrollView.java",
@@ -129,7 +129,7 @@ class MouseWheelPatchTests(unittest.TestCase):
     def test_fr5_the_wheel_keeps_the_guests_mouse_as_its_device(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0021")
+                text = patch(android, "0024")
                 self.assertEqual(paths(text), [INPUT])
                 joined = "\n".join(lines(text, "+"))
                 # The injection adds the wheel's flags to Android's own.

@@ -223,6 +223,18 @@ class LockTests(unittest.TestCase):
                         self.assertTrue(any(path.startswith(c + "/") for c in cone),
                                         f"{version['android']} {project}: {path} is outside {cone}")
 
+    def test_nfr5_no_two_patches_of_a_project_share_a_number(self):
+        # Patches apply in the order of their names. Two with the same number apply in the order
+        # of the words after it, so a later patch that changes the same file can fail, or apply
+        # against lines it was not written for.
+        for android in ("android16", "android17"):
+            numbers = {}
+            for project, patch in framework_lock.patch_files(android):
+                number = patch.name.split("-", 1)[0]
+                other = numbers.setdefault((project, number), patch.name)
+                self.assertEqual(other, patch.name,
+                                 f"{android} {project}: {other} and {patch.name} share {number}")
+
     def test_nfr5_frameworks_base_patches_change_only_sources_of_files_the_image_takes(self):
         # The image takes a few of the framework build's files and keeps the published build's
         # copy of every other one. A patch to frameworks/base outside the folders those files

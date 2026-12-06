@@ -2318,8 +2318,8 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("verifier_default_response", source.read_text(errors="replace"), source)
 
     def test_fr5_the_mouse_wheel_stretches_framework_lists_and_comes_from_the_guests_mouse(self):
-        # Framework patch 0020 (framework.jar) gives ScrollView, HorizontalScrollView and
-        # AbsListView the edge stretch under a mouse's wheel, and 0021 (services.jar) keeps the
+        # Framework patch 0023 (framework.jar) gives ScrollView, HorizontalScrollView and
+        # AbsListView the edge stretch under a mouse's wheel, and 0024 (services.jar) keeps the
         # guest's mouse, which the control daemon makes on uinput, as the device of the wheel
         # the agent injects. The image takes both jars from the framework build, which applies
         # every patch of its release. Each release's case: the names the patches use, read at
@@ -2369,8 +2369,8 @@ class ImageLayoutTests(unittest.TestCase):
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
                 self.assertIn(major, declared)
-                (stretch,) = (base / f"android{major}").glob("0020-*.patch")
-                (device,) = (base / f"android{major}").glob("0021-*.patch")
+                (stretch,) = (base / f"android{major}").glob("0023-*.patch")
+                (device,) = (base / f"android{major}").glob("0024-*.patch")
                 texts = {"stretch": stretch.read_text().replace("\r\n", "\n"),
                          "device": device.read_text().replace("\r\n", "\n")}
                 for name, (file_name, written) in uses.items():
@@ -2396,13 +2396,13 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("group system readproc uhid", (repo / "dsa/guest/image/dsa-channeld.rc").read_text())
 
     def test_fr5_captured_mouse_events_come_from_the_guests_mouse(self):
-        # Framework patch 0025 (services.jar) keeps the guest's mouse as the device of the
-        # captured mouse events the agent injects while a window holds pointer capture, as 0021
-        # does for the wheel and 0023 for the keys, whose lines it stacks on. The image takes
+        # Framework patch 0028 (services.jar) keeps the guest's mouse as the device of the
+        # captured mouse events the agent injects while a window holds pointer capture, as 0024
+        # does for the wheel and 0026 for the keys, whose lines it stacks on. The image takes
         # services.jar from the framework build, which applies every patch of its release. Each
         # release's case: the names the patch uses, read at the frameworks/base commits the
-        # images are built from (16: 45034f06, 17: 94b4c163), and those it takes from 0021 and
-        # 0023 of the same release.
+        # images are built from (16: 45034f06, 17: 94b4c163), and those it takes from 0024 and
+        # 0026 of the same release.
         names = {"InputManagerService.getInputDevice(int)", "InputDevice.SOURCE_MOUSE",
                  "InputDevice.SOURCE_MOUSE_RELATIVE", "InputDevice.isVirtual()",
                  "InputDevice.supportsSource(int)", "InputEvent.isFromSource(int)",
@@ -2429,15 +2429,15 @@ class ImageLayoutTests(unittest.TestCase):
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
                 self.assertIn(major, declared)
-                (captured,) = (base / f"android{major}").glob("0025-*.patch")
-                (keys,) = (base / f"android{major}").glob("0023-*.patch")
-                (wheel,) = (base / f"android{major}").glob("0021-keep-*.patch")
+                (captured,) = (base / f"android{major}").glob("0028-*.patch")
+                (keys,) = (base / f"android{major}").glob("0026-*.patch")
+                (wheel,) = (base / f"android{major}").glob("0024-*.patch")
                 text = captured.read_text().replace("\r\n", "\n")
                 self.assertIn("+++ b/services/core/java/com/android/server/input/InputManagerService.java", text)
                 for name, written in uses.items():
                     self.assertIn(name, declared[major])
                     self.assertIn(written, text, name)
-                # The interactivity it reads is kept by 0021, and the helper it calls added by 0023.
+                # The interactivity it reads is kept by 0024, and the helper it calls added by 0026.
                 self.assertIn("private volatile int[] mDsaNonInteractiveDisplays", wheel.read_text())
                 self.assertIn("private boolean dsaDisplayInteractive(int displayId) {", keys.read_text())
                 self.assertIn("dsaDisplayInteractive(displayId)", text)

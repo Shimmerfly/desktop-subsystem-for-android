@@ -1,4 +1,4 @@
-"""Tests for framework patch 0024 (services.jar), which tells the guest's agent when a window holds
+"""Tests for framework patch 0027 (services.jar), which tells the guest's agent when a window holds
 pointer capture.
 
 An app's view asks for pointer capture (View.requestPointerCapture) to read the mouse's own
@@ -67,7 +67,7 @@ class PointerCapturePatchTests(unittest.TestCase):
     def test_fr5_pointer_capture_reaches_the_agent(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0024")
+                text = patch(android, "0027")
                 files = sorted({line[len("+++ b/"):] for line in text.splitlines() if line.startswith("+++ b/")})
                 self.assertEqual([INPUT], files)
                 body = "\n".join(added(text))
@@ -85,7 +85,7 @@ class PointerCapturePatchTests(unittest.TestCase):
     def test_fr5_the_patch_keeps_capture_as_the_dispatcher_does(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0024")
+                text = patch(android, "0027")
                 body = "\n".join(added(text))
                 # Granted only to the focused window, for a mode other than the one in effect.
                 self.assertIn("if (!Objects.equals(token, mDsaFocusedToken) || mode == mDsaCaptureMode) {", body)

@@ -1,4 +1,4 @@
-"""Tests for framework patch 0025 (services.jar), which keeps the guest's mouse as the device of
+"""Tests for framework patch 0028 (services.jar), which keeps the guest's mouse as the device of
 the captured mouse events the agent injects.
 
 While a window holds pointer capture the agent injects the host's mouse as the input reader
@@ -69,7 +69,7 @@ class CapturedMouseDevicePatchTests(unittest.TestCase):
     def test_fr5_captured_events_come_from_the_guests_mouse(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0025")
+                text = patch(android, "0028")
                 files = sorted({line[len("+++ b/"):] for line in text.splitlines() if line.startswith("+++ b/")})
                 self.assertEqual([INPUT], files)
                 body = "\n".join(added(text))
@@ -83,12 +83,12 @@ class CapturedMouseDevicePatchTests(unittest.TestCase):
                 self.assertRegex(body, r"if \(!dsaDisplayInteractive\(displayId\)\) \{\s+return 0;")
 
     def test_fr5_the_patch_stacks_on_the_keyboards(self):
-        # 0025 changes the lines 0023 added, so 0023 comes first in each release.
+        # 0028 changes the lines 0026 added, so 0026 comes first in each release.
         for android in versions():
             with self.subTest(android=android):
-                self.assertIn("dsaKeyPolicyFlags", "\n".join(added(patch(android, "0023"))))
+                self.assertIn("dsaKeyPolicyFlags", "\n".join(added(patch(android, "0026"))))
                 self.assertIn("                            | dsaKeyPolicyFlags(event, injectIntoUid));",
-                              removed(patch(android, "0025")))
+                              removed(patch(android, "0028")))
 
     def test_fr5_the_agent_names_the_daemons_mouse_as_the_captured_events_device(self):
         daemon = (REPO / MOUSE_SOURCE).read_text(encoding="utf-8")

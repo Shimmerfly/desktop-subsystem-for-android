@@ -13,7 +13,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 
 /**
- * The framework's pointer capture. The guest's input manager (framework patch 0024) tells the
+ * The framework's pointer capture. The guest's input manager (framework patch 0027) tells the
  * agent each time a window gains or loses capture with a broadcast to the agent's package that
  * only a holder of INJECT_EVENTS receives; the receiver takes it from the system alone (it is not
  * exported, and the sender must hold INJECT_EVENTS too). It carries whether the window holds
@@ -83,7 +83,7 @@ class AndroidPointerCapture(private val context: Context, private val log: Log) 
     }
 
     private companion object {
-        /** What framework patch 0024 sends, and its extras. */
+        /** What framework patch 0027 sends, and its extras. */
         const val ACTION = "io.github.thisisthepy.dsa.agent.action.POINTER_CAPTURE"
         const val EXTRA_CAPTURED = "captured"
         const val EXTRA_UID = "uid"

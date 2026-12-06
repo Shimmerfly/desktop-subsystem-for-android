@@ -1,4 +1,4 @@
-"""Tests for framework patch 0022 (framework.jar), which lets a mouse click land under a scroll
+"""Tests for framework patch 0025 (framework.jar), which lets a mouse click land under a scroll
 bar thumb that is not drawn.
 
 ViewGroup.onInterceptTouchEvent takes a mouse's primary press from the children when
@@ -26,7 +26,7 @@ def versions():
 
 
 def patch(android):
-    found = list((BASE / android).glob("0022-*.patch"))
+    found = list((BASE / android).glob("0025-*.patch"))
     assert len(found) == 1, android
     return found[0].read_text(encoding="utf-8").replace("\r\n", "\n")
 

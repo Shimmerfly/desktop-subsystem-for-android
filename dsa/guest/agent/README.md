@@ -521,11 +521,11 @@ dropped.
   device is the guest's mouse: `dsa-channeld` makes it on uinput at boot ("DSA mouse", with
   both wheels and their high resolution axes), and the agent finds it through
   `InputManager`'s device events. The framework's input manager keeps that device for such a
-  scroll (framework patch 0021), where it counts every other injected event as the virtual
+  scroll (framework patch 0024), where it counts every other injected event as the virtual
   keyboard's, so `MotionEvent.getDevice()` is a mouse with the wheel axes and their ranges.
   Nothing is written to the device; the injection carries every event. The framework's
   `ScrollView`, `HorizontalScrollView`, `ListView` and `GridView` stretch their edge under the
-  wheel and spring back, as under a finger (framework patch 0020).
+  wheel and spring back, as under a finger (framework patch 0023).
 - Fingers are `SOURCE_TOUCHSCREEN` and a pen is `SOURCE_STYLUS` (its eraser end
   `TOOL_TYPE_ERASER`). Every finger down goes in each event of a touch: the second finger
   is `ACTION_POINTER_DOWN`, and lifting all but the last is `ACTION_POINTER_UP`.
@@ -550,7 +550,7 @@ An app's view can ask for pointer capture (`View.requestPointerCapture`), as a f
 game does to turn its view with the mouse (`input/PointerCapture.kt`).
 
 - The guest's input manager tells the agent each time a window gains or loses capture
-  (framework patch 0024), with a broadcast only the agent receives. Android grants capture
+  (framework patch 0027), with a broadcast only the agent receives. Android grants capture
   only to the focused window, so the agent tells the host that the focused task holds it
   (`PointerCapture`), or, while its word of the focus trails the framework's, the one task of
   the app that asked. It tells the host again when the app lets go, or when the guest's focus
@@ -564,7 +564,7 @@ game does to turn its view with the mouse (`input/PointerCapture.kt`).
   the view's `onCapturedPointerEvent`. A captured event for a task without capture is dropped.
 - Each captured event names the guest's mouse ("DSA mouse") as its device, as a real mouse's
   captured events do, and the framework's input manager keeps that device for it (framework
-  patch 0025). So `MotionEvent.getDevice()` is that mouse, which the input reader lists with
+  patch 0028). So `MotionEvent.getDevice()` is that mouse, which the input reader lists with
   `SOURCE_MOUSE_RELATIVE` and the ranges of `AXIS_RELATIVE_X` and `AXIS_RELATIVE_Y` while a
   window holds capture, and with `SOURCE_MOUSE` otherwise; the agent knows it as the same
   device either way.
@@ -584,7 +584,7 @@ locks) and the time on the host's clock (`input/KeyInput.kt`).
   Moving between host windows with the keyboard alone moves the guest's focus too.
 - The key is injected on the default display as `SOURCE_KEYBOARD` from the guest's keyboard:
   `dsa-channeld` makes it on uinput at boot ("DSA keyboard", a physical alphabetic keyboard
-  with the generic US layout), and framework patch 0023 keeps it as the key's device, so
+  with the generic US layout), and framework patch 0026 keeps it as the key's device, so
   `KeyEvent.getDevice()` is a keyboard that is not virtual (some games take keys only from
   one). Nothing is written to that device. Without it the keys come from the framework's
   virtual keyboard. The host sends only keys that type no text (arrows, Enter, Backspace,

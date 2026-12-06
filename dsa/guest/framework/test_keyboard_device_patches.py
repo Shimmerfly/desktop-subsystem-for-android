@@ -1,4 +1,4 @@
-"""Tests for framework patch 0023 (services.jar), which keeps the guest's keyboard as the device
+"""Tests for framework patch 0026 (services.jar), which keeps the guest's keyboard as the device
 of the keys the agent injects.
 
 The input dispatcher counts every injected event as the virtual keyboard's (device -1) unless it
@@ -59,7 +59,7 @@ class KeyboardDevicePatchTests(unittest.TestCase):
     def test_fr5_keys_come_from_a_physical_keyboard_device(self):
         for android in versions():
             with self.subTest(android=android):
-                text = patch(android, "0023")
+                text = patch(android, "0026")
                 files = sorted({line[len("+++ b/"):] for line in text.splitlines() if line.startswith("+++ b/")})
                 self.assertEqual([INPUT], files)
                 body = "\n".join(added(text))
@@ -73,11 +73,11 @@ class KeyboardDevicePatchTests(unittest.TestCase):
                 self.assertRegex(body, r"if \(\(actions & ACTION_PASS_TO_USER\) != 0\) \{\s+flags \|= WindowManagerPolicy.FLAG_PASS_TO_USER;")
 
     def test_fr5_the_patch_stacks_on_the_wheels(self):
-        # 0023 changes the lines 0021 added, so 0021 comes first in each release.
+        # 0026 changes the lines 0024 added, so 0024 comes first in each release.
         for android in versions():
             with self.subTest(android=android):
-                self.assertIn("dsaWheelPolicyFlags", "\n".join(added(patch(android, "0021"))))
-                removed = [line[1:] for line in patch(android, "0023").splitlines()
+                self.assertIn("dsaWheelPolicyFlags", "\n".join(added(patch(android, "0024"))))
+                removed = [line[1:] for line in patch(android, "0026").splitlines()
                            if line.startswith("-") and not line.startswith("---")]
                 self.assertIn("                            | dsaWheelPolicyFlags(event, injectIntoUid));", removed)
 
