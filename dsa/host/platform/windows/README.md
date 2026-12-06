@@ -87,7 +87,7 @@ that builds their paths. The settings app and the installer follow the same layo
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
 |---|---|
-| `android.vhdx`, `android.image-version`, `android.fitted-size` | the user's Android disk, the image it holds and the size its partition table was grown to. Before each start the disk grows to the size of the volume it is on, so Android sees the volume's size, and its free space follows the volume's. On Windows 11 the file is sparse and gives back what Android deletes at once; after Android stops it is compacted when it still holds more than Android uses |
+| `android.vhdx`, `android.image-version`, `android.fitted-size` | the user's Android disk, the image it holds and the size its partition table was grown to. Before each start the disk grows to the size of the volume it is on, so Android sees the volume's size, and its free space follows the volume's: the service watches the volume's files while Android runs (`ReadDirectoryChangesW`) and tells Android when the free space has moved, with no timer. On Windows 11 the file is sparse and gives back what Android deletes at once; after Android stops it is compacted when it still holds more than Android uses |
 | `pstore.vhd` | a fixed 4 MiB disk where the guest kernel keeps its last log across a crash; uninstalling removes it |
 | `addons.vhd` | the add-ons the user installed (the Google apps, an ARM translation package), a fixed disk the VM attaches read only so the guest reads each image once; a change waits in `addons.vhd.next` for the next start of Android; uninstalling removes it |
 | `apps\<package>\` | each app's window program |
