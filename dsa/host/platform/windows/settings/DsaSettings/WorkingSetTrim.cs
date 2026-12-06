@@ -67,7 +67,7 @@ internal static class WorkingSetTrim
         {
             // -1 and -1 take every page out of the working set; Windows keeps them on the
             // standby list, so coming back costs soft faults, not reads from disk.
-            SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
         }
     }
 }

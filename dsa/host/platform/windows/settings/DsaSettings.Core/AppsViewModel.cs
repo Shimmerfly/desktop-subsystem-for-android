@@ -210,12 +210,12 @@ public sealed record TopEdgeRevealChoice(string Label, TopEdgeReveal Choice);
 /// full screen request and its bars hidden alone. <paramref name="DefaultTopEdgeReveal"/> is
 /// whether their full screen title bar comes out at the top edge.</summary>
 public sealed record WindowSettingsList(IReadOnlyDictionary<string, AppWindowSetting> Apps, bool SystemForcedAvailable,
-    IReadOnlySet<string>? SystemScaledByDefault = null,
-    IReadOnlySet<string>? BelowTitleBarByDefault = null,
+    ISet<string>? SystemScaledByDefault = null,
+    ISet<string>? BelowTitleBarByDefault = null,
     FullScreenPlace DefaultFullScreen = FullScreenPlace.Screen,
     FullScreenPlace DefaultImmersive = FullScreenPlace.Window,
     bool DefaultTopEdgeReveal = false,
-    IReadOnlySet<string>? TitleBarContractByDefault = null);
+    ISet<string>? TitleBarContractByDefault = null);
 
 /// <summary>A scaling choice the Apps page offers: what the list shows, the choice, and
 /// whether it does what it says yet.</summary>
@@ -239,7 +239,7 @@ public sealed record AppWindowSetting(string Package, bool FixedSize, int? Start
 
     /// <summary>The start size as dsa app-window --start-size takes it.</summary>
     public string StartSizeArgument => StartWidth is { } width && StartHeight is { } height
-        ? string.Create(CultureInfo.InvariantCulture, $"{width}x{height}")
+        ? string.Format(CultureInfo.InvariantCulture, "{0}x{1}", width, height)
         : "auto";
 }
 
@@ -683,9 +683,9 @@ public sealed class AppsViewModel : ObservableObject
     private IReadOnlyList<InstalledAppInfo>? _apps;
     private IReadOnlyDictionary<string, AppWindowSetting> _windows = new Dictionary<string, AppWindowSetting>();
     private bool _systemForcedAvailable;
-    private IReadOnlySet<string> _systemScaledByDefault = new HashSet<string>();
-    private IReadOnlySet<string> _belowTitleBarByDefault = new HashSet<string>();
-    private IReadOnlySet<string> _titleBarContractByDefault = new HashSet<string>();
+    private ISet<string> _systemScaledByDefault = new HashSet<string>();
+    private ISet<string> _belowTitleBarByDefault = new HashSet<string>();
+    private ISet<string> _titleBarContractByDefault = new HashSet<string>();
     private FullScreenPlace _defaultFullScreen = FullScreenPlace.Screen;
     private FullScreenPlace _defaultImmersive = FullScreenPlace.Window;
     private bool _defaultTopEdgeReveal;
@@ -1089,7 +1089,7 @@ public sealed class AppsViewModel : ObservableObject
     private Task ChangeWindowAsync(Func<Task<AppWindowSetting>> change) => Run(async () =>
     {
         var now = await change().ConfigureAwait(true);
-        var windows = new Dictionary<string, AppWindowSetting>(_windows);
+        var windows = _windows.ToDictionary(pair => pair.Key, pair => pair.Value);
         if (now == DefaultOf(now.Package))
         {
             windows.Remove(now.Package);

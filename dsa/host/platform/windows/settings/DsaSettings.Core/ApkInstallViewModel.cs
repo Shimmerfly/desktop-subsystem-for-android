@@ -58,7 +58,7 @@ public sealed class ApkInstallViewModel : ObservableObject
 
     /// <summary>The Android processor types of this PC's own processor: an ARM64 PC runs
     /// arm64-v8a code, an x64 PC x86_64 and x86 code.</summary>
-    public static IReadOnlyList<string> HostAbis() => RuntimeInformation.OSArchitecture switch
+    public static IReadOnlyList<string> HostAbis() => MachineArchitecture.Native() switch
     {
         Architecture.Arm64 => new[] { "arm64-v8a" },
         Architecture.X86 => new[] { "x86" },
@@ -458,7 +458,7 @@ public sealed class ApkInstallViewModel : ObservableObject
             if (line.StartsWith("progress ", StringComparison.Ordinal) &&
                 int.TryParse(line["progress ".Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var percent))
             {
-                Progress(title, _text.Get("ApkWindow_SendingDetail"), Math.Clamp(percent, 0, 100));
+                Progress(title, _text.Get("ApkWindow_SendingDetail"), Math.Min(Math.Max(percent, 0), 100));
             }
             else if (line == "stage starting")
             {

@@ -103,7 +103,7 @@ public sealed partial class SettingsViewModel
 
     private AllowlistRow AllowlistRowOf(string entry)
     {
-        var parts = entry.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var parts = entry.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries).Select(part => part.Trim()).ToArray();
         var sha = parts.Length > 0 ? parts[0] : "";
         var package = parts.Length > 1 ? parts[1] : "";
         var label = package.Length > 0 ? package : _text.Get("Allowlist_EveryApp");
@@ -160,8 +160,8 @@ public sealed partial class SettingsViewModel
         return Sha256Digits().IsMatch(digits) ? digits.ToLowerInvariant() : null;
     }
 
-    [GeneratedRegex("^[0-9A-Fa-f]{64}$")]
-    private static partial Regex Sha256Digits();
+    private static readonly Regex Sha256DigitsPattern = new("^[0-9A-Fa-f]{64}$");
+    private static Regex Sha256Digits() => Sha256DigitsPattern;
 
     /// <summary>Adds a certificate, optionally for one package, to the allowlist. A SHA-256 that
     /// is not 64 hex digits is not sent and the page says why. Adding waits for an

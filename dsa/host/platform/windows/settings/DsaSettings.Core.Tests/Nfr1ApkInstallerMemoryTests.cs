@@ -77,17 +77,16 @@ public class Nfr1ApkInstallerMemoryTests
     [Fact]
     public void Nfr1_the_apk_installer_runs_with_the_settings_apps_runtime_options()
     {
+        // The same runtime settings as the settings app: its App.config, setting for setting.
+        var own = System.Xml.Linq.XDocument.Parse(Read("DsaApkInstaller", "App.config"));
+        var settings = System.Xml.Linq.XDocument.Parse(Read("DsaSettings", "App.config"));
+        Assert.Equal(settings.Root!.ToString(), own.Root!.ToString());
+        var runtime = own.Root!.Element("runtime")!;
+        Assert.Equal("false", (string?)runtime.Element("gcConcurrent")?.Attribute("enabled"));
+        Assert.Equal("0x5", (string?)runtime.Element("GCConserveMemory")?.Attribute("enabled"));
+        Assert.Equal("Switch.System.Windows.Input.Stylus.EnablePointerSupport=true",
+            (string?)runtime.Element("AppContextSwitchOverrides")?.Attribute("value"));
         var project = System.Xml.Linq.XDocument.Parse(Read("DsaApkInstaller", "DsaApkInstaller.csproj"));
-        string? Property(string name) => (string?)project.Descendants(name).SingleOrDefault();
-        string? Option(string name) => project.Descendants("RuntimeHostConfigurationOption")
-            .Where(o => (string?)o.Attribute("Include") == name)
-            .Select(o => (string?)o.Attribute("Value")).SingleOrDefault();
-        Assert.Equal("false", Property("ServerGarbageCollection"));
-        Assert.Equal("false", Property("ConcurrentGarbageCollection"));
-        Assert.Equal("false", Property("TieredPGO"));
-        Assert.Equal("false", Property("TieredCompilation"));
-        Assert.Equal("5", Option("System.GC.ConserveMemory"));
-        Assert.Equal("true", Option("System.Globalization.UseNls"));
-        Assert.Equal("true", Option("Switch.System.Windows.Input.Stylus.EnablePointerSupport"));
+        Assert.Equal("net48", (string?)project.Descendants("TargetFramework").Single());
     }
 }

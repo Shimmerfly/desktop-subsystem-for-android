@@ -671,11 +671,11 @@ public class ApkInstallViewModelTests
     [Fact]
     public void Fr11_source_reads_the_files_zone_identifier_stream()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!(Environment.OSVersion.Platform == PlatformID.Win32NT))
         {
             return;
         }
-        var folder = Directory.CreateTempSubdirectory("dsa-apk-source").FullName;
+        var folder = Compat.CreateTempSubdirectory("dsa-apk-source").FullName;
         try
         {
             var apk = System.IO.Path.Combine(folder, "app.apk");

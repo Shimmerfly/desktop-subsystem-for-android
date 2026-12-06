@@ -181,10 +181,11 @@ public class Fr18ApkInstallerAccessibilityTests
         Assert.Contains("page is ApkInstallPage.Done or ApkInstallPage.Failed", code);
         Assert.Contains("ScreenReader.Announcement(_vm.ResultTitle, _vm.ResultText)", code);
         Assert.Contains("if (words != _announced)", code);
-        // With a UI Automation notification that interrupts what is being read.
-        Assert.Contains("RaiseNotificationEvent(", code);
-        Assert.Contains("AutomationNotificationKind.ActionCompleted", code);
-        Assert.Contains("AutomationNotificationProcessing.ImportantMostRecent", code);
+        // With a UI Automation notification that interrupts what is being read, where the
+        // framework has notifications (4.8.1); on 4.8 the words are only on screen.
+        Assert.Contains("UiaNotification.Send(peer, \"ActionCompleted\", \"ImportantMostRecent\"", code);
+        var notification = File.ReadAllText(Find(System.IO.Path.Combine("..", "DsaSettings", "UiaNotification.cs")));
+        Assert.Contains("\"RaiseNotificationEvent\"", notification);
         // An app that installed but did not open says why, too.
         var open = code[code.IndexOf("private async void OnOpen", StringComparison.Ordinal)..];
         open = open[..open.IndexOf("private void OnCancel", StringComparison.Ordinal)];

@@ -185,9 +185,9 @@ public class UiLanguageTests
         {
             Assert.Contains(tag, kept);
         }
-        // WPF's and WPF UI's own Chinese resources are named by script.
-        Assert.Contains("zh-Hans", kept);
-        Assert.Contains("zh-Hant", kept);
+        // WPF's own texts come from the .NET Framework in Windows, in the display language's
+        // language pack, and WPF UI has none of its own, so no other culture is kept.
+        Assert.Equal(Tags.OrderBy(t => t, StringComparer.Ordinal), kept.OrderBy(t => t, StringComparer.Ordinal));
     }
 
     [Fact]

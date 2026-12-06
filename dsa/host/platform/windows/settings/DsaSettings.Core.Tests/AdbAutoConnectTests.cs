@@ -117,7 +117,7 @@ public class AdbAutoConnectTests
             .ToHashSet();
         Assert.Contains("AdbAutoConnectCard.Header", names);
         Assert.Contains("AdbAutoConnectCard.Description", names);
-        foreach (var state in Enum.GetValues<AdbAutoConnectState>())
+        foreach (var state in Compat.EnumValues<AdbAutoConnectState>())
         {
             Assert.Contains($"AdbAutoConnect_{state}", names);
         }

@@ -255,7 +255,7 @@ public class CardStyleTests
         var path = typeof(CardStyleTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(a => a.Key == "WpfUiAssembly").Value!;
         Assert.True(File.Exists(path), "WPF UI 3.0.5 was not found at " + path);
-        var library = Encoding.Latin1.GetString(File.ReadAllBytes(path));
+        var library = Compat.Latin1.GetString(File.ReadAllBytes(path));
         bool InLibrary(string key) => library.Contains((char)key.Length + key, StringComparison.Ordinal);
 
         Assert.True(InLibrary("ToggleSwitchFillOn"), "the search does not find a key the library has");

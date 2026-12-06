@@ -29,7 +29,7 @@ public class ApkInstallerFileTests
     [InlineData(UnsupportedKind.NotApk, "readme.txt")]
     public void Fr11_a_bundle_is_known_by_what_is_in_it(UnsupportedKind kind, params string[] entries)
     {
-        var folder = Directory.CreateTempSubdirectory("dsa-apk-bundle").FullName;
+        var folder = Compat.CreateTempSubdirectory("dsa-apk-bundle").FullName;
         try
         {
             Assert.Equal(kind, UnsupportedFile.Classify(Zip(folder, "download.apk", entries)));
@@ -43,7 +43,7 @@ public class ApkInstallerFileTests
     [Fact]
     public void Fr11_a_file_that_is_no_archive_is_known_by_its_extension()
     {
-        var folder = Directory.CreateTempSubdirectory("dsa-apk-bundle").FullName;
+        var folder = Compat.CreateTempSubdirectory("dsa-apk-bundle").FullName;
         try
         {
             foreach (var (name, kind) in new[] { ("a.xapk", UnsupportedKind.SplitBundle), ("a.apks", UnsupportedKind.SplitBundle),
@@ -69,7 +69,7 @@ public class ApkInstallerFileTests
             UnsupportedFile.Message(text, UnsupportedKind.SplitBundle, "a.xapk"));
         Assert.Equal("a.xapk is a split APK bundle that cannot be installed: the bundle holds no base APK.",
             UnsupportedFile.Message(text, UnsupportedKind.SplitBundle, "a.xapk", "the bundle holds no base APK"));
-        foreach (var kind in Enum.GetValues<UnsupportedKind>())
+        foreach (var kind in Compat.EnumValues<UnsupportedKind>())
         {
             Assert.DoesNotContain("not supported", UnsupportedFile.Message(text, kind, "a.xapk"));
         }
@@ -93,7 +93,7 @@ public class ApkInstallerFileTests
         // Each sentence names the file, and dsa's words when it gives them, in the table's
         // language; none falls back to its key.
         var text = TableText.Of(file);
-        foreach (var kind in Enum.GetValues<UnsupportedKind>())
+        foreach (var kind in Compat.EnumValues<UnsupportedKind>())
         {
             var plain = UnsupportedFile.Message(text, kind, "a.xapk");
             Assert.Contains("a.xapk", plain);

@@ -119,13 +119,12 @@ public class Nfr1SettingsAppMemoryTests
     [Fact]
     public void Nfr1_the_settings_app_loads_neither_icu_nor_the_tablet_input_stack()
     {
+        // .NET Framework has no ICU: culture data, casing and sorting are always Windows' own.
         var project = XDocument.Load(Find("DsaSettings", "DsaSettings.csproj"));
-        string? Option(string name) => project.Descendants("RuntimeHostConfigurationOption")
-            .Where(o => (string?)o.Attribute("Include") == name)
-            .Select(o => (string?)o.Attribute("Value")).SingleOrDefault();
-        Assert.Equal("true", Option("System.Globalization.UseNls"));
-        Assert.Equal("true", Option("Switch.System.Windows.Input.Stylus.EnablePointerSupport"));
-        Assert.Equal("false", (string?)project.Descendants("TieredCompilation").SingleOrDefault());
+        Assert.Equal("net48", (string?)project.Descendants("TargetFramework").Single());
+        var config = XDocument.Load(Find("DsaSettings", "App.config"));
+        Assert.Equal("Switch.System.Windows.Input.Stylus.EnablePointerSupport=true",
+            (string?)config.Descendants("AppContextSwitchOverrides").Single().Attribute("value"));
     }
 
     [Fact]
@@ -137,7 +136,7 @@ public class Nfr1SettingsAppMemoryTests
         var window = File.ReadAllText(Find("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("WorkingSetTrim.Attach(this)", window);
         var trim = File.ReadAllText(Find("DsaSettings", "WorkingSetTrim.cs"));
-        Assert.Contains("SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1)", trim);
+        Assert.Contains("SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1))", trim);
     }
 
     [Fact]
@@ -153,13 +152,16 @@ public class Nfr1SettingsAppMemoryTests
     [Fact]
     public void Nfr1_the_settings_app_runs_with_a_small_dotnet_footprint()
     {
-        var project = XDocument.Load(Find("DsaSettings", "DsaSettings.csproj"));
-        string? Property(string name) => (string?)project.Descendants(name).SingleOrDefault();
-        Assert.Equal("true", Property("PublishReadyToRun"));
-        Assert.Equal("false", Property("ServerGarbageCollection"));
-        Assert.Equal("false", Property("ConcurrentGarbageCollection"));
-        Assert.Equal("false", Property("TieredPGO"));
-        Assert.Contains(project.Descendants("RuntimeHostConfigurationOption"),
-            o => (string?)o.Attribute("Include") == "System.GC.ConserveMemory");
+        // One workstation heap with no background GC thread, compacted sooner, as App.config
+        // sets them for .NET Framework.
+        var config = XDocument.Load(Find("DsaSettings", "App.config"));
+        var runtime = config.Root!.Element("runtime")!;
+        Assert.Equal("false", (string?)runtime.Element("gcConcurrent")?.Attribute("enabled"));
+        Assert.Null(runtime.Element("gcServer"));
+        Assert.Equal("0x5", (string?)runtime.Element("GCConserveMemory")?.Attribute("enabled"));
+        // Precompiled: the installer makes the executable's native image, which takes the
+        // place of ReadyToRun.
+        var installer = File.ReadAllText(Find("..", "installer", "dsa.wxs"));
+        Assert.Contains("NgenInstallSettings", installer);
     }
 }

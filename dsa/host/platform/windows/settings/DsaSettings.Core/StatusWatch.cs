@@ -92,7 +92,7 @@ public sealed class StatusTurns
 {
     private readonly object _lock = new();
     private long _count;
-    private TaskCompletionSource? _next;
+    private TaskCompletionSource<bool>? _next;
 
     /// <summary>How many statuses have been said so far.</summary>
     public long Count
@@ -113,14 +113,14 @@ public sealed class StatusTurns
         {
             return;
         }
-        TaskCompletionSource? next;
+        TaskCompletionSource<bool>? next;
         lock (_lock)
         {
             _count++;
             next = _next;
             _next = null;
         }
-        next?.TrySetResult();
+        next?.TrySetResult(true);
     }
 
     /// <summary>Returns once a status has been said since <paramref name="seen"/> statuses
@@ -136,7 +136,7 @@ public sealed class StatusTurns
                 {
                     return;
                 }
-                _next ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _next ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 next = _next.Task;
             }
             await next.WaitAsync(cancel).ConfigureAwait(true);

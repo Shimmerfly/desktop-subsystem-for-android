@@ -24,7 +24,7 @@ public static class StoragePaths
     {
         if (!string.IsNullOrEmpty(reported))
         {
-            return reported;
+            return reported!;
         }
         var root = string.IsNullOrEmpty(machineRoot) ? DefaultMachineRoot : machineRoot;
         return Path.Combine(root, "logs");

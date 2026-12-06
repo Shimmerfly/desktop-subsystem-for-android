@@ -276,20 +276,39 @@ $setupUi = Join-Path $out "setup-ui"
 dotnet build (Join-Path $installer "setup-ui\DsaSetup.csproj") -c Release -o $setupUi -p:Version=$packageVersion -p:InformationalVersion=$Version
 if ($LASTEXITCODE -ne 0) { throw "building the setup screens failed" }
 
-# The settings app: a self-contained WPF app (the .NET runtime in its own folder), installed
-# in the program folder's settings\ folder beside dsa.exe.
+# The settings app and the APK Installer, the program .apk files open in: WPF apps for the
+# .NET Framework 4.8 in Windows, installed in the program folder's settings\ folder beside
+# dsa.exe. Each build merges the app's libraries (DsaSettings.Core, WPF UI and the packages
+# they use) into its executable, so the folder gets each app's .exe, its .exe.config and its
+# language folders, and nothing else: no runtime, no library. The installer makes their native
+# images (dsa.wxs). Each is built for the package's processor, so an ARM64 package's apps run
+# as ARM64 processes.
 $settingsApp = Join-Path $out "settings-app"
 Remove-Item -Recurse -Force $settingsApp -ErrorAction SilentlyContinue
-dotnet publish (Join-Path $installer "..\settings\DsaSettings\DsaSettings.csproj") -c Release -r win-$Arch `
-    -p:Version=$packageVersion -p:InformationalVersion=$Version -o $settingsApp
-if ($LASTEXITCODE -ne 0) { throw "building the settings app failed" }
-if (-not (Test-Path (Join-Path $settingsApp "DsaSettings.exe"))) { throw "the settings app has no DsaSettings.exe" }
-# The APK Installer, the program .apk files open in: published into the same folder, where it
-# shares the settings app's copy of the .NET runtime and WPF UI.
-dotnet publish (Join-Path $installer "..\settings\DsaApkInstaller\DsaApkInstaller.csproj") -c Release -r win-$Arch `
-    -p:Version=$packageVersion -p:InformationalVersion=$Version -o $settingsApp
-if ($LASTEXITCODE -ne 0) { throw "building the APK Installer failed" }
-if (-not (Test-Path (Join-Path $settingsApp "DsaApkInstaller.exe"))) { throw "the settings folder has no DsaApkInstaller.exe" }
+New-Item -ItemType Directory -Force $settingsApp | Out-Null
+$settingsPlatform = if ($Arch -eq "arm64") { "ARM64" } else { "x64" }
+foreach ($app in @("DsaSettings", "DsaApkInstaller")) {
+    dotnet build (Join-Path $installer "..\settings\$app\$app.csproj") -c Release -p:Platform=$settingsPlatform `
+        -p:Version=$packageVersion -p:InformationalVersion=$Version
+    if ($LASTEXITCODE -ne 0) { throw "building $app failed" }
+    # Where Directory.Build.props puts the build: dsa\target\settings\<project>\bin\<platform>\Release\net48.
+    $appBuild = Join-Path $dsa "target\settings\$app\bin\$settingsPlatform\Release\net48"
+    if (-not (Test-Path (Join-Path $appBuild "$app.exe"))) { throw "building $app made no $app.exe in $appBuild" }
+    Copy-Item (Join-Path $appBuild "$app.exe"), (Join-Path $appBuild "$app.exe.config") $settingsApp
+    foreach ($satellite in Get-ChildItem $appBuild -Directory) {
+        $resources = Join-Path $satellite.FullName "$app.resources.dll"
+        if (Test-Path $resources) {
+            New-Item -ItemType Directory -Force (Join-Path $settingsApp $satellite.Name) | Out-Null
+            Copy-Item $resources (Join-Path $settingsApp $satellite.Name)
+        }
+    }
+}
+# Only the two executables, their .exe.config and their own satellite resources.
+$unexpected = Get-ChildItem $settingsApp -Recurse -File | Where-Object {
+    $_.Name -notin @("DsaSettings.exe", "DsaSettings.exe.config", "DsaApkInstaller.exe", "DsaApkInstaller.exe.config",
+        "DsaSettings.resources.dll", "DsaApkInstaller.resources.dll")
+}
+if ($unexpected) { throw "the settings folder has files besides the two apps: $($unexpected.FullName -join ', ')" }
 
 $balVersion = "5.0.2"
 $balDir = Join-Path $out "ext\bal-$balVersion"

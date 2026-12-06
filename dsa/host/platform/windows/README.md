@@ -720,7 +720,7 @@ An APK file installs in Android three ways, which all end in the same local API 
   ("APK 설치 관리자" in Korean) with its own icon, and it sets its own AppUserModelID
   (`Thisisthepy.DSA.ApkInstaller`), so its windows are their own group in the taskbar. It is a
   WPF app with WPF UI, like the settings app, and shares the settings app's core
-  (`DsaSettings.Core`), strings and folder, so both use one copy of the .NET runtime. Its window
+  (`DsaSettings.Core`), strings and folder, and runs on the same .NET Framework in Windows. Its window
   is laid out as App Installer lays out an app package, with Mica and the Windows type ramp:
   the app's name large at the top left with its package, publisher (the signing certificate,
   since an APK names no publisher) and version under it, its icon at the top right, then the
@@ -945,16 +945,25 @@ only.
 | `settings/DsaSettings/` | The app: its window, pages and texts (`Strings.resx`, `Strings.ko.resx`) |
 | `settings/DsaSettings.Core/` | Reading `dsa`'s JSON, and the view models the pages show |
 | `settings/DsaSettings.Core.Tests/` | The view model tests, against a fake `dsa` |
+| `settings/WpfUi/` | WPF UI 3.0.5 built from its pinned source, fetched by `fetch-wpf-ui.ps1` |
+| `settings/Polyfills/` | `System.Index` and `System.Range` for .NET Framework, shared by every assembly of the apps |
+| `settings/MergeIntoExe.targets` | Merges each app's libraries into its executable when it is built |
 
-From `dsa/host/platform/windows/settings`, with the .NET 8 SDK:
+The apps are built for the .NET Framework 4.8 that Windows includes. From
+`dsa/host/platform/windows/settings`, with the .NET SDK (8 or later; the .NET Framework
+reference assemblies come from a package):
 
 ```
 dotnet test DsaSettings.Core.Tests/DsaSettings.Core.Tests.csproj
-dotnet publish DsaSettings/DsaSettings.csproj -c Release -r win-x64
+dotnet build DsaSettings/DsaSettings.csproj -c Release -p:Platform=x64
 ```
 
-The installer publishes it self-contained, with the .NET runtime in its folder, into `C:\Program Files\DSA\settings\`, and adds the Start menu shortcut
-"DSA Settings".
+Use `-p:Platform=ARM64` for an ARM64 PC. The build fetches WPF UI's pinned source into
+`.scratch/settings-netfx/` the first time (`settings/WpfUi/fetch-wpf-ui.ps1`) and merges the
+app's libraries into its executable (`settings/MergeIntoExe.targets`), so the output folder
+holds `DsaSettings.exe`, `DsaSettings.exe.config` and the language folders. The installer
+copies those into `C:\Program Files\DSA\settings\`, makes the native image with NGen, and
+adds the Start menu shortcut "DSA Settings".
 
 ## Measuring on a PC
 

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Diagnostics;
+using Dsa.Settings.Core;
 using MessageBox = Wpf.Ui.Controls.MessageBox;
 using MessageBoxResult = Wpf.Ui.Controls.MessageBoxResult;
 
@@ -25,7 +26,7 @@ internal static class Shell
         {
             try
             {
-                Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { path }, UseShellExecute = false });
+                Process.Start(new ProcessStartInfo("explorer.exe") { Arguments = CommandLine.Join(new[] { path }), UseShellExecute = false });
                 return;
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -155,10 +156,7 @@ internal static class Shell
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden,
         };
-        foreach (var arg in args)
-        {
-            start.ArgumentList.Add(arg);
-        }
+        start.SetArguments(args);
         try
         {
             using var process = Process.Start(start);
@@ -193,10 +191,7 @@ internal static class Shell
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden,
         };
-        foreach (var arg in args)
-        {
-            start.ArgumentList.Add(arg);
-        }
+        start.SetArguments(args);
         try
         {
             using var process = Process.Start(start);
@@ -227,7 +222,7 @@ internal static class Shell
             var shutdown = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
             using var process = Process.Start(new ProcessStartInfo(shutdown)
             {
-                ArgumentList = { "/r", "/t", "0" },
+                Arguments = "/r /t 0",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
@@ -287,10 +282,7 @@ internal static class Shell
         try
         {
             var start = new ProcessStartInfo(program) { UseShellExecute = false, WorkingDirectory = App.InstallFolder };
-            foreach (var argument in Dsa.Settings.Core.BootAnimationPreview.Arguments)
-            {
-                start.ArgumentList.Add(argument);
-            }
+            start.SetArguments(Dsa.Settings.Core.BootAnimationPreview.Arguments);
             Process.Start(start)?.Dispose();
             return null;
         }
@@ -309,7 +301,7 @@ internal static class Shell
     {
         try
         {
-            Process.Start(new ProcessStartInfo(ApkInstallerPath) { ArgumentList = { "--install-apk", apk }, UseShellExecute = false });
+            Process.Start(new ProcessStartInfo(ApkInstallerPath) { Arguments = CommandLine.Join(new[] { "--install-apk", apk }), UseShellExecute = false });
             return null;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
