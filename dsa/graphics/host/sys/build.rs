@@ -45,8 +45,9 @@ fn main() {
     }
     let text = std::fs::read_to_string(&list)
         .unwrap_or_else(|error| panic!("reading {}: {error}", list.display()));
+    let lines = link_list(&text).unwrap_or_else(|why| panic!("{}: {why}", list.display()));
     let mut args = vec![archive.display().to_string()];
-    args.extend(link_list(&text));
+    args.extend(lines);
     // Tabs never occur in a path or a linker flag the list holds.
     println!("cargo:link_args={}", args.join("\t"));
     println!("cargo:archive={}", archive.display());
@@ -54,10 +55,23 @@ fn main() {
 
 /// The linker arguments of the renderer's link list: one a line, blank lines and comments
 /// skipped.
-fn link_list(text: &str) -> Vec<String> {
+///
+/// Each line goes to the linker as one argument. A flag with a space in it (`-ldl -lpthread`)
+/// would reach the linker as a request for one library of that whole name, so it is refused
+/// here, with the line, rather than at the link. A path may hold spaces; a flag may not.
+fn link_list(text: &str) -> Result<Vec<String>, String> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(str::to_string)
+        .map(|line| {
+            if line.starts_with('-') && line.contains(char::is_whitespace) {
+                Err(format!(
+                    "the line \"{line}\" holds several linker arguments; the renderer's build \
+                     writes each on a line of its own (dsa/graphics/host/link_list.cmake)"
+                ))
+            } else {
+                Ok(line.to_string())
+            }
+        })
         .collect()
 }
