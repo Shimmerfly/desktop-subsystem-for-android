@@ -475,6 +475,16 @@ fn window_view_changed(state: &mut State, task_id: i32) {
     if let Some(window) = windows.get_mut(&task_id) {
         window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
         report_held(reports.as_ref(), task_id, window);
+        if let (Some((width, height)), Some(reports)) = (window.room_change(), reports.as_ref()) {
+            report(
+                reports,
+                FromHost::Room {
+                    task_id,
+                    width,
+                    height,
+                },
+            );
+        }
     }
 }
 

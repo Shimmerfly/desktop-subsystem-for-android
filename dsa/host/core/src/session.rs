@@ -4039,6 +4039,15 @@ impl Session {
                 width,
                 height,
             }),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => Body::SetTaskTurnSize(control::SetTaskTurnSize {
+                task_id,
+                width,
+                height,
+            }),
             TaskRequest::RequestFrame { task_id } => {
                 Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
             }
@@ -8789,6 +8798,7 @@ impl Worker {
             | Some(Body::SetTaskCaption(_))
             | Some(Body::SetTaskFullScreen(_))
             | Some(Body::SetTaskReturnSize(_))
+            | Some(Body::SetTaskTurnSize(_))
             | Some(Body::PointerEvent(_))
             | Some(Body::KeyEvent(_))
             | Some(Body::ImeComposition(_))
