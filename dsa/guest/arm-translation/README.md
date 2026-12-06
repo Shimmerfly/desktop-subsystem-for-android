@@ -87,6 +87,7 @@ before the patches changed. Each patch begins with what it changes and why.
 | `0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch` | LDG and the other MTE tag loads and stores ended every region at the interpreter. Without tag storage they compile to what the interpreter does (a tag reads as 0, a tag store keeps nothing) |
 | `0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch` | STXP/STLXP took more temps than the lite translator reserves for one instruction, so in a busy LL/SC loop they failed the region and ran in the interpreter on every pass. They now fit the reserve |
 | `0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch` | The interpreter keyed the exclusive monitor on the tagged pointer, the JIT tiers on the untagged one, so a load-exclusive run translated and its store-exclusive run interpreted never matched for a heap pointer, and the loop spun. Every tier now uses the untagged address |
+| `0007-interpreter-hand-untranslated-code-back-to-dispatch.patch` | After an instruction left to the interpreter, the code after it also ran in the interpreter, on every pass, and never reached the translator. The interpreter now returns at untranslated code so dispatch translates it |
 
 `native_bridge_support` (the generated proxy tables) carries one patch:
 

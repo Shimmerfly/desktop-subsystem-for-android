@@ -30,6 +30,7 @@ PROXY_ONCE_PATCH = "0003-report-a-bad-first-pointer-argument-once-per-process.pa
 MTE_PATCH = "0004-lite-translator-compile-the-mte-tag-loads-and-stores.patch"
 STXP_PATCH = "0005-lite-translator-store-exclusive-pair-within-the-temp-reserve.patch"
 MONITOR_PATCH = "0006-interpreter-key-the-exclusive-monitor-on-the-untagged-address.patch"
+BATCH_PATCH = "0007-interpreter-hand-untranslated-code-back-to-dispatch.patch"
 TRANSLATOR_PATCHES = [
     SHA512_PATCH,
     PROXY_LOG_PATCH,
@@ -37,6 +38,7 @@ TRANSLATOR_PATCHES = [
     MTE_PATCH,
     STXP_PATCH,
     MONITOR_PATCH,
+    BATCH_PATCH,
 ]
 NATIVE_BRIDGE_SUPPORT = "frameworks/libs/native_bridge_support"
 GL_SYNC_PATCH = "0001-gles-proxies-pass-sync-object-handles-as-integers.patch"
@@ -498,6 +500,17 @@ class TranslatorPatchTests(unittest.TestCase):
         interpreter_key_before, interpreter_key_after = pointer, apply_tbi(pointer)
         self.assertNotEqual(lite_key, interpreter_key_before)
         self.assertEqual(lite_key, interpreter_key_after)
+
+    def test_fr25_the_interpreter_hands_untranslated_code_back_to_dispatch(self):
+        for version in self.lock["versions"]:
+            patch = project_patches(version["android"])[(digitalis_lock.TRANSLATOR_PATH, BATCH_PATCH)]
+            removed = "\n".join(file_lines(patch, "interpreter-main.cc", "-"))
+            added = "\n".join(file_lines(patch, "interpreter-main.cc", "+"))
+            self.assertIn("code != kEntryNotTranslated", removed)
+            self.assertIn("if (code != kEntryInterpret && code != kEntryTranslating) {", added)
+            tests = "\n".join(file_lines(patch, "exec_tests.cc", "+"))
+            self.assertIn("Fr25InterpretBatchStopsAtUntranslatedCode", tests)
+            self.assertIn("Fr25InterpretBatchRunsOnThroughInterpretedEntries", tests)
 
     def test_fr25_patch_texts_cite_no_planning_ids(self):
         # The patches end up in a tree outside this repository, where those IDs mean nothing.
