@@ -28,7 +28,7 @@ use dsa_host_core::guest_display::{
 };
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
-use dsa_host_core::host_config::{service_settings_store, updates_config, HostConfigFile};
+use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
 use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::ImageFiles;
 use dsa_host_core::memory::GrowthCeiling;
@@ -744,7 +744,7 @@ pub fn serve(
     let (updates, updates_disabled) = match open_updates_or_disable(
         dsa_host_core::update::service::UpdatesConfig {
             preset_dir: preset_dir.as_deref(),
-            ..updates_config(&config)
+            ..config.updates_config_for(&user)
         },
         build,
     ) {

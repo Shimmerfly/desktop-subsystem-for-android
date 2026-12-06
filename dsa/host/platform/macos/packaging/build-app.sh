@@ -26,10 +26,11 @@
 # starts, and ends at once without them. The default package takes the image of
 # DSA_ANDROID_MAJOR, each preset package the image of its own major. DSA_IMAGE_LIST_URL and
 # DSA_TRUSTED_KEY (the signed image list for ARM64 hosts and the public key that signs it)
-# and DSA_CHANNEL (stable or prerelease) go into the configuration, so the service takes
-# image updates as it does on every host. The image goes in a component package of its own,
-# made once per major and shared by every package of that major. The disk image holds
-# DSA.app alone, as dragging an app cannot put files outside it.
+# and DSA_CHANNEL (stable or prerelease) go into the configuration (installer/dsa-hostd.json.in),
+# so the service takes image updates as it does on every host: each user's agent boots the
+# installed image where it is and downloads newer ones into the user's own DSA folder, which
+# it may write without a password. The image goes in a component package of its own, made
+# once per major and shared by every package of that major.
 #
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
@@ -302,13 +303,18 @@ if [[ -n "$images_root" ]]; then
         echo "DSA_IMAGES needs DSA_ANDROID_MAJOR, the Android major the default package installs" >&2
         exit 1
     fi
-    if [[ -n "${DSA_IMAGE_LIST_URL:-}" && ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-        echo "DSA_IMAGE_LIST_URL needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
+    # The installed agent updates its image from the list, as on every host.
+    if [[ ! "${DSA_IMAGE_LIST_URL:-}" =~ ^https://[^[:space:]\"]+$ ]]; then
+        echo "DSA_IMAGES needs DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
+        exit 1
+    fi
+    if [[ ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "DSA_IMAGES needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
         exit 1
     fi
     case "${DSA_CHANNEL:-}" in
-        "" | stable | prerelease) ;;
-        *) echo "DSA_CHANNEL is stable or prerelease, not $DSA_CHANNEL" >&2; exit 1 ;;
+        stable | prerelease) ;;
+        *) echo "DSA_IMAGES needs DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
     esac
     command -v jq >/dev/null || { echo "jq reads the images' image.json and is not installed" >&2; exit 1; }
     rm -rf "$out/components"
@@ -351,22 +357,18 @@ image_component() {
             || cp "$file" "$root/images/$image_version/"
         chmod 0644 "$root/images/$image_version/$(basename "$file")"
     done
-    local update=""
-    if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
-        update=",
-  \"update\": {
-    \"list_url\": \"$DSA_IMAGE_LIST_URL\",
-    \"trusted_keys\": [\"$DSA_TRUSTED_KEY\"]${DSA_CHANNEL:+,
-    \"channel\": \"$DSA_CHANNEL\"}
-  }"
+    # The configuration the macOS host's tests read too (installer/dsa-hostd.json.in). The
+    # image stays in this folder, which only an administrator may change; each user's agent
+    # boots it from here and keeps the images it downloads in the user's own DSA folder.
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$major|g" \
+        -e "s|@BUILD@|$build|g" -e "s|@IMAGE_LIST_URL@|$DSA_IMAGE_LIST_URL|g" \
+        -e "s|@TRUSTED_KEY@|$DSA_TRUSTED_KEY|g" -e "s|@CHANNEL@|$DSA_CHANNEL|g" \
+        "$here/installer/dsa-hostd.json.in" > "$root/dsa-hostd.json"
+    if grep -q '@' "$root/dsa-hostd.json"; then
+        echo "dsa-hostd.json.in has a placeholder build-app.sh does not fill" >&2
+        exit 1
     fi
-    cat > "$root/dsa-hostd.json" <<JSON
-{
-  "images_dir": "/Library/Application Support/DSA",
-  "first_image": { "version": "$image_version", "android_major": $major, "build": $build }$update
-}
-JSON
-    jq -e .first_image "$root/dsa-hostd.json" >/dev/null
+    jq -e '.first_image and .update.list_url' "$root/dsa-hostd.json" >/dev/null
     pkgbuild --root "$root" --install-location "/Library/Application Support/DSA" \
         --identifier org.thisisthepy.dsa.image --version "$version" "$component" >&2
     rm -rf "$root"
