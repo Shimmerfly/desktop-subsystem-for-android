@@ -96,6 +96,21 @@
         </Property>
         <Launch Condition="Installed OR NATIVEARCH = &quot;ARM64&quot;"
                 Message="This is the ARM64 package of Desktop Subsystem for Android, and this PC does not have an ARM64 processor. Install the x64 package instead." />
+        <!-- The settings app and the APK Installer of this package are ARM64 .NET Framework
+             programs, and only .NET Framework 4.8.1 has the ARM64 runtime they need. Windows 11
+             21H2 on ARM64 has only 4.8, where they would install and then not start, so the
+             package stops before it changes anything and says where to get 4.8.1; it does not
+             install it. An installed DSA is still repaired and uninstalled (Installed).
+
+             The search reads the DWORD Release value from the machine's 64-bit view, which
+             gives "#" and its digits, so the comparison is between strings, as WiX's own
+             .NET Framework searches compare it. Every Release value since 4.5 has six digits,
+             so they order as the numbers do; a missing value is empty and stops. -->
+        <Property Id="NETFX4RELEASE">
+            <RegistrySearch Id="NetFx4Release" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Bitness="always64" />
+        </Property>
+        <Launch Condition="Installed OR NETFX4RELEASE &gt;= &quot;#533320&quot;"
+                Message="!(loc.NetFx481Needed)" />
         <?endif?>
 
         <StandardDirectory Id="ProgramFiles64Folder">

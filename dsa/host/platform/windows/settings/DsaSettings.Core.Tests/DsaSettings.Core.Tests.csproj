@@ -56,4 +56,10 @@
   <ItemGroup>
     <Compile Include="..\..\installer\setup-ui\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
   </ItemGroup>
+
+  <!-- Whether the ARM64 setup stops for want of .NET Framework 4.8.1: plain C# with no registry
+       access, compiled in as setup compiles it. -->
+  <ItemGroup>
+    <Compile Include="..\..\installer\setup-ui\NetFrameworkCheck.cs" Link="Linked\SetupNetFrameworkCheck.cs" />
+  </ItemGroup>
 </Project>

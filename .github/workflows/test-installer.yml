@@ -184,6 +184,48 @@ jobs:
           -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY
           -ProgramListUrl "$env:MIRROR\program.json"
 
+      # The arm64 package's settings app and APK Installer are ARM64 .NET Framework programs,
+      # which need .NET Framework 4.8.1: the arm64 MSI stops before any change where the
+      # Release value (native 64-bit view) is missing or below 533320, unless DSA is already
+      # installed; the x64 MSI has no such condition. Read from the built package's tables.
+      - name: fr17_only_the_arm64_msi_needs_net_framework_481
+        run: |
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path 'dsa\target\installer\dsa-test-0.0.9.msi').Path, 0))
+          function Get-Rows([string]$Query, [int]$Columns) {
+            $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($Query))
+            $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+            while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+              , @(1..$Columns | ForEach-Object { $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, $_) })
+            }
+            $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+          }
+          $launches = @(Get-Rows 'SELECT `Condition`, `Description` FROM `LaunchCondition`' 2)
+          $launches | ForEach-Object { Write-Host "launch condition: $($_[0]) | $($_[1])" }
+          $locators = @(Get-Rows 'SELECT `Signature_`, `Root`, `Key`, `Name`, `Type` FROM `RegLocator`' 5)
+          $netfx = @($locators | Where-Object { $_[2] -eq 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' })
+          $condition = @($launches | Where-Object { $_[0] -like '*NETFX4RELEASE*' })
+          if ($env:DSA_ARCH -eq 'arm64') {
+            if ($netfx.Count -ne 1) { throw "the arm64 package reads the .NET Framework key $($netfx.Count) times" }
+            $row = $netfx[0]
+            # Root 2 is HKLM; type 18 is a raw value (2) from the 64-bit view (16).
+            if ($row[1] -ne '2' -or $row[3] -ne 'Release' -or $row[4] -ne '18') { throw "the arm64 package reads $($row -join ', ')" }
+            $search = @(Get-Rows 'SELECT `Property`, `Signature_` FROM `AppSearch`' 2) | Where-Object { $_[1] -eq $row[0] }
+            if (-not $search -or $search[0] -ne 'NETFX4RELEASE') { throw "the Release value does not set NETFX4RELEASE" }
+            if ($condition.Count -ne 1 -or $condition[0][0] -ne 'Installed OR NETFX4RELEASE >= "#533320"') { throw "the arm64 package's condition is '$($condition | ForEach-Object { $_[0] })'" }
+            $message = $condition[0][1]
+            foreach ($words in '.NET Framework 4.8.1', 'Windows Update', 'https://dotnet.microsoft.com/download/dotnet-framework/net481') {
+              if (-not $message.Contains($words)) { throw "the arm64 package's message does not say '$words': $message" }
+            }
+            # This runner has 4.8.1, so the condition lets the installation below go on.
+            $release = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full').Release
+            Write-Host ".NET Framework Release on this runner: $release"
+            if ($release -lt 533320) { throw "the ARM64 runner has .NET Framework Release $release, below 4.8.1" }
+          } else {
+            if ($netfx.Count -ne 0) { throw "the x64 package reads the .NET Framework key" }
+            if ($condition.Count -ne 0) { throw "the x64 package has a .NET Framework 4.8.1 condition: $($condition[0][0])" }
+          }
+
       # The setting that turns Windows 11's three- and four-finger touch gestures off while a
       # task window is in front: with the gestures on and the setting turned on through the
       # local API, a task window in front makes SystemParametersInfo 0x2030 read 0, another
@@ -1897,6 +1939,12 @@ jobs:
           # whose "o" keeps files of an equal version.
           $applied = Select-String -Path bundle-install.log -Pattern 'Applying execute package: DsaPackage' | Select-Object -First 1
           if (-not $applied) { throw "bundle-install.log does not say how the package was run" }
+          # The arm64 setup.exe read .NET Framework's version on this ARM64 runner (which has
+          # 4.8.1) and went on; the x64 one never reads it.
+          $netfx = Select-String -Path bundle-install.log -SimpleMatch -Pattern 'is 4.8.1 or later, as the ARM64 package needs' | Select-Object -First 1
+          if ($env:DSA_ARCH -eq 'arm64' -and -not $netfx) { throw "the arm64 setup.exe did not check .NET Framework 4.8.1" }
+          if ($env:DSA_ARCH -ne 'arm64' -and $netfx) { throw "the x64 setup.exe checked .NET Framework 4.8.1: $($netfx.Line)" }
+          if (Select-String -Path bundle-install.log -SimpleMatch -Pattern 'stopped before changing anything' -Quiet) { throw "setup.exe stopped for .NET Framework 4.8.1 on a runner that has it" }
           if ($applied.Line -notmatch 'REINSTALLMODE="[b-z]*a[b-z]*"') { throw "setup.exe ran the package without the a of REINSTALLMODE: $($applied.Line)" }
           $service = Get-Service DsaHost
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status)" }

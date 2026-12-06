@@ -5,4 +5,5 @@
     <String Id="SettingsShortcutDescription" Value="Desktop Subsystem for Android の設定と状態" />
     <String Id="ApkFileType" Value="APK アプリ パッケージ" />
     <String Id="ApkBundleType" Value="分割 APK バンドル" />
+    <String Id="NetFx481Needed" Value="ARM64 版の Desktop Subsystem for Android には .NET Framework 4.8.1 以降が必要ですが、この PC にはありません。何も変更していません。Windows Update または Microsoft のダウンロード ページ (https://dotnet.microsoft.com/download/dotnet-framework/net481) から入手してインストールし、もう一度インストールしてください。" />
 </WixLocalization>

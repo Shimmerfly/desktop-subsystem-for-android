@@ -5,4 +5,5 @@
     <String Id="SettingsShortcutDescription" Value="Desktop Subsystem for Android 的設定與狀態" />
     <String Id="ApkFileType" Value="APK 應用程式套件" />
     <String Id="ApkBundleType" Value="分割 APK 套件組合" />
+    <String Id="NetFx481Needed" Value="ARM64 版 Desktop Subsystem for Android 需要 .NET Framework 4.8.1 或更新版本，而這台電腦上沒有。未做任何變更。請透過 Windows Update 或 Microsoft 的下載頁面 (https://dotnet.microsoft.com/download/dotnet-framework/net481) 取得並安裝，然後再次安裝。" />
 </WixLocalization>
