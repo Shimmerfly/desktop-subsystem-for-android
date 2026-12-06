@@ -2029,6 +2029,9 @@ msgstr "아직 키 매핑이 있는 게임이 없습니다."
 msgid "{0} controls: {1}"
 msgstr "컨트롤 {0}개: {1}"
 
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
+
 msgid "Export the key map"
 msgstr "키 매핑 내보내기"
 

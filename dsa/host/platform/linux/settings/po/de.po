@@ -2025,6 +2025,9 @@ msgstr "Noch kein Spiel hat eine Tastenbelegung."
 msgid "{0} controls: {1}"
 msgstr "{0} Steuerelemente: {1}"
 
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "{0} Steuerelemente ohne Taste oder Maustaste wurden ausgelassen, da sie nichts bewirken würden."
+
 msgid "Export the key map"
 msgstr "Tastenbelegung exportieren"
 

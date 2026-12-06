@@ -1234,6 +1234,14 @@ impl KeyMapEntry {
     }
 }
 
+/// What `dsa keymap import --json` gave: every map then, and how many of the file's controls
+/// it left out because they had no key or mouse button and would do nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapImport {
+    pub maps: Vec<KeyMapEntry>,
+    pub left_out: u64,
+}
+
 /// An app that keeps running in the background, with the notification it keeps shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundApp {
@@ -2997,10 +3005,13 @@ impl Client {
         self.json(&["keymap", "export", package, file]).map(|_| ())
     }
 
-    /// Reads a key map from `file` for the app it names, and gives the maps then.
-    pub fn key_map_import(&self, file: &str) -> Result<Vec<KeyMapEntry>, Failure> {
-        Ok(KeyMapEntry::read_list(
-            &self.json(&["keymap", "import", file])?,
-        ))
+    /// Reads a key map from `file` for the app it names, and gives the maps then, with how
+    /// many of its controls it left out.
+    pub fn key_map_import(&self, file: &str) -> Result<KeyMapImport, Failure> {
+        let json = self.json(&["keymap", "import", file])?;
+        Ok(KeyMapImport {
+            maps: KeyMapEntry::read_list(&json),
+            left_out: number(&json, "left_out"),
+        })
     }
 }

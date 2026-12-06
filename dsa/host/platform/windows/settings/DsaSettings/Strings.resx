@@ -2948,6 +2948,9 @@ While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or h
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA key maps (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Left out {0} controls with no key or mouse button, which would do nothing.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Organization policy blocked this installation</value>
   </data>

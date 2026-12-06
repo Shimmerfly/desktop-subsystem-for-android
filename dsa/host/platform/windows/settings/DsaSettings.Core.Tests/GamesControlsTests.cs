@@ -183,6 +183,27 @@ public class GamesControlsTests
     }
 
     [Fact]
+    public async Task Fr44_an_import_that_left_out_controls_without_a_key_says_how_many()
+    {
+        var cli = Cli()
+            .Answer("keymap import D:/maps/old.json --json",
+                "{\"maps\":[" + Map("com.example.chess", true) + "],\"left_out\":2}")
+            .Answer("keymap import D:/maps/chess.json --json",
+                "{\"maps\":[" + Map("com.example.chess", true) + "],\"left_out\":0}");
+        var vm = new GamesViewModel(new DsaService(cli), new KeyText());
+        await vm.RefreshControlsAsync();
+        Assert.False(vm.HasKeyMapNotice);
+        await vm.ImportKeyMapAsync("D:/maps/old.json");
+        Assert.False(vm.HasError);
+        Assert.True(vm.HasKeyMapNotice);
+        Assert.Equal("left out 2", vm.KeyMapNotice);
+        Assert.True(vm.KeyMaps[0].On);
+        // The next import that leaves out nothing takes the notice away.
+        await vm.ImportKeyMapAsync("D:/maps/chess.json");
+        Assert.False(vm.HasKeyMapNotice);
+    }
+
+    [Fact]
     public async Task Fr44_a_refused_import_shows_why()
     {
         var cli = Cli().Fail("keymap import C:\\bad.json --json", "dsa: this is not a DSA key map file");

@@ -2945,6 +2945,9 @@ Android가 설치를 거부합니다.</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 키 매핑 (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>조직 정책으로 설치가 막혔습니다</value>
   </data>

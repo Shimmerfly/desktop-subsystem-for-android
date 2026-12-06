@@ -35,6 +35,13 @@ public struct KeyMapEntry: Equatable, Sendable {
     public var controls: [KeyMapControl]
 }
 
+/// What an import gave: every map then, and how many of the file's controls were left out
+/// because they had no key or mouse button and would do nothing.
+public struct KeyMapImport: Equatable, Sendable {
+    public var maps: [KeyMapEntry]
+    public var leftOut: Int
+}
+
 /// An app's key map as the Games page lists it.
 public struct KeyMapRow: Equatable, Identifiable, Sendable {
     public var package, label, detail: String
@@ -190,8 +197,10 @@ extension DsaService {
         _ = try await runJson(["keymap", "export", package, file])
     }
 
-    /// Reads a key map from `file` for the app it names, and gives every map then.
-    public func importKeyMap(_ file: String) async throws -> [KeyMapEntry] {
-        DsaService.readKeyMaps(try await runJson(["keymap", "import", file]))
+    /// Reads a key map from `file` for the app it names, and gives every map then, with how
+    /// many of its controls it left out.
+    public func importKeyMap(_ file: String) async throws -> KeyMapImport {
+        let json = try await runJson(["keymap", "import", file])
+        return KeyMapImport(maps: DsaService.readKeyMaps(json), leftOut: json.int("left_out"))
     }
 }

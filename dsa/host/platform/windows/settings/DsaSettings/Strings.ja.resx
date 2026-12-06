@@ -2947,6 +2947,9 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA キー割り当て (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>組織のポリシーによりインストールがブロックされました</value>
   </data>

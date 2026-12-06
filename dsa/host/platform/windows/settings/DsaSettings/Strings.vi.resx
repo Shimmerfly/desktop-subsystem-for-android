@@ -2947,6 +2947,9 @@ Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện ho
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Gán phím DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Đã bỏ qua {0} điều khiển chưa gán phím hoặc nút chuột vì chúng không làm gì.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Chính sách của tổ chức đã chặn lượt cài đặt này</value>
   </data>

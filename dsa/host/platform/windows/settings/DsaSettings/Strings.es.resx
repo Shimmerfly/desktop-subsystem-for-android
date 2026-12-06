@@ -2947,6 +2947,9 @@ en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ct
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Asignaciones de teclas de DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>La directiva de la organización bloqueó esta instalación</value>
   </data>

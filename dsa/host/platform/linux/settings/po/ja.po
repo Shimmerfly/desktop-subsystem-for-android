@@ -2025,6 +2025,9 @@ msgstr "キー割り当てのあるゲームはまだありません。"
 msgid "{0} controls: {1}"
 msgstr "コントロール {0} 個: {1}"
 
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。"
+
 msgid "Export the key map"
 msgstr "キー割り当てのエクスポート"
 

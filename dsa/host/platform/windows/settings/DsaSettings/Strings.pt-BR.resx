@@ -2947,6 +2947,9 @@ no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e C
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mapeamentos de teclas do DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} controles sem tecla ou botão do mouse foram deixados de fora, pois não fariam nada.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>A política da organização bloqueou esta instalação</value>
   </data>

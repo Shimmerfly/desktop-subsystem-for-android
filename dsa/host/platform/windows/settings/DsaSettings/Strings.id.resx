@@ -2947,6 +2947,9 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Pemetaan tombol DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Kebijakan organisasi memblokir pemasangan ini</value>
   </data>

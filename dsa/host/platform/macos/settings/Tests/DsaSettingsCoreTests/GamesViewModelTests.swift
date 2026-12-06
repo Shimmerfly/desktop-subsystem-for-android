@@ -335,6 +335,24 @@ final class GamesViewModelTests: XCTestCase {
         XCTAssertTrue(vm.hasNoKeyMaps)
     }
 
+    func test_fr44_an_import_that_left_out_controls_without_a_key_says_how_many() async throws {
+        let cli = FakeCli()
+        cli.answer("keymap list --json", maps())
+        let chess = map("com.example.chess", "Chess", on: true, controls: chessControls)
+        cli.answer("keymap import /Users/me/old.json --json", #"{"maps":["# + chess + #"],"left_out":2}"#)
+        cli.answer("keymap import /Users/me/chess.json --json", #"{"maps":["# + chess + #"],"left_out":0}"#)
+        let vm = model(cli, text: try LanguageText("en"))
+        await vm.refresh()
+        XCTAssertNil(vm.keyMapNotice)
+        await vm.importKeyMap("/Users/me/old.json")
+        XCTAssertNil(vm.error)
+        XCTAssertEqual(vm.keyMaps.map(\.package), ["com.example.chess"])
+        XCTAssertEqual(vm.keyMapNotice, "Left out 2 controls with no key or mouse button, which would do nothing.")
+        // The next import that leaves out nothing takes the notice away.
+        await vm.importKeyMap("/Users/me/chess.json")
+        XCTAssertNil(vm.keyMapNotice)
+    }
+
     func test_fr44_a_refused_import_shows_why_and_keeps_the_maps() async {
         let cli = FakeCli()
         cli.answer("keymap list --json", maps(map("com.example.chess", "Chess", on: true, controls: chessControls)))

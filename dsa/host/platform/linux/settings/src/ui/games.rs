@@ -415,7 +415,23 @@ fn import_map(shown: &Shown) {
                 return;
             };
             let path = path.to_string_lossy().into_owned();
-            run_maps(&shown, move |c| c.key_map_import(&path));
+            // The maps take no other change until this one is answered.
+            shown.maps.group.set_sensitive(false);
+            let shown2 = shown.clone();
+            request(
+                &shown.ctx,
+                move |c| c.key_map_import(&path),
+                move |result| {
+                    shown2.maps.group.set_sensitive(true);
+                    let left_out = result.as_ref().map_or(0, |imported| imported.left_out);
+                    show_maps(&shown2, result.map(|imported| imported.maps));
+                    // Controls the file held with no key or mouse button were left out: the
+                    // page says how many, under the maps.
+                    if let Some(note) = view::key_map_left_out(left_out) {
+                        shown2.maps.note(&note);
+                    }
+                },
+            );
         },
     );
 }

@@ -2947,6 +2947,9 @@ Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le ma
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappages des touches DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>La stratégie de l'organisation a bloqué cette installation</value>
   </data>

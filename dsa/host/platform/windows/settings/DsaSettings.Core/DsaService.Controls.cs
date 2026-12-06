@@ -21,6 +21,10 @@ public sealed record KeyMapControl(string Kind, string Label);
 /// <summary>One app's keyboard to touch map.</summary>
 public sealed record KeyMapEntry(string Package, string Label, byte[] IconPng, bool On, IReadOnlyList<KeyMapControl> Controls);
 
+/// <summary>What an import gave: every map then, and how many of the file's controls were left
+/// out because they had no key or mouse button and would do nothing.</summary>
+public sealed record KeyMapImport(IReadOnlyList<KeyMapEntry> Maps, int LeftOut);
+
 /// <summary>The Games page's controllers and key maps: <c>dsa gamepads</c> and
 /// <c>dsa keymap</c>.</summary>
 public sealed partial class DsaService
@@ -108,7 +112,10 @@ public sealed partial class DsaService
     public Task ExportKeyMapAsync(string package, string file) => RunJsonAsync("keymap", "export", package, file);
 
     /// <summary>Reads a key map from <paramref name="file"/> for the app it names, and returns every
-    /// map then.</summary>
-    public async Task<IReadOnlyList<KeyMapEntry>> ImportKeyMapAsync(string file) =>
-        ReadKeyMaps(await RunJsonAsync("keymap", "import", file).ConfigureAwait(true));
+    /// map then, with how many controls it left out.</summary>
+    public async Task<KeyMapImport> ImportKeyMapAsync(string file)
+    {
+        var json = await RunJsonAsync("keymap", "import", file).ConfigureAwait(true);
+        return new KeyMapImport(ReadKeyMaps(json), Int(json, "left_out"));
+    }
 }

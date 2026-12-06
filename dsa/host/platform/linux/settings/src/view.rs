@@ -668,6 +668,17 @@ pub fn key_map_detail(map: &KeyMapEntry) -> String {
     )
 }
 
+/// What the page says after an import that left out `left_out` controls with no key or mouse
+/// button; nothing when it left out none.
+pub fn key_map_left_out(left_out: u64) -> Option<String> {
+    (left_out > 0).then(|| {
+        trf(
+            "Left out {0} controls with no key or mouse button, which would do nothing.",
+            &[&left_out.to_string()],
+        )
+    })
+}
+
 /// The name a key map file gets when it is exported: the app's package.
 pub fn key_map_file_name(package: &str) -> String {
     format!("{package}.keymap.json")

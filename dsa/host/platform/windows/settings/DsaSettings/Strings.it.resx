@@ -2947,6 +2947,9 @@ nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la m
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappature dei tasti DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Sono stati omessi {0} controlli senza tasto né pulsante del mouse, che non farebbero nulla.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Il criterio dell'organizzazione ha bloccato questa installazione</value>
   </data>

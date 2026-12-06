@@ -2947,6 +2947,9 @@ Android его отклонит.</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Назначения клавиш DSA (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали.</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Политика организации заблокировала эту установку</value>
   </data>

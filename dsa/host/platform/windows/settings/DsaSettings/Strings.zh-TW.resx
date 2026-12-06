@@ -2947,6 +2947,9 @@ Android 會拒絕安裝。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按鍵對應 (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>組織原則已封鎖此安裝</value>
   </data>

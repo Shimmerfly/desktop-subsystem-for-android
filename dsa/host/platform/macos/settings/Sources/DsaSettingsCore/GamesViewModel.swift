@@ -115,6 +115,8 @@ public final class GamesViewModel: ObservableObject {
     @Published public private(set) var controllersRead = false
     /// Every app's key map; nil until read.
     @Published public private(set) var keyMapList: [KeyMapEntry]?
+    /// What the last import left out, said under the key maps; nil when it left out nothing.
+    @Published public private(set) var keyMapNotice: String?
 
     public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
@@ -351,7 +353,15 @@ public final class GamesViewModel: ObservableObject {
 
     /// Reads a key map from `file`, which the user chose, for the app it names.
     public func importKeyMap(_ file: String) async {
-        await run { keyMapList = try await service.importKeyMap(file) }
+        keyMapNotice = nil
+        await run {
+            let imported = try await service.importKeyMap(file)
+            keyMapList = imported.maps
+            // Controls the file held with no key or mouse button were left out: say how many.
+            if imported.leftOut > 0 {
+                keyMapNotice = text.format("GamesKeyMap_LeftOut", imported.leftOut)
+            }
+        }
     }
 
     /// Follows the controllers through `dsa gamepads watch` once, until it ends or the task is

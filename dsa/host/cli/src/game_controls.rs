@@ -20,7 +20,9 @@
 //! `on` and `off` turn an app's map on or off; `delete` removes it; `export` writes it to a file
 //! and `import` reads one back, for the app the file names. With `--json`, the list is `maps`,
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
-//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms` and `label`).
+//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms` and `label`). `import` also
+//! says how many of the file's controls it left out because they had no key or mouse button
+//! and would do nothing (`left_out` with `--json`), so the Games page can say so.
 
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
@@ -241,29 +243,58 @@ fn control_json(control: &key_map::KeyControl) -> Value {
     value
 }
 
+/// The maps as `--json` prints them: `maps`, each with its app's name and icon.
+fn key_maps_json(maps: &[KeyMap], apps: &[dsa_host_core::tasks::AppInfo]) -> Value {
+    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
+    let maps: Vec<Value> = maps
+        .iter()
+        .map(|map| {
+            let found = app(&map.package_name);
+            json!({
+                "package": map.package_name,
+                "label": found.map(|app| app.label.clone()).unwrap_or_default(),
+                "icon_png": found.map(|app| base64(&app.icon_png)).unwrap_or_default(),
+                "on": map.on,
+                "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "maps": maps })
+}
+
+/// What `dsa keymap import` prints: the maps, and how many of the file's controls it left out
+/// because they had no key or mouse button (`left_out` with `--json`, a line otherwise).
+pub fn imported_text(
+    maps: &[KeyMap],
+    apps: &[dsa_host_core::tasks::AppInfo],
+    json: bool,
+    left_out: usize,
+) -> String {
+    if json {
+        let mut value = key_maps_json(maps, apps);
+        value["left_out"] = json!(left_out);
+        return value.to_string();
+    }
+    let text = key_maps_text(maps, apps, false);
+    if left_out == 0 {
+        return text;
+    }
+    format!(
+        "{text}\nLeft out {left_out} control(s) with no key or mouse button, which would do \
+         nothing"
+    )
+}
+
 /// The key maps as `dsa keymap` prints them, each named as Android names its app.
 pub fn key_maps_text(
     maps: &[KeyMap],
     apps: &[dsa_host_core::tasks::AppInfo],
     json: bool,
 ) -> String {
-    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
     if json {
-        let maps: Vec<Value> = maps
-            .iter()
-            .map(|map| {
-                let found = app(&map.package_name);
-                json!({
-                    "package": map.package_name,
-                    "label": found.map(|app| app.label.clone()).unwrap_or_default(),
-                    "icon_png": found.map(|app| base64(&app.icon_png)).unwrap_or_default(),
-                    "on": map.on,
-                    "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        return json!({ "maps": maps }).to_string();
+        return key_maps_json(maps, apps).to_string();
     }
+    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
     if maps.is_empty() {
         return "No app has a key map yet; open one on the game's window with Ctrl+Shift+E or \
                 its window menu"
@@ -336,12 +367,9 @@ pub fn keymap(
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("reading {file}: {e}"))?;
             let (map, left_out) = key_map::import(&text)?;
-            if left_out > 0 {
-                eprintln!(
-                    "Left out {left_out} control(s) of {file} with no key or mouse button, which                      would do nothing"
-                );
-            }
-            client.set_key_map(&map).map_err(|e| e.to_string())?
+            let maps = client.set_key_map(&map).map_err(|e| e.to_string())?;
+            let apps = client.installed_apps().ok().flatten().unwrap_or_default();
+            return Ok(imported_text(&maps, &apps, invocation.json, left_out));
         }
     };
     // The names and icons are the ones the service keeps; a map is listed without them when
@@ -356,6 +384,18 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn fr44_an_import_says_how_many_controls_without_a_key_it_left_out() {
+        let maps = [KeyMap::empty("com.example.game")];
+        let json: Value = serde_json::from_str(&imported_text(&maps, &[], true, 2)).unwrap();
+        assert_eq!(json["left_out"], 2);
+        assert_eq!(json["maps"][0]["package"], "com.example.game");
+        let none: Value = serde_json::from_str(&imported_text(&maps, &[], true, 0)).unwrap();
+        assert_eq!(none["left_out"], 0);
+        assert!(imported_text(&maps, &[], false, 2).contains("Left out 2 control(s)"));
+        assert!(!imported_text(&maps, &[], false, 0).contains("Left out"));
     }
 
     #[test]

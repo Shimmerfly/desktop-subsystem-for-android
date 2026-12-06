@@ -70511,6 +70511,95 @@
         }
       }
     },
+    "GamesKeyMap_LeftOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out {0} controls with no key or mouse button, which would do nothing."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} Steuerelemente ohne Taste oder Maustaste wurden ausgelassen, da sie nichts bewirken würden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sono stati omessi {0} controlli senza tasto né pulsante del mouse, che non farebbero nulla."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} controles sem tecla ou botão do mouse foram deixados de fora, pois não fariam nada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã bỏ qua {0} điều khiển chưa gán phím hoặc nút chuột vì chúng không làm gì."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。"
+          }
+        }
+      }
+    },
     "GamesKeyMap_ExportTitle": {
       "extractionState": "manual",
       "localizations": {

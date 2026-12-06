@@ -92,6 +92,7 @@ public sealed partial class GamesViewModel
     private bool _controllersWatched;
     private bool _controllersRead;
     private IReadOnlyList<KeyMapEntry>? _keyMaps;
+    private string? _keyMapNotice;
 
     public IReadOnlyList<GamepadRow> Controllers => _controllers.ToList();
     public bool HasControllers => _controllers.Count > 0;
@@ -109,6 +110,12 @@ public sealed partial class GamesViewModel
         .ToList();
 
     public bool HasNoKeyMaps => _keyMaps is { Count: 0 };
+
+    /// <summary>What the last import left out, said under the key maps; empty when it left
+    /// out nothing.</summary>
+    public string KeyMapNotice => _keyMapNotice ?? "";
+
+    public bool HasKeyMapNotice => _keyMapNotice is not null;
 
     /// <summary>Takes the controllers as dsa last reported them. A controller already shown
     /// keeps its row; only the list's members change when one comes or goes.</summary>
@@ -164,8 +171,26 @@ public sealed partial class GamesViewModel
     public Task ExportKeyMapAsync(string package, string file) =>
         RunControls(() => _service.ExportKeyMapAsync(package, file));
 
-    public Task ImportKeyMapAsync(string file) =>
-        RunControls(async () => _keyMaps = await _service.ImportKeyMapAsync(file).ConfigureAwait(true));
+    /// <summary>Imports a key map file; when the file held controls with no key or mouse
+    /// button, the page says how many were left out.</summary>
+    public Task ImportKeyMapAsync(string file) => RunControls(async () =>
+    {
+        SetKeyMapNotice(null);
+        var imported = await _service.ImportKeyMapAsync(file).ConfigureAwait(true);
+        _keyMaps = imported.Maps;
+        if (imported.LeftOut > 0)
+        {
+            SetKeyMapNotice(string.Format(CultureInfo.CurrentCulture, _text.Get("GamesKeyMap_LeftOut"),
+                imported.LeftOut));
+        }
+    });
+
+    private void SetKeyMapNotice(string? notice)
+    {
+        _keyMapNotice = notice;
+        Changed(nameof(KeyMapNotice));
+        Changed(nameof(HasKeyMapNotice));
+    }
 
     private async Task RunControls(Func<Task> work)
     {

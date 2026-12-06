@@ -2947,6 +2947,9 @@ Android 会拒绝安装它。</value>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按键映射 (*.json)</value>
   </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。</value>
+  </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>组织策略阻止了此安装</value>
   </data>

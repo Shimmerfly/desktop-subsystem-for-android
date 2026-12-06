@@ -62,6 +62,7 @@ internal sealed class KeyText : ITextSource
         "Backup_Folder" => "folder {0}",
         "Backup_Last" => "last {0}",
         "Backup_Apps" => "{0} apps, {1}",
+        "GamesKeyMap_LeftOut" => "left out {0}",
         "Backup_LastError" => "problem {0}",
         "Certificate_IssuedBy" => "issued by {0}",
         "Graphics_WithDetail" => "{0} ({1})",

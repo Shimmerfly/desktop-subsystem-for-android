@@ -2025,6 +2025,9 @@ msgstr "Ningún juego tiene aún una asignación de teclas."
 msgid "{0} controls: {1}"
 msgstr "{0} controles: {1}"
 
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada."
+
 msgid "Export the key map"
 msgstr "Exportar la asignación de teclas"
 

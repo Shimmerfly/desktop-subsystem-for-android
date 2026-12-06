@@ -2025,6 +2025,9 @@ msgstr "Henüz tuş eşlemesi olan oyun yok."
 msgid "{0} controls: {1}"
 msgstr "{0} denetim: {1}"
 
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı."
+
 msgid "Export the key map"
 msgstr "Tuş eşlemesini dışa aktar"
 
