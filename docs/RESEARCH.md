@@ -4554,3 +4554,74 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 허가 하나는 앱의 호스트 가시 `vkAllocateMemory` 하나다. 게스트 Mesa 패치(`guest/mesa/0015`)는 직접 매핑을 쓰지 않는 경로에서 할당마다 `mapSharedMemory`로 허가를 하나 받는다. 16 MiB 덩어리로 나눠 주는 것은 직접 매핑 경로(`CoherentMemory`)뿐이고, DSA는 그 경로를 쓰지 않는다. 가장 작은 허가는 64 KiB 한 알이다.
 - 한 장치가 쥘 수 있는 할당 수는 `maxMemoryAllocationCount`이고, Vulkan 명세는 그 최솟값을 4096으로 정한다. 이 한도는 장치마다, 곧 게스트 프로세스마다 따로다. 최솟값만 주는 드라이버에서도 앱 넷이 작은 할당을 다 쓰면 16384개로 고정 칸을 넘는다. gralloc 준비 허가는 장치마다 하나씩 더해진다.
 - 그래서 닿을 수 있다. 칸 수를 고정하지 않고 위의 단위로 늘리고 줄인다. 64 KiB 허가 16383개는 1 GiB여서, 고정 칸은 호스트에 메모리가 넉넉한데도 복사 경로로 보낼 수 있었다. 지금 표는 창이 담을 수 있는 가장 많은 허가(창 ÷ 64 KiB)까지 늘 수 있으므로 창보다 먼저 차지 않는다.
+
+## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
+
+2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1, Samsung Galaxy Book, Intel Arc 내장 GPU, 32 GiB)에서 Firefox가 YouTube를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 33번째 프레임에 머물렀다. 자료는 `.scratch/firefox-pipeline/`(Firefox GPU 프로세스 logcat, 게스트 그래픽 logcat, 창 관리자 로그의 렌더러 줄, SurfaceFlinger 덤프)이다.
+
+### 본 것
+
+- Firefox GPU 프로세스(pid 11610)의 WebRender Renderer 스레드(tid 11644)가 02:39:50부터 20초마다 한 번씩 ANGLE의 `vk_cache_utils.cpp` `createPipeline:8302`에서 `Internal Vulkan error (-3)`을 남겼다. 그 줄은 AOSP `external/angle` `android17-release`의 `GraphicsPipelineCache::createPipeline` 안 `ANGLE_VK_TRY(context, desc.initializePipeline(...))`이다(`android16-qpr2-release`에서는 8263행이라 Android 17 빌드와 맞는다).
+- 실패마다 ANGLE이 메모리 표를 찍었다. 실패 사이에 그 프로세스의 할당은 계속 성공했다. 02:41:10에 `RenderBufferStorageImage` 4개가 02:41:30에 5개가 되었고, `TextureImage`는 70개와 67개 사이를 오갔다.
+- 실패는 창을 바꾸자 Firefox를 다시 시작하지 않고 멈췄다. 마지막 실패는 02:59:32.945다. 소유자가 02:59:44에 창을 1949x1261에서 889x1261로 줄였고, 02:59:51에 보조 모니터(2560x1440, 120 dpi, 120 Hz)에서 주 모니터(2880x1800, 192 dpi, 60 Hz)로 옮겼다. 그 뒤 실패가 없었고 SurfaceView는 33번째에서 1151번째 프레임으로 갔다. 실패하는 동안 작업은 게스트 픽셀로 3085x2000이었고, SurfaceView의 버퍼는 3085x1939, 호스트의 창 텍스처는 3328x2048이었다.
+- 같은 시간 게스트 디코더는 3840x2160 AV1을 디코딩했다(02:54 이후 로그). 창이 3085 픽셀 너비일 때 YouTube가 2160p를 골랐다.
+- 렌더러 로그에는 실패의 줄이 없었다. 렌더러의 "GPU shared"는 02:14의 21.7 GB에서 02:55의 30.1 GB로 늘었다.
+
+### 파이프라인의 입력 가운데 창 크기에 따르는 것 (소스를 읽은 것)
+
+- ANGLE `android17-release`의 `GraphicsPipelineDesc::initializePipeline`(3467-3668행)이 채우는 `VkGraphicsPipelineCreateInfo`에는 창 크기가 들어가지 않는다. 뷰포트와 시저는 언제나 동적 상태다(4072-4079행). 특수화 상수는 `Dither` 하나뿐이고(`ShaderLang.h` 1013-1019행) 4444, 5551, 565 첨부에서만 0이 아니다. 화면 회전은 드라이버 유니폼으로 가고 파이프라인 키가 아니다. 렌더 패스(또는 동적 렌더링)는 형식과 샘플 수만 담는다.
+- 창 표면의 크기가 바뀌면 `WindowSurfaceVk`는 `recreateSwapchain`(`SurfaceVk.cpp` 1613-1650행)으로 스왑체인 이미지와 깊이 및 MSAA 이미지만 다시 만든다. 파이프라인, 렌더 패스 캐시, 파이프라인 캐시는 그대로다.
+- Firefox 161.0.1의 `RenderCompositorEGL::Resume`(195-255행)은 표면이 바뀌면 `EGLSurface`만 없애고 새로 만든다. GL 컨텍스트와 WebRender `Renderer`는 그대로다.
+- 호스트에서 창의 표시 경로(창 텍스처, 모니터의 주사율)는 렌더러 자신의 장치에서 돈다. 게스트 장치의 `vkCreateGraphicsPipelines`와 함께 쓰는 것은 같은 프로세스의 드라이버뿐이다.
+- 그래서 창의 크기와 모니터는 파이프라인의 입력을 바꾸지 않는다. 바꾸는 것은 앱이 그리는 내용(YouTube가 고르는 영상 해상도, 창 크기의 렌더 타깃)과, 이 프로세스가 드라이버에 쥐게 하는 GPU 메모리의 양이다.
+- ANGLE은 거절된 파이프라인을 기억하지 않는다. 실패하면 `DIRTY_BIT_PIPELINE_DESC`가 남아 다음 그리기가 다시 만든다. 오류 줄은 거르지 않으므로 줄 하나가 `vkCreateGraphicsPipelines` 하나다. 그래서 20초에 한 줄은 그 그리기가 20초에 한 번만 있었다는 뜻이다. ANGLE, Android `libvulkan`, Firefox에서 20초 주기의 상수는 찾지 못했다(펜스 대기와 이미지 획득은 시간 제한 없음, 파이프라인 캐시 동기화는 60프레임마다, Firefox의 20초 상수는 GPU 프로세스를 끝내는 IPC 시간 제한뿐).
+
+### 결과가 어디서 오는가
+
+- gfxstream `d047a57228332d995d36600792fa9ccc26cf8ae6`의 `on_vkCreateGraphicsPipelines`(`VkDecoderGlobalState.cpp` 4222행)는 드라이버의 결과를 로그 없이 그대로 돌려준다. 게스트 Mesa(`224e91e39836d3ca31f80df2e0379e55c70574f8`)는 이 값을 만들지 않는다. 렌더러의 감싸개가 장치 항목이 없을 때 내던 같은 값은 표가 채워질 때마다 항목이 생기므로 타지 않는다. 그래서 결과는 호스트 드라이버의 것이다.
+- 같은 장치의 메모리 할당이 실패 사이에 성공했으므로, 드라이버가 거절한 것은 일반 메모리가 아니라 새 파이프라인을 만드는 데 드는 그 장치나 그 프로세스의 드라이버 자원이다. 창을 줄이고 옮긴 뒤 실패가 멈춘 것은 두 가지로 설명된다. 하나는 그 자원이 드라이버가 이 프로세스에 세는 GPU 메모리에 묶여 있고, 큰 창의 버퍼와 4K 영상이 줄면서 자리가 난 것이다. 다른 하나는 거절된 파이프라인이 큰 창에서만 그리던 내용의 것이어서, 창이 바뀐 뒤 그 파이프라인을 청하지 않게 된 것이다. 코드와 이 로그로는 둘을 가르지 못한다. 드라이버는 거절의 까닭을 결과 값 밖에 알리지 않고, 이 로그에는 장치의 파이프라인 수도 드라이버의 메모리 예산도 없다.
+
+### 렌더러의 "GPU shared"
+
+- 이 값은 창 관리자가 PDH로 읽는 `\GPU Process Memory(*)\Shared Usage`를 프로세스의 모든 인스턴스(어댑터와 물리 GPU마다)에 걸쳐 더한 것이다(`compositor/gpu_counters.rs`). 비디오 메모리 관리자가 그 프로세스의 GPU 장치가 시스템 메모리 세그먼트에 둔 할당의 크기를 센다. 공유 텍스처와 가져온 메모리처럼 다른 곳에서 이미 커밋된 페이지도 그 할당의 크기로 센다.
+- 커밋이 아니다. 30.1 GB는 드라이버가 알리는 힙(17.96 GiB)보다 크고, 이 PC의 메모리(32 GiB, 가용 2-3 GiB로 "short"가 잦음)로는 둘 수 없다. 같은 시각 렌더러의 비공개 커밋은 568에서 1366 MiB 사이를 오르내렸고 02:55에 921 MiB였다. 창 관리자의 비공개 커밋은 119에서 271 MiB였다. 렌더러가 스스로 센 할당(GPU 전용과 가져온 것)은 02:21의 2.6 GB가 가장 컸고 02:55에는 1.26 GB였다. "GPU shared"만 줄지 않고 늘었다.
+- 렌더러의 코드에서 놓지 않고 쌓이는 것은 찾지 못했다. 창 텍스처는 새것이 오면 옛것의 Vulkan 객체와 NT 핸들을 닫는다(`dsa_gfx_display.cpp`의 `destroy_target`, `renderer/process.rs`의 `HeldTargets::keeping(1)`). 손님 장치의 할당은 감싸개가 세고, 장치가 없어지면 함께 지운다. 영상 디코더는 창 관리자 안에서 돈다. 렌더러가 세지 않는 것은 드라이버가 장치, 파이프라인, 셰이더 바이너리에 쓰는 메모리다. 드라이버 자신의 예산과 사용량(`VK_EXT_memory_budget`)이 그것을 보여 준다.
+
+### 결정
+
+- 거절된 파이프라인은 앱의 파이프라인 캐시가 있었을 때 캐시 없이 한 번 더 만든다. 만들어지면 그 캐시는 그 장치의 다음 파이프라인에서 빠진다.
+- 장치 손실은 드라이버가 `VK_ERROR_DEVICE_LOST`를 줄 때만 앱에 간다. 잃은 장치는 큐와 펜스 호출에도 스스로 같은 값을 준다. 그 밖의 거절은 드라이버가 준 대로 앱에 간다. 앞 구현은 이 거절을 장치 손실로 바꿔 알렸고, 그러려고 손님 스레드가 읽는 디스패치 표의 함수 포인터를 실행 중에 고쳐 썼다(C++에서 정의되지 않은 동작). 그 길을 없앴다. 표는 gfxstream이 장치를 손님에게 넘기기 전 `wrap_device_table`에서만 쓴다.
+- 거절은 손님 프로세스마다 한 줄로 렌더러 로그에 남는다. 호출, 프로세스, 드라이버의 결과, 렌더러가 한 일, 그 장치가 쥔 파이프라인 수, 드라이버가 이 프로세스에 세는 힙 사용량과 예산이 그 줄에 있다. 예산은 그 줄을 쓸 때만 묻는다.
+- 규칙은 `dsa/graphics/include/dsa_pipeline_failure.h`에 있고, `dsa/graphics/tests/pipeline_failure_test.cpp`가 가짜 드라이버로 시험한다.
+
+### 확인하지 못한 것
+
+- 원인을 가르지 못했다(위). 다음에 같은 거절이 나오면 렌더러 로그의 한 줄에서 장치의 파이프라인 수와 드라이버의 사용량 대 예산을 본다. 사용량이 예산을 넘었으면 메모리 쪽이고, 넘지 않았는데 파이프라인이 수천이면 장치의 파이프라인 자원 쪽이다.
+- 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다.
+- 20초 주기의 원인을 코드에서 찾지 못했다.
+
+## R71. 앱 방식 태스크의 밀도가 Chromium 웹 콘텐츠에 닿지 않는 까닭 (FR-4)
+
+**질문.** 2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64, Chrome 158.0.8127.107)에서 주 모니터는 200%(262 dpi), 보조 모니터는 125%(164 dpi)다. 보조 모니터의 Chrome 태스크 구성은 `164dpi`이고 툴바 아이콘도 164 dpi 크기였지만, 모바일 YouTube의 32 CSS px 칩이 52 px(1.625배), 20 CSS px 로고가 33 px(1.65배)로 262 dpi의 배율로 그려졌다. 앱 방식(FR-4)인 앱이 태스크 밀도를 웹 콘텐츠에서 읽지 못하는 까닭은 무엇이고, 어디를 고치면 되는가.
+
+**기준.** 소스만 읽었다(2026-12-06). 이 PC에서 빌드하거나 실행하지 않았다. Chromium은 `refs/branch-heads/8127`(Chrome 158), AOSP `frameworks/base`는 `framework-lock.json`의 고정 리비전(Android 16 `45034f0`, Android 17 `94b4c16`)이다. 줄 번호는 Android 17이고, 괄호 안은 Android 16이다.
+
+### 찾은 것
+
+1. Chromium은 Android 12 이상에서 웹 콘텐츠 배율을 애플리케이션 컨텍스트로 만든 창 컨텍스트에서 읽는다. `ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java`의 `USE_CONFIGURATION`(50행, `SDK_INT >= S`)이 참이면 186행에서 `appContext.createWindowContext(display, TYPE_APPLICATION, null)`을 만들고, 196행의 `onConfigurationChanged`와 `DisplayAndroidManager.java` 83행의 `onDisplayChanged`(`updateDisplay`를 거쳐 `updateFromDisplay`, 다시 `updateFromConfiguration`)에서, 243행 `mWindowContext.getResources().getDisplayMetrics().density`를 읽어 308행 `updateCommon`으로 넘긴다. 이 값이 `ui/android/display_android_manager.cc` 142행 `set_device_scale_factor`가 되고, `WindowAndroid`의 디스플레이(`DisplayAndroid.getNonMultiDisplay`, `DisplayAndroid.java` 150행)를 거쳐 `RenderWidgetHostViewAndroid`의 `view_.GetDipScale()`로 렌더러에 간다. Android 12 전에는 `display.getRealMetrics`(339행)를 읽는다. 디스플레이 객체는 프로세스마다 디스플레이 id 하나에 하나다.
+2. 창 관리자는 창 컨텍스트에 그것이 듣는 DisplayArea의 구성을 보낸다(`WindowContextListenerController.java` 379행(379행), `mContainer.getConfiguration()`). DisplayArea의 밀도는 모든 태스크가 함께 쓰는 디스플레이 0의 262 dpi이고, 태스크의 밀도(`WindowContainerTransaction.setDensityDpi`)는 거기 닿지 않는다. 그래서 Chrome의 뷰(액티비티 리소스, 164)와 웹 콘텐츠(창 컨텍스트, 262)가 갈렸다. 프로세스 구성은 마지막에 붙은 액티비티의 구성을 따르므로(`WindowProcessController.updateActivityConfigurationListener` 1835행(1694행)) 애플리케이션 리소스는 이미 164였다.
+3. `Display.getMetrics`(2011행(1920행))와 `getRealMetrics`(2135행(2044행))는 컨텍스트 구성의 앱 경계와 최대 경계를 크기에 반영하지만, 밀도는 언제나 `DisplayInfo.getMetricsWithSize`(903행(909행))의 `logicalDensityDpi`다.
+4. 구성 변경 뒤 앱 프로세스가 `onDisplayChanged`를 보내는 길은 이미 있다. `ClientTransactionListenerController.shouldReportDisplayChange`(229행(229행))가 참이면 `DisplayManagerGlobal.handleDisplayChangeFromWindowManager`(608행(518행))가 바뀐 것이 없어도 리스너를 부른다. 그런데 판단 기준 `WindowConfiguration.areConfigurationsEqualForDisplay`(885행(885행))는 최대 경계와 회전만 보고 밀도를 보지 않는다.
+5. Android System WebView도 같은 `ui/android` 코드를 앱 프로세스 안에서 쓰므로, 앱 방식인 WebView 앱도 보조 모니터에서 같은 1.6배가 된다(코드로 본 것이고 PC에서 재지 않았다).
+
+### 결정과 구현
+
+프레임워크 패치 0021(Android 16, 17)로 앱이 밀도를 읽는 곳마다 태스크의 밀도를 준다. 정책(어느 태스크에 어떤 밀도를 주는가)은 그대로 호스트 코어에 있다. 시스템 방식 태스크는 밀도를 받지 않으므로 바뀌는 것이 없다.
+
+- 창 관리자는 앱 창 종류(`FIRST_APPLICATION_WINDOW`에서 `LAST_APPLICATION_WINDOW`)의 창 컨텍스트에, 그 프로세스가 같은 디스플레이의 액티비티를 따르면 프로세스에 마지막으로 준 밀도와 그 밀도의 dp 크기를 준다. 프로세스에 다른 밀도를 줄 때(`setLastReportedConfiguration`) 그 창 컨텍스트들에 구성을 다시 보낸다.
+- `Display.getMetrics`와 `getRealMetrics`는 디스플레이를 얻어 온 컨텍스트의 구성 밀도를 보고한다.
+- 앱 프로세스는 컨텍스트 밀도의 변화도 디스플레이 변화로 알린다. 그래서 `DisplayManager` 리스너가 클라이언트 트랜잭션마다 한 번 `onDisplayChanged`를 듣는다.
+
+남는 한계: 한 프로세스가 배율이 다른 두 모니터에 창을 띄우면 Chromium은 디스플레이 객체 하나만 가지므로, 웹 콘텐츠는 프로세스가 따르는 액티비티(마지막에 붙은 것)의 밀도를 따른다. 프로세스 구성과 애플리케이션 리소스도 이미 그렇다. 이것을 없애려면 Chromium을 고치거나 모니터마다 안드로이드 디스플레이를 따로 둬야 한다.
+
+확인할 것: Framework build와 Test의 `framework.test.sh`, 그리고 설치한 빌드에서 보조 모니터의 Chrome과 WebView 앱으로 같은 칩(32 CSS px)이 약 33 px로 보이는지 잰다.
