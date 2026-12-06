@@ -1297,6 +1297,14 @@ impl UserAndroid for WithProgramStatus {
     fn freeze_when_idle(&self, on: bool) {
         self.android.freeze_when_idle(on)
     }
+    fn graphics_memory(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.android.graphics_memory()
+    }
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        self.android.graphics_memory_unavailable()
+    }
     fn links_in_android(&self, on: bool) {
         self.android.links_in_android(on)
     }

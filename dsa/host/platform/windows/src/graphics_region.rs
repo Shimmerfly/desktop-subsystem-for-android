@@ -1,101 +1,118 @@
 //! The graphics memory the Android VM shares with the renderer (`dsa_host_core::graphics_memory`):
 //! Vulkan host-visible memory and gralloc buffers' staging copies, which then cross no socket.
 //!
-//! The service makes two named sections backed by the page file before it creates the VM, and
-//! names both in the VM's HCS document as shared memory regions: the data region, which the
-//! guest may write, and the grants table, which it may only read. Once the VM runs, HCS says
-//! where they are (`SharedMemoryRegion` properties), and the service tells the guest's control
-//! daemon, whose kernel then lets each app map the grants the renderer gives it. The renderer,
-//! in the user's session, opens the same sections by name, imports grants of the data region
-//! into Vulkan and writes the table.
+//! The VM gets it as a PCI device the service emulates (`crate::graphics_device`), with three
+//! bars: the grants table, which the guest may only read, the release slots, which it writes,
+//! and the data window. The table and the slots grow and shrink by units of 8192 entries, each
+//! unit one section that holds its part of the table and then its part of the slots. The
+//! service makes the first unit's section, which holds the table's header, when it makes the
+//! VM, and names the device in the VM's document (`Devices.FlexibleIov`). The renderer asks for
+//! the next unit (`GrowGraphicsTable`) when every entry is in use and lets the last go
+//! (`ShrinkGraphicsTable`) once none of its entries is, as it does with the data window's
+//! pieces. The data window
+//! is a range of guest physical addresses that nothing backs at first. Each time the renderer
+//! grants a guest process memory, it asks the service (the local API's `GrowGraphicsMemory`)
+//! for a piece of the window: the service makes a page-file backed section of exactly that
+//! size, committed whole, and maps it into the window while the VM runs
+//! (`HdvCreateSectionBackedMmioRange`). The renderer opens the same section by name, maps it at
+//! the same offset of its own reservation of the window, and imports it into Vulkan. When the
+//! guest has let go of the grant, the renderer unmaps it and asks the service to drop it
+//! (`ShrinkGraphicsMemory`): the service unmaps it from the window
+//! (`HdvDestroySectionBackedMmioRange`) and closes it, and with the last handle and view gone
+//! Windows gives back both its pages and its commit, while the VM keeps running.
+//!
+//! That is the reason for a section per piece: Windows never decommits a page of a page-file
+//! backed section while the section is open (`VirtualFree` with `MEM_DECOMMIT` refuses a view
+//! of one), so a single section, as the VM's shared memory regions are, would keep the commit
+//! of everything it ever held until the VM stopped. A shared memory region of the VM's document
+//! cannot be added while the VM runs either, so the window is a device bar, where HCS maps and
+//! unmaps sections at run time.
 //!
 //! The sections admit SYSTEM, the VM worker processes (S-1-5-83-0) and the user the VM belongs
-//! to, whose renderer maps them; their names carry that user's SID, so each user's VM has its
-//! own.
-//!
-//! Both sections only reserve their size (`SEC_RESERVE`). A section made committed charges its
-//! whole size against the system's commit limit at once: 1 GiB of it added about 1000 MiB of
-//! system commit on the owner's PC, against about 20 to 40 MiB for the same section reserved,
-//! which HCS takes and maps for the VM without committing it. The service commits what both
-//! sides read from the start when it makes the sections: the whole grants table, and the
-//! release slots at the start of the data region. The renderer commits each grant's granules
-//! before it writes the grant's key (`dsa/graphics/include/dsa_graphics_memory.h`), so the
-//! guest maps only committed pages. A committed page stays committed until the section closes
-//! with the VM (Windows decommits no page of a section view), so the commit is the high-water
-//! mark of what grants used; the renderer zeroes and discards the pages of every grant it takes
-//! back, which gives the memory back while the commit stays.
+//! to, whose renderer maps them; their names carry that user's SID and the boot's id, so each
+//! user's VM has its own, and no piece of a boot before is ever taken for one of this boot.
 //!
 //! What this module decides (the names, the document's entries) is tested on every platform;
-//! making the sections is Windows only.
+//! making and mapping the sections is Windows only.
 
-use crate::picture_region::hcs_section_name;
-use dsa_host_core::graphics_memory;
+use dsa_host_core::graphics_memory::{self, DataWindow};
 use serde_json::{json, Value};
 
-/// The data section's name for the VM of the user `user_sid`, in the global namespace: the
-/// service runs in session 0 and the renderer in the user's session.
-pub fn data_section_name(user_sid: &str) -> String {
-    format!(r"Global\DSA-GraphicsMemory-{user_sid}")
-}
-
-/// The grants table's section name for the VM of the user `user_sid`.
+/// The name of the section of the grants table's first unit (the header, then the first
+/// entries, then their release slots) for the VM of the user `user_sid`, in the global
+/// namespace: the service runs in session 0 and the renderer in the user's session.
 pub fn grants_section_name(user_sid: &str) -> String {
     format!(r"Global\DSA-GraphicsGrants-{user_sid}")
 }
 
-/// The two regions a VM's document names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphicsRegion {
-    pub data_section: String,
-    pub data_length: u64,
-    pub grants_section: String,
-    pub grants_length: u64,
+/// The name of the section that backs the unit `unit` of the grants table past the first, for
+/// the boot `id` of the VM of the user `user_sid`.
+pub fn table_unit_section_name(user_sid: &str, id: u64, unit: u64) -> String {
+    format!(r"Global\DSA-GraphicsTable-{user_sid}-{id:016x}-{unit:x}")
 }
 
-/// The regions for a data region of `mb` MiB for the VM of `user_sid`, or `None` when the
-/// user's settings turned it off (0), it is too small to be worth it, or the VM has no user to
-/// name it after. `None` for `mb` gives the default size.
-pub fn graphics_region(user_sid: Option<&str>, mb: Option<u64>) -> Option<GraphicsRegion> {
-    let data_length = graphics_memory::data_bytes(mb)?;
+/// The name of the section that backs the piece at `offset` of the window, for the boot `id` of
+/// the VM of the user `user_sid`.
+pub fn piece_section_name(user_sid: &str, id: u64, offset: u64) -> String {
+    format!(r"Global\DSA-GraphicsPiece-{user_sid}-{id:016x}-{offset:x}")
+}
+
+/// The class of the emulated device, which the VM's document names (`EmulatorId`) and the
+/// device host registers.
+pub const EMULATOR_ID: &str = "8e3b5c1d-4a72-4f0e-9d16-2b7c5e0a9f41";
+
+/// The device's instance, the key of its `Devices.FlexibleIov` entry.
+pub const INSTANCE_ID: &str = "d5a64447-6d2c-4b8e-a1f3-7e0b9c2d5f18";
+
+/// What a VM's graphics memory is: its window, and the section of its table's first unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsRegion {
+    pub grants_section: String,
+    pub window: DataWindow,
+    /// The user the VM belongs to, whose renderer opens the sections.
+    pub user_sid: String,
+}
+
+/// The graphics memory of the VM of `user_sid`, for a setting of `mb` MiB (`None`: no cap but
+/// the host's memory, `host_memory_bytes`), or `None` when the setting turns it off (0) or the
+/// VM has no user to name it after.
+pub fn graphics_region(
+    user_sid: Option<&str>,
+    mb: Option<u64>,
+    host_memory_bytes: u64,
+) -> Option<GraphicsRegion> {
+    let window = graphics_memory::data_window(mb, host_memory_bytes)?;
     let user = user_sid?;
     Some(GraphicsRegion {
-        data_section: data_section_name(user),
-        data_length,
         grants_section: grants_section_name(user),
-        grants_length: graphics_memory::grants_bytes(data_length),
+        window,
+        user_sid: user.to_string(),
     })
 }
 
 impl GraphicsRegion {
-    /// The two entries of the document's `Devices.SharedMemory.Regions`: the data region,
-    /// which the guest writes, and the grants table, which it must not. Each section goes by
-    /// its kernel object path (`\BaseNamedObjects\...`): HCS refuses to start a VM whose
-    /// document names a section by its Win32 `Global\` name.
-    pub fn to_hcs_regions(&self) -> Vec<Value> {
-        vec![
-            json!({
-                "SectionName": hcs_section_name(&self.data_section),
-                "StartOffset": 0,
-                "Length": self.data_length,
-                "AllowGuestWrite": true,
-                "HiddenFromGuest": false,
-            }),
-            json!({
-                "SectionName": hcs_section_name(&self.grants_section),
-                "StartOffset": 0,
-                "Length": self.grants_length,
-                "AllowGuestWrite": false,
-                "HiddenFromGuest": false,
-            }),
-        ]
+    /// The document's `Devices.FlexibleIov`: the emulated device, hosted by the service
+    /// (`External`: in a process of its own, which calls `HdvInitializeDeviceHost` before the VM
+    /// starts).
+    pub fn to_flexible_iov(&self) -> Value {
+        json!({
+            INSTANCE_ID: {
+                "EmulatorId": EMULATOR_ID,
+                "HostingModel": "External",
+            }
+        })
+    }
+
+    /// The room the device's bars need in the VM's high MMIO window, in MiB.
+    pub fn high_mmio_gap_mb(&self) -> u64 {
+        graphics_memory::high_mmio_gap_mb(&self.window)
     }
 }
 
-/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures', the
-/// graphics memory's and the print documents'. `None` when it has none.
+/// The document's `Devices.SharedMemory` for the regions a VM has: the video pictures' and the
+/// print documents'. `None` when it has none.
 pub fn shared_memory_device(
     pictures: Option<&crate::picture_region::PictureRegion>,
-    graphics: Option<&GraphicsRegion>,
     print: Option<&crate::print_section::PrintRegion>,
 ) -> Option<Value> {
     let mut regions = Vec::new();
@@ -107,21 +124,24 @@ pub fn shared_memory_device(
             regions.extend(entries.iter().cloned());
         }
     }
-    if let Some(graphics) = graphics {
-        regions.extend(graphics.to_hcs_regions());
-    }
     (!regions.is_empty()).then(|| json!({ "Regions": regions }))
 }
 
 #[cfg(windows)]
-pub use system::{GraphicsSections, RendererGraphicsMemory};
+pub use system::{
+    create_section, GraphicsSections, RendererGraphicsMemory, Section, SectionMemory,
+};
 
 #[cfg(windows)]
 mod system {
+    use std::collections::BTreeMap;
     use std::io;
-    use std::sync::Arc;
+    use std::sync::Mutex;
 
-    use dsa_host_core::graphics_memory::{ack_bytes, write_grants_header, GRANTS_MAGIC};
+    use dsa_host_core::graphics_memory::{
+        table_units_max, write_grants_header, DataWindow, GRANTS_MAGIC, TABLE_UNIT_BYTES,
+        UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
+    };
     use dsa_host_core::video_slots::{new_region_id, SharedRegion};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL,
@@ -132,37 +152,52 @@ mod system {
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, UnmapViewOfFile, VirtualAlloc,
-        VirtualQuery, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION,
-        MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, PAGE_READWRITE, SEC_RESERVE,
+        CreateFileMappingW, MapViewOfFile, MapViewOfFile3, OpenFileMappingW, UnmapViewOfFile,
+        UnmapViewOfFile2, VirtualAlloc2, VirtualFree, FILE_MAP_READ, FILE_MAP_WRITE,
+        MEMORY_MAPPED_VIEW_ADDRESS, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER,
+        MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     use super::GraphicsRegion;
     use crate::picture_region::SectionView;
+
+    /// `VirtualFree`'s flag that joins adjacent placeholders into one (`winnt.h`), which
+    /// windows-sys does not name.
+    const MEM_COALESCE_PLACEHOLDERS: u32 = 0x0000_0001;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }
 
-    struct Handle(HANDLE);
+    /// A section handle, closed when dropped.
+    pub struct Section(HANDLE);
 
     // SAFETY: a section handle may be used and closed from any thread.
-    unsafe impl Send for Handle {}
+    unsafe impl Send for Section {}
     // SAFETY: as above; nothing changes it after it is made.
-    unsafe impl Sync for Handle {}
+    unsafe impl Sync for Section {}
 
-    impl Drop for Handle {
+    impl Section {
+        pub fn raw(&self) -> HANDLE {
+            self.0
+        }
+    }
+
+    impl Drop for Section {
         fn drop(&mut self) {
             // SAFETY: closed once.
             unsafe { CloseHandle(self.0) };
         }
     }
 
-    /// Makes the page-file backed section `name` of `length` bytes that `sddl` admits, which
-    /// reserves its size and commits nothing (see the module's notes). Also says whether a
-    /// section of that name was still open (a renderer kept its view of the boot before), which
-    /// is then taken as it is.
-    fn create(name: &str, sddl: &str, length: u64) -> io::Result<(Handle, bool)> {
+    /// Makes the page-file backed section `name` of `length` bytes that `sddl` admits,
+    /// committed whole (`SEC_COMMIT`): the system's commit limit is charged for all of it now,
+    /// and refuses it when it is reached (the error is then `ERROR_COMMITMENT_LIMIT` or
+    /// `ERROR_NOT_ENOUGH_MEMORY`), and its pages read as zeros until written. A section of that
+    /// name that is still open (a renderer kept a view of it) is refused rather than taken: its
+    /// pages are not this boot's.
+    pub fn create_section(name: &str, sddl: &str, length: u64) -> io::Result<Section> {
         let sddl_w = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
@@ -188,7 +223,7 @@ mod system {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
                 &attributes,
-                PAGE_READWRITE | SEC_RESERVE,
+                PAGE_READWRITE | SEC_COMMIT,
                 (length >> 32) as u32,
                 length as u32,
                 name_w.as_ptr(),
@@ -202,19 +237,29 @@ mod system {
         if handle.is_null() {
             return Err(error);
         }
-        Ok((Handle(handle), existed))
+        let section = Section(handle);
+        if existed {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a section named {name} is still open from before"),
+            ));
+        }
+        Ok(section)
     }
 
-    /// This process's view of `len` bytes of a section, unmapped when dropped. Its pages may be
-    /// only reserved, so nothing here makes a slice of it before the range is committed.
-    struct View {
+    /// This process's view of a whole section, unmapped when dropped.
+    pub struct SectionMemory {
         base: *mut u8,
         len: usize,
     }
 
-    impl View {
-        /// Maps `length` bytes of `section`.
-        fn map(section: &Handle, length: u64) -> io::Result<View> {
+    // SAFETY: plain memory, whose bytes the table's and slots' protocol orders.
+    unsafe impl Send for SectionMemory {}
+    // SAFETY: as above.
+    unsafe impl Sync for SectionMemory {}
+
+    impl SectionMemory {
+        fn map(section: &Section, length: u64) -> io::Result<SectionMemory> {
             // SAFETY: a live section handle at least `length` bytes long.
             let address = unsafe {
                 MapViewOfFile(
@@ -228,67 +273,26 @@ mod system {
             if address.Value.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(View {
+            Ok(SectionMemory {
                 base: address.Value.cast(),
                 len: length as usize,
             })
         }
 
-        /// Commits the pages of `len` bytes from `offset`; pages committed already cost nothing
-        /// more. Fails when the system refuses (its commit limit is reached).
-        fn commit(&self, offset: usize, len: usize) -> io::Result<()> {
-            match offset.checked_add(len) {
-                Some(end) if end <= self.len => {}
-                _ => return Err(io::Error::other("a commit outside the section's view")),
-            }
-            // SAFETY: a range of this view; committing touches no page.
-            let at = unsafe {
-                VirtualAlloc(
-                    self.base.add(offset).cast(),
-                    len,
-                    MEM_COMMIT,
-                    PAGE_READWRITE,
-                )
-            };
-            if at.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+        pub fn as_ptr(&self) -> *mut u8 {
+            self.base
         }
 
-        /// Zeroes the committed pages of the view and gives them back; the pages that are only
-        /// reserved are left alone, since touching one faults.
-        fn scrub_committed(&self) {
-            let mut offset = 0;
-            while offset < self.len {
-                // SAFETY: a plain structure, for which all zeros is a valid value.
-                let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-                // SAFETY: a query of a page of this view.
-                let got = unsafe {
-                    VirtualQuery(
-                        self.base.add(offset).cast(),
-                        &mut info,
-                        std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-                    )
-                };
-                if got == 0 || info.RegionSize == 0 {
-                    return;
-                }
-                let end = (offset + info.RegionSize).min(self.len);
-                if info.State == MEM_COMMIT {
-                    // SAFETY: committed pages of this view, which nothing reads now (the VM
-                    // that used them is gone and the next one has not started).
-                    unsafe {
-                        std::ptr::write_bytes(self.base.add(offset), 0, end - offset);
-                        DiscardVirtualMemory(self.base.add(offset).cast(), end - offset);
-                    }
-                }
-                offset = end;
-            }
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
         }
     }
 
-    impl Drop for View {
+    impl Drop for SectionMemory {
         fn drop(&mut self) {
             // SAFETY: unmapped once; nothing refers to it after.
             unsafe {
@@ -299,88 +303,364 @@ mod system {
         }
     }
 
-    /// `why` as an error that says what could not be committed.
-    fn not_committed(what: &str, why: io::Error) -> io::Error {
-        io::Error::new(why.kind(), format!("{what} could not be committed ({why})"))
-    }
-
-    /// The two sections the service makes for a VM, held for as long as the VM runs.
+    /// The section of the grants table's first unit the service makes for a VM, held for as
+    /// long as the VM runs, with the service's own view of it: the device serves the guest's
+    /// reads of the first unit's parts of its bars from it until HCS backs the bars with the
+    /// section itself.
     pub struct GraphicsSections {
-        _data: Handle,
-        _grants: Handle,
+        pub first_unit: Section,
+        pub view: SectionMemory,
         pub id: u64,
     }
 
     impl GraphicsSections {
-        /// Makes both sections of `region`, which `sddl` admits, commits what the guest and the
-        /// renderer read from the start (the whole grants table and the data region's release
-        /// slots), and writes the table's header with a new id. Sections a renderer still holds
-        /// from the boot before are taken as they are: the table is cleared, and the committed
-        /// pages of the data region zeroed and given back, so no grant or byte of the last boot
-        /// reaches this one. Fails, and the boot goes without the region, when the system will
-        /// not commit those pages.
+        /// Makes the first unit's section of `region`, which `sddl` admits, committed whole
+        /// (576 KiB, for as long as the VM runs), and writes the table's header with a new id.
+        /// Fails, and the boot goes without graphics memory, when a section of that name is
+        /// still open from a boot before or the system will not commit it.
         pub fn create(region: &GraphicsRegion, sddl: &str) -> io::Result<GraphicsSections> {
-            let (data, data_existed) = create(&region.data_section, sddl, region.data_length)?;
-            let (grants, _) = create(&region.grants_section, sddl, region.grants_length)?;
-            {
-                let view = View::map(&data, region.data_length)?;
-                view.commit(0, ack_bytes(region.data_length) as usize)
-                    .map_err(|e| not_committed("the graphics memory's release slots", e))?;
-                if data_existed {
-                    view.scrub_committed();
-                }
-            }
+            let first_unit = create_section(&region.grants_section, sddl, TABLE_UNIT_BYTES)?;
+            let view = SectionMemory::map(&first_unit, TABLE_UNIT_BYTES)?;
             let id = new_region_id();
-            let view = View::map(&grants, region.grants_length)?;
-            view.commit(0, view.len)
-                .map_err(|e| not_committed("the graphics grants table", e))?;
-            // SAFETY: the whole view, committed just now; nothing else in this process uses it,
-            // and the slice goes before the view does.
-            let table = unsafe { std::slice::from_raw_parts_mut(view.base, view.len) };
-            table.fill(0);
-            let written = write_grants_header(table, id, region.data_length);
-            drop(view);
-            if !written {
+            // SAFETY: the table's part of the view, committed; nothing else maps it yet.
+            let table =
+                unsafe { std::slice::from_raw_parts_mut(view.as_ptr(), UNIT_TABLE_BYTES as usize) };
+            if !write_grants_header(table, id, region.window.window_bytes, 0) {
                 return Err(io::Error::other(
                     "the graphics grants section has no room for its header",
                 ));
             }
             Ok(GraphicsSections {
-                _data: data,
-                _grants: grants,
+                first_unit,
+                view,
                 id,
             })
         }
+
+        /// The service's view of the first unit's part of the table.
+        pub fn grants_view(&self) -> *mut u8 {
+            self.view.as_ptr()
+        }
+
+        /// The service's view of the first unit's part of the release slots.
+        pub fn slots_view(&self) -> *mut u8 {
+            // SAFETY: inside the view, which is a whole unit.
+            unsafe { self.view.as_ptr().add(UNIT_TABLE_BYTES as usize) }
+        }
     }
 
-    /// The renderer's views of the two sections, held while it uses them.
+    /// The renderer's side: its reservations of the grants table, of the release slots and of
+    /// the whole data window, where each unit's and each piece's section is mapped at its own
+    /// offset, so that an offset in a bar is the same offset from its reservation's start.
     pub struct RendererGraphicsMemory {
-        pub data: Arc<SectionView>,
-        pub grants: Arc<SectionView>,
+        table: Mutex<Window>,
+        slots: Mutex<Window>,
+        window: Mutex<Window>,
+    }
+
+    /// The reservation of the window: placeholders where no piece is mapped, and the pieces.
+    struct Window {
+        base: *mut u8,
+        len: u64,
+        /// Free placeholders, by offset: their lengths.
+        free: BTreeMap<u64, u64>,
+        /// Mapped pieces, by offset: their lengths and sections.
+        mapped: BTreeMap<u64, (u64, Section)>,
+    }
+
+    // SAFETY: the reservation is plain address space; the mutex orders every change to it.
+    unsafe impl Send for Window {}
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let pieces: Vec<u64> = self.mapped.keys().copied().collect();
+            for offset in pieces {
+                self.unmap(offset);
+            }
+            // Every placeholder is released; the reservation goes with the last of them.
+            for &offset in self.free.keys() {
+                // SAFETY: a placeholder of this reservation.
+                unsafe {
+                    VirtualFree(self.base.add(offset as usize).cast(), 0, MEM_RELEASE);
+                }
+            }
+        }
+    }
+
+    impl Window {
+        fn reserve(len: u64) -> io::Result<Window> {
+            // SAFETY: a new reservation of `len` bytes as one placeholder.
+            let base = unsafe {
+                VirtualAlloc2(
+                    GetCurrentProcess(),
+                    std::ptr::null(),
+                    len as usize,
+                    MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                    PAGE_NOACCESS,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if base.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut free = BTreeMap::new();
+            free.insert(0, len);
+            Ok(Window {
+                base: base.cast(),
+                len,
+                free,
+                mapped: BTreeMap::new(),
+            })
+        }
+
+        /// Splits the free placeholder that holds `[offset, offset + length)` so that range is
+        /// one placeholder of its own.
+        fn carve(&mut self, offset: u64, length: u64) -> io::Result<()> {
+            let (&start, &size) = self
+                .free
+                .range(..=offset)
+                .next_back()
+                .filter(|&(&start, &size)| start + size >= offset + length)
+                .ok_or_else(|| io::Error::other("the window has no free room there"))?;
+            let end = start + size;
+            if start == offset && size == length {
+                self.free.remove(&start);
+                return Ok(());
+            }
+            // SAFETY: a range inside one placeholder of this reservation; splitting it keeps
+            // the address space reserved.
+            let split = unsafe {
+                VirtualFree(
+                    self.base.add(offset as usize).cast(),
+                    length as usize,
+                    MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+                )
+            };
+            if split == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.free.remove(&start);
+            if offset > start {
+                self.free.insert(start, offset - start);
+            }
+            if offset + length < end {
+                self.free.insert(offset + length, end - offset - length);
+            }
+            Ok(())
+        }
+
+        /// Gives the placeholder at `offset` back to the free ones, joined with its free
+        /// neighbours.
+        fn release(&mut self, offset: u64, length: u64) {
+            let mut start = offset;
+            let mut end = offset + length;
+            if let Some((&before, &size)) = self.free.range(..offset).next_back() {
+                if before + size == offset {
+                    start = before;
+                }
+            }
+            if let Some(&size) = self.free.get(&end) {
+                end += size;
+            }
+            if start != offset || end != offset + length {
+                // SAFETY: adjacent placeholders of this reservation, joined into one.
+                let joined = unsafe {
+                    VirtualFree(
+                        self.base.add(start as usize).cast(),
+                        (end - start) as usize,
+                        MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS,
+                    )
+                };
+                if joined == 0 {
+                    // Left as separate placeholders; a later piece is carved within one.
+                    self.free.insert(offset, length);
+                    return;
+                }
+                self.free.remove(&start);
+                self.free.remove(&(offset + length));
+            }
+            self.free.insert(start, end - start);
+        }
+
+        /// Maps `length` bytes at `section_offset` of the section `name` at `offset` of the
+        /// reservation; its start.
+        fn map(
+            &mut self,
+            name: &str,
+            offset: u64,
+            length: u64,
+            section_offset: u64,
+        ) -> io::Result<*mut u8> {
+            if offset.checked_add(length).is_none_or(|end| end > self.len) {
+                return Err(io::Error::other("the piece lies outside the window"));
+            }
+            let name_w = wide(name);
+            // SAFETY: a NUL-terminated name.
+            let handle =
+                unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, name_w.as_ptr()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let section = Section(handle);
+            self.carve(offset, length)?;
+            // SAFETY: a placeholder carved to exactly the piece; the view replaces it.
+            let view = unsafe {
+                MapViewOfFile3(
+                    section.0,
+                    GetCurrentProcess(),
+                    self.base.add(offset as usize).cast(),
+                    section_offset,
+                    length as usize,
+                    MEM_REPLACE_PLACEHOLDER,
+                    PAGE_READWRITE,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if view.Value.is_null() {
+                let error = io::Error::last_os_error();
+                self.release(offset, length);
+                return Err(error);
+            }
+            self.mapped.insert(offset, (length, section));
+            // SAFETY: inside the reservation.
+            Ok(unsafe { self.base.add(offset as usize) })
+        }
+
+        fn unmap(&mut self, offset: u64) {
+            let Some((length, section)) = self.mapped.remove(&offset) else {
+                return;
+            };
+            // SAFETY: a view this window mapped; the placeholder is kept for later pieces.
+            unsafe {
+                UnmapViewOfFile2(
+                    GetCurrentProcess(),
+                    MEMORY_MAPPED_VIEW_ADDRESS {
+                        Value: self.base.add(offset as usize).cast(),
+                    },
+                    MEM_PRESERVE_PLACEHOLDER,
+                )
+            };
+            // The handle goes too: with the service's closed as well, Windows takes back the
+            // section's pages and its commit.
+            drop(section);
+            self.release(offset, length);
+        }
     }
 
     impl RendererGraphicsMemory {
-        /// Opens the sections the service made for the VM of `user_sid` and maps both whole.
-        /// Only the grants table and the release slots are committed; the renderer commits each
-        /// grant's pages in its view of the data region before it hands the grant out, and
-        /// nothing here touches the rest.
+        /// Opens the first unit of the table the service made for the VM of `user_sid` and
+        /// reserves address space for the table, the slots and the window as large as the
+        /// table's header says they may grow. Nothing past the first unit, and nothing of the
+        /// window, is mapped until it is backed.
         pub fn open(user_sid: &str) -> io::Result<RendererGraphicsMemory> {
-            let data = SectionView::open(&super::data_section_name(user_sid))?;
-            let grants = SectionView::open(&super::grants_section_name(user_sid))?;
-            Ok(RendererGraphicsMemory { data, grants })
+            let first = super::grants_section_name(user_sid);
+            let window_len = {
+                let header = SectionView::open(&first)?;
+                header_field(header.as_ptr(), header.len(), 16)
+                    .filter(|&len| len > 0)
+                    .ok_or_else(|| io::Error::other("the grants table has no header"))?
+            };
+            let units = table_units_max(&DataWindow {
+                window_bytes: window_len,
+                cap_bytes: None,
+            });
+            let mut table = Window::reserve(units * UNIT_TABLE_BYTES)?;
+            let mut slots = Window::reserve(units * UNIT_SLOT_BYTES)?;
+            table.map(&first, 0, UNIT_TABLE_BYTES, 0)?;
+            slots.map(&first, 0, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES)?;
+            let window = Window::reserve(window_len)?;
+            Ok(RendererGraphicsMemory {
+                table: Mutex::new(table),
+                slots: Mutex::new(slots),
+                window: Mutex::new(window),
+            })
         }
 
         /// The id in the grants table's header, which changes with each boot; `None` when the
         /// table has no header.
         pub fn region_id(&self) -> Option<u64> {
-            if self.grants.len() < 16 {
-                return None;
-            }
-            // SAFETY: the view is at least 16 bytes long; the service wrote the header before
-            // the VM started.
-            let header = unsafe { std::slice::from_raw_parts(self.grants.as_ptr(), 16) };
-            (header[..8] == GRANTS_MAGIC)
-                .then(|| u64::from_le_bytes(header[8..16].try_into().unwrap_or_default()))
+            let (base, len) = self.table();
+            header_field(base, len as usize, 8)
         }
+
+        /// The table's reservation in this process and its length.
+        pub fn table(&self) -> (*mut u8, u64) {
+            let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            (table.base, table.len)
+        }
+
+        /// The release slots' reservation in this process and its length.
+        pub fn slots(&self) -> (*mut u8, u64) {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            (slots.base, slots.len)
+        }
+
+        /// The window's start in this process and its length.
+        pub fn window(&self) -> (*mut u8, u64) {
+            let window = self.window.lock().unwrap_or_else(|e| e.into_inner());
+            (window.base, window.len)
+        }
+
+        /// Maps the section `name` that backs the piece at `offset` of the window; its start.
+        pub fn map_piece(&self, name: &str, offset: u64, length: u64) -> io::Result<*mut u8> {
+            self.window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(name, offset, length, 0)
+        }
+
+        /// Unmaps the piece at `offset` and closes its section.
+        pub fn unmap_piece(&self, offset: u64) {
+            self.window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unmap(offset)
+        }
+
+        /// Maps the section `name` that backs the unit `unit` of the table: its part of the
+        /// table where the table's reservation has the unit, and its part of the slots where
+        /// the slots' reservation has it.
+        pub fn map_table_unit(&self, name: &str, unit: u64) -> io::Result<()> {
+            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            table.map(name, unit * UNIT_TABLE_BYTES, UNIT_TABLE_BYTES, 0)?;
+            if let Err(error) = slots.map(
+                name,
+                unit * UNIT_SLOT_BYTES,
+                UNIT_SLOT_BYTES,
+                UNIT_TABLE_BYTES,
+            ) {
+                table.unmap(unit * UNIT_TABLE_BYTES);
+                return Err(error);
+            }
+            Ok(())
+        }
+
+        /// Unmaps the unit `unit` of the table and closes its section.
+        pub fn unmap_table_unit(&self, unit: u64) {
+            self.table
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unmap(unit * UNIT_TABLE_BYTES);
+            self.slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unmap(unit * UNIT_SLOT_BYTES);
+        }
+    }
+
+    /// The header field at `at` of the grants table mapped at `grants` for `len` bytes, when
+    /// the table has the header.
+    fn header_field(grants: *const u8, len: usize, at: usize) -> Option<u64> {
+        if grants.is_null() || len < 64 {
+            return None;
+        }
+        // SAFETY: the mapping is at least 64 bytes long; the service wrote the header before
+        // the VM started.
+        let header = unsafe { std::slice::from_raw_parts(grants, 64) };
+        (header[..8] == GRANTS_MAGIC)
+            .then(|| u64::from_le_bytes(header[at..at + 8].try_into().unwrap_or_default()))
     }
 }

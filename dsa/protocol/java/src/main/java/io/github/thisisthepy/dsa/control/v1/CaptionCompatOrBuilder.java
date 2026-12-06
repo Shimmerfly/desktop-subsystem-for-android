@@ -56,4 +56,54 @@ public interface CaptionCompatOrBuilder extends
    */
   com.google.protobuf.ByteString
       getKeepFocusBytes(int index);
+
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @return A list containing the titleBarContract.
+   */
+  java.util.List<java.lang.String>
+      getTitleBarContractList();
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @return The count of titleBarContract.
+   */
+  int getTitleBarContractCount();
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param index The index of the element to return.
+   * @return The titleBarContract at the given index.
+   */
+  java.lang.String getTitleBarContract(int index);
+  /**
+   * <code>repeated string title_bar_contract = 3;</code>
+   * @param index The index of the element to return.
+   * @return The titleBarContract at the given index.
+   */
+  com.google.protobuf.ByteString
+      getTitleBarContractBytes(int index);
+
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @return A list containing the desktopCaption.
+   */
+  java.util.List<java.lang.String>
+      getDesktopCaptionList();
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @return The count of desktopCaption.
+   */
+  int getDesktopCaptionCount();
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param index The index of the element to return.
+   * @return The desktopCaption at the given index.
+   */
+  java.lang.String getDesktopCaption(int index);
+  /**
+   * <code>repeated string desktop_caption = 4;</code>
+   * @param index The index of the element to return.
+   * @return The desktopCaption at the given index.
+   */
+  com.google.protobuf.ByteString
+      getDesktopCaptionBytes(int index);
 }

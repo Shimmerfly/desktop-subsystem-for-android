@@ -1805,6 +1805,14 @@ Her birinin görev çubuğunun bildirim alanında bir simgesi var. Bir uygulamay
 Uygulama, başlık çubuğunun arkasına çizmek yerine onun altından başlar.
 Uygulamanın penceresi bir sonraki açılışında geçerli olur.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Başlık çubuğuna çiz</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Tarayıcı gibi üstte sekmeleri veya araç çubuğu olan uygulamalar içindir.
+Uygulamanın üst çubuğu başlık çubuğuna çıkar ve boş alanını sürüklemek pencereyi taşır.
+Uygulamanın penceresi bir sonraki açılışında geçerli olur.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>Bu uygulamanın pencerelerinin açıldığı boyut</value>
   </data>

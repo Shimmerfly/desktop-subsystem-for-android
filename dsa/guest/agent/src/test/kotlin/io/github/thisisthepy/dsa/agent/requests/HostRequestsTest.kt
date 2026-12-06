@@ -140,6 +140,40 @@ class HostRequestsTest {
     }
 
     @Test
+    fun fr30_the_size_a_task_returns_to_is_handed_back_for_a_reported_task() {
+        val frame = { taskId: Int, width: Int, height: Int ->
+            Envelope.newBuilder()
+                .setSetTaskReturnSize(
+                    io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.newBuilder()
+                        .setTaskId(taskId).setWidth(width).setHeight(height),
+                )
+                .build().toByteArray()
+        }
+        assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
+        reported += 5
+        assertEquals(RequestResult.ReturnSize(5, 1197, 671), requests.handle(frame(5, 1197, 671)))
+        assertEquals(RequestResult.ReturnSize(5, 0, 0), requests.handle(frame(5, 0, 0)))
+        assertTrue(requests.handle(frame(5, 1197, 0)) is RequestResult.Malformed)
+    }
+
+    @Test
+    fun fr30_the_size_a_task_turns_to_is_handed_back_for_a_reported_task() {
+        val frame = { taskId: Int, width: Int, height: Int ->
+            Envelope.newBuilder()
+                .setSetTaskTurnSize(
+                    io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.newBuilder()
+                        .setTaskId(taskId).setWidth(width).setHeight(height),
+                )
+                .build().toByteArray()
+        }
+        assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
+        reported += 5
+        assertEquals(RequestResult.TurnSize(5, 1197, 671), requests.handle(frame(5, 1197, 671)))
+        assertEquals(RequestResult.TurnSize(5, 0, 0), requests.handle(frame(5, 0, 0)))
+        assertTrue(requests.handle(frame(5, 0, 671)) is RequestResult.Malformed)
+    }
+
+    @Test
     fun fr22_the_apps_that_start_below_the_title_bar_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()
@@ -175,6 +209,77 @@ class HostRequestsTest {
         assertEquals(
             RequestResult.CaptionCompat(setOf("com.example.player"), emptySet()),
             requests.handle(frame(emptyList())),
+        )
+    }
+
+    @Test
+    fun fr22_the_apps_with_the_title_bar_contract_forced_are_handed_back() {
+        val frame = { packages: List<String> ->
+            Envelope.newBuilder()
+                .setCaptionCompat(
+                    io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
+                        .addBelowTitleBar("com.example.player")
+                        .addAllTitleBarContract(packages),
+                )
+                .build().toByteArray()
+        }
+        assertEquals(
+            RequestResult.CaptionCompat(setOf("com.example.player"), emptySet(), setOf("org.mozilla.firefox")),
+            requests.handle(frame(listOf("org.mozilla.firefox", "", "org.mozilla.firefox"))),
+        )
+        // The user turned it off for every app: an empty list is a list too.
+        assertEquals(
+            RequestResult.CaptionCompat(setOf("com.example.player"), emptySet(), emptySet()),
+            requests.handle(frame(emptyList())),
+        )
+    }
+
+    @Test
+    fun fr22_the_apps_given_the_desktop_caption_insets_are_handed_back() {
+        val frame = { packages: List<String> ->
+            Envelope.newBuilder()
+                .setCaptionCompat(
+                    io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
+                        .addTitleBarContract("org.mozilla.firefox")
+                        .addAllDesktopCaption(packages),
+                )
+                .build().toByteArray()
+        }
+        assertEquals(
+            RequestResult.CaptionCompat(emptySet(), emptySet(), setOf("org.mozilla.firefox"), setOf("com.android.chrome")),
+            requests.handle(frame(listOf("com.android.chrome", "", "com.android.chrome"))),
+        )
+        // The user turned it off for Chrome: an empty list is a list too.
+        assertEquals(
+            RequestResult.CaptionCompat(emptySet(), emptySet(), setOf("org.mozilla.firefox"), emptySet()),
+            requests.handle(frame(emptyList())),
+        )
+    }
+
+    @Test
+    fun fr22_the_title_bar_band_at_each_density_is_handed_back() {
+        fun band(density: Int, height: Int, start: Int, end: Int) =
+            io.github.thisisthepy.dsa.control.v1.DensityCaption.newBuilder()
+                .setDensityDpi(density).setHeight(height).setStartWidth(start).setEndWidth(end)
+        val frame = Envelope.newBuilder()
+            .setCaptionGeometry(
+                io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder()
+                    .addCaption(band(130, 32, 48, 138))
+                    .addCaption(band(262, 64, 96, 276))
+                    // No density, and a width past an Int: no band.
+                    .addCaption(band(0, 32, 48, 138))
+                    .addCaption(band(196, 48, -1, 207)),
+            )
+            .build().toByteArray()
+
+        assertEquals(
+            RequestResult.CaptionGeometry(
+                mapOf(
+                    130 to RequestResult.DensityCaption(32, 48, 138),
+                    262 to RequestResult.DensityCaption(64, 96, 276),
+                ),
+            ),
+            requests.handle(frame),
         )
     }
 

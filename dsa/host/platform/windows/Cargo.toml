@@ -48,6 +48,9 @@ windows-sys = { version = "0.61", features = [
     # Freeing the path of a known folder the shell gives (the shared folders).
     "Win32_System_Com",
     "Win32_System_HostComputeSystem",
+    # The PCI device the VM's graphics memory comes through: its types (HDV); the functions are
+    # loaded from vmdevicehost.dll at run time.
+    "Win32_System_Hypervisor",
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",

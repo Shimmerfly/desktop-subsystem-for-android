@@ -142,6 +142,9 @@ pub enum ManagerEvent {
     /// A window on the desktop moved, changed or went, so which task windows are covered may
     /// have changed.
     CoversChanged,
+    /// A monitor came or went, or a monitor's scale changed, so the title bar band a task
+    /// draws under at each density may have changed.
+    MonitorsChanged,
     /// The process of `package`'s window program has ended, after its connection did.
     ProgramExited { package: String },
 }
@@ -164,6 +167,11 @@ impl ManagerWake {
     /// A wake that sends [`ManagerEvent::CoversChanged`].
     pub fn covers(events: &Sender<ManagerEvent>) -> ManagerWake {
         ManagerWake::new(events, || ManagerEvent::CoversChanged)
+    }
+
+    /// A wake that sends [`ManagerEvent::MonitorsChanged`].
+    pub fn monitors(events: &Sender<ManagerEvent>) -> ManagerWake {
+        ManagerWake::new(events, || ManagerEvent::MonitorsChanged)
     }
 
     fn new(events: &Sender<ManagerEvent>, event: fn() -> ManagerEvent) -> ManagerWake {
@@ -190,6 +198,21 @@ impl ManagerWake {
     pub fn callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let wake = self.clone();
         Arc::new(move || wake.ring())
+    }
+}
+
+/// The wake of the running manager for a change of the monitors. Windows announces one to the
+/// system settings' hidden windows (`WM_DISPLAYCHANGE`, and `WM_DPICHANGED` to the hidden window
+/// on the monitor whose scale changed), which ring it ([`monitors_changed`]).
+static MONITORS_WAKE: Mutex<Option<ManagerWake>> = Mutex::new(None);
+
+/// Tells the window manager that the monitors may have changed: one came or went, or one's
+/// scale changed. Called on the thread of the hidden window that heard Windows say so.
+pub fn monitors_changed() {
+    if let Ok(wake) = MONITORS_WAKE.lock() {
+        if let Some(wake) = wake.as_ref() {
+            wake.ring();
+        }
     }
 }
 
@@ -247,11 +270,31 @@ fn controllers_reach_changed() {
     }
 }
 
+/// Which icon a window program that was started shows before it is told anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramIcon {
+    /// The app's icon it was started with: its program holds it.
+    AsGiven,
+    /// The one its program was made with before: the program runs already, or its file is
+    /// held, so it could not be made again with the app's icon.
+    Older,
+}
+
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
     /// window host then connects by itself.
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String>;
+
+    /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
+    /// programs always hold the app's icon has nothing to add.
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&AppInfo>,
+    ) -> Result<ProgramIcon, String> {
+        self.start(package, app).map(|()| ProgramIcon::AsGiven)
+    }
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
@@ -1080,6 +1123,9 @@ pub struct ManagerSetup {
     pub look: ManagerWake,
     /// Wakes the manager when a window on the desktop moved, changed or went.
     pub covers: ManagerWake,
+    /// Wakes the manager when a monitor came or went or changed its scale
+    /// ([`monitors_changed`]).
+    pub monitors: ManagerWake,
     /// Rung when the manager starts a window program, so a listener that could not take a
     /// connection tries again then ([`accept_hosts`]).
     pub accept_again: Bell,
@@ -1182,6 +1228,12 @@ pub fn manage(setup: ManagerSetup) {
     };
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.windows.watch_frames(manager.setup.drawn.clone());
+    // The title bar band at each monitor's density, now and whenever Windows says the monitors
+    // changed: a change before the wake was in place was heard by no one.
+    if let Ok(mut wake) = MONITORS_WAKE.lock() {
+        *wake = Some(manager.setup.monitors.clone());
+    }
+    manager.caption_geometry();
     // What changes outside the manager's events wakes it: its own GPU device lost or made, the
     // renderer's, and the stop.
     if let Some(gpu) = &manager.setup.gpu {
@@ -1296,6 +1348,23 @@ impl Manager {
 
     /// Tells the task rules the DPI of the monitor each new task's window opens on, before
     /// they decide its window: the same monitor its window host puts it on.
+    /// Reads the monitors and notes the title bar band a task window shows on each, which the
+    /// guest is told by density so a task's first window has its icon and caption buttons
+    /// where they will be. Read when the manager starts and when Windows says the monitors
+    /// changed, never on a timer.
+    fn caption_geometry(&mut self) {
+        let bands: Vec<_> = crate::window_monitors::desktop_monitors()
+            .into_iter()
+            .map(|monitor| {
+                (
+                    monitor.dpi,
+                    crate::app_window::window::caption_band_at(monitor.dpi),
+                )
+            })
+            .collect();
+        self.windows.set_caption_geometry(bands);
+    }
+
     fn note_opening_monitors(&mut self, events: &[TaskEvent]) {
         let mut monitors = None;
         let apps = crate::paths::UserRoot::current().map(|root| root.apps());
@@ -1423,6 +1492,12 @@ impl Manager {
             ManagerEvent::CoversChanged => {
                 self.setup.covers.taken();
                 self.covers_changed = true;
+            }
+            ManagerEvent::MonitorsChanged => {
+                self.setup.monitors.taken();
+                self.caption_geometry();
+                let requests = self.windows.reconfigures(now);
+                self.request(requests);
             }
             ManagerEvent::ProgramExited { package } => {
                 // Only once no window program of the app runs: a new one holds the file now.
@@ -1577,6 +1652,13 @@ impl Manager {
                 ));
                 self.windows.window_held(task_id, held);
             }
+            // How large the window may turn on its monitor, for the size Android is told in
+            // advance for an activity of the other orientation.
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::MenuChosen { task_id, action } => {
                 let window = self.resets.window_of(task_id);
                 match self.hosts.menu_chosen(window, action) {
@@ -1919,15 +2001,23 @@ impl Manager {
         for action in actions {
             match action {
                 HostAction::Start { package, app } => {
-                    if let Err(why) = self.setup.launcher.start(&package, app.as_deref()) {
-                        self.log(&format!(
-                            "could not start {package}'s window program: {why}"
-                        ));
-                        self.hosts.start_failed(&package);
-                    } else {
-                        // It is about to dial: a listener that could not take a connection
-                        // tries again.
-                        self.setup.accept_again.ring();
+                    match self.setup.launcher.start_showing(&package, app.as_deref()) {
+                        Err(why) => {
+                            self.log(&format!(
+                                "could not start {package}'s window program: {why}"
+                            ));
+                            self.hosts.start_failed(&package);
+                        }
+                        Ok(shows) => {
+                            // Its windows are sent the app's icon when it connects, since its
+                            // program could not take it.
+                            if shows == ProgramIcon::Older {
+                                self.hosts.started_with_older_icon(&package);
+                            }
+                            // It is about to dial: a listener that could not take a
+                            // connection tries again.
+                            self.setup.accept_again.ring();
+                        }
                     }
                 }
                 HostAction::Send { host, message } => {
@@ -1967,6 +2057,7 @@ impl Manager {
                         | ToHost::AppIcon { .. }
                         | ToHost::AppMedia { .. }
                         | ToHost::Resize { .. }
+                        | ToHost::Turn { .. }
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }

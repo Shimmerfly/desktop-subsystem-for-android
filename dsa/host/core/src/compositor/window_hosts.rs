@@ -104,6 +104,14 @@ pub enum ToHost {
         width: u32,
         height: u32,
     },
+    /// The window turns to a client area of this size, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre and fits its monitor's work area
+    /// ([`super::window_sizing::turned_rect`]).
+    Turn {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     Close {
         task_id: i32,
     },
@@ -277,6 +285,7 @@ impl ToHost {
             ToHost::Show { task_id, .. }
             | ToHost::Retitle { task_id, .. }
             | ToHost::Resize { task_id, .. }
+            | ToHost::Turn { task_id, .. }
             | ToHost::TaskSize { task_id, .. }
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
@@ -340,6 +349,14 @@ pub enum FromHost {
     /// gives it; or it takes its frames' size again. A window that opens does not keep its size
     /// until it says so.
     Held { task_id: i32, held: bool },
+    /// The largest client area the window can have within its monitor's work area, with its
+    /// frame around it: `width` x `height` pixels. Sent when it opens and whenever that
+    /// changes; a window host that cannot know its work area does not send it.
+    Room {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     /// The window draws its title bar over its top `band.height` client pixels, with its
     /// icon's cell and its caption buttons reaching `band.start_width` and `band.end_width`
     /// in from the ends.
@@ -368,6 +385,7 @@ impl FromHost {
             | FromHost::Dragging { task_id, .. }
             | FromHost::Shown { task_id, .. }
             | FromHost::Held { task_id, .. }
+            | FromHost::Room { task_id, .. }
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. }
             | FromHost::KeysAnswered { task_id, .. } => *task_id,
@@ -441,6 +459,33 @@ type Icon = (Vec<u8>, Vec<u8>);
 /// The icon of `app`, when the guest drew one.
 fn icon_of(app: &AppInfo) -> Option<Icon> {
     (!app.icon_png.is_empty()).then(|| (app.icon_png.clone(), app.caption_icon_png.clone()))
+}
+
+/// Whether an app's icon described as `icon` with the title bar's icon `caption_icon` leaves
+/// in place the title bar's icon `known_caption_icon` known for `known_icon`: the app's icon is
+/// the same and this description has no title bar's icon, so the one known for it still holds.
+/// The list of installed apps never carries the title bar's icon, and the guest may fail to
+/// draw it once; neither means the app lost its adaptive icon. It compares images and their
+/// digests alike.
+pub fn keeps_caption_icon(
+    icon: &[u8],
+    caption_icon: &[u8],
+    known_icon: &[u8],
+    known_caption_icon: &[u8],
+) -> bool {
+    caption_icon.is_empty() && !known_caption_icon.is_empty() && icon == known_icon
+}
+
+/// The icon to send a window host that shows `shown` (`None` while what it shows is not
+/// known) when the app's latest icon is `latest`: `None` when it shows that icon already, or
+/// the same icon with the title bar's icon that `latest` lacks.
+fn icon_news(shown: Option<&Icon>, latest: Option<Icon>) -> Option<Icon> {
+    let latest = latest?;
+    match shown {
+        Some(shown) if *shown == latest => None,
+        Some(shown) if keeps_caption_icon(&latest.0, &latest.1, &shown.0, &shown.1) => None,
+        _ => Some(latest),
+    }
 }
 
 /// The message that shows `icon` on every window of an app.
@@ -528,6 +573,20 @@ impl WindowHosts {
             return Vec::new();
         }
         let offered = self.offers_new_window(&app.package_name);
+        // The same icon without the title bar's: the title bar's icon known for it stays, so
+        // no window host started or told later loses it.
+        let mut app = app.clone();
+        if let Some(known) = self.apps.get(&app.package_name) {
+            if keeps_caption_icon(
+                &app.icon_png,
+                &app.caption_icon_png,
+                &known.icon_png,
+                &known.caption_icon_png,
+            ) {
+                app.caption_icon_png = known.caption_icon_png.clone();
+            }
+        }
+        let app = &app;
         self.apps.insert(app.package_name.clone(), app.clone());
         let Some(host) = self.hosts.get_mut(&app.package_name) else {
             return Vec::new();
@@ -547,7 +606,7 @@ impl WindowHosts {
                     });
                 }
                 // Its windows show a new icon at once; its program takes it once it ends.
-                if let Some(icon) = icon_of(app).filter(|icon| host.icon.as_ref() != Some(icon)) {
+                if let Some(icon) = icon_news(host.icon.as_ref(), icon_of(app)) {
                     actions.push(icon_message(id, &icon));
                     host.icon = Some(icon);
                 }
@@ -712,6 +771,15 @@ impl WindowHosts {
                 width,
                 height,
             } => self.forward(ToHost::Resize {
+                task_id: *task_id,
+                width: *width,
+                height: *height,
+            }),
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => self.forward(ToHost::Turn {
                 task_id: *task_id,
                 width: *width,
                 height: *height,
@@ -949,7 +1017,7 @@ impl WindowHosts {
                 let Some(app) = self.hosts.get_mut(package) else {
                     unreachable!("matched above");
                 };
-                let icon = latest.filter(|icon| app.icon.as_ref() != Some(icon));
+                let icon = icon_news(app.icon.as_ref(), latest);
                 if icon.is_some() {
                     app.icon = icon.clone();
                 }
@@ -1031,6 +1099,20 @@ impl WindowHosts {
             self.packages.remove(task_id);
         }
         tasks.into_iter().collect()
+    }
+
+    /// The window host of `package` was started from a program that could not be made again
+    /// with the app's icon (it runs already, or its file is held), so its windows show the
+    /// icon it was made with before. They are sent the app's latest icon when it connects.
+    pub fn started_with_older_icon(&mut self, package: &str) {
+        if let Some(AppHost {
+            link: Link::Starting { .. },
+            icon,
+            ..
+        }) = self.hosts.get_mut(package)
+        {
+            *icon = None;
+        }
     }
 
     /// The window host of `package` could not be started. Its windows are dropped; the next
@@ -1219,6 +1301,17 @@ pub fn to_wire(message: &ToHost) -> Body {
             task_id,
             width,
             height,
+            turn: false,
+        }),
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => Body::SetSize(SetSize {
+            task_id,
+            width,
+            height,
+            turn: true,
         }),
         ToHost::Close { task_id } => Body::CloseWindow(CloseWindow { task_id }),
         ToHost::TaskSize {
@@ -1402,6 +1495,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             title: set.title,
         },
+        Body::SetSize(set) if set.turn => ToHost::Turn {
+            task_id: set.task_id,
+            width: set.width,
+            height: set.height,
+        },
         Body::SetSize(set) => ToHost::Resize {
             task_id: set.task_id,
             width: set.width,
@@ -1546,7 +1644,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
 pub fn report_to_wire(report: &FromHost) -> Body {
     use dsa_protocol::window_host::types::{
         WindowClosed, WindowDpi, WindowDragging, WindowFocus, WindowHeld, WindowResized,
-        WindowShown,
+        WindowRoom, WindowShown,
     };
     match *report {
         FromHost::Closed { task_id } => Body::WindowClosed(WindowClosed { task_id }),
@@ -1566,6 +1664,15 @@ pub fn report_to_wire(report: &FromHost) -> Body {
         }
         FromHost::Shown { task_id, shown } => Body::WindowShown(WindowShown { task_id, shown }),
         FromHost::Held { task_id, held } => Body::WindowHeld(WindowHeld { task_id, held }),
+        FromHost::Room {
+            task_id,
+            width,
+            height,
+        } => Body::WindowRoom(WindowRoom {
+            task_id,
+            width,
+            height,
+        }),
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsa_protocol::window_host::types::WindowCaption {
                 task_id,
@@ -1654,6 +1761,11 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::WindowHeld(ref held) => FromHost::Held {
             task_id: held.task_id,
             held: held.held,
+        },
+        Body::WindowRoom(ref room) => FromHost::Room {
+            task_id: room.task_id,
+            width: room.width,
+            height: room.height,
         },
         Body::WindowCaption(ref caption) => FromHost::Caption {
             task_id: caption.task_id,
@@ -2335,6 +2447,11 @@ mod tests {
                 width: 10,
                 height: 20,
             },
+            ToHost::Turn {
+                task_id: 3,
+                width: 20,
+                height: 10,
+            },
             ToHost::Close { task_id: 4 },
             ToHost::Mode {
                 task_id: 0x4000_0001,
@@ -2495,6 +2612,11 @@ mod tests {
             FromHost::Held {
                 task_id: 8,
                 held: false,
+            },
+            FromHost::Room {
+                task_id: 8,
+                width: 2544,
+                height: 1352,
             },
             FromHost::Caption {
                 task_id: 9,
@@ -2690,6 +2812,73 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn fr22_a_running_copy_that_cannot_be_remade_still_shows_the_foreground_it_was_sent() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        assert!(matches!(
+            hosts.change(&open(1, CLOCK), now).as_slice(),
+            [HostAction::Start { .. }]
+        ));
+        // Its program runs already, so it starts with the icon it was made with before.
+        hosts.started_with_older_icon(CLOCK);
+        assert_eq!(
+            hosts.attached(HostId(1), CLOCK, false, now),
+            vec![
+                menu(HostId(1), false),
+                icon_sent(HostId(1), 1, 2),
+                HostAction::Send {
+                    host: HostId(1),
+                    message: show(1)
+                }
+            ]
+        );
+        // Told once.
+        assert!(hosts.app(&drawn(CLOCK, 1, 2), now).is_empty());
+    }
+
+    #[test]
+    fn fr22_the_same_icon_without_its_foreground_never_takes_the_foreground_away() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        hosts.change(&open(1, CLOCK), now);
+        hosts.attached(HostId(1), CLOCK, false, now);
+        let bare = AppInfo {
+            caption_icon_png: Vec::new(),
+            ..drawn(CLOCK, 1, 0)
+        };
+        // The running window keeps the foreground it shows, and the next program made for
+        // the app is made with it.
+        assert!(hosts.app(&bare, now).is_empty());
+        assert_eq!(hosts.app_info(CLOCK).unwrap().caption_icon_png, vec![2]);
+    }
+
+    #[test]
+    fn fr22_a_changed_app_icon_replaces_both_icons() {
+        let now = Instant::now();
+        let mut hosts = WindowHosts::new();
+        hosts.app(&drawn(CLOCK, 1, 2), now);
+        hosts.change(&open(1, CLOCK), now);
+        hosts.attached(HostId(1), CLOCK, false, now);
+        let updated = AppInfo {
+            caption_icon_png: Vec::new(),
+            ..drawn(CLOCK, 3, 0)
+        };
+        assert_eq!(
+            hosts.app(&updated, now),
+            vec![HostAction::Send {
+                host: HostId(1),
+                message: ToHost::AppIcon {
+                    icon_png: vec![3],
+                    caption_icon_png: Vec::new(),
+                },
+            }]
+        );
+        assert!(hosts.app_info(CLOCK).unwrap().caption_icon_png.is_empty());
     }
 
     #[test]

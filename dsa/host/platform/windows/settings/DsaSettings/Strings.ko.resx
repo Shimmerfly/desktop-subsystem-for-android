@@ -1805,6 +1805,14 @@ Windows 설정의 앱 &gt; 설치된 앱에도 나옵니다.</value>
 앱이 제목 표시줄 뒤가 아니라 그 아래에서 시작합니다.
 앱 창을 다음에 열 때부터 적용됩니다.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>제목 표시줄에 그리기</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>브라우저처럼 위쪽에 탭이나 도구 모음이 있는 앱을 위한 설정입니다.
+앱의 위쪽 바가 제목 표시줄로 올라가고, 그 빈 곳을 끌면 창이 옮겨집니다.
+앱 창을 다음에 열 때부터 적용됩니다.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>이 앱 창이 열리는 크기</value>
   </data>

@@ -315,6 +315,9 @@ extern CancelRecognitionDefaultTypeInternal _CancelRecognition_default_instance_
 class CaptionCompat;
 struct CaptionCompatDefaultTypeInternal;
 extern CaptionCompatDefaultTypeInternal _CaptionCompat_default_instance_;
+class CaptionGeometry;
+struct CaptionGeometryDefaultTypeInternal;
+extern CaptionGeometryDefaultTypeInternal _CaptionGeometry_default_instance_;
 class CheckSpelling;
 struct CheckSpellingDefaultTypeInternal;
 extern CheckSpellingDefaultTypeInternal _CheckSpelling_default_instance_;
@@ -339,6 +342,9 @@ extern CloseTaskDefaultTypeInternal _CloseTask_default_instance_;
 class CollectDiagnostics;
 struct CollectDiagnosticsDefaultTypeInternal;
 extern CollectDiagnosticsDefaultTypeInternal _CollectDiagnostics_default_instance_;
+class DensityCaption;
+struct DensityCaptionDefaultTypeInternal;
+extern DensityCaptionDefaultTypeInternal _DensityCaption_default_instance_;
 class DeveloperMode;
 struct DeveloperModeDefaultTypeInternal;
 extern DeveloperModeDefaultTypeInternal _DeveloperMode_default_instance_;
@@ -765,6 +771,12 @@ extern SetTaskDensityDefaultTypeInternal _SetTaskDensity_default_instance_;
 class SetTaskFullScreen;
 struct SetTaskFullScreenDefaultTypeInternal;
 extern SetTaskFullScreenDefaultTypeInternal _SetTaskFullScreen_default_instance_;
+class SetTaskReturnSize;
+struct SetTaskReturnSizeDefaultTypeInternal;
+extern SetTaskReturnSizeDefaultTypeInternal _SetTaskReturnSize_default_instance_;
+class SetTaskTurnSize;
+struct SetTaskTurnSizeDefaultTypeInternal;
+extern SetTaskTurnSizeDefaultTypeInternal _SetTaskTurnSize_default_instance_;
 class ShareResult;
 struct ShareResultDefaultTypeInternal;
 extern ShareResultDefaultTypeInternal _ShareResult_default_instance_;
@@ -991,6 +1003,7 @@ template<> ::dsa::control::v1::CameraStop* Arena::CreateMaybeMessage<::dsa::cont
 template<> ::dsa::control::v1::CancelInstall* Arena::CreateMaybeMessage<::dsa::control::v1::CancelInstall>(Arena*);
 template<> ::dsa::control::v1::CancelRecognition* Arena::CreateMaybeMessage<::dsa::control::v1::CancelRecognition>(Arena*);
 template<> ::dsa::control::v1::CaptionCompat* Arena::CreateMaybeMessage<::dsa::control::v1::CaptionCompat>(Arena*);
+template<> ::dsa::control::v1::CaptionGeometry* Arena::CreateMaybeMessage<::dsa::control::v1::CaptionGeometry>(Arena*);
 template<> ::dsa::control::v1::CheckSpelling* Arena::CreateMaybeMessage<::dsa::control::v1::CheckSpelling>(Arena*);
 template<> ::dsa::control::v1::ClipboardImage* Arena::CreateMaybeMessage<::dsa::control::v1::ClipboardImage>(Arena*);
 template<> ::dsa::control::v1::ClipboardSharing* Arena::CreateMaybeMessage<::dsa::control::v1::ClipboardSharing>(Arena*);
@@ -999,6 +1012,7 @@ template<> ::dsa::control::v1::ClockAnswer* Arena::CreateMaybeMessage<::dsa::con
 template<> ::dsa::control::v1::ClockProbe* Arena::CreateMaybeMessage<::dsa::control::v1::ClockProbe>(Arena*);
 template<> ::dsa::control::v1::CloseTask* Arena::CreateMaybeMessage<::dsa::control::v1::CloseTask>(Arena*);
 template<> ::dsa::control::v1::CollectDiagnostics* Arena::CreateMaybeMessage<::dsa::control::v1::CollectDiagnostics>(Arena*);
+template<> ::dsa::control::v1::DensityCaption* Arena::CreateMaybeMessage<::dsa::control::v1::DensityCaption>(Arena*);
 template<> ::dsa::control::v1::DeveloperMode* Arena::CreateMaybeMessage<::dsa::control::v1::DeveloperMode>(Arena*);
 template<> ::dsa::control::v1::DeviceIdle* Arena::CreateMaybeMessage<::dsa::control::v1::DeviceIdle>(Arena*);
 template<> ::dsa::control::v1::DeviceName* Arena::CreateMaybeMessage<::dsa::control::v1::DeviceName>(Arena*);
@@ -1141,6 +1155,8 @@ template<> ::dsa::control::v1::SetOverlayDensity* Arena::CreateMaybeMessage<::ds
 template<> ::dsa::control::v1::SetTaskCaption* Arena::CreateMaybeMessage<::dsa::control::v1::SetTaskCaption>(Arena*);
 template<> ::dsa::control::v1::SetTaskDensity* Arena::CreateMaybeMessage<::dsa::control::v1::SetTaskDensity>(Arena*);
 template<> ::dsa::control::v1::SetTaskFullScreen* Arena::CreateMaybeMessage<::dsa::control::v1::SetTaskFullScreen>(Arena*);
+template<> ::dsa::control::v1::SetTaskReturnSize* Arena::CreateMaybeMessage<::dsa::control::v1::SetTaskReturnSize>(Arena*);
+template<> ::dsa::control::v1::SetTaskTurnSize* Arena::CreateMaybeMessage<::dsa::control::v1::SetTaskTurnSize>(Arena*);
 template<> ::dsa::control::v1::ShareResult* Arena::CreateMaybeMessage<::dsa::control::v1::ShareResult>(Arena*);
 template<> ::dsa::control::v1::ShareToHost* Arena::CreateMaybeMessage<::dsa::control::v1::ShareToHost>(Arena*);
 template<> ::dsa::control::v1::SpeakText* Arena::CreateMaybeMessage<::dsa::control::v1::SpeakText>(Arena*);
@@ -3978,6 +3994,8 @@ class CaptionCompat final :
   enum : int {
     kBelowTitleBarFieldNumber = 1,
     kKeepFocusFieldNumber = 2,
+    kTitleBarContractFieldNumber = 3,
+    kDesktopCaptionFieldNumber = 4,
   };
   // repeated string below_title_bar = 1;
   int below_title_bar_size() const;
@@ -4027,6 +4045,54 @@ class CaptionCompat final :
   std::string* _internal_add_keep_focus();
   public:
 
+  // repeated string title_bar_contract = 3;
+  int title_bar_contract_size() const;
+  private:
+  int _internal_title_bar_contract_size() const;
+  public:
+  void clear_title_bar_contract();
+  const std::string& title_bar_contract(int index) const;
+  std::string* mutable_title_bar_contract(int index);
+  void set_title_bar_contract(int index, const std::string& value);
+  void set_title_bar_contract(int index, std::string&& value);
+  void set_title_bar_contract(int index, const char* value);
+  void set_title_bar_contract(int index, const char* value, size_t size);
+  std::string* add_title_bar_contract();
+  void add_title_bar_contract(const std::string& value);
+  void add_title_bar_contract(std::string&& value);
+  void add_title_bar_contract(const char* value);
+  void add_title_bar_contract(const char* value, size_t size);
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>& title_bar_contract() const;
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>* mutable_title_bar_contract();
+  private:
+  const std::string& _internal_title_bar_contract(int index) const;
+  std::string* _internal_add_title_bar_contract();
+  public:
+
+  // repeated string desktop_caption = 4;
+  int desktop_caption_size() const;
+  private:
+  int _internal_desktop_caption_size() const;
+  public:
+  void clear_desktop_caption();
+  const std::string& desktop_caption(int index) const;
+  std::string* mutable_desktop_caption(int index);
+  void set_desktop_caption(int index, const std::string& value);
+  void set_desktop_caption(int index, std::string&& value);
+  void set_desktop_caption(int index, const char* value);
+  void set_desktop_caption(int index, const char* value, size_t size);
+  std::string* add_desktop_caption();
+  void add_desktop_caption(const std::string& value);
+  void add_desktop_caption(std::string&& value);
+  void add_desktop_caption(const char* value);
+  void add_desktop_caption(const char* value, size_t size);
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>& desktop_caption() const;
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>* mutable_desktop_caption();
+  private:
+  const std::string& _internal_desktop_caption(int index) const;
+  std::string* _internal_add_desktop_caption();
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.CaptionCompat)
  private:
   class _Internal;
@@ -4037,6 +4103,310 @@ class CaptionCompat final :
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string> below_title_bar_;
     ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string> keep_focus_;
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string> title_bar_contract_;
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string> desktop_caption_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class CaptionGeometry final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.CaptionGeometry) */ {
+ public:
+  inline CaptionGeometry() : CaptionGeometry(nullptr) {}
+  ~CaptionGeometry() override;
+  explicit PROTOBUF_CONSTEXPR CaptionGeometry(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  CaptionGeometry(const CaptionGeometry& from);
+  CaptionGeometry(CaptionGeometry&& from) noexcept
+    : CaptionGeometry() {
+    *this = ::std::move(from);
+  }
+
+  inline CaptionGeometry& operator=(const CaptionGeometry& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline CaptionGeometry& operator=(CaptionGeometry&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const CaptionGeometry& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const CaptionGeometry* internal_default_instance() {
+    return reinterpret_cast<const CaptionGeometry*>(
+               &_CaptionGeometry_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    9;
+
+  friend void swap(CaptionGeometry& a, CaptionGeometry& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(CaptionGeometry* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(CaptionGeometry* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  CaptionGeometry* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<CaptionGeometry>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const CaptionGeometry& from);
+  void MergeFrom(const CaptionGeometry& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(CaptionGeometry* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.CaptionGeometry";
+  }
+  protected:
+  explicit CaptionGeometry(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kCaptionFieldNumber = 1,
+  };
+  // repeated .dsa.control.v1.DensityCaption caption = 1;
+  int caption_size() const;
+  private:
+  int _internal_caption_size() const;
+  public:
+  void clear_caption();
+  ::dsa::control::v1::DensityCaption* mutable_caption(int index);
+  ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::DensityCaption >*
+      mutable_caption();
+  private:
+  const ::dsa::control::v1::DensityCaption& _internal_caption(int index) const;
+  ::dsa::control::v1::DensityCaption* _internal_add_caption();
+  public:
+  const ::dsa::control::v1::DensityCaption& caption(int index) const;
+  ::dsa::control::v1::DensityCaption* add_caption();
+  const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::DensityCaption >&
+      caption() const;
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.CaptionGeometry)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::DensityCaption > caption_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class DensityCaption final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.DensityCaption) */ {
+ public:
+  inline DensityCaption() : DensityCaption(nullptr) {}
+  ~DensityCaption() override;
+  explicit PROTOBUF_CONSTEXPR DensityCaption(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  DensityCaption(const DensityCaption& from);
+  DensityCaption(DensityCaption&& from) noexcept
+    : DensityCaption() {
+    *this = ::std::move(from);
+  }
+
+  inline DensityCaption& operator=(const DensityCaption& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline DensityCaption& operator=(DensityCaption&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const DensityCaption& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const DensityCaption* internal_default_instance() {
+    return reinterpret_cast<const DensityCaption*>(
+               &_DensityCaption_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    10;
+
+  friend void swap(DensityCaption& a, DensityCaption& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(DensityCaption* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(DensityCaption* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  DensityCaption* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<DensityCaption>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const DensityCaption& from);
+  void MergeFrom(const DensityCaption& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(DensityCaption* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.DensityCaption";
+  }
+  protected:
+  explicit DensityCaption(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kDensityDpiFieldNumber = 1,
+    kHeightFieldNumber = 2,
+    kStartWidthFieldNumber = 3,
+    kEndWidthFieldNumber = 4,
+  };
+  // uint32 density_dpi = 1;
+  void clear_density_dpi();
+  uint32_t density_dpi() const;
+  void set_density_dpi(uint32_t value);
+  private:
+  uint32_t _internal_density_dpi() const;
+  void _internal_set_density_dpi(uint32_t value);
+  public:
+
+  // uint32 height = 2;
+  void clear_height();
+  uint32_t height() const;
+  void set_height(uint32_t value);
+  private:
+  uint32_t _internal_height() const;
+  void _internal_set_height(uint32_t value);
+  public:
+
+  // uint32 start_width = 3;
+  void clear_start_width();
+  uint32_t start_width() const;
+  void set_start_width(uint32_t value);
+  private:
+  uint32_t _internal_start_width() const;
+  void _internal_set_start_width(uint32_t value);
+  public:
+
+  // uint32 end_width = 4;
+  void clear_end_width();
+  uint32_t end_width() const;
+  void set_end_width(uint32_t value);
+  private:
+  uint32_t _internal_end_width() const;
+  void _internal_set_end_width(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.DensityCaption)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint32_t density_dpi_;
+    uint32_t height_;
+    uint32_t start_width_;
+    uint32_t end_width_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -4083,7 +4453,7 @@ class TaskRemoved final :
                &_TaskRemoved_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    9;
+    11;
 
   friend void swap(TaskRemoved& a, TaskRemoved& b) {
     a.Swap(&b);
@@ -4213,7 +4583,7 @@ class TaskFrames final :
                &_TaskFrames_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    10;
+    12;
 
   friend void swap(TaskFrames& a, TaskFrames& b) {
     a.Swap(&b);
@@ -4354,7 +4724,7 @@ class RequestTaskFrame final :
                &_RequestTaskFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    11;
+    13;
 
   friend void swap(RequestTaskFrame& a, RequestTaskFrame& b) {
     a.Swap(&b);
@@ -4484,7 +4854,7 @@ class CloseTask final :
                &_CloseTask_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    12;
+    14;
 
   friend void swap(CloseTask& a, CloseTask& b) {
     a.Swap(&b);
@@ -4614,7 +4984,7 @@ class LaunchApp final :
                &_LaunchApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    13;
+    15;
 
   friend void swap(LaunchApp& a, LaunchApp& b) {
     a.Swap(&b);
@@ -4760,7 +5130,7 @@ class StopApp final :
                &_StopApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    14;
+    16;
 
   friend void swap(StopApp& a, StopApp& b) {
     a.Swap(&b);
@@ -4895,7 +5265,7 @@ class ResizeTask final :
                &_ResizeTask_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    15;
+    17;
 
   friend void swap(ResizeTask& a, ResizeTask& b) {
     a.Swap(&b);
@@ -5058,7 +5428,7 @@ class SetTaskDensity final :
                &_SetTaskDensity_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    16;
+    18;
 
   friend void swap(SetTaskDensity& a, SetTaskDensity& b) {
     a.Swap(&b);
@@ -5221,7 +5591,7 @@ class SetOverlayDensity final :
                &_SetOverlayDensity_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    17;
+    19;
 
   friend void swap(SetOverlayDensity& a, SetOverlayDensity& b) {
     a.Swap(&b);
@@ -5362,7 +5732,7 @@ class LaunchPlacement final :
                &_LaunchPlacement_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    18;
+    20;
 
   friend void swap(LaunchPlacement& a, LaunchPlacement& b) {
     a.Swap(&b);
@@ -5536,7 +5906,7 @@ class SetTaskCaption final :
                &_SetTaskCaption_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    19;
+    21;
 
   friend void swap(SetTaskCaption& a, SetTaskCaption& b) {
     a.Swap(&b);
@@ -5699,7 +6069,7 @@ class SetTaskFullScreen final :
                &_SetTaskFullScreen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    20;
+    22;
 
   friend void swap(SetTaskFullScreen& a, SetTaskFullScreen& b) {
     a.Swap(&b);
@@ -5801,6 +6171,310 @@ class SetTaskFullScreen final :
 };
 // -------------------------------------------------------------------
 
+class SetTaskReturnSize final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.SetTaskReturnSize) */ {
+ public:
+  inline SetTaskReturnSize() : SetTaskReturnSize(nullptr) {}
+  ~SetTaskReturnSize() override;
+  explicit PROTOBUF_CONSTEXPR SetTaskReturnSize(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  SetTaskReturnSize(const SetTaskReturnSize& from);
+  SetTaskReturnSize(SetTaskReturnSize&& from) noexcept
+    : SetTaskReturnSize() {
+    *this = ::std::move(from);
+  }
+
+  inline SetTaskReturnSize& operator=(const SetTaskReturnSize& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline SetTaskReturnSize& operator=(SetTaskReturnSize&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const SetTaskReturnSize& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const SetTaskReturnSize* internal_default_instance() {
+    return reinterpret_cast<const SetTaskReturnSize*>(
+               &_SetTaskReturnSize_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    23;
+
+  friend void swap(SetTaskReturnSize& a, SetTaskReturnSize& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(SetTaskReturnSize* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(SetTaskReturnSize* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  SetTaskReturnSize* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<SetTaskReturnSize>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const SetTaskReturnSize& from);
+  void MergeFrom(const SetTaskReturnSize& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(SetTaskReturnSize* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.SetTaskReturnSize";
+  }
+  protected:
+  explicit SetTaskReturnSize(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kTaskIdFieldNumber = 1,
+    kWidthFieldNumber = 2,
+    kHeightFieldNumber = 3,
+  };
+  // int32 task_id = 1;
+  void clear_task_id();
+  int32_t task_id() const;
+  void set_task_id(int32_t value);
+  private:
+  int32_t _internal_task_id() const;
+  void _internal_set_task_id(int32_t value);
+  public:
+
+  // uint32 width = 2;
+  void clear_width();
+  uint32_t width() const;
+  void set_width(uint32_t value);
+  private:
+  uint32_t _internal_width() const;
+  void _internal_set_width(uint32_t value);
+  public:
+
+  // uint32 height = 3;
+  void clear_height();
+  uint32_t height() const;
+  void set_height(uint32_t value);
+  private:
+  uint32_t _internal_height() const;
+  void _internal_set_height(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.SetTaskReturnSize)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    int32_t task_id_;
+    uint32_t width_;
+    uint32_t height_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class SetTaskTurnSize final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.SetTaskTurnSize) */ {
+ public:
+  inline SetTaskTurnSize() : SetTaskTurnSize(nullptr) {}
+  ~SetTaskTurnSize() override;
+  explicit PROTOBUF_CONSTEXPR SetTaskTurnSize(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  SetTaskTurnSize(const SetTaskTurnSize& from);
+  SetTaskTurnSize(SetTaskTurnSize&& from) noexcept
+    : SetTaskTurnSize() {
+    *this = ::std::move(from);
+  }
+
+  inline SetTaskTurnSize& operator=(const SetTaskTurnSize& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline SetTaskTurnSize& operator=(SetTaskTurnSize&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const SetTaskTurnSize& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const SetTaskTurnSize* internal_default_instance() {
+    return reinterpret_cast<const SetTaskTurnSize*>(
+               &_SetTaskTurnSize_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    24;
+
+  friend void swap(SetTaskTurnSize& a, SetTaskTurnSize& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(SetTaskTurnSize* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(SetTaskTurnSize* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  SetTaskTurnSize* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<SetTaskTurnSize>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const SetTaskTurnSize& from);
+  void MergeFrom(const SetTaskTurnSize& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(SetTaskTurnSize* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.SetTaskTurnSize";
+  }
+  protected:
+  explicit SetTaskTurnSize(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kTaskIdFieldNumber = 1,
+    kWidthFieldNumber = 2,
+    kHeightFieldNumber = 3,
+  };
+  // int32 task_id = 1;
+  void clear_task_id();
+  int32_t task_id() const;
+  void set_task_id(int32_t value);
+  private:
+  int32_t _internal_task_id() const;
+  void _internal_set_task_id(int32_t value);
+  public:
+
+  // uint32 width = 2;
+  void clear_width();
+  uint32_t width() const;
+  void set_width(uint32_t value);
+  private:
+  uint32_t _internal_width() const;
+  void _internal_set_width(uint32_t value);
+  public:
+
+  // uint32 height = 3;
+  void clear_height();
+  uint32_t height() const;
+  void set_height(uint32_t value);
+  private:
+  uint32_t _internal_height() const;
+  void _internal_set_height(uint32_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.SetTaskTurnSize)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    int32_t task_id_;
+    uint32_t width_;
+    uint32_t height_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
 class AppInfo final :
     public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.AppInfo) */ {
  public:
@@ -5840,7 +6514,7 @@ class AppInfo final :
                &_AppInfo_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    21;
+    25;
 
   friend void swap(AppInfo& a, AppInfo& b) {
     a.Swap(&b);
@@ -6034,7 +6708,7 @@ class InstalledApp final :
                &_InstalledApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    22;
+    26;
 
   friend void swap(InstalledApp& a, InstalledApp& b) {
     a.Swap(&b);
@@ -6357,7 +7031,7 @@ class NativeLibraries final :
                &_NativeLibraries_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    23;
+    27;
 
   friend void swap(NativeLibraries& a, NativeLibraries& b) {
     a.Swap(&b);
@@ -6518,7 +7192,7 @@ class ReinstallApp final :
                &_ReinstallApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    24;
+    28;
 
   friend void swap(ReinstallApp& a, ReinstallApp& b) {
     a.Swap(&b);
@@ -6691,7 +7365,7 @@ class ReinstallResult final :
                &_ReinstallResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    25;
+    29;
 
   friend void swap(ReinstallResult& a, ReinstallResult& b) {
     a.Swap(&b);
@@ -6880,7 +7554,7 @@ class NativeLibraryCrash final :
                &_NativeLibraryCrash_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    26;
+    30;
 
   friend void swap(NativeLibraryCrash& a, NativeLibraryCrash& b) {
     a.Swap(&b);
@@ -7042,7 +7716,7 @@ class RefreshApps final :
                &_RefreshApps_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    27;
+    31;
 
   friend void swap(RefreshApps& a, RefreshApps& b) {
     a.Swap(&b);
@@ -7159,7 +7833,7 @@ class OpenAppSettings final :
                &_OpenAppSettings_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    28;
+    32;
 
   friend void swap(OpenAppSettings& a, OpenAppSettings& b) {
     a.Swap(&b);
@@ -7305,7 +7979,7 @@ class UninstallApp final :
                &_UninstallApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    29;
+    33;
 
   friend void swap(UninstallApp& a, UninstallApp& b) {
     a.Swap(&b);
@@ -7451,7 +8125,7 @@ class UninstallResult final :
                &_UninstallResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    30;
+    34;
 
   friend void swap(UninstallResult& a, UninstallResult& b) {
     a.Swap(&b);
@@ -7624,7 +8298,7 @@ class InstalledApps final :
                &_InstalledApps_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    31;
+    35;
 
   friend void swap(InstalledApps& a, InstalledApps& b) {
     a.Swap(&b);
@@ -7769,7 +8443,7 @@ class AppShortcut final :
                &_AppShortcut_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    32;
+    36;
 
   friend void swap(AppShortcut& a, AppShortcut& b) {
     a.Swap(&b);
@@ -7996,7 +8670,7 @@ class AppShortcuts final :
                &_AppShortcuts_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    33;
+    37;
 
   friend void swap(AppShortcuts& a, AppShortcuts& b) {
     a.Swap(&b);
@@ -8151,7 +8825,7 @@ class LaunchShortcut final :
                &_LaunchShortcut_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    34;
+    38;
 
   friend void swap(LaunchShortcut& a, LaunchShortcut& b) {
     a.Swap(&b);
@@ -8302,7 +8976,7 @@ class PinShortcutRequest final :
                &_PinShortcutRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    35;
+    39;
 
   friend void swap(PinShortcutRequest& a, PinShortcutRequest& b) {
     a.Swap(&b);
@@ -8484,7 +9158,7 @@ class PinShortcutAnswer final :
                &_PinShortcutAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    36;
+    40;
 
   friend void swap(PinShortcutAnswer& a, PinShortcutAnswer& b) {
     a.Swap(&b);
@@ -8625,7 +9299,7 @@ class PointerEvent final :
                &_PointerEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    37;
+    41;
 
   friend void swap(PointerEvent& a, PointerEvent& b) {
     a.Swap(&b);
@@ -8876,7 +9550,7 @@ class KeyEvent final :
                &_KeyEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    38;
+    42;
 
   friend void swap(KeyEvent& a, KeyEvent& b) {
     a.Swap(&b);
@@ -9072,7 +9746,7 @@ class ImeComposition final :
                &_ImeComposition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    39;
+    43;
 
   friend void swap(ImeComposition& a, ImeComposition& b) {
     a.Swap(&b);
@@ -9229,7 +9903,7 @@ class ImeCommit final :
                &_ImeCommit_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    40;
+    44;
 
   friend void swap(ImeCommit& a, ImeCommit& b) {
     a.Swap(&b);
@@ -9375,7 +10049,7 @@ class ImeDeleteSurrounding final :
                &_ImeDeleteSurrounding_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    41;
+    45;
 
   friend void swap(ImeDeleteSurrounding& a, ImeDeleteSurrounding& b) {
     a.Swap(&b);
@@ -9527,7 +10201,7 @@ class ImeCursor final :
                &_ImeCursor_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    42;
+    46;
 
   friend void swap(ImeCursor& a, ImeCursor& b) {
     a.Swap(&b);
@@ -9677,7 +10351,7 @@ class ImeEditor final :
                &_ImeEditor_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    43;
+    47;
 
   friend void swap(ImeEditor& a, ImeEditor& b) {
     a.Swap(&b);
@@ -9889,7 +10563,7 @@ class ImeSetSelection final :
                &_ImeSetSelection_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    44;
+    48;
 
   friend void swap(ImeSetSelection& a, ImeSetSelection& b) {
     a.Swap(&b);
@@ -10041,7 +10715,7 @@ class ImeSetComposingRegion final :
                &_ImeSetComposingRegion_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    45;
+    49;
 
   friend void swap(ImeSetComposingRegion& a, ImeSetComposingRegion& b) {
     a.Swap(&b);
@@ -10193,7 +10867,7 @@ class ScreenState final :
                &_ScreenState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    46;
+    50;
 
   friend void swap(ScreenState& a, ScreenState& b) {
     a.Swap(&b);
@@ -10323,7 +10997,7 @@ class TasksShown final :
                &_TasksShown_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    47;
+    51;
 
   friend void swap(TasksShown& a, TasksShown& b) {
     a.Swap(&b);
@@ -10467,7 +11141,7 @@ class PowerState final :
                &_PowerState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    48;
+    52;
 
   friend void swap(PowerState& a, PowerState& b) {
     a.Swap(&b);
@@ -10641,7 +11315,7 @@ class DisplayRefresh final :
                &_DisplayRefresh_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    49;
+    53;
 
   friend void swap(DisplayRefresh& a, DisplayRefresh& b) {
     a.Swap(&b);
@@ -10771,7 +11445,7 @@ class DisplaySize final :
                &_DisplaySize_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    50;
+    54;
 
   friend void swap(DisplaySize& a, DisplaySize& b) {
     a.Swap(&b);
@@ -10912,7 +11586,7 @@ class GuestMemoryPressure final :
                &_GuestMemoryPressure_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    51;
+    55;
 
   friend void swap(GuestMemoryPressure& a, GuestMemoryPressure& b) {
     a.Swap(&b);
@@ -11064,7 +11738,7 @@ class HostMemory final :
                &_HostMemory_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    52;
+    56;
 
   friend void swap(HostMemory& a, HostMemory& b) {
     a.Swap(&b);
@@ -11194,7 +11868,7 @@ class HostSleep final :
                &_HostSleep_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    53;
+    57;
 
   friend void swap(HostSleep& a, HostSleep& b) {
     a.Swap(&b);
@@ -11335,7 +12009,7 @@ class GuestSleepReady final :
                &_GuestSleepReady_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    54;
+    58;
 
   friend void swap(GuestSleepReady& a, GuestSleepReady& b) {
     a.Swap(&b);
@@ -11452,7 +12126,7 @@ class GuestDiskSpaceQuery final :
                &_GuestDiskSpaceQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    55;
+    59;
 
   friend void swap(GuestDiskSpaceQuery& a, GuestDiskSpaceQuery& b) {
     a.Swap(&b);
@@ -11569,7 +12243,7 @@ class GuestDiskSpace final :
                &_GuestDiskSpace_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    56;
+    60;
 
   friend void swap(GuestDiskSpace& a, GuestDiskSpace& b) {
     a.Swap(&b);
@@ -11759,7 +12433,7 @@ class GuestDiskReserve final :
                &_GuestDiskReserve_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    57;
+    61;
 
   friend void swap(GuestDiskReserve& a, GuestDiskReserve& b) {
     a.Swap(&b);
@@ -11900,7 +12574,7 @@ class PowerHint final :
                &_PowerHint_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    58;
+    62;
 
   friend void swap(PowerHint& a, PowerHint& b) {
     a.Swap(&b);
@@ -12063,7 +12737,7 @@ class LocationRequest final :
                &_LocationRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    59;
+    63;
 
   friend void swap(LocationRequest& a, LocationRequest& b) {
     a.Swap(&b);
@@ -12204,7 +12878,7 @@ class LocationStatus final :
                &_LocationStatus_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    60;
+    64;
 
   friend void swap(LocationStatus& a, LocationStatus& b) {
     a.Swap(&b);
@@ -12350,7 +13024,7 @@ class LocationFix final :
                &_LocationFix_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    61;
+    65;
 
   friend void swap(LocationFix& a, LocationFix& b) {
     a.Swap(&b);
@@ -12590,7 +13264,7 @@ class GeocodeRequest final :
                &_GeocodeRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    62;
+    66;
 
   friend void swap(GeocodeRequest& a, GeocodeRequest& b) {
     a.Swap(&b);
@@ -12851,7 +13525,7 @@ class GeocodeAddress final :
                &_GeocodeAddress_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    63;
+    67;
 
   friend void swap(GeocodeAddress& a, GeocodeAddress& b) {
     a.Swap(&b);
@@ -13205,7 +13879,7 @@ class GeocodeResult final :
                &_GeocodeResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    64;
+    68;
 
   friend void swap(GeocodeResult& a, GeocodeResult& b) {
     a.Swap(&b);
@@ -13382,7 +14056,7 @@ class ShareToHost final :
                &_ShareToHost_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    65;
+    69;
 
   friend void swap(ShareToHost& a, ShareToHost& b) {
     a.Swap(&b);
@@ -13580,7 +14254,7 @@ class ShareResult final :
                &_ShareResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    66;
+    70;
 
   friend void swap(ShareResult& a, ShareResult& b) {
     a.Swap(&b);
@@ -13737,7 +14411,7 @@ class DeviceIdle final :
                &_DeviceIdle_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    67;
+    71;
 
   friend void swap(DeviceIdle& a, DeviceIdle& b) {
     a.Swap(&b);
@@ -13867,7 +14541,7 @@ class DevicePortListening final :
                &_DevicePortListening_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    68;
+    72;
 
   friend void swap(DevicePortListening& a, DevicePortListening& b) {
     a.Swap(&b);
@@ -13997,7 +14671,7 @@ class ClipboardText final :
                &_ClipboardText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    69;
+    73;
 
   friend void swap(ClipboardText& a, ClipboardText& b) {
     a.Swap(&b);
@@ -14132,7 +14806,7 @@ class ClipboardImage final :
                &_ClipboardImage_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    70;
+    74;
 
   friend void swap(ClipboardImage& a, ClipboardImage& b) {
     a.Swap(&b);
@@ -14300,7 +14974,7 @@ class ClipboardSharing final :
                &_ClipboardSharing_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    71;
+    75;
 
   friend void swap(ClipboardSharing& a, ClipboardSharing& b) {
     a.Swap(&b);
@@ -14430,7 +15104,7 @@ class DeveloperMode final :
                &_DeveloperMode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    72;
+    76;
 
   friend void swap(DeveloperMode& a, DeveloperMode& b) {
     a.Swap(&b);
@@ -14560,7 +15234,7 @@ class ArmTranslationRemove final :
                &_ArmTranslationRemove_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    73;
+    77;
 
   friend void swap(ArmTranslationRemove& a, ArmTranslationRemove& b) {
     a.Swap(&b);
@@ -14677,7 +15351,7 @@ class ArmTranslationQuery final :
                &_ArmTranslationQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    74;
+    78;
 
   friend void swap(ArmTranslationQuery& a, ArmTranslationQuery& b) {
     a.Swap(&b);
@@ -14794,7 +15468,7 @@ class ArmTranslationState final :
                &_ArmTranslationState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    75;
+    79;
 
   friend void swap(ArmTranslationState& a, ArmTranslationState& b) {
     a.Swap(&b);
@@ -14978,7 +15652,7 @@ class GappsRemove final :
                &_GappsRemove_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    76;
+    80;
 
   friend void swap(GappsRemove& a, GappsRemove& b) {
     a.Swap(&b);
@@ -15095,7 +15769,7 @@ class GappsQuery final :
                &_GappsQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    77;
+    81;
 
   friend void swap(GappsQuery& a, GappsQuery& b) {
     a.Swap(&b);
@@ -15212,7 +15886,7 @@ class GappsState final :
                &_GappsState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    78;
+    82;
 
   friend void swap(GappsState& a, GappsState& b) {
     a.Swap(&b);
@@ -15423,7 +16097,7 @@ class AddonImageRead final :
                &_AddonImageRead_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    79;
+    83;
 
   friend void swap(AddonImageRead& a, AddonImageRead& b) {
     a.Swap(&b);
@@ -15575,7 +16249,7 @@ class AddonImagePart final :
                &_AddonImagePart_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    80;
+    84;
 
   friend void swap(AddonImagePart& a, AddonImagePart& b) {
     a.Swap(&b);
@@ -15759,7 +16433,7 @@ class GoogleDeviceIdQuery final :
                &_GoogleDeviceIdQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    81;
+    85;
 
   friend void swap(GoogleDeviceIdQuery& a, GoogleDeviceIdQuery& b) {
     a.Swap(&b);
@@ -15876,7 +16550,7 @@ class GoogleDeviceId final :
                &_GoogleDeviceId_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    82;
+    86;
 
   friend void swap(GoogleDeviceId& a, GoogleDeviceId& b) {
     a.Swap(&b);
@@ -16011,7 +16685,7 @@ class RootApp final :
                &_RootApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    83;
+    87;
 
   friend void swap(RootApp& a, RootApp& b) {
     a.Swap(&b);
@@ -16168,7 +16842,7 @@ class RootElevationConfig final :
                &_RootElevationConfig_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    84;
+    88;
 
   friend void swap(RootElevationConfig& a, RootElevationConfig& b) {
     a.Swap(&b);
@@ -16318,7 +16992,7 @@ class SuRequest final :
                &_SuRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    85;
+    89;
 
   friend void swap(SuRequest& a, SuRequest& b) {
     a.Swap(&b);
@@ -16512,7 +17186,7 @@ class SuDecision final :
                &_SuDecision_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    86;
+    90;
 
   friend void swap(SuDecision& a, SuDecision& b) {
     a.Swap(&b);
@@ -16669,7 +17343,7 @@ class InstallCheck final :
                &_InstallCheck_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    87;
+    91;
 
   friend void swap(InstallCheck& a, InstallCheck& b) {
     a.Swap(&b);
@@ -16921,7 +17595,7 @@ class InstallVerdict final :
                &_InstallVerdict_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    88;
+    92;
 
   friend void swap(InstallVerdict& a, InstallVerdict& b) {
     a.Swap(&b);
@@ -17078,7 +17752,7 @@ class InstallPolicyState final :
                &_InstallPolicyState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    89;
+    93;
 
   friend void swap(InstallPolicyState& a, InstallPolicyState& b) {
     a.Swap(&b);
@@ -17208,7 +17882,7 @@ class GuestNotification final :
                &_GuestNotification_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    90;
+    94;
 
   friend void swap(GuestNotification& a, GuestNotification& b) {
     a.Swap(&b);
@@ -17487,7 +18161,7 @@ class NotificationButton final :
                &_NotificationButton_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    91;
+    95;
 
   friend void swap(NotificationButton& a, NotificationButton& b) {
     a.Swap(&b);
@@ -17697,7 +18371,7 @@ class NotificationRemoved final :
                &_NotificationRemoved_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    92;
+    96;
 
   friend void swap(NotificationRemoved& a, NotificationRemoved& b) {
     a.Swap(&b);
@@ -17832,7 +18506,7 @@ class NotificationClicked final :
                &_NotificationClicked_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    93;
+    97;
 
   friend void swap(NotificationClicked& a, NotificationClicked& b) {
     a.Swap(&b);
@@ -17967,7 +18641,7 @@ class NotificationDismissed final :
                &_NotificationDismissed_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    94;
+    98;
 
   friend void swap(NotificationDismissed& a, NotificationDismissed& b) {
     a.Swap(&b);
@@ -18102,7 +18776,7 @@ class NotificationButtonClicked final :
                &_NotificationButtonClicked_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    95;
+    99;
 
   friend void swap(NotificationButtonClicked& a, NotificationButtonClicked& b) {
     a.Swap(&b);
@@ -18280,7 +18954,7 @@ class BackgroundApp final :
                &_BackgroundApp_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    96;
+    100;
 
   friend void swap(BackgroundApp& a, BackgroundApp& b) {
     a.Swap(&b);
@@ -18505,7 +19179,7 @@ class BackgroundAppGone final :
                &_BackgroundAppGone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    97;
+    101;
 
   friend void swap(BackgroundAppGone& a, BackgroundAppGone& b) {
     a.Swap(&b);
@@ -18640,7 +19314,7 @@ class BackgroundAppAction final :
                &_BackgroundAppAction_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    98;
+    102;
 
   friend void swap(BackgroundAppAction& a, BackgroundAppAction& b) {
     a.Swap(&b);
@@ -18797,7 +19471,7 @@ class MediaSession final :
                &_MediaSession_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    99;
+    103;
 
   friend void swap(MediaSession& a, MediaSession& b) {
     a.Swap(&b);
@@ -19067,7 +19741,7 @@ class MediaSessionGone final :
                &_MediaSessionGone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    100;
+    104;
 
   friend void swap(MediaSessionGone& a, MediaSessionGone& b) {
     a.Swap(&b);
@@ -19202,7 +19876,7 @@ class MediaControl final :
                &_MediaControl_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    101;
+    105;
 
   friend void swap(MediaControl& a, MediaControl& b) {
     a.Swap(&b);
@@ -19348,7 +20022,7 @@ class RequestGuestMemory final :
                &_RequestGuestMemory_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    102;
+    106;
 
   friend void swap(RequestGuestMemory& a, RequestGuestMemory& b) {
     a.Swap(&b);
@@ -19465,7 +20139,7 @@ class ProcessMemory final :
                &_ProcessMemory_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    103;
+    107;
 
   friend void swap(ProcessMemory& a, ProcessMemory& b) {
     a.Swap(&b);
@@ -19655,7 +20329,7 @@ class GuestMemory final :
                &_GuestMemory_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    104;
+    108;
 
   friend void swap(GuestMemory& a, GuestMemory& b) {
     a.Swap(&b);
@@ -20135,7 +20809,7 @@ class AgentConnected final :
                &_AgentConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    105;
+    109;
 
   friend void swap(AgentConnected& a, AgentConnected& b) {
     a.Swap(&b);
@@ -20252,7 +20926,7 @@ class GuestBoot final :
                &_GuestBoot_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    106;
+    110;
 
   friend void swap(GuestBoot& a, GuestBoot& b) {
     a.Swap(&b);
@@ -20393,7 +21067,7 @@ class InstallPart final :
                &_InstallPart_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    107;
+    111;
 
   friend void swap(InstallPart& a, InstallPart& b) {
     a.Swap(&b);
@@ -20550,7 +21224,7 @@ class InstallApk final :
                &_InstallApk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    108;
+    112;
 
   friend void swap(InstallApk& a, InstallApk& b) {
     a.Swap(&b);
@@ -20743,7 +21417,7 @@ class ApkChunk final :
                &_ApkChunk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    109;
+    113;
 
   friend void swap(ApkChunk& a, ApkChunk& b) {
     a.Swap(&b);
@@ -20900,7 +21574,7 @@ class QueryPackage final :
                &_QueryPackage_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    110;
+    114;
 
   friend void swap(QueryPackage& a, QueryPackage& b) {
     a.Swap(&b);
@@ -21046,7 +21720,7 @@ class PackageState final :
                &_PackageState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    111;
+    115;
 
   friend void swap(PackageState& a, PackageState& b) {
     a.Swap(&b);
@@ -21240,7 +21914,7 @@ class OpenLink final :
                &_OpenLink_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    112;
+    116;
 
   friend void swap(OpenLink& a, OpenLink& b) {
     a.Swap(&b);
@@ -21375,7 +22049,7 @@ class LinkHandling final :
                &_LinkHandling_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    113;
+    117;
 
   friend void swap(LinkHandling& a, LinkHandling& b) {
     a.Swap(&b);
@@ -21505,7 +22179,7 @@ class OpenFile final :
                &_OpenFile_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    114;
+    118;
 
   friend void swap(OpenFile& a, OpenFile& b) {
     a.Swap(&b);
@@ -21689,7 +22363,7 @@ class FileChunk final :
                &_FileChunk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    115;
+    119;
 
   friend void swap(FileChunk& a, FileChunk& b) {
     a.Swap(&b);
@@ -21846,7 +22520,7 @@ class CancelInstall final :
                &_CancelInstall_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    116;
+    120;
 
   friend void swap(CancelInstall& a, CancelInstall& b) {
     a.Swap(&b);
@@ -21976,7 +22650,7 @@ class InstallProgress final :
                &_InstallProgress_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    117;
+    121;
 
   friend void swap(InstallProgress& a, InstallProgress& b) {
     a.Swap(&b);
@@ -22117,7 +22791,7 @@ class InstallResult final :
                &_InstallResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    118;
+    122;
 
   friend void swap(InstallResult& a, InstallResult& b) {
     a.Swap(&b);
@@ -22290,7 +22964,7 @@ class FileProgress final :
                &_FileProgress_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    119;
+    123;
 
   friend void swap(FileProgress& a, FileProgress& b) {
     a.Swap(&b);
@@ -22447,7 +23121,7 @@ class FileSharing final :
                &_FileSharing_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    120;
+    124;
 
   friend void swap(FileSharing& a, FileSharing& b) {
     a.Swap(&b);
@@ -22630,7 +23304,7 @@ class AndroidFiles final :
                &_AndroidFiles_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    121;
+    125;
 
   friend void swap(AndroidFiles& a, AndroidFiles& b) {
     a.Swap(&b);
@@ -22776,7 +23450,7 @@ class DragItem final :
                &_DragItem_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    122;
+    126;
 
   friend void swap(DragItem& a, DragItem& b) {
     a.Swap(&b);
@@ -22976,7 +23650,7 @@ class DragOut final :
                &_DragOut_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    123;
+    127;
 
   friend void swap(DragOut& a, DragOut& b) {
     a.Swap(&b);
@@ -23161,7 +23835,7 @@ class DragOffer final :
                &_DragOffer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    124;
+    128;
 
   friend void swap(DragOffer& a, DragOffer& b) {
     a.Swap(&b);
@@ -23338,7 +24012,7 @@ class DragRead final :
                &_DragRead_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    125;
+    129;
 
   friend void swap(DragRead& a, DragRead& b) {
     a.Swap(&b);
@@ -23512,7 +24186,7 @@ class DragData final :
                &_DragData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    126;
+    130;
 
   friend void swap(DragData& a, DragData& b) {
     a.Swap(&b);
@@ -23685,7 +24359,7 @@ class DragEnd final :
                &_DragEnd_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    127;
+    131;
 
   friend void swap(DragEnd& a, DragEnd& b) {
     a.Swap(&b);
@@ -23826,7 +24500,7 @@ class ClockProbe final :
                &_ClockProbe_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    128;
+    132;
 
   friend void swap(ClockProbe& a, ClockProbe& b) {
     a.Swap(&b);
@@ -23956,7 +24630,7 @@ class VideoCodecSupport final :
                &_VideoCodecSupport_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    129;
+    133;
 
   friend void swap(VideoCodecSupport& a, VideoCodecSupport& b) {
     a.Swap(&b);
@@ -24108,7 +24782,7 @@ class VideoCapabilities final :
                &_VideoCapabilities_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    130;
+    134;
 
   friend void swap(VideoCapabilities& a, VideoCapabilities& b) {
     a.Swap(&b);
@@ -24247,7 +24921,7 @@ class VideoDecoderOpen final :
                &_VideoDecoderOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    131;
+    135;
 
   friend void swap(VideoDecoderOpen& a, VideoDecoderOpen& b) {
     a.Swap(&b);
@@ -24410,7 +25084,7 @@ class VideoDecoderOpened final :
                &_VideoDecoderOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    132;
+    136;
 
   friend void swap(VideoDecoderOpened& a, VideoDecoderOpened& b) {
     a.Swap(&b);
@@ -24567,7 +25241,7 @@ class VideoPacket final :
                &_VideoPacket_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    133;
+    137;
 
   friend void swap(VideoPacket& a, VideoPacket& b) {
     a.Swap(&b);
@@ -24746,7 +25420,7 @@ class VideoFrame final :
                &_VideoFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    134;
+    138;
 
   friend void swap(VideoFrame& a, VideoFrame& b) {
     a.Swap(&b);
@@ -24969,7 +25643,7 @@ class VideoSlotReturned final :
                &_VideoSlotReturned_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    135;
+    139;
 
   friend void swap(VideoSlotReturned& a, VideoSlotReturned& b) {
     a.Swap(&b);
@@ -25099,7 +25773,7 @@ class GuestSharedMemory final :
                &_GuestSharedMemory_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    136;
+    140;
 
   friend void swap(GuestSharedMemory& a, GuestSharedMemory& b) {
     a.Swap(&b);
@@ -25256,7 +25930,7 @@ class VideoFlush final :
                &_VideoFlush_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    137;
+    141;
 
   friend void swap(VideoFlush& a, VideoFlush& b) {
     a.Swap(&b);
@@ -25373,7 +26047,7 @@ class VideoFlushed final :
                &_VideoFlushed_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    138;
+    142;
 
   friend void swap(VideoFlushed& a, VideoFlushed& b) {
     a.Swap(&b);
@@ -25490,7 +26164,7 @@ class VideoError final :
                &_VideoError_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    139;
+    143;
 
   friend void swap(VideoError& a, VideoError& b) {
     a.Swap(&b);
@@ -25625,7 +26299,7 @@ class SensorDescription final :
                &_SensorDescription_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    140;
+    144;
 
   friend void swap(SensorDescription& a, SensorDescription& b) {
     a.Swap(&b);
@@ -25820,7 +26494,7 @@ class SensorList final :
                &_SensorList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    141;
+    145;
 
   friend void swap(SensorList& a, SensorList& b) {
     a.Swap(&b);
@@ -25959,7 +26633,7 @@ class SensorActivate final :
                &_SensorActivate_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    142;
+    146;
 
   friend void swap(SensorActivate& a, SensorActivate& b) {
     a.Swap(&b);
@@ -26111,7 +26785,7 @@ class SensorReading final :
                &_SensorReading_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    143;
+    147;
 
   friend void swap(SensorReading& a, SensorReading& b) {
     a.Swap(&b);
@@ -26276,7 +26950,7 @@ class SensorReadings final :
                &_SensorReadings_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    144;
+    148;
 
   friend void swap(SensorReadings& a, SensorReadings& b) {
     a.Swap(&b);
@@ -26415,7 +27089,7 @@ class HostBluetoothDevice final :
                &_HostBluetoothDevice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    145;
+    149;
 
   friend void swap(HostBluetoothDevice& a, HostBluetoothDevice& b) {
     a.Swap(&b);
@@ -26627,7 +27301,7 @@ class BluetoothUse final :
                &_BluetoothUse_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    146;
+    150;
 
   friend void swap(BluetoothUse& a, BluetoothUse& b) {
     a.Swap(&b);
@@ -26779,7 +27453,7 @@ class HostBluetoothAdapter final :
                &_HostBluetoothAdapter_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    147;
+    151;
 
   friend void swap(HostBluetoothAdapter& a, HostBluetoothAdapter& b) {
     a.Swap(&b);
@@ -26983,7 +27657,7 @@ class BluetoothScan final :
                &_BluetoothScan_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    148;
+    152;
 
   friend void swap(BluetoothScan& a, BluetoothScan& b) {
     a.Swap(&b);
@@ -27124,7 +27798,7 @@ class BluetoothAdvertisement final :
                &_BluetoothAdvertisement_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    149;
+    153;
 
   friend void swap(BluetoothAdvertisement& a, BluetoothAdvertisement& b) {
     a.Swap(&b);
@@ -27314,7 +27988,7 @@ class BluetoothFound final :
                &_BluetoothFound_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    150;
+    154;
 
   friend void swap(BluetoothFound& a, BluetoothFound& b) {
     a.Swap(&b);
@@ -27464,7 +28138,7 @@ class BluetoothConnect final :
                &_BluetoothConnect_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    151;
+    155;
 
   friend void swap(BluetoothConnect& a, BluetoothConnect& b) {
     a.Swap(&b);
@@ -27638,7 +28312,7 @@ class BluetoothConnectCancel final :
                &_BluetoothConnectCancel_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    152;
+    156;
 
   friend void swap(BluetoothConnectCancel& a, BluetoothConnectCancel& b) {
     a.Swap(&b);
@@ -27768,7 +28442,7 @@ class BluetoothRfcommService final :
                &_BluetoothRfcommService_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    153;
+    157;
 
   friend void swap(BluetoothRfcommService& a, BluetoothRfcommService& b) {
     a.Swap(&b);
@@ -27930,7 +28604,7 @@ class BluetoothGattAttribute final :
                &_BluetoothGattAttribute_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    154;
+    158;
 
   friend void swap(BluetoothGattAttribute& a, BluetoothGattAttribute& b) {
     a.Swap(&b);
@@ -28131,7 +28805,7 @@ class BluetoothConnected final :
                &_BluetoothConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    155;
+    159;
 
   friend void swap(BluetoothConnected& a, BluetoothConnected& b) {
     a.Swap(&b);
@@ -28355,7 +29029,7 @@ class BluetoothDisconnect final :
                &_BluetoothDisconnect_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    156;
+    160;
 
   friend void swap(BluetoothDisconnect& a, BluetoothDisconnect& b) {
     a.Swap(&b);
@@ -28485,7 +29159,7 @@ class BluetoothLinkLost final :
                &_BluetoothLinkLost_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    157;
+    161;
 
   friend void swap(BluetoothLinkLost& a, BluetoothLinkLost& b) {
     a.Swap(&b);
@@ -28631,7 +29305,7 @@ class BluetoothGattRead final :
                &_BluetoothGattRead_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    158;
+    162;
 
   friend void swap(BluetoothGattRead& a, BluetoothGattRead& b) {
     a.Swap(&b);
@@ -28783,7 +29457,7 @@ class BluetoothGattWrite final :
                &_BluetoothGattWrite_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    159;
+    163;
 
   friend void swap(BluetoothGattWrite& a, BluetoothGattWrite& b) {
     a.Swap(&b);
@@ -28962,7 +29636,7 @@ class BluetoothGattResult final :
                &_BluetoothGattResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    160;
+    164;
 
   friend void swap(BluetoothGattResult& a, BluetoothGattResult& b) {
     a.Swap(&b);
@@ -29130,7 +29804,7 @@ class BluetoothGattValue final :
                &_BluetoothGattValue_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    161;
+    165;
 
   friend void swap(BluetoothGattValue& a, BluetoothGattValue& b) {
     a.Swap(&b);
@@ -29298,7 +29972,7 @@ class BluetoothRfcommOpen final :
                &_BluetoothRfcommOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    162;
+    166;
 
   friend void swap(BluetoothRfcommOpen& a, BluetoothRfcommOpen& b) {
     a.Swap(&b);
@@ -29450,7 +30124,7 @@ class BluetoothRfcommOpened final :
                &_BluetoothRfcommOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    163;
+    167;
 
   friend void swap(BluetoothRfcommOpened& a, BluetoothRfcommOpened& b) {
     a.Swap(&b);
@@ -29618,7 +30292,7 @@ class BluetoothRfcommData final :
                &_BluetoothRfcommData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    164;
+    168;
 
   friend void swap(BluetoothRfcommData& a, BluetoothRfcommData& b) {
     a.Swap(&b);
@@ -29764,7 +30438,7 @@ class BluetoothRfcommClose final :
                &_BluetoothRfcommClose_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    165;
+    169;
 
   friend void swap(BluetoothRfcommClose& a, BluetoothRfcommClose& b) {
     a.Swap(&b);
@@ -29894,7 +30568,7 @@ class BluetoothPair final :
                &_BluetoothPair_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    166;
+    170;
 
   friend void swap(BluetoothPair& a, BluetoothPair& b) {
     a.Swap(&b);
@@ -30057,7 +30731,7 @@ class BluetoothPaired final :
                &_BluetoothPaired_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    167;
+    171;
 
   friend void swap(BluetoothPaired& a, BluetoothPaired& b) {
     a.Swap(&b);
@@ -30214,7 +30888,7 @@ class BluetoothNameRequest final :
                &_BluetoothNameRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    168;
+    172;
 
   friend void swap(BluetoothNameRequest& a, BluetoothNameRequest& b) {
     a.Swap(&b);
@@ -30355,7 +31029,7 @@ class BluetoothName final :
                &_BluetoothName_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    169;
+    173;
 
   friend void swap(BluetoothName& a, BluetoothName& b) {
     a.Swap(&b);
@@ -30512,7 +31186,7 @@ class BluetoothAdvertise final :
                &_BluetoothAdvertise_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    170;
+    174;
 
   friend void swap(BluetoothAdvertise& a, BluetoothAdvertise& b) {
     a.Swap(&b);
@@ -30707,7 +31381,7 @@ class BluetoothServe final :
                &_BluetoothServe_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    171;
+    175;
 
   friend void swap(BluetoothServe& a, BluetoothServe& b) {
     a.Swap(&b);
@@ -30846,7 +31520,7 @@ class BluetoothCentralRequest final :
                &_BluetoothCentralRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    172;
+    176;
 
   friend void swap(BluetoothCentralRequest& a, BluetoothCentralRequest& b) {
     a.Swap(&b);
@@ -31080,7 +31754,7 @@ class BluetoothCentralAnswer final :
                &_BluetoothCentralAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    173;
+    177;
 
   friend void swap(BluetoothCentralAnswer& a, BluetoothCentralAnswer& b) {
     a.Swap(&b);
@@ -31237,7 +31911,7 @@ class BluetoothCentralGone final :
                &_BluetoothCentralGone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    174;
+    178;
 
   friend void swap(BluetoothCentralGone& a, BluetoothCentralGone& b) {
     a.Swap(&b);
@@ -31367,7 +32041,7 @@ class BluetoothServerNotify final :
                &_BluetoothServerNotify_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    175;
+    179;
 
   friend void swap(BluetoothServerNotify& a, BluetoothServerNotify& b) {
     a.Swap(&b);
@@ -31546,7 +32220,7 @@ class BluetoothServerNotified final :
                &_BluetoothServerNotified_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    176;
+    180;
 
   friend void swap(BluetoothServerNotified& a, BluetoothServerNotified& b) {
     a.Swap(&b);
@@ -31687,7 +32361,7 @@ class BluetoothLinkParameters final :
                &_BluetoothLinkParameters_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    177;
+    181;
 
   friend void swap(BluetoothLinkParameters& a, BluetoothLinkParameters& b) {
     a.Swap(&b);
@@ -31850,7 +32524,7 @@ class ClockAnswer final :
                &_ClockAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    178;
+    182;
 
   friend void swap(ClockAnswer& a, ClockAnswer& b) {
     a.Swap(&b);
@@ -31991,7 +32665,7 @@ class ListWidgetProviders final :
                &_ListWidgetProviders_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    179;
+    183;
 
   friend void swap(ListWidgetProviders& a, ListWidgetProviders& b) {
     a.Swap(&b);
@@ -32132,7 +32806,7 @@ class WidgetAppIcon final :
                &_WidgetAppIcon_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    180;
+    184;
 
   friend void swap(WidgetAppIcon& a, WidgetAppIcon& b) {
     a.Swap(&b);
@@ -32283,7 +32957,7 @@ class GetWidgetPreviews final :
                &_GetWidgetPreviews_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    181;
+    185;
 
   friend void swap(GetWidgetPreviews& a, GetWidgetPreviews& b) {
     a.Swap(&b);
@@ -32439,7 +33113,7 @@ class WidgetPreview final :
                &_WidgetPreview_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    182;
+    186;
 
   friend void swap(WidgetPreview& a, WidgetPreview& b) {
     a.Swap(&b);
@@ -32601,7 +33275,7 @@ class WidgetPreviews final :
                &_WidgetPreviews_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    183;
+    187;
 
   friend void swap(WidgetPreviews& a, WidgetPreviews& b) {
     a.Swap(&b);
@@ -32762,7 +33436,7 @@ class WidgetProvider final :
                &_WidgetProvider_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    184;
+    188;
 
   friend void swap(WidgetProvider& a, WidgetProvider& b) {
     a.Swap(&b);
@@ -33060,7 +33734,7 @@ class WidgetProviders final :
                &_WidgetProviders_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    185;
+    189;
 
   friend void swap(WidgetProviders& a, WidgetProviders& b) {
     a.Swap(&b);
@@ -33241,7 +33915,7 @@ class AddWidget final :
                &_AddWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    186;
+    190;
 
   friend void swap(AddWidget& a, AddWidget& b) {
     a.Swap(&b);
@@ -33387,7 +34061,7 @@ class WidgetAdded final :
                &_WidgetAdded_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    187;
+    191;
 
   friend void swap(WidgetAdded& a, WidgetAdded& b) {
     a.Swap(&b);
@@ -33544,7 +34218,7 @@ class WidgetUpdated final :
                &_WidgetUpdated_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    188;
+    192;
 
   friend void swap(WidgetUpdated& a, WidgetUpdated& b) {
     a.Swap(&b);
@@ -33694,7 +34368,7 @@ class WidgetList final :
                &_WidgetList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    189;
+    193;
 
   friend void swap(WidgetList& a, WidgetList& b) {
     a.Swap(&b);
@@ -33838,7 +34512,7 @@ class RemoveWidget final :
                &_RemoveWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    190;
+    194;
 
   friend void swap(RemoveWidget& a, RemoveWidget& b) {
     a.Swap(&b);
@@ -33968,7 +34642,7 @@ class ReconfigureWidget final :
                &_ReconfigureWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    191;
+    195;
 
   friend void swap(ReconfigureWidget& a, ReconfigureWidget& b) {
     a.Swap(&b);
@@ -34109,7 +34783,7 @@ class WidgetReconfigured final :
                &_WidgetReconfigured_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    192;
+    196;
 
   friend void swap(WidgetReconfigured& a, WidgetReconfigured& b) {
     a.Swap(&b);
@@ -34277,7 +34951,7 @@ class ResizeWidget final :
                &_ResizeWidget_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    193;
+    197;
 
   friend void swap(ResizeWidget& a, ResizeWidget& b) {
     a.Swap(&b);
@@ -34462,7 +35136,7 @@ class WidgetFrame final :
                &_WidgetFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    194;
+    198;
 
   friend void swap(WidgetFrame& a, WidgetFrame& b) {
     a.Swap(&b);
@@ -34630,7 +35304,7 @@ class WidgetPointer final :
                &_WidgetPointer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    195;
+    199;
 
   friend void swap(WidgetPointer& a, WidgetPointer& b) {
     a.Swap(&b);
@@ -34804,7 +35478,7 @@ class AccessibilityWatch final :
                &_AccessibilityWatch_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    196;
+    200;
 
   friend void swap(AccessibilityWatch& a, AccessibilityWatch& b) {
     a.Swap(&b);
@@ -34956,7 +35630,7 @@ class AccessibilityListening final :
                &_AccessibilityListening_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    197;
+    201;
 
   friend void swap(AccessibilityListening& a, AccessibilityListening& b) {
     a.Swap(&b);
@@ -35097,7 +35771,7 @@ class NodeCollection final :
                &_NodeCollection_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    198;
+    202;
 
   friend void swap(NodeCollection& a, NodeCollection& b) {
     a.Swap(&b);
@@ -35249,7 +35923,7 @@ class NodeCollectionItem final :
                &_NodeCollectionItem_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    199;
+    203;
 
   friend void swap(NodeCollectionItem& a, NodeCollectionItem& b) {
     a.Swap(&b);
@@ -35423,7 +36097,7 @@ class NodeWindow final :
                &_NodeWindow_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    200;
+    204;
 
   friend void swap(NodeWindow& a, NodeWindow& b) {
     a.Swap(&b);
@@ -35580,7 +36254,7 @@ class NodeRange final :
                &_NodeRange_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    201;
+    205;
 
   friend void swap(NodeRange& a, NodeRange& b) {
     a.Swap(&b);
@@ -35732,7 +36406,7 @@ class AccessibilityNode final :
                &_AccessibilityNode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    202;
+    206;
 
   friend void swap(AccessibilityNode& a, AccessibilityNode& b) {
     a.Swap(&b);
@@ -36344,7 +37018,7 @@ class AccessibilityAnnouncement final :
                &_AccessibilityAnnouncement_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    203;
+    207;
 
   friend void swap(AccessibilityAnnouncement& a, AccessibilityAnnouncement& b) {
     a.Swap(&b);
@@ -36512,7 +37186,7 @@ class AccessibilityTree final :
                &_AccessibilityTree_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    204;
+    208;
 
   friend void swap(AccessibilityTree& a, AccessibilityTree& b) {
     a.Swap(&b);
@@ -36767,7 +37441,7 @@ class AccessibilityAction final :
                &_AccessibilityAction_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    205;
+    209;
 
   friend void swap(AccessibilityAction& a, AccessibilityAction& b) {
     a.Swap(&b);
@@ -37023,7 +37697,7 @@ class AccessibilityActionResult final :
                &_AccessibilityActionResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    206;
+    210;
 
   friend void swap(AccessibilityActionResult& a, AccessibilityActionResult& b) {
     a.Swap(&b);
@@ -37202,7 +37876,7 @@ class AudioOutputOpen final :
                &_AudioOutputOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    207;
+    211;
 
   friend void swap(AudioOutputOpen& a, AudioOutputOpen& b) {
     a.Swap(&b);
@@ -37381,7 +38055,7 @@ class AudioOutputReady final :
                &_AudioOutputReady_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    208;
+    212;
 
   friend void swap(AudioOutputReady& a, AudioOutputReady& b) {
     a.Swap(&b);
@@ -37522,7 +38196,7 @@ class AudioPcm final :
                &_AudioPcm_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    209;
+    213;
 
   friend void swap(AudioPcm& a, AudioPcm& b) {
     a.Swap(&b);
@@ -37668,7 +38342,7 @@ class AudioInputOpen final :
                &_AudioInputOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    210;
+    214;
 
   friend void swap(AudioInputOpen& a, AudioInputOpen& b) {
     a.Swap(&b);
@@ -37847,7 +38521,7 @@ class AudioInputOpened final :
                &_AudioInputOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    211;
+    215;
 
   friend void swap(AudioInputOpened& a, AudioInputOpened& b) {
     a.Swap(&b);
@@ -37993,7 +38667,7 @@ class AudioOutputControl final :
                &_AudioOutputControl_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    212;
+    216;
 
   friend void swap(AudioOutputControl& a, AudioOutputControl& b) {
     a.Swap(&b);
@@ -38123,7 +38797,7 @@ class AppAudioStream final :
                &_AppAudioStream_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    213;
+    217;
 
   friend void swap(AppAudioStream& a, AppAudioStream& b) {
     a.Swap(&b);
@@ -38312,7 +38986,7 @@ class AppAudio final :
                &_AppAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    214;
+    218;
 
   friend void swap(AppAudio& a, AppAudio& b) {
     a.Swap(&b);
@@ -38451,7 +39125,7 @@ class SetAppVolume final :
                &_SetAppVolume_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    215;
+    219;
 
   friend void swap(SetAppVolume& a, SetAppVolume& b) {
     a.Swap(&b);
@@ -38608,7 +39282,7 @@ class LogStream final :
                &_LogStream_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    216;
+    220;
 
   friend void swap(LogStream& a, LogStream& b) {
     a.Swap(&b);
@@ -38771,7 +39445,7 @@ class LogDump final :
                &_LogDump_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    217;
+    221;
 
   friend void swap(LogDump& a, LogDump& b) {
     a.Swap(&b);
@@ -38923,7 +39597,7 @@ class LogRecord final :
                &_LogRecord_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    218;
+    222;
 
   friend void swap(LogRecord& a, LogRecord& b) {
     a.Swap(&b);
@@ -39151,7 +39825,7 @@ class LogRecords final :
                &_LogRecords_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    219;
+    223;
 
   friend void swap(LogRecords& a, LogRecords& b) {
     a.Swap(&b);
@@ -39328,7 +40002,7 @@ class CollectDiagnostics final :
                &_CollectDiagnostics_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    220;
+    224;
 
   friend void swap(CollectDiagnostics& a, CollectDiagnostics& b) {
     a.Swap(&b);
@@ -39458,7 +40132,7 @@ class DiagnosticsFile final :
                &_DiagnosticsFile_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    221;
+    225;
 
   friend void swap(DiagnosticsFile& a, DiagnosticsFile& b) {
     a.Swap(&b);
@@ -39631,7 +40305,7 @@ class DiagnosticsDone final :
                &_DiagnosticsDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    222;
+    226;
 
   friend void swap(DiagnosticsDone& a, DiagnosticsDone& b) {
     a.Swap(&b);
@@ -39777,7 +40451,7 @@ class PrintPageRange final :
                &_PrintPageRange_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    223;
+    227;
 
   friend void swap(PrintPageRange& a, PrintPageRange& b) {
     a.Swap(&b);
@@ -39918,7 +40592,7 @@ class PrintJob final :
                &_PrintJob_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    224;
+    228;
 
   friend void swap(PrintJob& a, PrintJob& b) {
     a.Swap(&b);
@@ -40096,7 +40770,7 @@ class PrintLayout final :
                &_PrintLayout_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    225;
+    229;
 
   friend void swap(PrintLayout& a, PrintLayout& b) {
     a.Swap(&b);
@@ -40367,7 +41041,7 @@ class PrintDocument final :
                &_PrintDocument_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    226;
+    230;
 
   friend void swap(PrintDocument& a, PrintDocument& b) {
     a.Swap(&b);
@@ -40561,7 +41235,7 @@ class PrintJobChunk final :
                &_PrintJobChunk_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    227;
+    231;
 
   friend void swap(PrintJobChunk& a, PrintJobChunk& b) {
     a.Swap(&b);
@@ -40729,7 +41403,7 @@ class PrintLayoutFailed final :
                &_PrintLayoutFailed_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    228;
+    232;
 
   friend void swap(PrintLayoutFailed& a, PrintLayoutFailed& b) {
     a.Swap(&b);
@@ -40886,7 +41560,7 @@ class PrintJobCancel final :
                &_PrintJobCancel_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    229;
+    233;
 
   friend void swap(PrintJobCancel& a, PrintJobCancel& b) {
     a.Swap(&b);
@@ -41016,7 +41690,7 @@ class PrintJobResult final :
                &_PrintJobResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    230;
+    234;
 
   friend void swap(PrintJobResult& a, PrintJobResult& b) {
     a.Swap(&b);
@@ -41173,7 +41847,7 @@ class CameraMode final :
                &_CameraMode_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    231;
+    235;
 
   friend void swap(CameraMode& a, CameraMode& b) {
     a.Swap(&b);
@@ -41336,7 +42010,7 @@ class CameraDevice final :
                &_CameraDevice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    232;
+    236;
 
   friend void swap(CameraDevice& a, CameraDevice& b) {
     a.Swap(&b);
@@ -41529,7 +42203,7 @@ class CameraList final :
                &_CameraList_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    233;
+    237;
 
   friend void swap(CameraList& a, CameraList& b) {
     a.Swap(&b);
@@ -41668,7 +42342,7 @@ class CameraOpen final :
                &_CameraOpen_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    234;
+    238;
 
   friend void swap(CameraOpen& a, CameraOpen& b) {
     a.Swap(&b);
@@ -41836,7 +42510,7 @@ class CameraOpened final :
                &_CameraOpened_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    235;
+    239;
 
   friend void swap(CameraOpened& a, CameraOpened& b) {
     a.Swap(&b);
@@ -42015,7 +42689,7 @@ class CameraFrame final :
                &_CameraFrame_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    236;
+    240;
 
   friend void swap(CameraFrame& a, CameraFrame& b) {
     a.Swap(&b);
@@ -42205,7 +42879,7 @@ class CameraStop final :
                &_CameraStop_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    237;
+    241;
 
   friend void swap(CameraStop& a, CameraStop& b) {
     a.Swap(&b);
@@ -42322,7 +42996,7 @@ class CameraStill final :
                &_CameraStill_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    238;
+    242;
 
   friend void swap(CameraStill& a, CameraStill& b) {
     a.Swap(&b);
@@ -42485,7 +43159,7 @@ class CameraStillTaken final :
                &_CameraStillTaken_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    239;
+    243;
 
   friend void swap(CameraStillTaken& a, CameraStillTaken& b) {
     a.Swap(&b);
@@ -42647,7 +43321,7 @@ class CameraError final :
                &_CameraError_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    240;
+    244;
 
   friend void swap(CameraError& a, CameraError& b) {
     a.Swap(&b);
@@ -42782,7 +43456,7 @@ class SystemSettings final :
                &_SystemSettings_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    241;
+    245;
 
   friend void swap(SystemSettings& a, SystemSettings& b) {
     a.Swap(&b);
@@ -43014,7 +43688,7 @@ class DeviceName final :
                &_DeviceName_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    242;
+    246;
 
   friend void swap(DeviceName& a, DeviceName& b) {
     a.Swap(&b);
@@ -43149,7 +43823,7 @@ class GamepadConnected final :
                &_GamepadConnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    243;
+    247;
 
   friend void swap(GamepadConnected& a, GamepadConnected& b) {
     a.Swap(&b);
@@ -43328,7 +44002,7 @@ class GamepadDisconnected final :
                &_GamepadDisconnected_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    244;
+    248;
 
   friend void swap(GamepadDisconnected& a, GamepadDisconnected& b) {
     a.Swap(&b);
@@ -43458,7 +44132,7 @@ class GamepadState final :
                &_GamepadState_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    245;
+    249;
 
   friend void swap(GamepadState& a, GamepadState& b) {
     a.Swap(&b);
@@ -43665,7 +44339,7 @@ class GamepadRumble final :
                &_GamepadRumble_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    246;
+    250;
 
   friend void swap(GamepadRumble& a, GamepadRumble& b) {
     a.Swap(&b);
@@ -43828,7 +44502,7 @@ class BackupUpload final :
                &_BackupUpload_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    247;
+    251;
 
   friend void swap(BackupUpload& a, BackupUpload& b) {
     a.Swap(&b);
@@ -43985,7 +44659,7 @@ class BackupCommit final :
                &_BackupCommit_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    248;
+    252;
 
   friend void swap(BackupCommit& a, BackupCommit& b) {
     a.Swap(&b);
@@ -44217,7 +44891,7 @@ class BackupDiscard final :
                &_BackupDiscard_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    249;
+    253;
 
   friend void swap(BackupDiscard& a, BackupDiscard& b) {
     a.Swap(&b);
@@ -44347,7 +45021,7 @@ class BackupClear final :
                &_BackupClear_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    250;
+    254;
 
   friend void swap(BackupClear& a, BackupClear& b) {
     a.Swap(&b);
@@ -44493,7 +45167,7 @@ class BackupAnswer final :
                &_BackupAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    251;
+    255;
 
   friend void swap(BackupAnswer& a, BackupAnswer& b) {
     a.Swap(&b);
@@ -44661,7 +45335,7 @@ class BackupQuery final :
                &_BackupQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    252;
+    256;
 
   friend void swap(BackupQuery& a, BackupQuery& b) {
     a.Swap(&b);
@@ -44791,7 +45465,7 @@ class BackupPackage final :
                &_BackupPackage_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    253;
+    257;
 
   friend void swap(BackupPackage& a, BackupPackage& b) {
     a.Swap(&b);
@@ -45007,7 +45681,7 @@ class BackupContents final :
                &_BackupContents_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    254;
+    258;
 
   friend void swap(BackupContents& a, BackupContents& b) {
     a.Swap(&b);
@@ -45211,7 +45885,7 @@ class BackupFetch final :
                &_BackupFetch_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    255;
+    259;
 
   friend void swap(BackupFetch& a, BackupFetch& b) {
     a.Swap(&b);
@@ -45406,7 +46080,7 @@ class BackupFetchData final :
                &_BackupFetchData_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    256;
+    260;
 
   friend void swap(BackupFetchData& a, BackupFetchData& b) {
     a.Swap(&b);
@@ -45612,7 +46286,7 @@ class BackupRun final :
                &_BackupRun_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    257;
+    261;
 
   friend void swap(BackupRun& a, BackupRun& b) {
     a.Swap(&b);
@@ -45742,7 +46416,7 @@ class BackupRestore final :
                &_BackupRestore_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    258;
+    262;
 
   friend void swap(BackupRestore& a, BackupRestore& b) {
     a.Swap(&b);
@@ -45909,7 +46583,7 @@ class BackupRunResult final :
                &_BackupRunResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    259;
+    263;
 
   friend void swap(BackupRunResult& a, BackupRunResult& b) {
     a.Swap(&b);
@@ -46088,7 +46762,7 @@ class BackupSetting final :
                &_BackupSetting_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    260;
+    264;
 
   friend void swap(BackupSetting& a, BackupSetting& b) {
     a.Swap(&b);
@@ -46218,7 +46892,7 @@ class HostCertificates final :
                &_HostCertificates_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    261;
+    265;
 
   friend void swap(HostCertificates& a, HostCertificates& b) {
     a.Swap(&b);
@@ -46374,7 +47048,7 @@ class PasskeyRequest final :
                &_PasskeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    262;
+    266;
 
   friend void swap(PasskeyRequest& a, PasskeyRequest& b) {
     a.Swap(&b);
@@ -46621,7 +47295,7 @@ class PasskeyResponse final :
                &_PasskeyResponse_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    263;
+    267;
 
   friend void swap(PasskeyResponse& a, PasskeyResponse& b) {
     a.Swap(&b);
@@ -46794,7 +47468,7 @@ class KeyMintRootKeyRequest final :
                &_KeyMintRootKeyRequest_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    264;
+    268;
 
   friend void swap(KeyMintRootKeyRequest& a, KeyMintRootKeyRequest& b) {
     a.Swap(&b);
@@ -46911,7 +47585,7 @@ class KeyMintRootKey final :
                &_KeyMintRootKey_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    265;
+    269;
 
   friend void swap(KeyMintRootKey& a, KeyMintRootKey& b) {
     a.Swap(&b);
@@ -47062,7 +47736,7 @@ class DnsQuery final :
                &_DnsQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    266;
+    270;
 
   friend void swap(DnsQuery& a, DnsQuery& b) {
     a.Swap(&b);
@@ -47219,7 +47893,7 @@ class DnsAnswer final :
                &_DnsAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    267;
+    271;
 
   friend void swap(DnsAnswer& a, DnsAnswer& b) {
     a.Swap(&b);
@@ -47365,7 +48039,7 @@ class ListSpeechVoices final :
                &_ListSpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    268;
+    272;
 
   friend void swap(ListSpeechVoices& a, ListSpeechVoices& b) {
     a.Swap(&b);
@@ -47482,7 +48156,7 @@ class SpeechVoice final :
                &_SpeechVoice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    269;
+    273;
 
   friend void swap(SpeechVoice& a, SpeechVoice& b) {
     a.Swap(&b);
@@ -47671,7 +48345,7 @@ class SpeechVoices final :
                &_SpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    270;
+    274;
 
   friend void swap(SpeechVoices& a, SpeechVoices& b) {
     a.Swap(&b);
@@ -47837,7 +48511,7 @@ class SpeakText final :
                &_SpeakText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    271;
+    275;
 
   friend void swap(SpeakText& a, SpeakText& b) {
     a.Swap(&b);
@@ -48037,7 +48711,7 @@ class SpeechAudio final :
                &_SpeechAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    272;
+    276;
 
   friend void swap(SpeechAudio& a, SpeechAudio& b) {
     a.Swap(&b);
@@ -48205,7 +48879,7 @@ class SpeechDone final :
                &_SpeechDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    273;
+    277;
 
   friend void swap(SpeechDone& a, SpeechDone& b) {
     a.Swap(&b);
@@ -48362,7 +49036,7 @@ class StopSpeaking final :
                &_StopSpeaking_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    274;
+    278;
 
   friend void swap(StopSpeaking& a, StopSpeaking& b) {
     a.Swap(&b);
@@ -48492,7 +49166,7 @@ class StartRecognition final :
                &_StartRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    275;
+    279;
 
   friend void swap(StartRecognition& a, StartRecognition& b) {
     a.Swap(&b);
@@ -48671,7 +49345,7 @@ class StopRecognition final :
                &_StopRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    276;
+    280;
 
   friend void swap(StopRecognition& a, StopRecognition& b) {
     a.Swap(&b);
@@ -48801,7 +49475,7 @@ class CancelRecognition final :
                &_CancelRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    277;
+    281;
 
   friend void swap(CancelRecognition& a, CancelRecognition& b) {
     a.Swap(&b);
@@ -48931,7 +49605,7 @@ class RecognitionEvent final :
                &_RecognitionEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    278;
+    282;
 
   friend void swap(RecognitionEvent& a, RecognitionEvent& b) {
     a.Swap(&b);
@@ -49149,7 +49823,7 @@ class CheckSpelling final :
                &_CheckSpelling_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    279;
+    283;
 
   friend void swap(CheckSpelling& a, CheckSpelling& b) {
     a.Swap(&b);
@@ -49332,7 +50006,7 @@ class SpellingMistake final :
                &_SpellingMistake_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    280;
+    284;
 
   friend void swap(SpellingMistake& a, SpellingMistake& b) {
     a.Swap(&b);
@@ -49510,7 +50184,7 @@ class SpellingText final :
                &_SpellingText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    281;
+    285;
 
   friend void swap(SpellingText& a, SpellingText& b) {
     a.Swap(&b);
@@ -49649,7 +50323,7 @@ class SpellingResult final :
                &_SpellingResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    282;
+    286;
 
   friend void swap(SpellingResult& a, SpellingResult& b) {
     a.Swap(&b);
@@ -49960,6 +50634,8 @@ class Envelope final :
     kCameraError = 267,
     kSetTaskCaption = 155,
     kSetTaskFullScreen = 156,
+    kSetTaskReturnSize = 834,
+    kSetTaskTurnSize = 835,
     kSystemSettings = 340,
     kDeviceName = 383,
     kGamepadConnected = 341,
@@ -50020,6 +50696,7 @@ class Envelope final :
     kDnsAnswer = 691,
     kLaunchPlacement = 710,
     kCaptionCompat = 715,
+    kCaptionGeometry = 716,
     kGetWidgetPreviews = 740,
     kWidgetPreviews = 741,
     kBluetoothUse = 800,
@@ -50064,7 +50741,7 @@ class Envelope final :
                &_Envelope_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    283;
+    287;
 
   friend void swap(Envelope& a, Envelope& b) {
     a.Swap(&b);
@@ -50282,6 +50959,8 @@ class Envelope final :
     kCameraErrorFieldNumber = 267,
     kSetTaskCaptionFieldNumber = 155,
     kSetTaskFullScreenFieldNumber = 156,
+    kSetTaskReturnSizeFieldNumber = 834,
+    kSetTaskTurnSizeFieldNumber = 835,
     kSystemSettingsFieldNumber = 340,
     kDeviceNameFieldNumber = 383,
     kGamepadConnectedFieldNumber = 341,
@@ -50342,6 +51021,7 @@ class Envelope final :
     kDnsAnswerFieldNumber = 691,
     kLaunchPlacementFieldNumber = 710,
     kCaptionCompatFieldNumber = 715,
+    kCaptionGeometryFieldNumber = 716,
     kGetWidgetPreviewsFieldNumber = 740,
     kWidgetPreviewsFieldNumber = 741,
     kBluetoothUseFieldNumber = 800,
@@ -53151,6 +53831,42 @@ class Envelope final :
       ::dsa::control::v1::SetTaskFullScreen* set_task_full_screen);
   ::dsa::control::v1::SetTaskFullScreen* unsafe_arena_release_set_task_full_screen();
 
+  // .dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;
+  bool has_set_task_return_size() const;
+  private:
+  bool _internal_has_set_task_return_size() const;
+  public:
+  void clear_set_task_return_size();
+  const ::dsa::control::v1::SetTaskReturnSize& set_task_return_size() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::SetTaskReturnSize* release_set_task_return_size();
+  ::dsa::control::v1::SetTaskReturnSize* mutable_set_task_return_size();
+  void set_allocated_set_task_return_size(::dsa::control::v1::SetTaskReturnSize* set_task_return_size);
+  private:
+  const ::dsa::control::v1::SetTaskReturnSize& _internal_set_task_return_size() const;
+  ::dsa::control::v1::SetTaskReturnSize* _internal_mutable_set_task_return_size();
+  public:
+  void unsafe_arena_set_allocated_set_task_return_size(
+      ::dsa::control::v1::SetTaskReturnSize* set_task_return_size);
+  ::dsa::control::v1::SetTaskReturnSize* unsafe_arena_release_set_task_return_size();
+
+  // .dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;
+  bool has_set_task_turn_size() const;
+  private:
+  bool _internal_has_set_task_turn_size() const;
+  public:
+  void clear_set_task_turn_size();
+  const ::dsa::control::v1::SetTaskTurnSize& set_task_turn_size() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::SetTaskTurnSize* release_set_task_turn_size();
+  ::dsa::control::v1::SetTaskTurnSize* mutable_set_task_turn_size();
+  void set_allocated_set_task_turn_size(::dsa::control::v1::SetTaskTurnSize* set_task_turn_size);
+  private:
+  const ::dsa::control::v1::SetTaskTurnSize& _internal_set_task_turn_size() const;
+  ::dsa::control::v1::SetTaskTurnSize* _internal_mutable_set_task_turn_size();
+  public:
+  void unsafe_arena_set_allocated_set_task_turn_size(
+      ::dsa::control::v1::SetTaskTurnSize* set_task_turn_size);
+  ::dsa::control::v1::SetTaskTurnSize* unsafe_arena_release_set_task_turn_size();
+
   // .dsa.control.v1.SystemSettings system_settings = 340;
   bool has_system_settings() const;
   private:
@@ -54231,6 +54947,24 @@ class Envelope final :
       ::dsa::control::v1::CaptionCompat* caption_compat);
   ::dsa::control::v1::CaptionCompat* unsafe_arena_release_caption_compat();
 
+  // .dsa.control.v1.CaptionGeometry caption_geometry = 716;
+  bool has_caption_geometry() const;
+  private:
+  bool _internal_has_caption_geometry() const;
+  public:
+  void clear_caption_geometry();
+  const ::dsa::control::v1::CaptionGeometry& caption_geometry() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::CaptionGeometry* release_caption_geometry();
+  ::dsa::control::v1::CaptionGeometry* mutable_caption_geometry();
+  void set_allocated_caption_geometry(::dsa::control::v1::CaptionGeometry* caption_geometry);
+  private:
+  const ::dsa::control::v1::CaptionGeometry& _internal_caption_geometry() const;
+  ::dsa::control::v1::CaptionGeometry* _internal_mutable_caption_geometry();
+  public:
+  void unsafe_arena_set_allocated_caption_geometry(
+      ::dsa::control::v1::CaptionGeometry* caption_geometry);
+  ::dsa::control::v1::CaptionGeometry* unsafe_arena_release_caption_geometry();
+
   // .dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;
   bool has_get_widget_previews() const;
   private:
@@ -55038,6 +55772,8 @@ class Envelope final :
   void set_has_camera_error();
   void set_has_set_task_caption();
   void set_has_set_task_full_screen();
+  void set_has_set_task_return_size();
+  void set_has_set_task_turn_size();
   void set_has_system_settings();
   void set_has_device_name();
   void set_has_gamepad_connected();
@@ -55098,6 +55834,7 @@ class Envelope final :
   void set_has_dns_answer();
   void set_has_launch_placement();
   void set_has_caption_compat();
+  void set_has_caption_geometry();
   void set_has_get_widget_previews();
   void set_has_widget_previews();
   void set_has_bluetooth_use();
@@ -55299,6 +56036,8 @@ class Envelope final :
       ::dsa::control::v1::CameraError* camera_error_;
       ::dsa::control::v1::SetTaskCaption* set_task_caption_;
       ::dsa::control::v1::SetTaskFullScreen* set_task_full_screen_;
+      ::dsa::control::v1::SetTaskReturnSize* set_task_return_size_;
+      ::dsa::control::v1::SetTaskTurnSize* set_task_turn_size_;
       ::dsa::control::v1::SystemSettings* system_settings_;
       ::dsa::control::v1::DeviceName* device_name_;
       ::dsa::control::v1::GamepadConnected* gamepad_connected_;
@@ -55359,6 +56098,7 @@ class Envelope final :
       ::dsa::control::v1::DnsAnswer* dns_answer_;
       ::dsa::control::v1::LaunchPlacement* launch_placement_;
       ::dsa::control::v1::CaptionCompat* caption_compat_;
+      ::dsa::control::v1::CaptionGeometry* caption_geometry_;
       ::dsa::control::v1::GetWidgetPreviews* get_widget_previews_;
       ::dsa::control::v1::WidgetPreviews* widget_previews_;
       ::dsa::control::v1::BluetoothUse* bluetooth_use_;
@@ -56926,6 +57666,284 @@ CaptionCompat::mutable_keep_focus() {
   return &_impl_.keep_focus_;
 }
 
+// repeated string title_bar_contract = 3;
+inline int CaptionCompat::_internal_title_bar_contract_size() const {
+  return _impl_.title_bar_contract_.size();
+}
+inline int CaptionCompat::title_bar_contract_size() const {
+  return _internal_title_bar_contract_size();
+}
+inline void CaptionCompat::clear_title_bar_contract() {
+  _impl_.title_bar_contract_.Clear();
+}
+inline std::string* CaptionCompat::add_title_bar_contract() {
+  std::string* _s = _internal_add_title_bar_contract();
+  // @@protoc_insertion_point(field_add_mutable:dsa.control.v1.CaptionCompat.title_bar_contract)
+  return _s;
+}
+inline const std::string& CaptionCompat::_internal_title_bar_contract(int index) const {
+  return _impl_.title_bar_contract_.Get(index);
+}
+inline const std::string& CaptionCompat::title_bar_contract(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.CaptionCompat.title_bar_contract)
+  return _internal_title_bar_contract(index);
+}
+inline std::string* CaptionCompat::mutable_title_bar_contract(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.CaptionCompat.title_bar_contract)
+  return _impl_.title_bar_contract_.Mutable(index);
+}
+inline void CaptionCompat::set_title_bar_contract(int index, const std::string& value) {
+  _impl_.title_bar_contract_.Mutable(index)->assign(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::set_title_bar_contract(int index, std::string&& value) {
+  _impl_.title_bar_contract_.Mutable(index)->assign(std::move(value));
+  // @@protoc_insertion_point(field_set:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::set_title_bar_contract(int index, const char* value) {
+  GOOGLE_DCHECK(value != nullptr);
+  _impl_.title_bar_contract_.Mutable(index)->assign(value);
+  // @@protoc_insertion_point(field_set_char:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::set_title_bar_contract(int index, const char* value, size_t size) {
+  _impl_.title_bar_contract_.Mutable(index)->assign(
+    reinterpret_cast<const char*>(value), size);
+  // @@protoc_insertion_point(field_set_pointer:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline std::string* CaptionCompat::_internal_add_title_bar_contract() {
+  return _impl_.title_bar_contract_.Add();
+}
+inline void CaptionCompat::add_title_bar_contract(const std::string& value) {
+  _impl_.title_bar_contract_.Add()->assign(value);
+  // @@protoc_insertion_point(field_add:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::add_title_bar_contract(std::string&& value) {
+  _impl_.title_bar_contract_.Add(std::move(value));
+  // @@protoc_insertion_point(field_add:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::add_title_bar_contract(const char* value) {
+  GOOGLE_DCHECK(value != nullptr);
+  _impl_.title_bar_contract_.Add()->assign(value);
+  // @@protoc_insertion_point(field_add_char:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline void CaptionCompat::add_title_bar_contract(const char* value, size_t size) {
+  _impl_.title_bar_contract_.Add()->assign(reinterpret_cast<const char*>(value), size);
+  // @@protoc_insertion_point(field_add_pointer:dsa.control.v1.CaptionCompat.title_bar_contract)
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>&
+CaptionCompat::title_bar_contract() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.CaptionCompat.title_bar_contract)
+  return _impl_.title_bar_contract_;
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>*
+CaptionCompat::mutable_title_bar_contract() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.CaptionCompat.title_bar_contract)
+  return &_impl_.title_bar_contract_;
+}
+
+// repeated string desktop_caption = 4;
+inline int CaptionCompat::_internal_desktop_caption_size() const {
+  return _impl_.desktop_caption_.size();
+}
+inline int CaptionCompat::desktop_caption_size() const {
+  return _internal_desktop_caption_size();
+}
+inline void CaptionCompat::clear_desktop_caption() {
+  _impl_.desktop_caption_.Clear();
+}
+inline std::string* CaptionCompat::add_desktop_caption() {
+  std::string* _s = _internal_add_desktop_caption();
+  // @@protoc_insertion_point(field_add_mutable:dsa.control.v1.CaptionCompat.desktop_caption)
+  return _s;
+}
+inline const std::string& CaptionCompat::_internal_desktop_caption(int index) const {
+  return _impl_.desktop_caption_.Get(index);
+}
+inline const std::string& CaptionCompat::desktop_caption(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.CaptionCompat.desktop_caption)
+  return _internal_desktop_caption(index);
+}
+inline std::string* CaptionCompat::mutable_desktop_caption(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.CaptionCompat.desktop_caption)
+  return _impl_.desktop_caption_.Mutable(index);
+}
+inline void CaptionCompat::set_desktop_caption(int index, const std::string& value) {
+  _impl_.desktop_caption_.Mutable(index)->assign(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::set_desktop_caption(int index, std::string&& value) {
+  _impl_.desktop_caption_.Mutable(index)->assign(std::move(value));
+  // @@protoc_insertion_point(field_set:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::set_desktop_caption(int index, const char* value) {
+  GOOGLE_DCHECK(value != nullptr);
+  _impl_.desktop_caption_.Mutable(index)->assign(value);
+  // @@protoc_insertion_point(field_set_char:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::set_desktop_caption(int index, const char* value, size_t size) {
+  _impl_.desktop_caption_.Mutable(index)->assign(
+    reinterpret_cast<const char*>(value), size);
+  // @@protoc_insertion_point(field_set_pointer:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline std::string* CaptionCompat::_internal_add_desktop_caption() {
+  return _impl_.desktop_caption_.Add();
+}
+inline void CaptionCompat::add_desktop_caption(const std::string& value) {
+  _impl_.desktop_caption_.Add()->assign(value);
+  // @@protoc_insertion_point(field_add:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::add_desktop_caption(std::string&& value) {
+  _impl_.desktop_caption_.Add(std::move(value));
+  // @@protoc_insertion_point(field_add:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::add_desktop_caption(const char* value) {
+  GOOGLE_DCHECK(value != nullptr);
+  _impl_.desktop_caption_.Add()->assign(value);
+  // @@protoc_insertion_point(field_add_char:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline void CaptionCompat::add_desktop_caption(const char* value, size_t size) {
+  _impl_.desktop_caption_.Add()->assign(reinterpret_cast<const char*>(value), size);
+  // @@protoc_insertion_point(field_add_pointer:dsa.control.v1.CaptionCompat.desktop_caption)
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>&
+CaptionCompat::desktop_caption() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.CaptionCompat.desktop_caption)
+  return _impl_.desktop_caption_;
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField<std::string>*
+CaptionCompat::mutable_desktop_caption() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.CaptionCompat.desktop_caption)
+  return &_impl_.desktop_caption_;
+}
+
+// -------------------------------------------------------------------
+
+// CaptionGeometry
+
+// repeated .dsa.control.v1.DensityCaption caption = 1;
+inline int CaptionGeometry::_internal_caption_size() const {
+  return _impl_.caption_.size();
+}
+inline int CaptionGeometry::caption_size() const {
+  return _internal_caption_size();
+}
+inline void CaptionGeometry::clear_caption() {
+  _impl_.caption_.Clear();
+}
+inline ::dsa::control::v1::DensityCaption* CaptionGeometry::mutable_caption(int index) {
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.CaptionGeometry.caption)
+  return _impl_.caption_.Mutable(index);
+}
+inline ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::DensityCaption >*
+CaptionGeometry::mutable_caption() {
+  // @@protoc_insertion_point(field_mutable_list:dsa.control.v1.CaptionGeometry.caption)
+  return &_impl_.caption_;
+}
+inline const ::dsa::control::v1::DensityCaption& CaptionGeometry::_internal_caption(int index) const {
+  return _impl_.caption_.Get(index);
+}
+inline const ::dsa::control::v1::DensityCaption& CaptionGeometry::caption(int index) const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.CaptionGeometry.caption)
+  return _internal_caption(index);
+}
+inline ::dsa::control::v1::DensityCaption* CaptionGeometry::_internal_add_caption() {
+  return _impl_.caption_.Add();
+}
+inline ::dsa::control::v1::DensityCaption* CaptionGeometry::add_caption() {
+  ::dsa::control::v1::DensityCaption* _add = _internal_add_caption();
+  // @@protoc_insertion_point(field_add:dsa.control.v1.CaptionGeometry.caption)
+  return _add;
+}
+inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::DensityCaption >&
+CaptionGeometry::caption() const {
+  // @@protoc_insertion_point(field_list:dsa.control.v1.CaptionGeometry.caption)
+  return _impl_.caption_;
+}
+
+// -------------------------------------------------------------------
+
+// DensityCaption
+
+// uint32 density_dpi = 1;
+inline void DensityCaption::clear_density_dpi() {
+  _impl_.density_dpi_ = 0u;
+}
+inline uint32_t DensityCaption::_internal_density_dpi() const {
+  return _impl_.density_dpi_;
+}
+inline uint32_t DensityCaption::density_dpi() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.DensityCaption.density_dpi)
+  return _internal_density_dpi();
+}
+inline void DensityCaption::_internal_set_density_dpi(uint32_t value) {
+  
+  _impl_.density_dpi_ = value;
+}
+inline void DensityCaption::set_density_dpi(uint32_t value) {
+  _internal_set_density_dpi(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.density_dpi)
+}
+
+// uint32 height = 2;
+inline void DensityCaption::clear_height() {
+  _impl_.height_ = 0u;
+}
+inline uint32_t DensityCaption::_internal_height() const {
+  return _impl_.height_;
+}
+inline uint32_t DensityCaption::height() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.DensityCaption.height)
+  return _internal_height();
+}
+inline void DensityCaption::_internal_set_height(uint32_t value) {
+  
+  _impl_.height_ = value;
+}
+inline void DensityCaption::set_height(uint32_t value) {
+  _internal_set_height(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.height)
+}
+
+// uint32 start_width = 3;
+inline void DensityCaption::clear_start_width() {
+  _impl_.start_width_ = 0u;
+}
+inline uint32_t DensityCaption::_internal_start_width() const {
+  return _impl_.start_width_;
+}
+inline uint32_t DensityCaption::start_width() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.DensityCaption.start_width)
+  return _internal_start_width();
+}
+inline void DensityCaption::_internal_set_start_width(uint32_t value) {
+  
+  _impl_.start_width_ = value;
+}
+inline void DensityCaption::set_start_width(uint32_t value) {
+  _internal_set_start_width(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.start_width)
+}
+
+// uint32 end_width = 4;
+inline void DensityCaption::clear_end_width() {
+  _impl_.end_width_ = 0u;
+}
+inline uint32_t DensityCaption::_internal_end_width() const {
+  return _impl_.end_width_;
+}
+inline uint32_t DensityCaption::end_width() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.DensityCaption.end_width)
+  return _internal_end_width();
+}
+inline void DensityCaption::_internal_set_end_width(uint32_t value) {
+  
+  _impl_.end_width_ = value;
+}
+inline void DensityCaption::set_end_width(uint32_t value) {
+  _internal_set_end_width(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.DensityCaption.end_width)
+}
+
 // -------------------------------------------------------------------
 
 // TaskRemoved
@@ -57612,6 +58630,134 @@ inline void SetTaskFullScreen::_internal_set_in_window(bool value) {
 inline void SetTaskFullScreen::set_in_window(bool value) {
   _internal_set_in_window(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskFullScreen.in_window)
+}
+
+// -------------------------------------------------------------------
+
+// SetTaskReturnSize
+
+// int32 task_id = 1;
+inline void SetTaskReturnSize::clear_task_id() {
+  _impl_.task_id_ = 0;
+}
+inline int32_t SetTaskReturnSize::_internal_task_id() const {
+  return _impl_.task_id_;
+}
+inline int32_t SetTaskReturnSize::task_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskReturnSize.task_id)
+  return _internal_task_id();
+}
+inline void SetTaskReturnSize::_internal_set_task_id(int32_t value) {
+  
+  _impl_.task_id_ = value;
+}
+inline void SetTaskReturnSize::set_task_id(int32_t value) {
+  _internal_set_task_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskReturnSize.task_id)
+}
+
+// uint32 width = 2;
+inline void SetTaskReturnSize::clear_width() {
+  _impl_.width_ = 0u;
+}
+inline uint32_t SetTaskReturnSize::_internal_width() const {
+  return _impl_.width_;
+}
+inline uint32_t SetTaskReturnSize::width() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskReturnSize.width)
+  return _internal_width();
+}
+inline void SetTaskReturnSize::_internal_set_width(uint32_t value) {
+  
+  _impl_.width_ = value;
+}
+inline void SetTaskReturnSize::set_width(uint32_t value) {
+  _internal_set_width(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskReturnSize.width)
+}
+
+// uint32 height = 3;
+inline void SetTaskReturnSize::clear_height() {
+  _impl_.height_ = 0u;
+}
+inline uint32_t SetTaskReturnSize::_internal_height() const {
+  return _impl_.height_;
+}
+inline uint32_t SetTaskReturnSize::height() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskReturnSize.height)
+  return _internal_height();
+}
+inline void SetTaskReturnSize::_internal_set_height(uint32_t value) {
+  
+  _impl_.height_ = value;
+}
+inline void SetTaskReturnSize::set_height(uint32_t value) {
+  _internal_set_height(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskReturnSize.height)
+}
+
+// -------------------------------------------------------------------
+
+// SetTaskTurnSize
+
+// int32 task_id = 1;
+inline void SetTaskTurnSize::clear_task_id() {
+  _impl_.task_id_ = 0;
+}
+inline int32_t SetTaskTurnSize::_internal_task_id() const {
+  return _impl_.task_id_;
+}
+inline int32_t SetTaskTurnSize::task_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskTurnSize.task_id)
+  return _internal_task_id();
+}
+inline void SetTaskTurnSize::_internal_set_task_id(int32_t value) {
+  
+  _impl_.task_id_ = value;
+}
+inline void SetTaskTurnSize::set_task_id(int32_t value) {
+  _internal_set_task_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskTurnSize.task_id)
+}
+
+// uint32 width = 2;
+inline void SetTaskTurnSize::clear_width() {
+  _impl_.width_ = 0u;
+}
+inline uint32_t SetTaskTurnSize::_internal_width() const {
+  return _impl_.width_;
+}
+inline uint32_t SetTaskTurnSize::width() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskTurnSize.width)
+  return _internal_width();
+}
+inline void SetTaskTurnSize::_internal_set_width(uint32_t value) {
+  
+  _impl_.width_ = value;
+}
+inline void SetTaskTurnSize::set_width(uint32_t value) {
+  _internal_set_width(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskTurnSize.width)
+}
+
+// uint32 height = 3;
+inline void SetTaskTurnSize::clear_height() {
+  _impl_.height_ = 0u;
+}
+inline uint32_t SetTaskTurnSize::_internal_height() const {
+  return _impl_.height_;
+}
+inline uint32_t SetTaskTurnSize::height() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.SetTaskTurnSize.height)
+  return _internal_height();
+}
+inline void SetTaskTurnSize::_internal_set_height(uint32_t value) {
+  
+  _impl_.height_ = value;
+}
+inline void SetTaskTurnSize::set_height(uint32_t value) {
+  _internal_set_height(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.SetTaskTurnSize.height)
 }
 
 // -------------------------------------------------------------------
@@ -99644,6 +100790,154 @@ inline ::dsa::control::v1::SetTaskFullScreen* Envelope::mutable_set_task_full_sc
   return _msg;
 }
 
+// .dsa.control.v1.SetTaskReturnSize set_task_return_size = 834;
+inline bool Envelope::_internal_has_set_task_return_size() const {
+  return body_case() == kSetTaskReturnSize;
+}
+inline bool Envelope::has_set_task_return_size() const {
+  return _internal_has_set_task_return_size();
+}
+inline void Envelope::set_has_set_task_return_size() {
+  _impl_._oneof_case_[0] = kSetTaskReturnSize;
+}
+inline void Envelope::clear_set_task_return_size() {
+  if (_internal_has_set_task_return_size()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.set_task_return_size_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::SetTaskReturnSize* Envelope::release_set_task_return_size() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.set_task_return_size)
+  if (_internal_has_set_task_return_size()) {
+    clear_has_body();
+    ::dsa::control::v1::SetTaskReturnSize* temp = _impl_.body_.set_task_return_size_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.set_task_return_size_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::SetTaskReturnSize& Envelope::_internal_set_task_return_size() const {
+  return _internal_has_set_task_return_size()
+      ? *_impl_.body_.set_task_return_size_
+      : reinterpret_cast< ::dsa::control::v1::SetTaskReturnSize&>(::dsa::control::v1::_SetTaskReturnSize_default_instance_);
+}
+inline const ::dsa::control::v1::SetTaskReturnSize& Envelope::set_task_return_size() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.set_task_return_size)
+  return _internal_set_task_return_size();
+}
+inline ::dsa::control::v1::SetTaskReturnSize* Envelope::unsafe_arena_release_set_task_return_size() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.set_task_return_size)
+  if (_internal_has_set_task_return_size()) {
+    clear_has_body();
+    ::dsa::control::v1::SetTaskReturnSize* temp = _impl_.body_.set_task_return_size_;
+    _impl_.body_.set_task_return_size_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_set_task_return_size(::dsa::control::v1::SetTaskReturnSize* set_task_return_size) {
+  clear_body();
+  if (set_task_return_size) {
+    set_has_set_task_return_size();
+    _impl_.body_.set_task_return_size_ = set_task_return_size;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.set_task_return_size)
+}
+inline ::dsa::control::v1::SetTaskReturnSize* Envelope::_internal_mutable_set_task_return_size() {
+  if (!_internal_has_set_task_return_size()) {
+    clear_body();
+    set_has_set_task_return_size();
+    _impl_.body_.set_task_return_size_ = CreateMaybeMessage< ::dsa::control::v1::SetTaskReturnSize >(GetArenaForAllocation());
+  }
+  return _impl_.body_.set_task_return_size_;
+}
+inline ::dsa::control::v1::SetTaskReturnSize* Envelope::mutable_set_task_return_size() {
+  ::dsa::control::v1::SetTaskReturnSize* _msg = _internal_mutable_set_task_return_size();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.set_task_return_size)
+  return _msg;
+}
+
+// .dsa.control.v1.SetTaskTurnSize set_task_turn_size = 835;
+inline bool Envelope::_internal_has_set_task_turn_size() const {
+  return body_case() == kSetTaskTurnSize;
+}
+inline bool Envelope::has_set_task_turn_size() const {
+  return _internal_has_set_task_turn_size();
+}
+inline void Envelope::set_has_set_task_turn_size() {
+  _impl_._oneof_case_[0] = kSetTaskTurnSize;
+}
+inline void Envelope::clear_set_task_turn_size() {
+  if (_internal_has_set_task_turn_size()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.set_task_turn_size_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::SetTaskTurnSize* Envelope::release_set_task_turn_size() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.set_task_turn_size)
+  if (_internal_has_set_task_turn_size()) {
+    clear_has_body();
+    ::dsa::control::v1::SetTaskTurnSize* temp = _impl_.body_.set_task_turn_size_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.set_task_turn_size_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::SetTaskTurnSize& Envelope::_internal_set_task_turn_size() const {
+  return _internal_has_set_task_turn_size()
+      ? *_impl_.body_.set_task_turn_size_
+      : reinterpret_cast< ::dsa::control::v1::SetTaskTurnSize&>(::dsa::control::v1::_SetTaskTurnSize_default_instance_);
+}
+inline const ::dsa::control::v1::SetTaskTurnSize& Envelope::set_task_turn_size() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.set_task_turn_size)
+  return _internal_set_task_turn_size();
+}
+inline ::dsa::control::v1::SetTaskTurnSize* Envelope::unsafe_arena_release_set_task_turn_size() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.set_task_turn_size)
+  if (_internal_has_set_task_turn_size()) {
+    clear_has_body();
+    ::dsa::control::v1::SetTaskTurnSize* temp = _impl_.body_.set_task_turn_size_;
+    _impl_.body_.set_task_turn_size_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_set_task_turn_size(::dsa::control::v1::SetTaskTurnSize* set_task_turn_size) {
+  clear_body();
+  if (set_task_turn_size) {
+    set_has_set_task_turn_size();
+    _impl_.body_.set_task_turn_size_ = set_task_turn_size;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.set_task_turn_size)
+}
+inline ::dsa::control::v1::SetTaskTurnSize* Envelope::_internal_mutable_set_task_turn_size() {
+  if (!_internal_has_set_task_turn_size()) {
+    clear_body();
+    set_has_set_task_turn_size();
+    _impl_.body_.set_task_turn_size_ = CreateMaybeMessage< ::dsa::control::v1::SetTaskTurnSize >(GetArenaForAllocation());
+  }
+  return _impl_.body_.set_task_turn_size_;
+}
+inline ::dsa::control::v1::SetTaskTurnSize* Envelope::mutable_set_task_turn_size() {
+  ::dsa::control::v1::SetTaskTurnSize* _msg = _internal_mutable_set_task_turn_size();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.set_task_turn_size)
+  return _msg;
+}
+
 // .dsa.control.v1.SystemSettings system_settings = 340;
 inline bool Envelope::_internal_has_system_settings() const {
   return body_case() == kSystemSettings;
@@ -104084,6 +105378,80 @@ inline ::dsa::control::v1::CaptionCompat* Envelope::mutable_caption_compat() {
   return _msg;
 }
 
+// .dsa.control.v1.CaptionGeometry caption_geometry = 716;
+inline bool Envelope::_internal_has_caption_geometry() const {
+  return body_case() == kCaptionGeometry;
+}
+inline bool Envelope::has_caption_geometry() const {
+  return _internal_has_caption_geometry();
+}
+inline void Envelope::set_has_caption_geometry() {
+  _impl_._oneof_case_[0] = kCaptionGeometry;
+}
+inline void Envelope::clear_caption_geometry() {
+  if (_internal_has_caption_geometry()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.caption_geometry_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::CaptionGeometry* Envelope::release_caption_geometry() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.caption_geometry)
+  if (_internal_has_caption_geometry()) {
+    clear_has_body();
+    ::dsa::control::v1::CaptionGeometry* temp = _impl_.body_.caption_geometry_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.caption_geometry_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::CaptionGeometry& Envelope::_internal_caption_geometry() const {
+  return _internal_has_caption_geometry()
+      ? *_impl_.body_.caption_geometry_
+      : reinterpret_cast< ::dsa::control::v1::CaptionGeometry&>(::dsa::control::v1::_CaptionGeometry_default_instance_);
+}
+inline const ::dsa::control::v1::CaptionGeometry& Envelope::caption_geometry() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.caption_geometry)
+  return _internal_caption_geometry();
+}
+inline ::dsa::control::v1::CaptionGeometry* Envelope::unsafe_arena_release_caption_geometry() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.caption_geometry)
+  if (_internal_has_caption_geometry()) {
+    clear_has_body();
+    ::dsa::control::v1::CaptionGeometry* temp = _impl_.body_.caption_geometry_;
+    _impl_.body_.caption_geometry_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_caption_geometry(::dsa::control::v1::CaptionGeometry* caption_geometry) {
+  clear_body();
+  if (caption_geometry) {
+    set_has_caption_geometry();
+    _impl_.body_.caption_geometry_ = caption_geometry;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.caption_geometry)
+}
+inline ::dsa::control::v1::CaptionGeometry* Envelope::_internal_mutable_caption_geometry() {
+  if (!_internal_has_caption_geometry()) {
+    clear_body();
+    set_has_caption_geometry();
+    _impl_.body_.caption_geometry_ = CreateMaybeMessage< ::dsa::control::v1::CaptionGeometry >(GetArenaForAllocation());
+  }
+  return _impl_.body_.caption_geometry_;
+}
+inline ::dsa::control::v1::CaptionGeometry* Envelope::mutable_caption_geometry() {
+  ::dsa::control::v1::CaptionGeometry* _msg = _internal_mutable_caption_geometry();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.caption_geometry)
+  return _msg;
+}
+
 // .dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;
 inline bool Envelope::_internal_has_get_widget_previews() const {
   return body_case() == kGetWidgetPreviews;
@@ -106760,6 +108128,14 @@ inline Envelope::BodyCase Envelope::body_case() const {
 #ifdef __GNUC__
   #pragma GCC diagnostic pop
 #endif  // __GNUC__
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
 // -------------------------------------------------------------------
 
 // -------------------------------------------------------------------

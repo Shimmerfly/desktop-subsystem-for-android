@@ -108,7 +108,26 @@ static void nfr1_a_large_grant_is_named_with_its_age() {
     EXPECT(dsa::ageText(2000000, 1000000) == "1.0");
 }
 
+static void pr7_gpu_only_memory_is_listed_as_the_type_the_guest_asked_for() {
+    // The device-only type is backed by Arc's device-local host-visible coherent cached type.
+    const uint32_t backing = dsa::kTypeDeviceLocal | dsa::kTypeHostVisible |
+                             dsa::kTypeHostCoherent | dsa::kTypeHostCached;
+    EXPECT(dsa::guestTypeFlags(backing, dsa::AllocationWhy::GpuOnly) == dsa::kTypeDeviceLocal);
+    EXPECT(dsa::memoryTypeText(dsa::guestTypeFlags(backing, dsa::AllocationWhy::GpuOnly)) ==
+           "device-local");
+    // Everything else keeps the flags of its type.
+    EXPECT(dsa::guestTypeFlags(backing, dsa::AllocationWhy::Granted) == backing);
+    EXPECT(dsa::guestTypeFlags(backing, dsa::AllocationWhy::RendererOwn) == backing);
+    dsa::AllocationRecord record;
+    record.bytes = 1 << 20;
+    record.memoryType = 0;
+    record.typeFlags = dsa::guestTypeFlags(backing, dsa::AllocationWhy::GpuOnly);
+    record.why = dsa::AllocationWhy::GpuOnly;
+    EXPECT(dsa::allocationColumns(record).find("host-visible") == std::string::npos);
+}
+
 int main() {
+    pr7_gpu_only_memory_is_listed_as_the_type_the_guest_asked_for();
     nfr1_a_large_grant_is_named_with_its_age();
     nfr1_an_allocation_without_a_note_is_the_renderers_own();
     nfr1_a_note_goes_to_the_next_allocation_only();

@@ -26,6 +26,10 @@ uv run dsa/guest/framework/test_mouse_wheel_patches.py
 uv run dsa/guest/framework/test_scrollbar_thumb_patches.py
 uv run dsa/guest/framework/test_keyboard_device_patches.py
 uv run dsa/guest/framework/test_pointer_capture_patches.py
+uv run dsa/guest/framework/test_return_size_patches.py
+uv run dsa/guest/framework/test_turn_size_patches.py
+uv run dsa/guest/framework/test_task_density_display_patches.py
+uv run dsa/guest/framework/test_caption_band_patches.py
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

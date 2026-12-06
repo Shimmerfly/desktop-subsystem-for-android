@@ -12,11 +12,16 @@
 //! }
 //! ```
 //!
-//! `image_dir` names one image folder to boot, for running by hand; `images_dir` is an
-//! update store, whose current image is booted, with `first_image` the image the installer
-//! put there and `update` where newer ones come from. Everything the user owns (their
-//! Android disk, the raw copies of the image's disks, the logs, the socket of the local API)
-//! is in their DSA folder, `data_dir` when it is set.
+//! `image_dir` names one image folder to boot, for running by hand. `images_dir` is the
+//! folder the installer put its image in (`<images_dir>/images/<version>`), with
+//! `first_image` that image and `update` where newer ones come from. The agent runs as the
+//! user and never writes `images_dir`, which is the computer's and only an administrator may
+//! change: it boots the installer's image where it is, and keeps its update store
+//! (`state.json`, and the images it downloads in `images/<version>`) in the user's DSA folder,
+//! so an update needs no password. Each user of the Mac has a store of their own and boots the
+//! same installed image until their agent downloads a newer one. Everything else the user
+//! owns (their Android disk, the raw copies of the image's disks, the logs, the socket of the
+//! local API) is in their DSA folder too, `data_dir` when it is set.
 
 use std::path::{Path, PathBuf};
 
@@ -25,9 +30,11 @@ use serde::Deserialize;
 use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
-    default_stop_timeout_secs, default_true, HostConfigError, HostConfigFile, UpdateSettings,
+    default_stop_timeout_secs, default_true, updates_config, HostConfigError, HostConfigFile,
+    UpdateSettings,
 };
 use dsa_host_core::update::policy::InstalledImage;
+use dsa_host_core::update::service::UpdatesConfig;
 
 /// The name of the configuration file.
 pub const FILE_NAME: &str = "dsa-hostd.json";
@@ -46,7 +53,9 @@ pub struct MacHostConfig {
     /// One image folder to boot, without updates.
     #[serde(default)]
     pub image_dir: Option<PathBuf>,
-    /// The update store: `<images_dir>/images/<version>`.
+    /// The folder the installer put its image in, `<images_dir>/images/<version>`, which the
+    /// agent reads and never writes. The update store is in the user's DSA folder
+    /// ([`MacHostConfig::updates_config_for`]).
     #[serde(default)]
     pub images_dir: Option<PathBuf>,
     /// The image the installer put in `images_dir`.
@@ -113,12 +122,16 @@ pub struct MacHostConfig {
     /// The folder the configuration file was read from. Not a key of the file.
     #[serde(skip)]
     pub config_dir: Option<PathBuf>,
+    /// The folder of the installer's image folders, `<images_dir>/images`. Not a key of the
+    /// file.
+    #[serde(skip)]
+    pub installed_images: Option<PathBuf>,
 }
 
 impl MacHostConfig {
     /// Parses the configuration file's contents.
     pub fn parse(json: &str) -> Result<MacHostConfig, HostConfigError> {
-        let config: MacHostConfig =
+        let mut config: MacHostConfig =
             serde_json::from_str(json).map_err(|e| HostConfigError(e.to_string()))?;
         match (&config.image_dir, &config.images_dir, &config.first_image) {
             (None, None, _) => {
@@ -142,7 +155,20 @@ impl MacHostConfig {
         if config.processors == 0 {
             return Err(HostConfigError("processors must be at least 1".into()));
         }
+        config.installed_images = config.images_dir.as_ref().map(|dir| dir.join("images"));
         Ok(config)
+    }
+
+    /// What the agent of the user whose folders are `user` opens as its update store: the
+    /// store is in the user's own DSA folder, which the agent may write without asking for a
+    /// password, and it reads the installer's image in place from `images_dir`. `None` for
+    /// the store's folder when the configuration names no `images_dir` (an image folder booted
+    /// as it is, without updates).
+    pub fn updates_config_for<'a>(&'a self, user: &'a UserFolders) -> UpdatesConfig<'a> {
+        UpdatesConfig {
+            images_dir: self.images_dir.as_ref().map(|_| user.image_store()),
+            ..updates_config(self)
+        }
     }
 
     /// The configuration file for the user whose home is `home`: theirs, else the machine's.
@@ -188,6 +214,14 @@ impl HostConfigFile for MacHostConfig {
     }
     fn first_image(&self) -> Option<&InstalledImage> {
         self.first_image.as_ref()
+    }
+    /// Every package writes the configuration anew, so its first image is the image the
+    /// package installed last: a newer one than the user's store has booted is taken up.
+    fn bundled_image(&self) -> Option<&InstalledImage> {
+        self.first_image.as_ref()
+    }
+    fn installed_images_dir(&self) -> Option<&Path> {
+        self.installed_images.as_deref()
     }
     fn update(&self) -> Option<&UpdateSettings> {
         self.update.as_ref()
@@ -246,6 +280,11 @@ pub struct UserFolders {
 }
 
 impl UserFolders {
+    /// The user's update store: `state.json`, and the images the agent downloads in
+    /// `images/<version>`.
+    pub fn image_store(&self) -> &Path {
+        &self.root
+    }
     /// The user's Android disk (raw).
     pub fn disk(&self) -> PathBuf {
         self.root.join("android.img")

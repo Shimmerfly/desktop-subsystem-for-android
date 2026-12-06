@@ -198,6 +198,8 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
     let scaled: Rc<RefCell<Vec<String>>> = Rc::default();
     // The apps DSA starts below the title bar unless the user chose otherwise.
     let below: Rc<RefCell<Vec<String>>> = Rc::default();
+    // The apps DSA lets draw in the title bar unless the user chose otherwise.
+    let contract: Rc<RefCell<Vec<String>>> = Rc::default();
     // The apps whose rows the user opened. The list is made again after every change and on
     // every search, so without this a row closed under the user each time it was read again.
     let expanded: Rc<RefCell<HashSet<String>>> = Rc::default();
@@ -218,6 +220,7 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
         let forced = forced.clone();
         let scaled = scaled.clone();
         let below = below.clone();
+        let contract = contract.clone();
         let expanded = expanded.clone();
         let (defaults, following) = (defaults.clone(), following.clone());
         *render.borrow_mut() = Some(Rc::new(move || {
@@ -254,6 +257,7 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
                     forced.get(),
                     scaled.borrow().contains(&app.package),
                     below.borrow().contains(&app.package),
+                    contract.borrow().contains(&app.package),
                     defaults.get(),
                     &following,
                     reload.clone(),
@@ -296,7 +300,7 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
         *reload.borrow_mut() = Some(Rc::new(move || {
             let (page, apps, render) = (page.clone(), apps.clone(), render.clone());
             let (windows, forced, scaled) = (windows.clone(), forced.clone(), scaled.clone());
-            let (below, defaults) = (below.clone(), defaults.clone());
+            let (below, contract, defaults) = (below.clone(), contract.clone(), defaults.clone());
             request(
                 &ctx,
                 |c| Ok((c.apps()?, c.app_window_list().unwrap_or_default())),
@@ -310,6 +314,7 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
                         forced.set(settings.system_forced_available);
                         *scaled.borrow_mut() = settings.system_scaled_by_default;
                         *below.borrow_mut() = settings.below_title_bar_by_default;
+                        *contract.borrow_mut() = settings.title_bar_contract_by_default;
                         // The rows are made again below, with these in their lists. A list
                         // that could not be read names no defaults, and the settings' stay.
                         if settings.default_fullscreen != FullScreenPlace::Default {
@@ -360,6 +365,7 @@ fn app_row(
     system_forced_available: bool,
     system_scaled_by_default: bool,
     below_title_bar_by_default: bool,
+    title_bar_contract_by_default: bool,
     defaults: (FullScreenPlace, FullScreenPlace),
     following: &FollowingRows,
     reload: Hook,
@@ -541,6 +547,47 @@ fn app_row(
     ));
     below_title_bar.row.set_tooltip_text(Some(&below_tip));
     row.add_row(&below_title_bar.row);
+    // For an app whose top bar belongs in the title bar row, such as a browser's tabs. Sent on
+    // its own too, so an app the user chose nothing for keeps following DSA's built-in list.
+    let contract_tip = tr("For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens.");
+    let title_bar_contract = {
+        let (ctx, page, package, label) = (
+            ctx.clone(),
+            page.clone(),
+            app.package.clone(),
+            app.label.clone(),
+        );
+        Switch::new(
+            &tr("Draw in the title bar"),
+            &view::first_line(&contract_tip),
+            move |on| {
+                let (page, package, ctx2) = (page.clone(), package.clone(), ctx.clone());
+                let label = label.clone();
+                request(
+                    &ctx,
+                    move |c| c.set_app_title_bar_contract(&package, on),
+                    move |r| {
+                        page.show_failure(
+                            &tr("The apps could not be read or changed"),
+                            r.as_ref().err(),
+                        );
+                        if r.is_ok() {
+                            ctx2.toast(&trf(
+                                "{0}'s windows follow the new settings from the next one that opens.",
+                                &[&label],
+                            ));
+                        }
+                    },
+                );
+            },
+        )
+    };
+    title_bar_contract.set(view::draws_in_title_bar(
+        window.as_ref(),
+        title_bar_contract_by_default,
+    ));
+    title_bar_contract.row.set_tooltip_text(Some(&contract_tip));
+    row.add_row(&title_bar_contract.row);
     let choices = view::start_size_choices();
     let size = {
         let (state, save) = (state.clone(), save.clone());

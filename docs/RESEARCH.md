@@ -4495,3 +4495,242 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 
 - DSA 결과를 긱벤치 서버에 올리지 않아, 화면에서 옮긴 값만 있다.
 - 측정은 한 번씩이다. 편차는 재지 않았다.
+
+## R69. 그래픽 공유 메모리를 쓰는 만큼 늘리고 줄이기: Windows가 허락하는 것 (PR-7, NFR-1, NFR-2)
+
+**질문.** 2026-12-06 소유자 결정(PR-7 그래픽 경로의 "메모리" 항목)은 그래픽 메모리 영역에 고정 상한을 두지 않고, 앱이 놓은 조각의 물리 페이지와 커밋을 VM이 도는 동안 호스트에 돌려주라고 한다. 그런데 R42 "측정: 섹션의 이름과 커밋"의 4에서 본 대로 페이지 파일 기반 섹션의 뷰는 `VirtualFree(MEM_DECOMMIT)`을 거절하고, 커밋은 섹션이 닫힐 때만 돌아온다. HCS `SharedMemory` 영역의 게스트 주소 범위도 VM을 만들 때 정해진다. 실행 중인 VM에 메모리를 붙이고 떼는 길이 Windows에 있는가, 있다면 무엇으로 하는가.
+
+**기준.** 문서와 소스만 읽었다(2026-12-06). 이 PC에서 빌드하거나 VM을 띄우지 않았다. 읽은 것:
+
+| 자료 | 어디서 | 본 것 |
+|---|---|---|
+| HCS 스키마 참조 `SchemaReference.md` | MicrosoftDocs/Virtualization-Documentation, `virtualization/api/hcs` | `ModifySettingRequest`(`ResourcePath`, `RequestType` Add/Remove/Update, `Settings`), `FlexibleIoDevice`(`EmulatorId`, `HostingModel`, `Configuration`, 2.1), `FlexibleIoDeviceHostingModel`(`Internal`, `External`), `VirtualMachineMemory`의 `HighMmioBaseInMB`, `HighMmioGapInMB`(2.3) |
+| HDV API 참조 `Reference/hdv/*.md` | 같은 저장소 | `HdvInitializeDeviceHost`, `HdvCreateDeviceInstance`, `HdvCreateSectionBackedMmioRange`, `HdvDestroySectionBackedMmioRange`, `HDV_PCI_DEVICE_INTERFACE`, `HdvPciDeviceGetDetails`(`ProbedBars`), `HdvPciReadInterceptedMemory` |
+| hcsshim `internal/hcs/resourcepaths/virtualmachine.go` | microsoft/hcsshim `main` | `SharedMemoryRegionResourcePath = "VirtualMachine/Devices/SharedMemory/Regions"`, `FlexibleIovResourceFormat = "VirtualMachine/Devices/FlexibleIov/%s"`. 앞의 것은 정의만 있고 저장소 어디서도 쓰지 않는다(코드 검색) |
+| WSL `src/windows/common/DeviceHostProxy.{h,cpp}` | microsoft/WSL `master` | virtio-fs, virtio-net, virtio-pmem 장치를 `FlexibleIov`(`ExternalRestricted`)로 붙이고, 장치 호스트의 `CreateSectionBackedMmioRange`, `DestroySectionBackedMmioRange` 요청을 VM 작업자의 `IVmFiovGuestMmioMappings`로 넘긴다. 장치 제거는 "best effort since not all versions of Windows support it"라고 적혀 있다 |
+| Win32 DevNotes `ivmfiovguestmmiomappings-*.md` | MicrosoftDocs/win32 | 같은 두 호출이 FlexibleIov 장치의 BAR에 섹션을 붙이고 뗀다 |
+| jlagedo/hyperv-virtiofs `docs/hotplug-spike.md`, `docs/hdv-proxy-abi.md` | GitHub, 2026-06-02 결론 | 실행 중인 VM에 `FlexibleIov` 장치를 `HcsModifyComputeSystem` Add로 더하는 것은 된다. Remove는 그 Windows 판에서 `ERROR_NOT_SUPPORTED`다. 한 VM에 장치 호스트는 하나만 등록된다(둘째는 `0xC0370030`). 게스트에서 장치는 VMBus의 가상 PCI(`hv_vmbus`, `pci-hyperv`)로 보인다 |
+| rderaison/bromure `win/gpu/spike/hdv-spike.c`, `make-doc.py`, `WINDOWS_BROWSER_PLAN.md` | GitHub | 배포되는 Windows 제품이 같은 방식을 쓴다: 문서에 `Devices.FlexibleIov.{instance}: {EmulatorId, HostingModel: "External"}`, `HcsCreateComputeSystem`과 시작 사이에 `HdvInitializeDeviceHost`(VM마다 한 번)와 `HdvCreateDeviceInstance`, 게스트는 `pci-hyperv`로 장치를 본다. `ExternalRestricted`는 Initialize가 실패하고 `Internal`은 등록된 COM 에뮬레이터를 요구한다고 적었다 |
+| windows-sys 0.61 `Win32::System::Hypervisor` | crates.io 원본 | Hdv 함수가 `vmdevicehost.dll`에 있고, `HdvMmioMappingFlagWriteable = 1`, `HdvMmioMappingFlagNone = 0`이다 |
+| DSA 커널 설정 | `dsa/kernel/dxg.config`, `build.sh` | x86_64와 arm64 빌드 모두에 `CONFIG_PCI_HYPERV=y`가 이미 있다(dxg 조각) |
+
+### 찾은 것
+
+1. 섹션의 커밋은 섹션이 닫혀야 돌아온다. R42에서 잰 대로 뷰의 `MEM_DECOMMIT`은 거절되고 `DiscardVirtualMemory`는 물리 페이지만 돌려준다. 그래서 섹션 하나를 영역으로 쓰는 한, 커밋은 그 섹션이 닫히는 VM 정지까지 최고 수위로 남는다. 커밋을 돌려주려면 조각마다 섹션이 따로 있어야 하고, 그 섹션을 VM에서 뗄 수 있어야 한다.
+2. `SharedMemory` 영역은 실행 중에 붙이거나 떼는 길이 확인되지 않는다. 스키마에 Add/Remove가 있고 hcsshim에 경로 상수가 있지만 그 경로를 쓰는 코드가 공개된 어디에도 없다. R42 1의 3에 적은 LookingGlass 실험은 실행 중인 VM에 영역 더하기가 `0x80070032`(ERROR_NOT_SUPPORTED)로 실패했다. 이 길은 쓰지 않는다.
+3. 실행 중에 섹션을 붙이고 떼는 공개 API가 있다. HDV의 `HdvCreateSectionBackedMmioRange(장치, BAR, BAR 안 페이지 위치, 페이지 수, 쓰기 허용 여부, 섹션 핸들, 섹션 안 위치)`와 `HdvDestroySectionBackedMmioRange(장치, BAR, 페이지 위치)`다. 문서는 "Maps a section into device MMIO space, so that accesses to those addresses are backed by the section"이라고 적는다. WSL이 virtio-fs의 DAX 창과 virtio-pmem을 바로 이것으로 한다. 섹션이 붙지 않은 BAR 부분에 게스트가 닿으면 장치의 `ReadInterceptedMemory`, `WriteInterceptedMemory` 콜백으로 온다. 곧 커밋되지 않은 페이지가 게스트에 보이는 일이 없다.
+4. 장치는 VM을 만들 때 문서에 넣고, 서비스가 장치 호스트가 된다. `Devices.FlexibleIov`에 `{EmulatorId, HostingModel: "External"}`을 두고, `HcsCreateComputeSystem` 뒤 `HcsStartComputeSystem` 앞에서 `HdvInitializeDeviceHost`와 `HdvCreateDeviceInstance`를 부른다. 장치를 실행 중에 더하는 것도 되지만(hyperv-virtiofs) DSA는 그럴 까닭이 없다. 장치 하나의 BAR 안에서 조각을 붙이고 떼면 되기 때문이다. 장치 제거(Remove)가 되지 않는 판이 있다는 제약도 이 방식에는 걸리지 않는다.
+5. BAR의 크기는 장치가 `GetDetails`의 `ProbedBars`로 알리고, 게스트의 `pci-hyperv`가 VMBus의 높은 MMIO 창에서 그 크기에 맞춘 자리를 고른다. 그래서 VM 문서의 `HighMmioGapInMB`가 BAR를 담을 만큼 커야 한다. BAR는 주소 공간일 뿐이라 크게 잡아도 메모리를 쓰지 않는다. 다만 게스트 물리 주소 폭 안에 들어야 하므로 크기는 호스트의 물리 메모리를 올린 2의 거듭제곱으로 잡는다(39비트 주소 CPU에서도 64 GiB 호스트가 128 GiB 창과 MMIO 여유로 512 GiB 안에 든다).
+
+### 결정과 구현
+
+조각마다 섹션 하나를 만들고, HDV PCI 장치의 데이터 BAR에 실행 중에 붙였다 뗀다. 공유 메모리 영역(`Devices.SharedMemory`)은 그래픽 메모리에 더는 쓰지 않는다(동영상과 인쇄는 그대로다).
+
+- 장치(`dsa/host/platform/windows/src/graphics_device.rs`). 서비스가 HDV로 PCI 장치 하나를 흉내 낸다(VID `0x1af4`, DID `0x10fd`, 서브시스템 `0x1af4:0x4447`, virtio의 어느 범위에도 들지 않는다). BAR 0은 허가 표(게스트 읽기 전용), BAR 2는 확인 칸, BAR 4는 데이터 창이다. 셋 다 64비트 BAR이고 창은 프리페치 가능이다. 표와 확인 칸의 BAR는 아래 단위가 가장 많이 늘었을 때를 담는 크기다(32 GiB 창이면 64 MiB와 8 MiB). 설정 공간 흉내(크기 알아내기, 주소 쓰기)는 플랫폼 중립이라 `dsa_host_core::graphics_memory::ConfigSpace`에 두었다. VM이 시작되면 표의 첫 단위 섹션을 BAR 0과 2의 앞에 붙인다. 그 전에 게스트가 닿으면 콜백이 서비스의 같은 섹션 뷰에서 읽고 쓴다.
+- 장치가 거절될 때. 장치는 VM 문서에 있으므로 HCS가 VM을 만들 때, 서비스가 장치 호스트가 될 때(`HdvInitializeDeviceHost`, `HdvCreateDeviceInstance`), VM이 시작할 때 거절될 수 있다. 셋 다 호출의 결과로 알 수 있으므로, 같은 시작이 곧바로 장치만 빼고 다시 VM을 만든다(`StartAttempt::WithoutGraphicsDevice`). 인쇄 영역 같은 공유 메모리 영역은 그대로 둔다. 그 부팅의 호스트 가시 메모리는 복사 경로로 가고, 실패한 시작으로 기록되지 않는다. 까닭은 서비스 로그와 `ListGraphicsMemory`의 답(`GraphicsMemoryPieces.unavailable`), 창이 없어 거절된 `GrowGraphicsMemory`의 `detail`에 남는다. `vmdevicehost.dll`을 읽지 못하는 Windows에서는 문서에 장치를 처음부터 넣지 않는다.
+- 창의 크기(`dsa_host_core::graphics_memory::data_window`). `graphics_shared_memory_mb`가 없으면 상한이 없고 창은 호스트 물리 메모리를 올린 2의 거듭제곱이다. 값이 있으면 그 값이 상한이고 창은 그 상한을 담는 2의 거듭제곱이다. 0이면 끈다. 창은 주소 공간이라 메모리를 쓰지 않는다. 그래서 호스트에 메모리가 있는 동안은 창이 차서 복사 경로로 가는 일이 없다. 창이 차는 것은 할당된 그래픽 메모리가 이미 호스트 물리 메모리만큼일 때뿐이다.
+- 조각(`GraphicsPieces`, 로컬 API의 `GrowGraphicsMemory`, `ShrinkGraphicsMemory`, `ListGraphicsMemory`). 렌더러는 할당마다 창의 빈 범위와 허가 표의 빈 칸을 고르고 서비스에 그 범위를 청한다. 서비스는 `Global\DSA-GraphicsPiece-<SID>-<부팅 id>-<위치>` 섹션을 `SEC_COMMIT`으로 만들고(커밋 한도에 닿으면 실패하고, 그 할당은 복사 경로로 간다), 데이터 BAR의 그 위치에 붙인다. 렌더러는 같은 섹션을 이름으로 열어 창 예약(`VirtualAlloc2`의 자리 표시)의 같은 위치에 매핑하고(`MapViewOfFile3`, `MEM_REPLACE_PLACEHOLDER`), Vulkan으로 들인 뒤 허가 표에 열쇠를 마지막으로 쓴다. 게스트가 놓았다는 확인을 본 뒤 렌더러는 뷰를 풀고(`UnmapViewOfFile2`, 자리 표시는 남긴다) 서비스에 떼라고 한다. 서비스가 BAR에서 떼고 핸들을 닫으면 마지막 참조가 없어져 Windows가 그 섹션의 페이지와 커밋을 모두 돌려받는다. 새 할당은 늘 새 섹션을 받으므로 0으로 채우는 일(스크럽)도 없어졌다.
+- 허가 표의 모양(`DSAGRNT3`). 창이 호스트 메모리만큼 크므로 64 KiB마다 칸을 미리 두면 표가 수십 MiB가 되고 그만큼 커밋을 늘 쥔다. 그래서 칸을 허가마다 두고, 표와 확인 칸을 조각처럼 쓰는 만큼 늘리고 줄인다. 칸마다 64바이트(열쇠, 창 안 위치, 길이, 순번, 주인)이고 확인 칸은 칸마다 8바이트다. 칸 n은 표의 (n + 1) × 64, 확인 칸은 (n + 1) × 8에 있어서(첫 자리는 머리와 쓰지 않는 확인 칸) 칸과 그 확인 칸이 늘 같은 단위에 든다. 단위는 8192칸이고 섹션 하나(표 부분 512 KiB, 확인 칸 부분 64 KiB)다. 첫 단위는 머리를 담고 부팅 내내 있다. 렌더러는 모든 칸이 쓰이고 있을 때 다음 단위를 서비스에 청하고(`GrowGraphicsTable`), 마지막 단위의 칸이 하나도 쓰이지 않으면 머리의 칸 수를 먼저 줄인 뒤 그 단위를 돌려준다(`ShrinkGraphicsTable`). 빈 칸은 가장 낮은 것부터 주므로 마지막 단위부터 빈다. 표가 가장 많이 늘 수 있는 단위 수는 창의 64 KiB마다 허가 하나를 담는 만큼이다(`table_units_max`: 창 ÷ 64 KiB ÷ 8192 + 1). 커널은 묶을 때 머리가 센 칸까지만 열쇠로 찾고 위치와 길이를 맞춰 본다.
+- 커널(`dsa-shared-memory.patch`의 `dsa_graphics_memory.c`). 위 PCI 장치에 묶이는 드라이버를 더했다. 장치가 나타나는 것이 사건이고, init의 매개변수도 제어 채널의 알림도 기다리지 않는다. 창 전체를 `memremap`하지 않는다(호스트 메모리만큼 큰 창의 페이지 표가 수십 MiB가 된다). 묶은 허가의 범위만 묶여 있는 동안 write-back으로 매핑해 그 페이지의 메모리 형식을 정한다. 표도 통째로 매핑하지 않는다. 묶을 때 찾기가 닿은 단위만 매핑하고, 머리의 칸 수가 담지 않는 단위는 그때 푼다. 묶인 칸은 표만 한 비트맵 대신 xarray에 칸마다 둔다. 고정 영역을 매개변수로 알리는 길은 다른 호스트를 위해 남겼다(확인 칸은 그 영역의 앞 128 KiB, 두 단위). 두 아키텍처 모두 `android.config`에 `CONFIG_PCI_HYPERV=y`를 두었다.
+- 사건. 늘리는 것은 할당이고, 줄이는 것은 게스트의 놓음(확인 칸과 #1220의 놓음 알림), 프로세스 끝, 렌더러 다시 시작이다. 렌더러가 다시 시작하면 서비스에 조각 목록을 묻고, 게스트가 쥐지 않은 조각과 어느 허가에도 속하지 않은 조각을 바로 돌려준다. 타이머, 주기적 확인, 고정 지연은 없다. Android가 Doze여도 아무것도 깨지 않는다.
+
+### 기대(재지 않았다)와 확인하지 못한 것
+
+| 기대 | 근거 |
+|---|---|
+| 앱을 닫은 뒤 렌더러의 커밋과 작업 집합, `vmmem`의 상주가 앱을 열기 전 수준으로 돌아온다 | 조각의 섹션이 닫히면 커밋과 페이지가 함께 돌아온다(위 1, 3) |
+| 4090x2300 창의 3DMark Wild Life에서 "공유 메모리가 찼다"는 줄이 없다 | 창이 호스트 메모리만큼 크다 |
+| 할당마다 서비스 왕복 하나가 더 든다(수백 마이크로초), 8192칸을 넘을 때마다 하나 더 | 앱의 호스트 가시 할당(`vkAllocateMemory`)과 준비 허가는 프레임마다가 아니다 |
+
+- DSA의 VM(`LinuxKernelDirect`, 스키마 2.3)에서 `FlexibleIov` + `External` 장치와 `HdvInitializeDeviceHost`가 받아들여지는지: 공개된 성공은 bromure(Linux 게스트, HCS)와 WSL(`ExternalRestricted`)이다. 거절되면 같은 시작이 장치 없이 곧바로 이어지고 그 부팅은 복사 경로로 간다(위 "장치가 거절될 때"). 소유자 PC에서 확인해야 한다.
+- 섹션으로 받친 BAR를 게스트가 write-back으로 매핑할 때 SLAT 매핑의 속도(복사 대역폭)와, `pci-hyperv`가 64비트 프리페치 BAR를 높은 MMIO 창에 놓는지. 실기에서 잰다.
+- `HdvDestroySectionBackedMmioRange` 뒤 VM 작업자가 섹션의 참조를 바로 놓는지(놓지 않으면 커밋이 VM 정지까지 남는다). WSL의 DAX 창이 같은 호출로 창을 갈아 끼우므로 놓는다고 보지만 재지 않았다. 소유자 PC에서 앱을 닫기 전후의 시스템 커밋(`GetPerformanceInfo`)으로 확인한다.
+- ARM64 Windows에서 HDV PCI 장치가 되는지는 알려진 것이 없다. 안 되면 같은 시작이 장치 없이 이어지고 그 부팅은 복사 경로로 간다.
+
+### 허가 칸 수: 고정 16383칸에 닿을 수 있었는가
+
+첫 구현은 칸을 16383개로 고정했다. 닿을 수 있는지 코드로 확인했다(2026-12-06).
+
+- 허가 하나는 앱의 호스트 가시 `vkAllocateMemory` 하나다. 게스트 Mesa 패치(`guest/mesa/0015`)는 직접 매핑을 쓰지 않는 경로에서 할당마다 `mapSharedMemory`로 허가를 하나 받는다. 16 MiB 덩어리로 나눠 주는 것은 직접 매핑 경로(`CoherentMemory`)뿐이고, DSA는 그 경로를 쓰지 않는다. 가장 작은 허가는 64 KiB 한 알이다.
+- 한 장치가 쥘 수 있는 할당 수는 `maxMemoryAllocationCount`이고, Vulkan 명세는 그 최솟값을 4096으로 정한다. 이 한도는 장치마다, 곧 게스트 프로세스마다 따로다. 최솟값만 주는 드라이버에서도 앱 넷이 작은 할당을 다 쓰면 16384개로 고정 칸을 넘는다. gralloc 준비 허가는 장치마다 하나씩 더해진다.
+- 그래서 닿을 수 있다. 칸 수를 고정하지 않고 위의 단위로 늘리고 줄인다. 64 KiB 허가 16383개는 1 GiB여서, 고정 칸은 호스트에 메모리가 넉넉한데도 복사 경로로 보낼 수 있었다. 지금 표는 창이 담을 수 있는 가장 많은 허가(창 ÷ 64 KiB)까지 늘 수 있으므로 창보다 먼저 차지 않는다.
+
+## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
+
+2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1, Samsung Galaxy Book, Intel Arc 내장 GPU, 32 GiB)에서 Firefox가 YouTube를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 33번째 프레임에 머물렀다. 자료는 `.scratch/firefox-pipeline/`(Firefox GPU 프로세스 logcat, 게스트 그래픽 logcat, 창 관리자 로그의 렌더러 줄, SurfaceFlinger 덤프)이다.
+
+### 본 것
+
+- Firefox GPU 프로세스(pid 11610)의 WebRender Renderer 스레드(tid 11644)가 02:39:50부터 20초마다 한 번씩 ANGLE의 `vk_cache_utils.cpp` `createPipeline:8302`에서 `Internal Vulkan error (-3)`을 남겼다. 그 줄은 AOSP `external/angle` `android17-release`의 `GraphicsPipelineCache::createPipeline` 안 `ANGLE_VK_TRY(context, desc.initializePipeline(...))`이다(`android16-qpr2-release`에서는 8263행이라 Android 17 빌드와 맞는다).
+- 실패마다 ANGLE이 메모리 표를 찍었다. 실패 사이에 그 프로세스의 할당은 계속 성공했다. 02:41:10에 `RenderBufferStorageImage` 4개가 02:41:30에 5개가 되었고, `TextureImage`는 70개와 67개 사이를 오갔다.
+- 실패는 창을 바꾸자 Firefox를 다시 시작하지 않고 멈췄다. 마지막 실패는 02:59:32.945다. 소유자가 02:59:44에 창을 1949x1261에서 889x1261로 줄였고, 02:59:51에 보조 모니터(2560x1440, 120 dpi, 120 Hz)에서 주 모니터(2880x1800, 192 dpi, 60 Hz)로 옮겼다. 그 뒤 실패가 없었고 SurfaceView는 33번째에서 1151번째 프레임으로 갔다. 실패하는 동안 작업은 게스트 픽셀로 3085x2000이었고, SurfaceView의 버퍼는 3085x1939, 호스트의 창 텍스처는 3328x2048이었다.
+- 같은 시간 게스트 디코더는 3840x2160 AV1을 디코딩했다(02:54 이후 로그). 창이 3085 픽셀 너비일 때 YouTube가 2160p를 골랐다.
+- 렌더러 로그에는 실패의 줄이 없었다. 렌더러의 "GPU shared"는 02:14의 21.7 GB에서 02:55의 30.1 GB로 늘었다.
+
+### 파이프라인의 입력 가운데 창 크기에 따르는 것 (소스를 읽은 것)
+
+- ANGLE `android17-release`의 `GraphicsPipelineDesc::initializePipeline`(3467-3668행)이 채우는 `VkGraphicsPipelineCreateInfo`에는 창 크기가 들어가지 않는다. 뷰포트와 시저는 언제나 동적 상태다(4072-4079행). 특수화 상수는 `Dither` 하나뿐이고(`ShaderLang.h` 1013-1019행) 4444, 5551, 565 첨부에서만 0이 아니다. 화면 회전은 드라이버 유니폼으로 가고 파이프라인 키가 아니다. 렌더 패스(또는 동적 렌더링)는 형식과 샘플 수만 담는다.
+- 창 표면의 크기가 바뀌면 `WindowSurfaceVk`는 `recreateSwapchain`(`SurfaceVk.cpp` 1613-1650행)으로 스왑체인 이미지와 깊이 및 MSAA 이미지만 다시 만든다. 파이프라인, 렌더 패스 캐시, 파이프라인 캐시는 그대로다.
+- Firefox 161.0.1의 `RenderCompositorEGL::Resume`(195-255행)은 표면이 바뀌면 `EGLSurface`만 없애고 새로 만든다. GL 컨텍스트와 WebRender `Renderer`는 그대로다.
+- 호스트에서 창의 표시 경로(창 텍스처, 모니터의 주사율)는 렌더러 자신의 장치에서 돈다. 게스트 장치의 `vkCreateGraphicsPipelines`와 함께 쓰는 것은 같은 프로세스의 드라이버뿐이다.
+- 그래서 창의 크기와 모니터는 파이프라인의 입력을 바꾸지 않는다. 바꾸는 것은 앱이 그리는 내용(YouTube가 고르는 영상 해상도, 창 크기의 렌더 타깃)과, 이 프로세스가 드라이버에 쥐게 하는 GPU 메모리의 양이다.
+- ANGLE은 거절된 파이프라인을 기억하지 않는다. 실패하면 `DIRTY_BIT_PIPELINE_DESC`가 남아 다음 그리기가 다시 만든다. 오류 줄은 거르지 않으므로 줄 하나가 `vkCreateGraphicsPipelines` 하나다. 그래서 20초에 한 줄은 그 그리기가 20초에 한 번만 있었다는 뜻이다. ANGLE, Android `libvulkan`, Firefox에서 20초 주기의 상수는 찾지 못했다(펜스 대기와 이미지 획득은 시간 제한 없음, 파이프라인 캐시 동기화는 60프레임마다, Firefox의 20초 상수는 GPU 프로세스를 끝내는 IPC 시간 제한뿐).
+
+### 결과가 어디서 오는가
+
+- gfxstream `d047a57228332d995d36600792fa9ccc26cf8ae6`의 `on_vkCreateGraphicsPipelines`(`VkDecoderGlobalState.cpp` 4222행)는 드라이버의 결과를 로그 없이 그대로 돌려준다. 게스트 Mesa(`224e91e39836d3ca31f80df2e0379e55c70574f8`)는 이 값을 만들지 않는다. 렌더러의 감싸개가 장치 항목이 없을 때 내던 같은 값은 표가 채워질 때마다 항목이 생기므로 타지 않는다. 그래서 결과는 호스트 드라이버의 것이다.
+- 같은 장치의 메모리 할당이 실패 사이에 성공했으므로, 드라이버가 거절한 것은 일반 메모리가 아니라 새 파이프라인을 만드는 데 드는 그 장치나 그 프로세스의 드라이버 자원이다. 창을 줄이고 옮긴 뒤 실패가 멈춘 것은 두 가지로 설명된다. 하나는 그 자원이 드라이버가 이 프로세스에 세는 GPU 메모리에 묶여 있고, 큰 창의 버퍼와 4K 영상이 줄면서 자리가 난 것이다. 다른 하나는 거절된 파이프라인이 큰 창에서만 그리던 내용의 것이어서, 창이 바뀐 뒤 그 파이프라인을 청하지 않게 된 것이다. 코드와 이 로그로는 둘을 가르지 못한다. 드라이버는 거절의 까닭을 결과 값 밖에 알리지 않고, 이 로그에는 장치의 파이프라인 수도 드라이버의 메모리 예산도 없다.
+
+### 렌더러의 "GPU shared"
+
+- 이 값은 창 관리자가 PDH로 읽는 `\GPU Process Memory(*)\Shared Usage`를 프로세스의 모든 인스턴스(어댑터와 물리 GPU마다)에 걸쳐 더한 것이다(`compositor/gpu_counters.rs`). 비디오 메모리 관리자가 그 프로세스의 GPU 장치가 시스템 메모리 세그먼트에 둔 할당의 크기를 센다. 공유 텍스처와 가져온 메모리처럼 다른 곳에서 이미 커밋된 페이지도 그 할당의 크기로 센다.
+- 커밋이 아니다. 30.1 GB는 드라이버가 알리는 힙(17.96 GiB)보다 크고, 이 PC의 메모리(32 GiB, 가용 2-3 GiB로 "short"가 잦음)로는 둘 수 없다. 같은 시각 렌더러의 비공개 커밋은 568에서 1366 MiB 사이를 오르내렸고 02:55에 921 MiB였다. 창 관리자의 비공개 커밋은 119에서 271 MiB였다. 렌더러가 스스로 센 할당(GPU 전용과 가져온 것)은 02:21의 2.6 GB가 가장 컸고 02:55에는 1.26 GB였다. "GPU shared"만 줄지 않고 늘었다.
+- 렌더러의 코드에서 놓지 않고 쌓이는 것은 찾지 못했다. 창 텍스처는 새것이 오면 옛것의 Vulkan 객체와 NT 핸들을 닫는다(`dsa_gfx_display.cpp`의 `destroy_target`, `renderer/process.rs`의 `HeldTargets::keeping(1)`). 손님 장치의 할당은 감싸개가 세고, 장치가 없어지면 함께 지운다. 영상 디코더는 창 관리자 안에서 돈다. 렌더러가 세지 않는 것은 드라이버가 장치, 파이프라인, 셰이더 바이너리에 쓰는 메모리다. 드라이버 자신의 예산과 사용량(`VK_EXT_memory_budget`)이 그것을 보여 준다.
+
+### 결정
+
+- 거절된 파이프라인은 앱의 파이프라인 캐시가 있었을 때 캐시 없이 한 번 더 만든다. 만들어지면 그 캐시는 그 장치의 다음 파이프라인에서 빠진다.
+- 장치 손실은 드라이버가 `VK_ERROR_DEVICE_LOST`를 줄 때만 앱에 간다. 잃은 장치는 큐와 펜스 호출에도 스스로 같은 값을 준다. 그 밖의 거절은 드라이버가 준 대로 앱에 간다. 앞 구현은 이 거절을 장치 손실로 바꿔 알렸고, 그러려고 손님 스레드가 읽는 디스패치 표의 함수 포인터를 실행 중에 고쳐 썼다(C++에서 정의되지 않은 동작). 그 길을 없앴다. 표는 gfxstream이 장치를 손님에게 넘기기 전 `wrap_device_table`에서만 쓴다.
+- 거절은 손님 프로세스마다 한 줄로 렌더러 로그에 남는다. 호출, 프로세스, 드라이버의 결과, 렌더러가 한 일, 그 장치가 쥔 파이프라인 수, 드라이버가 이 프로세스에 세는 힙 사용량과 예산이 그 줄에 있다. 예산은 그 줄을 쓸 때만 묻는다.
+- 규칙은 `dsa/graphics/include/dsa_pipeline_failure.h`에 있고, `dsa/graphics/tests/pipeline_failure_test.cpp`가 가짜 드라이버로 시험한다.
+
+### 확인하지 못한 것
+
+- 원인을 가르지 못했다(위). 다음에 같은 거절이 나오면 렌더러 로그의 한 줄에서 장치의 파이프라인 수와 드라이버의 사용량 대 예산을 본다. 사용량이 예산을 넘었으면 메모리 쪽이고, 넘지 않았는데 파이프라인이 수천이면 장치의 파이프라인 자원 쪽이다.
+- 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다.
+- 20초 주기의 원인을 코드에서 찾지 못했다.
+
+## R71. 앱 방식 태스크의 밀도가 Chromium 웹 콘텐츠에 닿지 않는 까닭 (FR-4)
+
+**질문.** 2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64, Chrome 158.0.8127.107)에서 주 모니터는 200%(262 dpi), 보조 모니터는 125%(164 dpi)다. 보조 모니터의 Chrome 태스크 구성은 `164dpi`이고 툴바 아이콘도 164 dpi 크기였지만, 모바일 YouTube의 32 CSS px 칩이 52 px(1.625배), 20 CSS px 로고가 33 px(1.65배)로 262 dpi의 배율로 그려졌다. 앱 방식(FR-4)인 앱이 태스크 밀도를 웹 콘텐츠에서 읽지 못하는 까닭은 무엇이고, 어디를 고치면 되는가.
+
+**기준.** 소스만 읽었다(2026-12-06). 이 PC에서 빌드하거나 실행하지 않았다. Chromium은 `refs/branch-heads/8127`(Chrome 158), AOSP `frameworks/base`는 `framework-lock.json`의 고정 리비전(Android 16 `45034f0`, Android 17 `94b4c16`)이다. 줄 번호는 Android 17이고, 괄호 안은 Android 16이다.
+
+### 찾은 것
+
+1. Chromium은 Android 12 이상에서 웹 콘텐츠 배율을 애플리케이션 컨텍스트로 만든 창 컨텍스트에서 읽는다. `ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java`의 `USE_CONFIGURATION`(50행, `SDK_INT >= S`)이 참이면 186행에서 `appContext.createWindowContext(display, TYPE_APPLICATION, null)`을 만들고, 196행의 `onConfigurationChanged`와 `DisplayAndroidManager.java` 83행의 `onDisplayChanged`(`updateDisplay`를 거쳐 `updateFromDisplay`, 다시 `updateFromConfiguration`)에서, 243행 `mWindowContext.getResources().getDisplayMetrics().density`를 읽어 308행 `updateCommon`으로 넘긴다. 이 값이 `ui/android/display_android_manager.cc` 142행 `set_device_scale_factor`가 되고, `WindowAndroid`의 디스플레이(`DisplayAndroid.getNonMultiDisplay`, `DisplayAndroid.java` 150행)를 거쳐 `RenderWidgetHostViewAndroid`의 `view_.GetDipScale()`로 렌더러에 간다. Android 12 전에는 `display.getRealMetrics`(339행)를 읽는다. 디스플레이 객체는 프로세스마다 디스플레이 id 하나에 하나다.
+2. 창 관리자는 창 컨텍스트에 그것이 듣는 DisplayArea의 구성을 보낸다(`WindowContextListenerController.java` 379행(379행), `mContainer.getConfiguration()`). DisplayArea의 밀도는 모든 태스크가 함께 쓰는 디스플레이 0의 262 dpi이고, 태스크의 밀도(`WindowContainerTransaction.setDensityDpi`)는 거기 닿지 않는다. 그래서 Chrome의 뷰(액티비티 리소스, 164)와 웹 콘텐츠(창 컨텍스트, 262)가 갈렸다. 프로세스 구성은 마지막에 붙은 액티비티의 구성을 따르므로(`WindowProcessController.updateActivityConfigurationListener` 1835행(1694행)) 애플리케이션 리소스는 이미 164였다.
+3. `Display.getMetrics`(2011행(1920행))와 `getRealMetrics`(2135행(2044행))는 컨텍스트 구성의 앱 경계와 최대 경계를 크기에 반영하지만, 밀도는 언제나 `DisplayInfo.getMetricsWithSize`(903행(909행))의 `logicalDensityDpi`다.
+4. 구성 변경 뒤 앱 프로세스가 `onDisplayChanged`를 보내는 길은 이미 있다. `ClientTransactionListenerController.shouldReportDisplayChange`(229행(229행))가 참이면 `DisplayManagerGlobal.handleDisplayChangeFromWindowManager`(608행(518행))가 바뀐 것이 없어도 리스너를 부른다. 그런데 판단 기준 `WindowConfiguration.areConfigurationsEqualForDisplay`(885행(885행))는 최대 경계와 회전만 보고 밀도를 보지 않는다.
+5. Android System WebView도 같은 `ui/android` 코드를 앱 프로세스 안에서 쓰므로, 앱 방식인 WebView 앱도 보조 모니터에서 같은 1.6배가 된다(코드로 본 것이고 PC에서 재지 않았다).
+
+### 결정과 구현
+
+프레임워크 패치 0021(Android 16, 17)로 앱이 밀도를 읽는 곳마다 태스크의 밀도를 준다. 정책(어느 태스크에 어떤 밀도를 주는가)은 그대로 호스트 코어에 있다. 시스템 방식 태스크는 밀도를 받지 않으므로 바뀌는 것이 없다.
+
+- 창 관리자는 앱 창 종류(`FIRST_APPLICATION_WINDOW`에서 `LAST_APPLICATION_WINDOW`)의 창 컨텍스트에, 그 프로세스가 같은 디스플레이의 액티비티를 따르면 프로세스에 마지막으로 준 밀도와 그 밀도의 dp 크기를 준다. 프로세스에 다른 밀도를 줄 때(`setLastReportedConfiguration`) 그 창 컨텍스트들에 구성을 다시 보낸다.
+- `Display.getMetrics`와 `getRealMetrics`는 디스플레이를 얻어 온 컨텍스트의 구성 밀도를 보고한다.
+- 앱 프로세스는 컨텍스트 밀도의 변화도 디스플레이 변화로 알린다. 그래서 `DisplayManager` 리스너가 클라이언트 트랜잭션마다 한 번 `onDisplayChanged`를 듣는다.
+
+남는 한계: 한 프로세스가 배율이 다른 두 모니터에 창을 띄우면 Chromium은 디스플레이 객체 하나만 가지므로, 웹 콘텐츠는 프로세스가 따르는 액티비티(마지막에 붙은 것)의 밀도를 따른다. 프로세스 구성과 애플리케이션 리소스도 이미 그렇다. 이것을 없애려면 Chromium을 고치거나 모니터마다 안드로이드 디스플레이를 따로 둬야 한다.
+
+확인할 것: Framework build와 Test의 `framework.test.sh`, 그리고 설치한 빌드에서 보조 모니터의 Chrome과 WebView 앱으로 같은 칩(32 CSS px)이 약 33 px로 보이는지 잰다.
+
+## R72. 업로드와 다시 읽기가 많은 GPU 계산이 원격 경로에서 잃는 시간: 코드로 따라간 비용 (PR-3, PR-7)
+
+**질문.** 소유자 PC(Intel Core Ultra 7 155H, Arc, 1.1.1-dev.76, Android 17)의 긱벤치 7 GPU(Vulkan)에서 DSA는 Windows의 81%였다(R68). 그림을 올리고 결과를 다시 읽는 항목(Background Blur 73%, RAW 74%, Face Tracking 75%, Horizon Detection 76%)이 가장 많이 잃고, GPU 안에서 오래 계산하는 항목(Video Filter 95%, Path Tracer 88%)은 적게 잃는다. 그림 하나를 올리고, 디스패치하고, 결과를 다시 읽는 계산 앱의 한 바퀴가 앱에서 호스트 GPU까지 어디서 시간을 쓰는지 코드로 따라가고, 근거가 서는 비용을 없앤다.
+
+**기준.** 소스만 읽었다. 이 PC에서 빌드하거나 실행하지 않았고, 설치된 DSA와 바탕 화면은 건드리지 않았다.
+
+| 자료 | 판 |
+|---|---|
+| gfxstream 호스트 `host/vulkan/VkDecoder.cpp`, `VkDecoderGlobalState.cpp`, `VkDecoderInternalStructs.h` | `d047a572`에 `dsa/graphics/patches/0001`-`0052`(0002, 0003, 0008 제외)를 `git apply --recount`로 붙인 사본 |
+| gfxstream 호스트 `host/ChannelStream.cpp`, `RenderChannelImpl.h/.cpp`, `RenderThread.cpp`(`main`의 앞부분), `renderControl_dec/renderControl_dec.cpp`, `renderControl_opcodes.h` | `d047a572`, android.googlesource.com에서 읽음(`ChannelStream.cpp`와 `RenderChannelImpl.h`는 `?format=TEXT`의 바이트 그대로) |
+| mesa 게스트 `src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp`, `VkEncoder.cpp` | `224e91e3`에 호스트 0002, 0003, 0008과 `patches/guest/mesa/0001`-`0019`를 붙인 사본 |
+| 게스트 전송 `HvSocketStream`(patches/0001, guest/gfxstream 0002), 호스트 백엔드 `dsa/graphics/host/dsa_gfx_backend.cpp`, 전송 `dsa/protocol/transport/src/stream.rs`, Windows 콜백 `dsa/host/platform/windows/src/compositor/adapter.rs` | `origin/develop` `e6f6a9a0` |
+
+줄 번호는 위 사본(패치를 붙인 뒤)의 것이다.
+
+### 한 바퀴의 길
+
+계산 앱의 한 바퀴는 이렇다: 매핑한 메모리에 입력을 쓰고(필요하면 `vkFlushMappedMemoryRanges`), 업로드, 디스패치, 다시 복사를 기록하고, 펜스를 걸어 제출하고, `vkWaitForFences`로 기다린 뒤, 출력을 무효화하고(`vkInvalidateMappedMemoryRanges`) 읽는다.
+
+1. **메모리의 자리.** 호스트 가시 `vkAllocateMemory`는 게스트에서 `askSharedMemory`(장치마다 한 번의 왕복)와 호스트의 할당(동기 왕복), 그리고 허가를 묻는 `vkGetMemoryHostAddressInfoGOOGLE`(동기 왕복)를 거친다(`ResourceTracker.cpp` 3702-3870, 2005-2074). 호스트는 렌더러가 VM과 함께 쓰는 그래픽 메모리 창에서 떼어 `VK_EXT_external_memory_host`로 들인다(`VkDecoderGlobalState.cpp` 5900-5995). 이미지 전용 할당, 가져오기 이상을 바라는 할당, 드라이버가 형식을 받지 않는 경우만 복사 경로(게스트 사본)로 간다. 할당은 처음 한 번이고 바퀴마다 드는 비용이 아니다.
+2. **업로드.** 공유 할당이면 앱이 쓴 바이트가 곧 호스트 GPU가 읽는 페이지다. 복사 경로면 제출 때 `flushShadowedMemory`(1669)가 커널이 본 쓰인 페이지만 비교해 `vkFlushMappedMemoryRanges`로 보낸다. 이 호출은 동기다(`VkEncoder.cpp` 2064-2161: 바이트를 실은 뒤 `VkResult`를 기다린다).
+3. **제출.** `vkQueueSubmitAsyncGOOGLE`로 비동기다(6012-6030). 명령 버퍼 기록(`VulkanQueueSubmitWithCommands`)과 디스크립터 갱신(`VulkanBatchedDescriptorSetUpdate`)도 제출 때 몰아 간다(R21). 호스트는 디코딩 스레드에서 `vkQueueSubmit`을 부른다(`VkDecoderGlobalState.cpp` 6645-6812).
+4. **기다림.** `vkWaitForFences`는 동기 왕복이다. 호스트는 디코딩 스레드에서 드라이버의 `vkWaitForFences`로 기다린다(8083-8152). 폴링은 없다. 게스트는 성공 뒤 복사 경로의 coherent 사본을 다시 읽는다(`ResourceTracker.cpp` 5775-5781, `invalidateShadowedMemory` 1756). 공유 할당만 있으면 다시 읽을 것이 없어 왕복도 없다. `vkGetFenceStatus`는 부를 때마다 동기 왕복이다(5693-5722). `vkQueueWaitIdle`과 `vkDeviceWaitIdle`도 동기 왕복이고, 호스트는 큐의 뮤텍스를 쥔 채 기다린다(6815-6834).
+5. **다시 읽기.** 앱의 `vkInvalidateMappedMemoryRanges`는 동기 왕복이다(`VkEncoder.cpp` 2177-2260). 공유 할당이면 호스트는 크기 0을 답하고(`VkDecoder.cpp` 2070-2074) 드라이버의 `vkInvalidateMappedMemoryRanges`만 부른다.
+6. **매핑.** `vkMapMemory`는 게스트 안에서 끝난다(왕복 없음).
+
+### 이름 붙인 비용
+
+**A. 게스트가 기다리는 호출마다 호스트 스레드 셋이 차례로 깬다.** 게스트 스트림은 호스트에서 `dsa_gfx_serve_stream`(`dsa_gfx_backend.cpp`, 바꾸기 전 619-704)을 거쳤다.
+- 들어오는 길: 창 관리자 스레드가 소켓을 읽고(Windows `stream_read_trampoline`은 `RawStreamConnection::recv`를 부르는데, 이 함수는 읽을 때마다 `setsockopt`로 시간 제한을 다시 정하고 64 KiB를 0으로 채워 할당한다, `stream.rs` 262-292), 그것을 펌프의 64 KiB 버퍼로 복사하고, `RenderChannel::Buffer`로 한 번 더 복사해 채널 큐에 넣는다(`tryWrite`). 렌더 스레드가 깨어 큐에서 꺼내 자기 읽기 버퍼로 복사한다(`ChannelStream::readRaw`).
+- 나가는 길: 렌더 스레드의 답은 `ChannelStream::commitBuffer`에서 쓰기 버퍼째 큐로 옮겨지고(다음 답은 새 버퍼를 할당한다), 두 번째 펌프 스레드(`dsa-gfx-reply`)가 깨어 꺼내 소켓에 쓴다.
+- 그래서 동기 호출 하나에 호스트에서 깨는 스레드가 셋(읽기 펌프, 렌더 스레드, 답 펌프)이고, 들어오는 바이트는 호스트에서 네 번 복사된다(64 KiB `Vec`, 펌프 버퍼, 채널 버퍼, 렌더 스레드의 읽기 버퍼). 잠든 스레드를 깨우는 비용은 Windows에서 코어가 깨어 있으면 수 µs, 깊은 유휴 상태에서 깨면 수십 µs로 본다(추정이고 재지 않았다). 하이브리드 CPU(155H)에서는 깨는 스레드가 효율 코어로 갈 수도 있다.
+- 비용의 크기(추정): 계산 앱의 한 바퀴에는 동기 왕복이 적어도 하나(펜스)이고, 비coherent 형식을 쓰면 플러시와 무효화로 둘이 더한다. 바퀴마다 호스트의 깨움이 3-9번에서 1-3번으로 준다. 복사 경로의 4 MiB 업로드는 호스트에서 4 MiB 복사 셋, 64 KiB 할당 64번, `setsockopt` 64번이 빠진다.
+
+**B. 공유 할당의 플러시와 무효화가 아무 일도 하지 않는 왕복이다.** 호스트는 게스트에 보이는 모든 형식에서 `HOST_COHERENT`를 뗀다(R42, PR91410 보고 1.1). 그래서 Arc에서 게스트가 보는 형식은 `DL`, `DL|HV`, `DL|HV|cached`, 그리고 0012가 더한 `DL|HV|cached|coherent` 쌍둥이다. 쓰기를 위해 `HOST_COHERENT`를 요구하지 않는 앱은 1번을, 다시 읽기를 위해 `HOST_CACHED`를 고르는 앱은 2번을 받고, Vulkan이 요구하는 대로 쓴 뒤 플러시하고 읽기 전에 무효화한다. 공유 할당이면 호스트는 바이트를 옮기지 않고(`VkDecoder.cpp` 1953-1958, 2070-2074), 들인 호스트 형식이 `HOST_COHERENT`면(Arc, NVIDIA, Lavapipe의 호스트 가시 형식은 모두 그렇다, R42 2의 2) 드라이버의 두 호출도 아무 일을 하지 않는다. 그래도 게스트는 그때마다 답을 기다렸다. 바퀴마다 왕복이 1-2번이다.
+
+**C. 복사 경로의 해시와 다시 읽기.** 공유 영역을 쓰지 못하는 할당(위 1)은 펜스마다 호스트가 매핑을 해시하고(`dsa_shadow_record.h`, R29), 게스트가 64 KiB 조각마다 묻는 다시 읽기 왕복이 한 번 더 든다. 공유 영역이 켜진 부팅의 일반 버퍼에는 해당하지 않는다. 이번 변경은 이 경로의 호스트 복사(A)만 줄이고 해시는 그대로 둔다.
+
+**D. `vkGetFenceStatus` 폴링.** 부를 때마다 왕복이다. 펜스의 상태를 공유 메모리에서 읽게 하면 없앨 수 있지만, 그것은 PR-7에 새 대상을 더하는 일이고, 그 범위는 소유자의 합의가 필요한 `Draft`다. 긱벤치가 펜스를 폴링하는지도 알 수 없다(`vkWaitForFences`로 기다리면 해당하지 않는다).
+
+**E. 그 밖에 본 것.** 제출 때의 `flushShadowedMemory`는 공유 할당만 있으면 잠금 하나와 할당 목록 한 바퀴뿐이다. `uploadForGpu`와 `readBackForCpu`는 gralloc 버퍼가 없으면 곧 돌아간다. 게스트 소켓(`HvSocketStream`)은 동기 호출마다 `send` 한 번과 `recv`로 기다린다. 이것은 바꿀 것이 없다.
+
+### 고친 것
+
+1. **렌더 스레드가 게스트 소켓을 스스로 읽고 답한다(A, 호스트 패치 0053, `dsa_direct_stream.h`).** `dsa_gfx_serve_stream`은 채널마다 직접 스트림(읽기와 쓰기 콜백)을 등록하고 빈 버퍼 하나로 렌더 스레드를 깨운다. `ChannelStream::readRaw`는 등록된 스트림이 있으면 소켓에서 렌더 스레드의 읽기 버퍼로 바로 읽고, `commitBuffer`는 쓰기 버퍼를 그대로 소켓에 쓴다. 펌프 스레드 둘(`dsa-gfx-reply`와 읽기 루프)이 없어지고, 부르는 스레드는 채널이 멈출 때까지 잠든다. 스트림이 끝나면(게스트가 닫음, 렌더러가 끝냄, 쓰기 실패) 렌더 스레드가 채널을 멈추고, 부르는 스레드가 스트림을 닫은 뒤 렌더 스레드가 끝나기를 기다려 콜백이 더 불리지 않게 한다. 직접 스트림이 없는 채널은 예전처럼 동작한다. Linux와 macOS 호스트의 읽기 콜백은 이미 렌더러의 버퍼로 바로 읽으므로 같은 이득을 그대로 받는다.
+2. **원시 스트림을 부르는 쪽의 버퍼로 읽는다(A, `Connection::recv_into`).** Windows의 읽기 콜백은 `RawStreamConnection::recv_into`로 렌더 스레드의 버퍼에 바로 읽는다. 읽기 시간 제한은 바뀔 때만 정한다(읽기마다 `setsockopt`가 없다). 프레임을 쓰는 연결은 이 읽기가 없고 예전처럼 받는다.
+3. **coherent 공유 할당의 플러시와 무효화는 보내지 않는다(B, 호스트 패치 0054, guest/mesa 0020, `dsa_shared_coherence.h`).** 게스트는 허가를 물을 때 오프셋 자리에 질문(`kGraphicsGrantAsksCoherence`)을 넣고, 렌더러는 들인 호스트 형식이 `HOST_COHERENT`면 오프셋의 0번 비트를 세워 답한다(허가는 64 KiB 경계에서 시작하므로 그 비트는 오프셋이 쓰지 않는다). 게스트 인코더는 앱의 플러시와 무효화에서 그런 할당의 범위를 빼고, 남는 범위가 없으면 아무것도 보내지 않는다. 다른 범위(복사 경로, 비coherent 호스트 형식)는 그대로 간다. 묻지 않는 게스트와 질문을 모르는 렌더러는 서로 오프셋만 주고받아 예전처럼 동작한다. 해제한 할당은 표에서 빠져, 같은 핸들 값이 다시 나와도 다른 메모리로 다룬다.
+
+열쇠, 소유권, 놓음 확인, 커밋 뒤에 허가를 주는 순서, 복사 경로의 대체는 바꾸지 않았다. 타이머, 폴링, 고정 지연은 없다. 쉬는 동안 깨는 것도 없다: 부르는 스레드와 렌더 스레드 모두 소켓이나 채널의 사건에서만 깬다.
+
+### 시험
+
+- `tests/direct_stream_test.cpp`(`pr3_*`): 소켓이 잘라 받는 답을 모두 쓰기, 한 번의 읽기만 하고 더 기다리지 않기, 채널마다의 스트림 찾기와 찾은 뒤 더 묻지 않기.
+- `test_direct_stream_patch.py`, `test_trim_wake_patch.py`: 0053이 채널 스트림만 바꾸고 지우는 줄이 없음, 펌프 스레드가 없음, 렌더 스레드를 깨우기 전에 등록함, 렌더 스레드가 끝난 뒤에만 등록을 지움.
+- `host/test_host_renderer.py`의 `pr3_a_call_the_guest_waits_on_wakes_one_renderer_thread`: CI의 Vulkan 장치(Lavapipe, Windows는 같은 러너의 장치)에서 실제 렌더러에 소켓 쌍으로 게스트 스트림을 하나 열고, 렌더 컨트롤 호출 2000번(`rcGetRendererVersion`, 동기 왕복), 1024x1024 RGBA(4 MiB) 업로드(`rcUpdateColorBuffer`)와 다시 읽기(`rcReadColorBuffer`) 20번씩의 시간을 재어 찍는다. 다시 읽은 바이트가 올린 것과 같은지, 그리고 읽기와 답이 한 스레드(렌더 스레드)에서만 일어나고 그것이 스트림을 맡은 스레드가 아닌지 확인한다. 답이 다시 다른 스레드를 거치게 되면 실패한다. 시간에는 시험의 Python 콜백이 들어 있으므로 렌더러 몫의 상한이다.
+- `tests/shared_coherence_test.cpp`(`pr7_*`, `pr3_*`): 묻는 게스트만 coherent 표시를 받음, 섞인 판은 오프셋만 주고받음, coherent 할당의 범위만 게스트에 남음, 해제한 할당은 잊음. 계산 앱 한 바퀴의 왕복 수 모형이 3에서 1(펜스)로 주는지 확인하고, 다시 셋이 되면 실패한다.
+- `test_shared_coherence_patch.py`: 0054가 질문을 받은 게스트에만 표시를 주고, 0020이 매핑 전에 오프셋을 되돌리고, 두 호출 모두에서 잠금 전에 범위를 거르는지.
+- `dsa/protocol/transport/tests/stream.rs`의 `pr3_a_raw_stream_reads_into_the_callers_buffer_with_one_call_a_read`, `pr3_a_framed_connection_has_no_raw_read`.
+
+### 긱벤치 7 항목에 기대하는 것
+
+- 변경 1과 2(호스트 깨움과 복사)는 동기 호출이 많은 항목을 움직인다. 그림을 올리고 결과를 다시 읽는 Background Blur, RAW, Face Tracking, Horizon Detection, 그리고 Super Resolution, Photo Filter, Particle Physics가 대상이다. 한 바퀴가 짧을수록(작은 그림, 많은 디스패치) 비중이 크다. GPU 안에서 오래 계산하는 Path Tracer, Fluid Simulation, Feature Matching, Video Filter는 거의 움직이지 않을 것으로 본다.
+- 변경 3은 비coherent 형식(`HOST_CACHED`로 다시 읽기, `HOST_COHERENT`를 요구하지 않는 업로드)을 쓰는 항목에서만 움직인다. 긱벤치가 어떤 형식을 고르는지는 알 수 없다.
+- 바퀴마다의 GPU 일과 펜스 기다림은 남는다. 손실 19% 가운데 얼마가 왕복인지는 재지 않았으므로, 이 변경 뒤의 점수로 판단한다.
+
+### 확인하지 못한 것
+
+- C++(헤더, 패치 0053과 0054, guest/mesa 0020, 백엔드)의 컴파일과 시험. 이 PC에는 수단이 없고 CI가 처음 돌린다. 0053과 0054, 0020은 위 사본에 적용되는 것까지 확인했다. `RenderThread::waitForFinished`가 공개 멤버인지는 `RenderChannelImpl`의 소멸자가 그것을 부르는 것에서 끌어낸 것이다.
+- 측정값. 위 Lavapipe 시험이 찍는 왕복과 처리량은 CI의 Graphics test에서 처음 나온다.
+- 소유자 PC의 1.1.1-dev.76 부팅에서 긱벤치의 호스트 가시 메모리가 공유 영역에 있었는지. logcat의 `host-visible memory is mapped from`(공유) 또는 `host-visible memory is copied through the stream`(복사) 줄과 렌더러 로그의 `graphics memory:` 줄로 확인한다. 복사였다면 C의 해시가 손실의 큰 몫일 수 있다.
+- 긱벤치가 펜스를 폴링하는지, 어떤 메모리 형식을 고르는지.
+
+### 결정
+
+SPEC과 INTENT는 바꾸지 않았다. D(펜스 상태를 공유 메모리로 읽기)는 PR-7의 다음 대상으로 소유자에게 묻는다.
+
+## R74. winget, Microsoft Store, 무료 코드 서명 (FR-1, FR-15, FR-39)
+
+2026-12-06에 소유자가 winget과 Microsoft Store 배포를 물었고, 모든 Windows 릴리스를 서명한 뒤 내기로 했다. 그 뒤 배포 채널과 서명은 나중으로 미뤘다. 이 절은 그때 읽은 것을 남긴다. 웹 문서는 모두 2026-12-06에 읽었다.
+
+### winget
+
+- 매니페스트는 설치 파일 URL, `InstallerSha256`, 설치 형식, 조용한 설치 스위치, 아키텍처를 적는다. 서명 규칙은 MSIX에만 있고 EXE와 MSI는 서명 없이도 검증을 지난다. (https://learn.microsoft.com/en-us/windows/package-manager/package/manifest, https://github.com/microsoft/winget-pkgs)
+- 제출은 `microsoft/winget-pkgs`에 내는 공개 PR이고 winget 팀이 병합한다. CI에서는 Komac이나 wingetcreate가 포크와 PAT로 새 버전 PR을 낸다. 첫 버전은 손으로 낸다. (https://github.com/russellbanks/Komac, https://github.com/microsoft/winget-create)
+
+### Microsoft Store
+
+- Store가 다시 서명하는 것은 MSIX뿐이다. DSA는 MSIX에 담을 수 없다. LocalSystem 서비스(`localSystemServices`)는 Store 앱에 대부분 승인되지 않고, hvsocket 서비스의 HKLM 등록, 가상 머신 플랫폼 켜기, 앱별 AppUserModelID를 가진 창 프로그램을 MSIX가 할 수 없다. INTENT D16과 같은 결론이다. (https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations, https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare)
+- EXE와 MSI로 내면 Store는 우리 HTTPS URL의 파일을 그대로 쓰고 다시 서명하지 않는다. 설치 파일과 그 안의 모든 PE 파일이 Microsoft Trusted Root Program의 CA로 서명되어야 한다. (https://learn.microsoft.com/en-us/windows/apps/publish/store-policies 10.2.9, https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/app-package-requirements)
+- Partner Center 개인과 회사 계정의 등록비는 이제 없다. 계정은 서명을 대신하지 않는다. NT 서비스 의존(정책 10.2.4)은 인증 메모에 밝혀야 하고, 개인정보 처리방침이 필요하다(정책 10.5.1).
+
+### 무료이거나 거의 무료인 서명
+
+| 방법 | 비용 | 게시자 이름 | Store에 맞는가 |
+|---|---|---|---|
+| SignPath Foundation | 무료 | SignPath Foundation | 프로젝트 자신의 소스로 빌드한 것만 서명하므로 `gfxstream_backend.dll`(업스트림 소스와 우리 패치)과 제3자 DLL을 서명하지 못할 것으로 본다(추정). 평판 심사와 릴리스마다 손 승인이 있다. (https://signpath.org/terms) |
+| Certum Open Source Code Signing | 클라우드 연 49유로 | Open Source Developer <개인 실명> | 우리가 배포하는 PE를 모두 서명할 수 있고 루트가 Microsoft 목록에 있다. 공식 CI 연동은 없다. 한국 거주자 발급 여부는 문서에 없다. (https://shop.certum.eu) |
+| Azure Artifact Signing | 월 9.99달러부터 | 확인된 법적 이름 | 개인은 미국과 캐나다만 받는다. Microsoft 표가 Store 자격을 No로 적는다. (https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) |
+
+.NET Foundation, OSSign 등 재단 프로그램은 소속 프로젝트만 받거나 지금 신청을 받지 않는다.
+
+### 창 프로그램의 서명
+
+`app_exe.rs`는 `dsa-app-window.exe`를 복사한 뒤 `UpdateResourceW`로 버전 정보, 아이콘, RCDATA를 다시 쓴다. Authenticode 해시는 `.rsrc`를 덮으므로 원본을 서명해도 복사본의 서명은 깨진다. 서명을 지키려면 원본을 바이트 그대로 복사하고 아이콘을 옆 파일과 바로 가기에서 주어야 한다. 작업 관리자의 "프로세스" 탭이 앱마다 무엇을 보이는지는 PC에서 확인해야 한다.
+
+### 결정
+
+소유자가 2026-12-06에 winget, Store, 코드 서명을 나중으로 미뤘다. SPEC과 INTENT는 바꾸지 않았다. 다시 시작할 때 서명 공급자(FR-39, PROJECT Q7)부터 정한다.

@@ -1805,6 +1805,14 @@ Windows の [設定] &gt; [アプリ] &gt; [インストールされているア
 アプリはタイトルバーの後ろに描画せず、その下から始まります。
 次にアプリのウィンドウを開いたときから適用されます。</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>タイトルバーに描画</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>ブラウザーのように上部にタブやツールバーがあるアプリのための設定です。
+アプリの上部のバーがタイトルバーに上がり、その空いた部分をドラッグするとウィンドウが移動します。
+次にアプリのウィンドウを開いたときから適用されます。</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>このアプリのウィンドウが開くときのサイズ</value>
   </data>

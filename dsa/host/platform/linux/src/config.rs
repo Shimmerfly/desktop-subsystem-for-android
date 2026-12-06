@@ -10,8 +10,10 @@
 //!
 //! Every key has a default except where Android's image is: either `image_dir`, one image
 //! folder booted as it is, or `images_dir` and `first_image`, the update store the package
-//! fills and image updates replace. The defaults, the ports and the timeouts are the same as on
-//! every host.
+//! fills and image updates replace. The package writes the second kind
+//! (`packaging/dsa-hostd.json.in`): its image in `/var/lib/dsa/images/<version>`, the store the
+//! service writes, and the signed image list of its architecture in `update`. The defaults, the
+//! ports and the timeouts are the same as on every host.
 
 use std::path::{Path, PathBuf};
 
@@ -282,6 +284,12 @@ impl HostConfigFile for HostConfig {
     fn first_image(&self) -> Option<&InstalledImage> {
         self.first_image.as_ref()
     }
+    /// The package writes the configuration with every version (an edited one is kept, and the
+    /// store then finds the package's image among its complete ones), so its first image is the
+    /// image the package installed last: a newer one than the store boots is taken up.
+    fn bundled_image(&self) -> Option<&InstalledImage> {
+        self.first_image.as_ref()
+    }
     fn update(&self) -> Option<&UpdateSettings> {
         self.update.as_ref()
     }
@@ -334,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn fr15_the_update_store_is_the_files_own_and_bundles_no_image() {
+    fn fr15_the_update_store_is_the_files_own_and_its_first_image_is_the_packages() {
         let config = HostConfig::parse(
             r#"{
                 "images_dir": "/var/lib/dsa",
@@ -347,7 +355,7 @@ mod tests {
         let store = dsa_host_core::host_config::updates_config(&config);
         assert_eq!(store.images_dir, Some(Path::new("/var/lib/dsa")));
         assert_eq!(store.first_image.map(|i| i.build), Some(1));
-        assert!(store.bundled_image.is_none());
+        assert_eq!(store.bundled_image.map(|i| i.build), Some(1));
         assert_eq!(store.boot_timeout_secs, Some(90));
         assert!(config.image_updates_available());
     }
@@ -378,39 +386,60 @@ mod tests {
         assert!(HostConfig::parse(r#"{ "image_dir": "/a" }"#).is_ok());
     }
 
+    /// The configuration the Linux package writes (build-packages.sh fills it in).
+    const PACKAGE_CONFIG: &str = include_str!("../packaging/dsa-hostd.json.in");
+
+    fn package_config(version: &str, major: &str, build: &str) -> HostConfig {
+        let text = PACKAGE_CONFIG
+            .replace("@KERNEL_NAME@", "bzImage")
+            .replace("@IMAGE_VERSION@", version)
+            .replace("@ANDROID_MAJOR@", major)
+            .replace("@BUILD@", build)
+            .replace(
+                "@IMAGE_LIST_URL@",
+                "https://github.com/thisisthepy/desktop-subsystem-for-android/releases/download/images/images.json",
+            )
+            // The public key of RFC 8032's first test vector.
+            .replace(
+                "@TRUSTED_KEY@",
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            )
+            .replace("@CHANNEL@", "prerelease");
+        assert!(!text.contains('@'), "a placeholder is left: {text}");
+        HostConfig::parse(&text).unwrap()
+    }
+
     #[test]
-    fn fr1_the_packages_configuration_is_read() {
-        // As the Linux package writes it: empty paths for what it does not ship.
-        let config = HostConfig::parse(
-            r#"{
-              "vm_name": "dsa-android",
-              "kernel": "/usr/lib/dsa/vm/bzImage",
-              "system_image": "/usr/lib/dsa/vm/image/system.vhdx",
-              "image_dir": "",
-              "images_dir": "/var/lib/dsa/images",
-              "socket": "/run/dsa/host.sock",
-              "data_disk_size_gb": 64,
-              "kernel_cmdline": "",
-              "processors": 4,
-              "control_port": 5000,
-              "log_port": 5001,
-              "connect_timeout_secs": 120,
-              "stop_timeout_secs": 30,
-              "doze_delay_secs": 30
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            config.image_dir,
-            Some(PathBuf::from("/usr/lib/dsa/vm/image"))
-        );
+    fn fr14_the_packages_configuration_boots_its_image_from_the_store_and_updates_it() {
+        let config = package_config("17.0.0-16373615-15", "17", "1637361515");
+        // The packaged image is the store's first image: it sits in the store the service
+        // writes, and newer images from the list go into the same store.
+        assert_eq!(config.image_dir, None);
+        assert_eq!(config.images_dir, Some(PathBuf::from(DEFAULT_MACHINE_DIR)));
+        let first = config.first_image.as_ref().unwrap();
+        assert_eq!(first.version, "17.0.0-16373615-15");
+        assert_eq!(first.android_major, 17);
+        let update = config.update.as_ref().unwrap();
+        assert!(update.list_url.ends_with("/images.json"));
+        assert_eq!(update.keys().unwrap().len(), 1);
+        assert!(config.image_updates_available());
+        let store = dsa_host_core::host_config::updates_config(&config);
+        assert_eq!(store.images_dir, Some(Path::new("/var/lib/dsa")));
+        // A later package's newer image is taken up over what the store boots.
+        assert_eq!(store.bundled_image.map(|i| i.build), Some(1637361515));
         assert_eq!(
             config.kernel,
             Some(PathBuf::from("/usr/lib/dsa/vm/bzImage"))
         );
         assert_eq!(config.vm_name, "dsa-android");
-        assert!(config.first_image.is_none());
         assert!(config.gapps_project.is_none());
+    }
+
+    #[test]
+    fn fr14_a_package_without_an_image_downloads_its_first_one() {
+        let config = package_config("none", "0", "0");
+        assert_eq!(config.first_image.as_ref().unwrap().version, "none");
+        assert!(config.image_updates_available());
     }
 
     #[test]

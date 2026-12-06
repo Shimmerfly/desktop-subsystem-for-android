@@ -1259,6 +1259,19 @@ impl Main {
                     self.clipboard.copied(clip);
                 }
             }
+            Event::Outputs(scales) => {
+                // The title bar band a window shows on each output, by its density.
+                let bands: Vec<_> = scales
+                    .into_iter()
+                    .map(|scale| {
+                        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
+                        (dpi, super::toplevel::caption_band_at(dpi))
+                    })
+                    .collect();
+                self.windows.set_caption_geometry(bands);
+                let requests = self.windows.reconfigures(now);
+                self.requests(requests);
+            }
             Event::DragOut { mut out, serial } => {
                 let Some(task_id) = self.resets.task_of(out.task_id) else {
                     return;
@@ -1338,6 +1351,11 @@ impl Main {
             // A maximised or full screen window keeps the size the compositor gave it, and
             // asks for it once more when its task did not take it in time.
             FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::Caption { task_id, band } => {
                 let requests = self.windows.window_caption(task_id, band);
                 self.requests(requests);

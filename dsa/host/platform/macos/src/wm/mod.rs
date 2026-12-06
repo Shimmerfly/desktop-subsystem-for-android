@@ -38,6 +38,8 @@ pub mod present;
 #[cfg(target_os = "macos")]
 pub mod run;
 #[cfg(target_os = "macos")]
+pub mod screens;
+#[cfg(target_os = "macos")]
 pub mod widgets;
 
 /// Writes a line to the window manager's log (standard error, which its launchd agent keeps

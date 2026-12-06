@@ -94,12 +94,16 @@ interface TaskActions {
      * With [opaque] the task's app starts below the band instead: the task gets no status bar
      * inset, and the caption bar inset is one the framework consumes for the app, which then
      * has no top inset to handle.
+     *
+     * Without [statusBar] the task gets the caption bar inset alone, as a freeform task on
+     * Android's own desktop windows does: no status bar inset.
      */
     fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds> = emptyList(),
         opaque: Boolean = false,
+        statusBar: Boolean = true,
     ): Boolean
 
     /**
@@ -131,6 +135,21 @@ interface TaskActions {
     fun markForcedDensity(taskId: Int, forced: Boolean): Boolean = false
 
     /**
+     * Whether the framework can tell a task's windows the title bar band over them so that they
+     * find the controls of their app's top bar in it themselves ([setCaptionBand]). Only an
+     * image whose framework carries that change can. False when it cannot, or this cannot tell.
+     */
+    fun captionBandSupported(): Boolean = false
+
+    /**
+     * Tells the activity windows of the task, now and when one is added later, that the host's
+     * title bar band over them is [height] pixels high, or with 0 that there is none. Each window
+     * then reports what can be pressed in the band as its system gesture exclusion there. False
+     * when the framework has no such change or refused.
+     */
+    fun setCaptionBand(taskId: Int, height: Int): Boolean = false
+
+    /**
      * Whether the framework can keep an app's focus while another app's window has it
      * ([setKeepFocus]). Only an image whose framework carries that change can. False when it
      * cannot, or this cannot tell.
@@ -144,6 +163,36 @@ interface TaskActions {
      * that has the focus. False when the framework has no such change or refused.
      */
     fun setKeepFocus(packages: Set<String>): Boolean = false
+
+    /**
+     * Whether the framework can give a task a size while the activity on top of it finishes,
+     * before the activity below resumes ([setReturnSize]). Only an image whose framework carries
+     * that change can. False when it cannot, or this cannot tell.
+     */
+    fun returnSizeSupported(): Boolean = false
+
+    /**
+     * Tells the framework the size task [taskId] returns to, [width] x [height] pixels, when the
+     * activity on top of it now finishes; 0 by 0 takes that activity's size away. The framework
+     * gives the task the size before the activity below resumes. False when the framework has
+     * no such change or refused.
+     */
+    fun setReturnSize(taskId: Int, width: Int, height: Int): Boolean = false
+
+    /**
+     * Whether the framework can give a task a size when an activity of another fixed
+     * orientation starts on it, before that activity is first laid out ([setTurnSize]). Only an
+     * image whose framework carries that change can. False when it cannot, or this cannot tell.
+     */
+    fun turnSizeSupported(): Boolean = false
+
+    /**
+     * Tells the framework the size task [taskId] takes, [width] x [height] pixels, when an
+     * activity that declares a fixed orientation the task's size does not have starts on it; 0
+     * by 0 takes it away. The framework gives the task the size before the activity is first
+     * laid out. False when the framework has no such change or refused.
+     */
+    fun setTurnSize(taskId: Int, width: Int, height: Int): Boolean = false
 
     /**
      * Whether the framework can draw one app overlay window at another density than its app's
@@ -245,13 +294,39 @@ sealed interface RequestResult {
     data class FullScreen(val taskId: Int, val inWindow: Boolean) : RequestResult
 
     /**
-     * The apps whose tasks start below the title bar, as the host's user chose for each, and
-     * the apps that keep their focus while another app's window has it ([keepFocus], "keep
-     * game focus").
+     * The size the task returns to when the activity on top of it now finishes, [width] x
+     * [height] pixels; 0 by 0 for none.
+     */
+    data class ReturnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
+
+    /**
+     * The size the task takes when an activity of another fixed orientation starts on it,
+     * [width] x [height] pixels; 0 by 0 for none.
+     */
+    data class TurnSize(val taskId: Int, val width: Int, val height: Int) : RequestResult
+
+    /**
+     * The title bar band the host's windows draw at each density its monitors have, by
+     * density, in that density's pixels. It replaces what the host said before.
+     */
+    data class CaptionGeometry(val bands: Map<Int, DensityCaption>) : RequestResult
+
+    /** One density's band: its height, and how far the icon cell and the buttons reach in. */
+    data class DensityCaption(val height: Int, val startWidth: Int, val endWidth: Int)
+
+    /**
+     * The apps whose tasks start below the title bar, as the host's user chose for each, the
+     * apps that keep their focus while another app's window has it ([keepFocus], "keep game
+     * focus"), the apps whose tasks draw in the title bar as if they had asked for a
+     * transparent caption bar background ([titleBarContract]), and the apps whose tasks get the
+     * caption bar insets of Android's own desktop windows, because they draw in the title bar by
+     * that contract themselves once they have them ([desktopCaption]).
      */
     data class CaptionCompat(
         val belowTitleBar: Set<String>,
         val keepFocus: Set<String> = emptySet(),
+        val titleBarContract: Set<String> = emptySet(),
+        val desktopCaption: Set<String> = emptySet(),
     ) : RequestResult
 
     /** A resize or density for a task the host was never told about. */
@@ -309,6 +384,14 @@ class HostRequests(
             Envelope.BodyCase.CAPTION_COMPAT -> RequestResult.CaptionCompat(
                 envelope.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
+            )
+            Envelope.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
+                envelope.captionGeometry.captionList
+                    // A value past an Int (a negative one here) is no band.
+                    .filter { it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 }
+                    .associate { it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth) },
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,
@@ -322,6 +405,12 @@ class HostRequests(
                 } else {
                     RequestResult.SizeRefused(it.taskId, "the host was never told about this task")
                 }
+            }
+            Envelope.BodyCase.SET_TASK_RETURN_SIZE -> envelope.setTaskReturnSize.let {
+                returnSize(it.taskId, it.width, it.height)
+            }
+            Envelope.BodyCase.SET_TASK_TURN_SIZE -> envelope.setTaskTurnSize.let {
+                turnSize(it.taskId, it.width, it.height)
             }
             Envelope.BodyCase.BODY_NOT_SET, null -> RequestResult.Malformed("the frame carries no message")
             else -> RequestResult.NotForTheAgent(envelope.bodyCase)
@@ -386,6 +475,22 @@ class HostRequests(
             RequestResult.Malformed("ResizeTask asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
         !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
         else -> RequestResult.Resize(taskId, Size(width, height), live)
+    }
+
+    // 0 by 0 takes the size away. The lengths are unsigned on the wire.
+    private fun returnSize(taskId: Int, width: Int, height: Int): RequestResult = when {
+        (width == 0) != (height == 0) || width < 0 || height < 0 || width > MAX_LENGTH || height > MAX_LENGTH ->
+            RequestResult.Malformed("SetTaskReturnSize asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
+        !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
+        else -> RequestResult.ReturnSize(taskId, width, height)
+    }
+
+    // 0 by 0 takes the size away. The lengths are unsigned on the wire.
+    private fun turnSize(taskId: Int, width: Int, height: Int): RequestResult = when {
+        (width == 0) != (height == 0) || width < 0 || height < 0 || width > MAX_LENGTH || height > MAX_LENGTH ->
+            RequestResult.Malformed("SetTaskTurnSize asks for a size of ${Integer.toUnsignedString(width)}x${Integer.toUnsignedString(height)}")
+        !reported(taskId) -> RequestResult.SizeRefused(taskId, "the host was never told about this task")
+        else -> RequestResult.TurnSize(taskId, width, height)
     }
 
     private fun density(taskId: Int, densityDpi: Int, forced: Boolean): RequestResult = when {

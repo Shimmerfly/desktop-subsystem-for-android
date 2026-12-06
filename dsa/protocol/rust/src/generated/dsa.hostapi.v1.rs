@@ -248,12 +248,47 @@ pub struct SetTaskCaption {
 /// the tasks that start after it. keep_focus: the packages whose AppWindowSettings.keep_focus
 /// is on, which Android does not tell that they lost the focus to another app's window while
 /// their task stays visible. That list replaces the one before too, and counts at once.
+/// title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
+/// tasks draw their top bar under the window's title bar as if they had asked for a
+/// transparent caption bar background. It counts for the tasks that start after it.
+/// desktop_caption: the packages whose AppWindowSettings.title_bar_contract is on and which put
+/// their controls in the title bar themselves once their tasks get the caption bar insets of
+/// Android's own desktop windows (the host's built-in list says which, Chrome among them): their
+/// tasks get those insets instead of having the contract forced. It counts for the tasks that
+/// start after it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCaptionCompat {
     #[prost(string, repeated, tag = "1")]
     pub below_title_bar: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, repeated, tag = "2")]
     pub keep_focus: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "3")]
+    pub title_bar_contract: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "4")]
+    pub desktop_caption: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// The title bar band the caller's task windows draw at each density a task can draw at on the
+/// host's monitors, so the caller's Android gives a task its band, its icon cell and caption
+/// buttons included, before the task's window opens and says it (SetTaskCaption). The window
+/// manager sends it when it starts and whenever the monitors or their scales change; the list
+/// replaces the one before, and the service tells Android when it connects too.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetCaptionGeometry {
+    #[prost(message, repeated, tag = "1")]
+    pub caption: ::prost::alloc::vec::Vec<DensityCaption>,
+}
+/// One density's title bar band, in that density's pixels: its height, how far the icon cell
+/// reaches in from its left end and the caption buttons from its right end.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DensityCaption {
+    #[prost(uint32, tag = "1")]
+    pub density_dpi: u32,
+    #[prost(uint32, tag = "2")]
+    pub height: u32,
+    #[prost(uint32, tag = "3")]
+    pub start_width: u32,
+    #[prost(uint32, tag = "4")]
+    pub end_width: u32,
 }
 /// Where a task's window shows a clear full screen request of its app: asks the caller's
 /// Android to keep a task that leaves freeform for fullscreen inside its window, at the bounds
@@ -264,6 +299,31 @@ pub struct SetTaskFullScreen {
     pub task_id: i32,
     #[prost(bool, tag = "2")]
     pub in_window: bool,
+}
+/// The size a task returns to when the activity on top of it now finishes, in the guest's
+/// pixels, so that the activity below comes back at the size it had (0 by 0 takes it away):
+/// asks the caller's Android to give the task that size before the activity below resumes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskReturnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+}
+/// The size a task takes when an activity that declares a fixed orientation the task's size does
+/// not have starts on top of it, in the guest's pixels (0 by 0 takes it away): asks the caller's
+/// Android to give the task that size before the activity is first laid out, so the window turns
+/// to the activity's orientation without the activity being relaunched.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskTurnSize {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Asks the caller's Android for the current frame of a task whose window has none yet, as a
 /// window reopened after the agent restarted: the frame is sent even when nothing changed.
@@ -334,6 +394,87 @@ pub struct ReportGraphics {
     pub state: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub detail: ::prost::alloc::string::String,
+}
+/// Backs `length` bytes at `offset` of the window (both whole 64 KiB granules). The service
+/// answers GraphicsMemoryGrowth: the piece, or why it was refused (the cap is reached, the host
+/// would not commit the memory, or the caller's Android has no window), in which case the
+/// renderer copies that allocation through the graphics stream instead.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GrowGraphicsMemory {
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+    #[prost(uint64, tag = "2")]
+    pub length: u64,
+}
+/// Drops the piece at `offset`, whose grant the guest has let go of. The service answers Done,
+/// also when there is no piece there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShrinkGraphicsMemory {
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+}
+/// Asks which pieces are backed now, which a renderer that starts again needs: it drops each
+/// whose grant the guest no longer holds. The service answers GraphicsMemoryPieces.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListGraphicsMemory {}
+/// Backs the unit `unit` of the table, the one after the last backed. The service answers
+/// GraphicsMemoryGrowth: the unit (`offset` is the unit, `length` its bytes, the table's part
+/// then the slots' part) or why it was refused, in which case the renderer copies that
+/// allocation through the graphics stream instead.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GrowGraphicsTable {
+    #[prost(uint64, tag = "1")]
+    pub unit: u64,
+}
+/// Drops the unit `unit` of the table, the last backed, none of whose entries is in use. The
+/// service answers Done, also when that is not the last unit.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShrinkGraphicsTable {
+    #[prost(uint64, tag = "1")]
+    pub unit: u64,
+}
+/// A backed piece of the window, and the name of the section that backs it, which only the
+/// caller may open.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsMemoryPiece {
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+    #[prost(uint64, tag = "2")]
+    pub length: u64,
+    #[prost(string, tag = "3")]
+    pub section_name: ::prost::alloc::string::String,
+}
+/// The answer to GrowGraphicsMemory: the piece when it was backed (`refused` is then
+/// UNSPECIFIED), otherwise why not.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsMemoryGrowth {
+    #[prost(message, optional, tag = "1")]
+    pub piece: ::core::option::Option<GraphicsMemoryPiece>,
+    #[prost(enumeration = "GraphicsMemoryRefusal", tag = "2")]
+    pub refused: i32,
+    #[prost(string, tag = "3")]
+    pub detail: ::prost::alloc::string::String,
+}
+/// The answer to ListGraphicsMemory: the window's size, the cap (0 for none but the host's
+/// memory), and every piece backed now. All three are 0 or empty while the caller's Android
+/// runs without the window; `unavailable` then says why when something refused it this boot
+/// (the host would not take the device the window comes through, say), in which case Android
+/// started without it and host-visible memory is copied through the graphics stream. Empty
+/// while the window is there, while Android is not running, and when the settings turn it off.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GraphicsMemoryPieces {
+    #[prost(uint64, tag = "1")]
+    pub window: u64,
+    #[prost(uint64, tag = "2")]
+    pub cap: u64,
+    #[prost(message, repeated, tag = "3")]
+    pub pieces: ::prost::alloc::vec::Vec<GraphicsMemoryPiece>,
+    #[prost(string, tag = "4")]
+    pub unavailable: ::prost::alloc::string::String,
+    /// The units of the grants table backed now past the first, in order (`offset` is the unit,
+    /// `length` its bytes), which a renderer that starts again maps as they are.
+    #[prost(message, repeated, tag = "5")]
+    pub table_units: ::prost::alloc::vec::Vec<GraphicsMemoryPiece>,
 }
 /// Freezes the caller's Android: its processes stop until a task window is shown again. Its
 /// notifications, alarms and widgets stop with them. Returns at once with the status.
@@ -3916,6 +4057,14 @@ pub struct AppWindowSettings {
     /// list. An app with keep_focus on counts as added too. Off by default.
     #[prost(bool, tag = "11")]
     pub in_games_list: bool,
+    /// Whether the app draws in the title bar: its tasks are treated as if the app had asked for a
+    /// transparent caption bar background, so its top bar, such as a browser's tab strip, moves
+    /// up under the window's title bar, and the empty space there drags the window. Unless the
+    /// user chose, it is what the host's built-in list says (on for Firefox); the value here is
+    /// always the one that works, the list included. It counts from the next time a window of
+    /// the app opens.
+    #[prost(bool, tag = "12")]
+    pub title_bar_contract: bool,
 }
 /// The user's full screen choices for every app, which an app's own choice overrides. Never
 /// DEFAULT in an answer from the service.
@@ -3958,7 +4107,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4046,6 +4195,10 @@ pub mod request {
         SetTaskCaption(super::SetTaskCaption),
         #[prost(message, tag = "48")]
         SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "822")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "824")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
         #[prost(message, tag = "716")]
         RequestTaskFrame(super::RequestTaskFrame),
         #[prost(message, tag = "70")]
@@ -4170,6 +4323,8 @@ pub mod request {
         LaunchPlacement(super::LaunchPlacement),
         #[prost(message, tag = "715")]
         SetCaptionCompat(super::SetCaptionCompat),
+        #[prost(message, tag = "717")]
+        SetCaptionGeometry(super::SetCaptionGeometry),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
@@ -4196,6 +4351,16 @@ pub mod request {
         WatchStatus(super::WatchStatus),
         #[prost(message, tag = "821")]
         WatchMemory(super::WatchMemory),
+        #[prost(message, tag = "840")]
+        GrowGraphicsMemory(super::GrowGraphicsMemory),
+        #[prost(message, tag = "841")]
+        ShrinkGraphicsMemory(super::ShrinkGraphicsMemory),
+        #[prost(message, tag = "842")]
+        ListGraphicsMemory(super::ListGraphicsMemory),
+        #[prost(message, tag = "843")]
+        GrowGraphicsTable(super::GrowGraphicsTable),
+        #[prost(message, tag = "844")]
+        ShrinkGraphicsTable(super::ShrinkGraphicsTable),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4204,7 +4369,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763, 840, 841"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -4284,6 +4449,10 @@ pub mod response {
         Gamepads(super::Gamepads),
         #[prost(message, tag = "763")]
         KeyMaps(super::KeyMaps),
+        #[prost(message, tag = "840")]
+        GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
+        #[prost(message, tag = "841")]
+        GraphicsMemoryPieces(super::GraphicsMemoryPieces),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -4626,6 +4795,51 @@ impl UninstallStatus {
             "UNINSTALL_STATUS_SYSTEM_APP" => Some(Self::SystemApp),
             "UNINSTALL_STATUS_BLOCKED" => Some(Self::Blocked),
             "UNINSTALL_STATUS_OTHER" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+/// Why a piece was not backed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum GraphicsMemoryRefusal {
+    Unspecified = 0,
+    /// The offset or length is not whole granules, lies outside the window, or overlaps a piece.
+    Outside = 1,
+    /// The cap the user's settings set is reached.
+    CapReached = 2,
+    /// The host would not commit the memory: its commit limit is reached.
+    CommitRefused = 3,
+    /// The caller's Android runs without the window, or is not running. `detail` says why when
+    /// something refused the window this boot.
+    NoWindow = 4,
+    /// Something else, which `detail` says.
+    Failed = 5,
+}
+impl GraphicsMemoryRefusal {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "GRAPHICS_MEMORY_REFUSAL_UNSPECIFIED",
+            Self::Outside => "GRAPHICS_MEMORY_REFUSAL_OUTSIDE",
+            Self::CapReached => "GRAPHICS_MEMORY_REFUSAL_CAP_REACHED",
+            Self::CommitRefused => "GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED",
+            Self::NoWindow => "GRAPHICS_MEMORY_REFUSAL_NO_WINDOW",
+            Self::Failed => "GRAPHICS_MEMORY_REFUSAL_FAILED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "GRAPHICS_MEMORY_REFUSAL_UNSPECIFIED" => Some(Self::Unspecified),
+            "GRAPHICS_MEMORY_REFUSAL_OUTSIDE" => Some(Self::Outside),
+            "GRAPHICS_MEMORY_REFUSAL_CAP_REACHED" => Some(Self::CapReached),
+            "GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED" => Some(Self::CommitRefused),
+            "GRAPHICS_MEMORY_REFUSAL_NO_WINDOW" => Some(Self::NoWindow),
+            "GRAPHICS_MEMORY_REFUSAL_FAILED" => Some(Self::Failed),
             _ => None,
         }
     }

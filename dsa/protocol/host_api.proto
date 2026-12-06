@@ -301,9 +301,37 @@ message SetTaskCaption {
 // the tasks that start after it. keep_focus: the packages whose AppWindowSettings.keep_focus
 // is on, which Android does not tell that they lost the focus to another app's window while
 // their task stays visible. That list replaces the one before too, and counts at once.
+// title_bar_contract: the packages whose AppWindowSettings.title_bar_contract is on, whose
+// tasks draw their top bar under the window's title bar as if they had asked for a
+// transparent caption bar background. It counts for the tasks that start after it.
+// desktop_caption: the packages whose AppWindowSettings.title_bar_contract is on and which put
+// their controls in the title bar themselves once their tasks get the caption bar insets of
+// Android's own desktop windows (the host's built-in list says which, Chrome among them): their
+// tasks get those insets instead of having the contract forced. It counts for the tasks that
+// start after it.
 message SetCaptionCompat {
   repeated string below_title_bar = 1;
   repeated string keep_focus = 2;
+  repeated string title_bar_contract = 3;
+  repeated string desktop_caption = 4;
+}
+
+// The title bar band the caller's task windows draw at each density a task can draw at on the
+// host's monitors, so the caller's Android gives a task its band, its icon cell and caption
+// buttons included, before the task's window opens and says it (SetTaskCaption). The window
+// manager sends it when it starts and whenever the monitors or their scales change; the list
+// replaces the one before, and the service tells Android when it connects too.
+message SetCaptionGeometry {
+  repeated DensityCaption caption = 1;
+}
+
+// One density's title bar band, in that density's pixels: its height, how far the icon cell
+// reaches in from its left end and the caption buttons from its right end.
+message DensityCaption {
+  uint32 density_dpi = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
 }
 
 // Where a task's window shows a clear full screen request of its app: asks the caller's
@@ -312,6 +340,25 @@ message SetCaptionCompat {
 message SetTaskFullScreen {
   int32 task_id = 1;
   bool in_window = 2;
+}
+
+// The size a task returns to when the activity on top of it now finishes, in the guest's
+// pixels, so that the activity below comes back at the size it had (0 by 0 takes it away):
+// asks the caller's Android to give the task that size before the activity below resumes.
+message SetTaskReturnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+// The size a task takes when an activity that declares a fixed orientation the task's size does
+// not have starts on top of it, in the guest's pixels (0 by 0 takes it away): asks the caller's
+// Android to give the task that size before the activity is first laid out, so the window turns
+// to the activity's orientation without the activity being relaunched.
+message SetTaskTurnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
 }
 
 // Asks the caller's Android for the current frame of a task whose window has none yet, as a
@@ -374,6 +421,99 @@ message ReportDevicePort {
 message ReportGraphics {
   string state = 1;
   string detail = 2;
+}
+
+// The graphics memory the caller's Android shares with the caller's graphics renderer grows
+// and shrinks with use. The service gives the VM a window of guest physical addresses for it,
+// as large as the host's memory unless the user's settings cap it, and backs only the pieces
+// the renderer asks for: each is new memory, committed whole and reading as zeros, which the
+// renderer opens by name and hands to one guest process as a grant. When the guest has let
+// go of the grant the renderer drops the piece, and its pages and its commit go back to the
+// host while Android runs. Nothing is backed or dropped but on these requests.
+
+// Backs `length` bytes at `offset` of the window (both whole 64 KiB granules). The service
+// answers GraphicsMemoryGrowth: the piece, or why it was refused (the cap is reached, the host
+// would not commit the memory, or the caller's Android has no window), in which case the
+// renderer copies that allocation through the graphics stream instead.
+message GrowGraphicsMemory {
+  uint64 offset = 1;
+  uint64 length = 2;
+}
+
+// Drops the piece at `offset`, whose grant the guest has let go of. The service answers Done,
+// also when there is no piece there.
+message ShrinkGraphicsMemory {
+  uint64 offset = 1;
+}
+
+// Asks which pieces are backed now, which a renderer that starts again needs: it drops each
+// whose grant the guest no longer holds. The service answers GraphicsMemoryPieces.
+message ListGraphicsMemory {}
+
+// The grants table and the release slots grow and shrink with use too, a unit of 8192 entries
+// at a time: the first unit is there while Android runs, and the renderer asks for the next
+// when every entry is in use, and lets the last go once none of its entries is.
+
+// Backs the unit `unit` of the table, the one after the last backed. The service answers
+// GraphicsMemoryGrowth: the unit (`offset` is the unit, `length` its bytes, the table's part
+// then the slots' part) or why it was refused, in which case the renderer copies that
+// allocation through the graphics stream instead.
+message GrowGraphicsTable {
+  uint64 unit = 1;
+}
+
+// Drops the unit `unit` of the table, the last backed, none of whose entries is in use. The
+// service answers Done, also when that is not the last unit.
+message ShrinkGraphicsTable {
+  uint64 unit = 1;
+}
+
+// A backed piece of the window, and the name of the section that backs it, which only the
+// caller may open.
+message GraphicsMemoryPiece {
+  uint64 offset = 1;
+  uint64 length = 2;
+  string section_name = 3;
+}
+
+// Why a piece was not backed.
+enum GraphicsMemoryRefusal {
+  GRAPHICS_MEMORY_REFUSAL_UNSPECIFIED = 0;
+  // The offset or length is not whole granules, lies outside the window, or overlaps a piece.
+  GRAPHICS_MEMORY_REFUSAL_OUTSIDE = 1;
+  // The cap the user's settings set is reached.
+  GRAPHICS_MEMORY_REFUSAL_CAP_REACHED = 2;
+  // The host would not commit the memory: its commit limit is reached.
+  GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED = 3;
+  // The caller's Android runs without the window, or is not running. `detail` says why when
+  // something refused the window this boot.
+  GRAPHICS_MEMORY_REFUSAL_NO_WINDOW = 4;
+  // Something else, which `detail` says.
+  GRAPHICS_MEMORY_REFUSAL_FAILED = 5;
+}
+
+// The answer to GrowGraphicsMemory: the piece when it was backed (`refused` is then
+// UNSPECIFIED), otherwise why not.
+message GraphicsMemoryGrowth {
+  GraphicsMemoryPiece piece = 1;
+  GraphicsMemoryRefusal refused = 2;
+  string detail = 3;
+}
+
+// The answer to ListGraphicsMemory: the window's size, the cap (0 for none but the host's
+// memory), and every piece backed now. All three are 0 or empty while the caller's Android
+// runs without the window; `unavailable` then says why when something refused it this boot
+// (the host would not take the device the window comes through, say), in which case Android
+// started without it and host-visible memory is copied through the graphics stream. Empty
+// while the window is there, while Android is not running, and when the settings turn it off.
+message GraphicsMemoryPieces {
+  uint64 window = 1;
+  uint64 cap = 2;
+  repeated GraphicsMemoryPiece pieces = 3;
+  string unavailable = 4;
+  // The units of the grants table backed now past the first, in order (`offset` is the unit,
+  // `length` its bytes), which a renderer that starts again maps as they are.
+  repeated GraphicsMemoryPiece table_units = 5;
 }
 
 // Freezes the caller's Android: its processes stop until a task window is shown again. Its
@@ -3587,6 +3727,13 @@ message AppWindowSettings {
   // which otherwise holds only the games. It stays until the user removes the app from the
   // list. An app with keep_focus on counts as added too. Off by default.
   bool in_games_list = 11;
+  // Whether the app draws in the title bar: its tasks are treated as if the app had asked for a
+  // transparent caption bar background, so its top bar, such as a browser's tab strip, moves
+  // up under the window's title bar, and the empty space there drags the window. Unless the
+  // user chose, it is what the host's built-in list says (on for Firefox); the value here is
+  // always the one that works, the list included. It counts from the next time a window of
+  // the app opens.
+  bool title_bar_contract = 12;
 }
 
 // Whether an app's full screen windows show their title bar when the pointer reaches the top
@@ -3702,6 +3849,8 @@ message Request {
     UninstallApp uninstall_app = 38;
     SetTaskCaption set_task_caption = 45;
     SetTaskFullScreen set_task_full_screen = 48;
+    SetTaskReturnSize set_task_return_size = 822;
+    SetTaskTurnSize set_task_turn_size = 824;
     RequestTaskFrame request_task_frame = 716;
     WatchLog watch_log = 70;
     CollectDiagnostics collect_diagnostics = 71;
@@ -3764,6 +3913,7 @@ message Request {
     RemoveWidevine remove_widevine = 702;
     LaunchPlacement launch_placement = 710;
     SetCaptionCompat set_caption_compat = 715;
+    SetCaptionGeometry set_caption_geometry = 717;
     GetWidgetPreviews get_widget_previews = 740;
     ArrangeWidgetStack arrange_widget_stack = 741;
     ListGamepads list_gamepads = 760;
@@ -3779,6 +3929,11 @@ message Request {
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
     WatchMemory watch_memory = 821;
+    GrowGraphicsMemory grow_graphics_memory = 840;
+    ShrinkGraphicsMemory shrink_graphics_memory = 841;
+    ListGraphicsMemory list_graphics_memory = 842;
+    GrowGraphicsTable grow_graphics_table = 843;
+    ShrinkGraphicsTable shrink_graphics_table = 844;
   }
 }
 
@@ -3822,6 +3977,8 @@ message Response {
     Gamepads gamepads = 760;
     KeyMaps key_maps = 763;
     KeysPressed keys_pressed = 767;
+    GraphicsMemoryGrowth graphics_memory_growth = 840;
+    GraphicsMemoryPieces graphics_memory_pieces = 841;
   }
 }
 

@@ -1072,6 +1072,184 @@
         }
       }
     },
+    "AppsTitleBarContract.Content": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In der Titelleiste zeichnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draw in the title bar"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dibujar en la barra de título"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dessiner dans la barre de titre"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gambar di bilah judul"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disegna nella barra del titolo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルバーに描画"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제목 표시줄에 그리기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desenhar na barra de título"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рисовать в строке заголовка"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başlık çubuğuna çiz"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vẽ trong thanh tiêu đề"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在标题栏中绘制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在標題列中繪製"
+          }
+        }
+      }
+    },
+    "AppsTitleBarContract.ToolTip": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für Apps mit Tabs oder einer Symbolleiste oben, etwa einen Browser.\nDie obere Leiste der App rückt in die Titelleiste, und Ziehen an ihren leeren Stellen verschiebt das Fenster.\nGilt ab dem nächsten Öffnen des App-Fensters."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para las apps con pestañas o una barra de herramientas arriba, como un navegador.\nLa barra superior de la app sube a la barra de título, y arrastrar su espacio vacío mueve la ventana.\nSe aplica la próxima vez que se abra la ventana de la app."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour les apps avec des onglets ou une barre d'outils en haut, comme un navigateur.\nLa barre supérieure de l'app monte dans la barre de titre, et faire glisser son espace vide déplace la fenêtre.\nS'applique à la prochaine ouverture de la fenêtre de l'app."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untuk aplikasi dengan tab atau bilah alat di bagian atas, seperti browser.\nBilah atas aplikasi naik ke bilah judul, dan menyeret ruang kosongnya memindahkan jendela.\nBerlaku saat jendela aplikasi dibuka berikutnya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per le app con schede o una barra degli strumenti in alto, come un browser.\nLa barra superiore dell'app sale nella barra del titolo, e trascinarne lo spazio vuoto sposta la finestra.\nSi applica alla prossima apertura della finestra dell'app."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブラウザーのように上部にタブやツールバーがあるアプリのための設定です。\nアプリの上部のバーがタイトルバーに上がり、その空いた部分をドラッグするとウィンドウが移動します。\n次にアプリのウィンドウを開いたときから適用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브라우저처럼 위쪽에 탭이나 도구 모음이 있는 앱을 위한 설정입니다.\n앱의 위쪽 바가 제목 표시줄로 올라가고, 그 빈 곳을 끌면 창이 옮겨집니다.\n앱 창을 다음에 열 때부터 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para apps com abas ou uma barra de ferramentas no topo, como um navegador.\nA barra superior do app sobe para a barra de título, e arrastar seu espaço vazio move a janela.\nVale a partir da próxima vez que a janela do app for aberta."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для приложений с вкладками или панелью инструментов сверху, например браузера.\nВерхняя панель приложения поднимается в строку заголовка, а перетаскивание её пустого места перемещает окно.\nПрименяется при следующем открытии окна приложения."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tarayıcı gibi üstte sekmeleri veya araç çubuğu olan uygulamalar içindir.\nUygulamanın üst çubuğu başlık çubuğuna çıkar ve boş alanını sürüklemek pencereyi taşır.\nUygulamanın penceresi bir sonraki açılışında geçerli olur."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dành cho ứng dụng có thẻ hoặc thanh công cụ ở trên cùng, như trình duyệt.\nThanh trên cùng của ứng dụng chuyển lên thanh tiêu đề, và kéo phần trống của nó sẽ di chuyển cửa sổ.\nÁp dụng từ lần mở cửa sổ ứng dụng tiếp theo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于顶部有标签页或工具栏的应用，例如浏览器。\n应用的顶部栏会移到标题栏中，拖动其空白处即可移动窗口。\n下次打开该应用的窗口时生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "適用於頂端有索引標籤或工具列的應用程式，例如瀏覽器。\n應用程式的頂端列會移到標題列中，拖曳其空白處即可移動視窗。\n下次開啟該應用程式的視窗時生效。"
+          }
+        }
+      }
+    },
     "Apps_DesktopShortcutMade": {
       "extractionState": "manual",
       "localizations": {

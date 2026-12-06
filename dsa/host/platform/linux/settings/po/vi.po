@@ -462,6 +462,12 @@ msgstr "Bắt đầu bên dưới thanh tiêu đề"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Dành cho ứng dụng có thanh trên cùng bị thanh tiêu đề ép lại hoặc che khuất.\nỨng dụng bắt đầu bên dưới thanh tiêu đề thay vì vẽ phía sau thanh này.\nÁp dụng từ lần mở cửa sổ ứng dụng tiếp theo."
 
+msgid "Draw in the title bar"
+msgstr "Vẽ trong thanh tiêu đề"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Dành cho ứng dụng có thẻ hoặc thanh công cụ ở trên cùng, như trình duyệt.\nThanh trên cùng của ứng dụng chuyển lên thanh tiêu đề, và kéo phần trống của nó sẽ di chuyển cửa sổ.\nÁp dụng từ lần mở cửa sổ ứng dụng tiếp theo."
+
 msgid "Window size when it opens"
 msgstr "Kích thước cửa sổ khi mở"
 

@@ -19,6 +19,7 @@ on:
   #     - "dsa/Cargo.toml"
   #     - "dsa/Cargo.lock"
   #     - ".github/workflows/test-macos-package.yml"
+  #     - ".github/actions/macos-package/**"
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
   workflow_call:
@@ -52,13 +53,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The dependencies come from this job's target folder of the last develop run.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
+      # The build steps the image release runs too (.github/actions/macos-package), without an
+      # Android image or a renderer. The Rust build cache it keeps serves the lint and the
+      # tests after it.
+      - name: Package DSA.app, the installer package and the disk image
+        uses: ./.github/actions/macos-package
         with:
-          workspaces: dsa -> target
-          key: macos-package
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          version: 0.1.0
+          out: .scratch/macos-package
+          cache-key: macos-package
 
       - name: Lint the macOS host
         run: cargo clippy -p dsa-host-macos --all-targets -- -D warnings
@@ -66,15 +69,8 @@ jobs:
       - name: Run the macOS host's tests
         run: cargo test -p dsa-host-macos
 
-      - name: Build the macOS host's programs
-        run: cargo build --release -p dsa-host-macos -p dsa-cli
-
       - name: Run the settings app's tests
         run: swift test --package-path host/platform/macos/settings --scratch-path target/dsa-settings
-
-      - name: Package DSA.app, the installer package and the disk image
-        run: |
-          bash host/platform/macos/packaging/build-app.sh 0.1.0 target/release ../.scratch/macos-package
 
       - name: Check the bundle, its signature and its entitlements
         working-directory: .scratch/macos-package
@@ -228,16 +224,17 @@ jobs:
           test -f expanded/Resources/LICENSE.txt
           rm -rf expanded
 
-      - name: Check the disk image holds DSA.app
+      # The disk image holds the installer package of its name, so either installs the same.
+      - name: Check the disk image holds the installer package
         working-directory: .scratch/macos-package
         run: |
           hdiutil verify DSA-0.1.0.dmg
+          "$GITHUB_WORKSPACE/.github/scripts/release/macos-dmg.sh" pairs .
           mount="$(mktemp -d "$RUNNER_TEMP/dsa-dmg.XXXXXX")"
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" DSA-0.1.0.dmg
-          test -x "$mount/DSA.app/Contents/Helpers/DSA App Window.app/Contents/MacOS/dsa-app-window"
-          test -x "$mount/DSA.app/Contents/MacOS/dsa-settings"
-          test -s "$mount/DSA.app/Contents/Resources/DSA.icns"
-          codesign --verify --strict "$mount/DSA.app"
+          # The window's layout and the background with the line that says to open it.
+          test -s "$mount/.DS_Store"
+          test -s "$mount/.background/background.tiff"
           hdiutil detach "$mount"
 
       - name: Keep the package and the disk image

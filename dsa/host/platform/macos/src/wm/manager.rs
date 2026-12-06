@@ -58,6 +58,9 @@ pub enum ManagerEvent {
     Lost,
     /// The request to end a task whose window the user closed did not reach the guest.
     CloseFailed(i32),
+    /// The title bar band a task window shows on each screen, with the screen's DPI, measured
+    /// when the window manager started or the screens changed.
+    Screens(Vec<(u32, dsa_host_core::compositor::caption::CaptionBand)>),
     /// A window host connected and said which app it shows.
     Attached {
         host: HostId,
@@ -267,6 +270,12 @@ impl<P: Platform> Manager<P> {
                 changes.extend(self.windows.set_full_screen_defaults(apps.defaults));
                 self.change(changes, now);
             }
+            ManagerEvent::Screens(bands) => {
+                // The guest gives each task the band of its density before its window opens.
+                self.windows.set_caption_geometry(bands);
+                let requests = self.windows.reconfigures(now);
+                self.request(requests);
+            }
         }
         self.publish();
     }
@@ -365,6 +374,12 @@ impl<P: Platform> Manager<P> {
             // A zoomed or full screen window keeps the size it was given, and asks for it once
             // more when its task did not take it in time.
             FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
+            // How large the window may turn on its screen's visible frame.
+            FromHost::Room {
+                task_id,
+                width,
+                height,
+            } => self.windows.window_room(task_id, (width, height)),
             FromHost::Shown { task_id, shown } => {
                 self.shown.reported(task_id, shown);
                 if shown {

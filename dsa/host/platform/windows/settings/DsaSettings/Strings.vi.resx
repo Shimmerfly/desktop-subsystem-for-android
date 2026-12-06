@@ -1805,6 +1805,14 @@ Mỗi ứng dụng có biểu tượng trong vùng thông báo của thanh tác 
 Ứng dụng bắt đầu bên dưới thanh tiêu đề thay vì vẽ phía sau thanh này.
 Áp dụng từ lần mở cửa sổ ứng dụng tiếp theo.</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>Vẽ trong thanh tiêu đề</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>Dành cho ứng dụng có thẻ hoặc thanh công cụ ở trên cùng, như trình duyệt.
+Thanh trên cùng của ứng dụng chuyển lên thanh tiêu đề, và kéo phần trống của nó sẽ di chuyển cửa sổ.
+Áp dụng từ lần mở cửa sổ ứng dụng tiếp theo.</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>Kích thước khi cửa sổ của ứng dụng này mở</value>
   </data>

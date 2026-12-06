@@ -339,6 +339,15 @@ impl GpuResetWindows {
                 width,
                 height,
             },
+            WindowChange::Turn {
+                task_id,
+                width,
+                height,
+            } => WindowChange::Turn {
+                task_id: window(task_id),
+                width,
+                height,
+            },
             WindowChange::Close { task_id } => WindowChange::Close {
                 task_id: window(task_id),
             },
@@ -445,6 +454,11 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
         FromHost::Dragging { dragging, .. } => FromHost::Dragging { task_id, dragging },
         FromHost::Shown { shown, .. } => FromHost::Shown { task_id, shown },
         FromHost::Held { held, .. } => FromHost::Held { task_id, held },
+        FromHost::Room { width, height, .. } => FromHost::Room {
+            task_id,
+            width,
+            height,
+        },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },

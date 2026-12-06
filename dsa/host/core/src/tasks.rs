@@ -447,6 +447,17 @@ pub struct TaskWatch {
     pub events: crate::queue::Receiver<TaskEvent>,
 }
 
+/// The title bar band a task window shows at one density, in that density's pixels: its
+/// height, how far the icon's cell reaches in from its left end and the caption buttons from
+/// its right end ([`TaskRequest::CaptionGeometry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DensityCaption {
+    pub density_dpi: u32,
+    pub height: u32,
+    pub start_width: u32,
+    pub end_width: u32,
+}
+
 /// What the host asks of the guest about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskRequest {
@@ -456,11 +467,25 @@ pub enum TaskRequest {
     /// With it, the apps that keep their focus while another app's window has it
     /// (`keep_focus`, "keep game focus"): while a task of one of them stays visible, Android
     /// does not tell its app that it lost the focus. That list replaces the one before too,
-    /// and counts at once.
+    /// and counts at once. And the apps that draw in the title bar (`title_bar_contract`):
+    /// a task of one of them is treated as if its app had asked for a transparent caption bar
+    /// background, gets no top inset, and has its windows find their controls in the band
+    /// themselves. That list counts when a task starts, as the first does. And the
+    /// apps that draw in the title bar by Android's desktop caption contract themselves
+    /// (`desktop_caption`): a task of one of them gets the caption bar inset of Android's own
+    /// desktop windows, with the host's icon cell and caption buttons as its bounding
+    /// rectangles and no status bar inset, so the app finds room in the title bar and asks for
+    /// the transparent caption itself. That list counts when a task starts too.
     CaptionCompat {
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     },
+    /// The title bar band the task windows draw at each density a task can draw at on the
+    /// host's monitors, in that density's pixels, so the guest gives a task its band before
+    /// its window opens and says it. The list replaces the one before.
+    CaptionGeometry { bands: Vec<DensityCaption> },
     /// The user closed the task's window; the agent ends the task.
     Close { task_id: i32 },
     /// Start the app's launcher activity as a new task in its own window.
@@ -511,6 +536,24 @@ pub enum TaskRequest {
     /// `in_window`, a task that leaves freeform for fullscreen is put back in freeform at the
     /// bounds it had, so its window keeps its size; without it, the task fills the screen.
     SetFullScreen { task_id: i32, in_window: bool },
+    /// The size the task returns to when the activity on top of it now finishes, in the
+    /// guest's pixels, so that the activity below comes back at the size it had and is not
+    /// relaunched; 0 by 0 takes it away. Only a task's latest one counts.
+    SetReturnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
+    /// The size the task takes when an activity that declares a fixed orientation its size does
+    /// not have starts on top of it, in the guest's pixels: its window's client area turned on
+    /// its side. The guest gives it to the task before the activity is first laid out, so the
+    /// activity is not relaunched when the window turns; 0 by 0 while the window may not turn.
+    /// Only a task's latest one counts.
+    SetTurnSize {
+        task_id: i32,
+        width: u32,
+        height: u32,
+    },
     /// Whether any task window is shown: open and not minimized. Once none has been shown for
     /// a while the guest's screen goes off and the guest goes into Doze; it wakes as soon as
     /// a window is shown again.
@@ -547,12 +590,28 @@ impl TaskRequest {
     pub fn describe(&self) -> String {
         match self {
             TaskRequest::Close { task_id } => format!("end task {task_id}"),
+            TaskRequest::CaptionGeometry { bands } => format!(
+                "the title bar is {}",
+                bands
+                    .iter()
+                    .map(|band| format!(
+                        "{} pixels high at {} dpi, its icon {} and its buttons {} in",
+                        band.height, band.density_dpi, band.start_width, band.end_width
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
+                desktop_caption,
             } => format!(
-                "start the tasks of {} apps below the title bar, and keep the focus of {} apps",
+                "start the tasks of {} apps below the title bar, let {} apps draw in the title \
+                 bar, give {} apps the desktop caption insets, and keep the focus of {} apps",
                 below_title_bar.len(),
+                title_bar_contract.len(),
+                desktop_caption.len(),
                 keep_focus.len()
             ),
             TaskRequest::Launch { package_name } => format!("launch {package_name}"),
@@ -608,6 +667,31 @@ impl TaskRequest {
                 task_id,
                 in_window: false,
             } => format!("let task {task_id} fill the screen when it asks for full screen"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to return to"),
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "return task {task_id} to {width}x{height} when the activity on top of it finishes"
+            ),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width: 0,
+                height: 0,
+            } => format!("give task {task_id} no size to turn to"),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => format!(
+                "turn task {task_id} to {width}x{height} when an activity of the other \
+                 orientation starts on it"
+            ),
             TaskRequest::WindowsShown { shown: true } => "wake for a shown window".into(),
             TaskRequest::WindowsShown { shown: false } => {
                 "let the screen go off with no window shown".into()
@@ -684,9 +768,18 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                     TaskRequest::SetFullScreen { task_id: a, .. },
                     TaskRequest::SetFullScreen { task_id: b, .. },
                 ) => a == b,
+                (
+                    TaskRequest::SetReturnSize { task_id: a, .. },
+                    TaskRequest::SetReturnSize { task_id: b, .. },
+                ) => a == b,
+                (
+                    TaskRequest::SetTurnSize { task_id: a, .. },
+                    TaskRequest::SetTurnSize { task_id: b, .. },
+                ) => a == b,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
                 (TaskRequest::CaptionCompat { .. }, TaskRequest::CaptionCompat { .. }) => true,
+                (TaskRequest::CaptionGeometry { .. }, TaskRequest::CaptionGeometry { .. }) => true,
                 (
                     TaskRequest::RequestFrame { task_id: a },
                     TaskRequest::RequestFrame { task_id: b },

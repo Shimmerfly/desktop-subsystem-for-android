@@ -462,6 +462,12 @@ msgstr "Mulai di bawah bilah judul"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Untuk aplikasi yang bilah atasnya terimpit atau tertutup oleh bilah judul.\nAplikasi dimulai di bawah bilah judul, bukan menggambar di belakangnya.\nBerlaku saat jendela aplikasi dibuka berikutnya."
 
+msgid "Draw in the title bar"
+msgstr "Gambar di bilah judul"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Untuk aplikasi dengan tab atau bilah alat di bagian atas, seperti browser.\nBilah atas aplikasi naik ke bilah judul, dan menyeret ruang kosongnya memindahkan jendela.\nBerlaku saat jendela aplikasi dibuka berikutnya."
+
 msgid "Window size when it opens"
 msgstr "Ukuran jendela saat dibuka"
 

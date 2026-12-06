@@ -1805,6 +1805,14 @@ Android 的设置会显示设备名称和芯片。型号名称只显示在这里
 应用从标题栏下方开始显示，而不是绘制在标题栏后面。
 下次打开该应用的窗口时生效。</value>
   </data>
+  <data name="AppsTitleBarContract.Content" xml:space="preserve">
+    <value>在标题栏中绘制</value>
+  </data>
+  <data name="AppsTitleBarContract.ToolTip" xml:space="preserve">
+    <value>适用于顶部有标签页或工具栏的应用，例如浏览器。
+应用的顶部栏会移到标题栏中，拖动其空白处即可移动窗口。
+下次打开该应用的窗口时生效。</value>
+  </data>
   <data name="AppsStartSize.ToolTip" xml:space="preserve">
     <value>此应用窗口打开时的大小</value>
   </data>

@@ -540,6 +540,23 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
+    /// renderer backs and drops through the local API while the guest runs. None by default,
+    /// and for a launcher whose guest has no such window: host-visible memory is then copied
+    /// through the graphics stream.
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    /// Why the running guest has no graphics memory window although one was configured: what
+    /// refused it this boot (the host would not take the device it comes through, say), in
+    /// which case the guest started without it and host-visible memory is copied through the
+    /// graphics stream. None by default, while the window is there, and when the settings turn
+    /// it off.
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
     /// The session asks before it starts the guest, and about once a second while the guest
@@ -795,6 +812,8 @@ enum Command {
     TasksShown(Vec<i32>),
     /// Which apps start below the title bar, or keep their focus, changed.
     CaptionCompat(control::CaptionCompat),
+    /// The title bar band at each density the host's monitors have changed.
+    CaptionGeometry(control::CaptionGeometry),
     /// The host's system settings or one of its game controllers changed.
     System(SystemInput),
     /// Freeze the guest after this long in Doze, or never.
@@ -860,9 +879,21 @@ pub trait MemoryResizer: Send + 'static {
 /// Says the device name a guest is given: the computer's name, as its last boot found it.
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// The running VM's graphics memory: its window when it has one, and why not when something
+/// refused it this boot.
+#[derive(Default)]
+struct RunningGraphicsMemory {
+    window: Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>,
+    unavailable: Option<String>,
+}
+
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
     vm_id: Mutex<Option<String>>,
+    /// The running VM's graphics memory window, through which its renderer backs and drops
+    /// the pieces it grants, set while the VM runs with one; and, while it runs without one
+    /// that something refused, why.
+    graphics_memory: Mutex<RunningGraphicsMemory>,
     changed: Condvar,
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
@@ -1312,6 +1343,13 @@ impl Shared {
     /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
     /// window manager binds its ports to the VM and hears of a new one at once.
     fn set_vm_id(&self, vm_id: Option<String>) {
+        if vm_id.is_none() {
+            // The window goes with the VM; a renderer that asks now is refused.
+            *self
+                .graphics_memory
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+        }
         let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
         if *known == vm_id {
             return;
@@ -1859,6 +1897,7 @@ impl Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
             vm_id: Mutex::new(None),
+            graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
@@ -1984,6 +2023,8 @@ impl Session {
             tasks_shown_pending: false,
             caption_compat: None,
             caption_compat_pending: false,
+            caption_geometry: None,
+            caption_geometry_pending: false,
             system_settings: None,
             gamepads: GamepadTable::new(),
             system_pending: false,
@@ -3088,19 +3129,48 @@ impl Session {
             .map_err(|_| SessionError::Gone)
     }
 
-    /// Says which apps start below the title bar, and which keep their focus while another
-    /// app's window has it (`keep_focus`), as the user chose for each. The session keeps the
-    /// latest word in every state; the guest is told now if it is up, and each time it
-    /// connects, so a task that starts has its insets settled before its first screen.
+    /// Says which apps start below the title bar, which keep their focus while another app's
+    /// window has it (`keep_focus`), which draw in the title bar with the contract forced
+    /// (`title_bar_contract`), and which draw there themselves once their tasks get the desktop
+    /// caption insets (`desktop_caption`), as the user chose for each over DSA's built-in
+    /// list. The session keeps the latest word in
+    /// every state; the guest is told now if it is up, and each time it connects, so a task
+    /// that starts has its insets settled before its first screen.
     pub fn caption_compat(
         &self,
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
+        title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     ) -> Result<(), SessionError> {
         self.commands
             .send(Command::CaptionCompat(control::CaptionCompat {
                 below_title_bar,
                 keep_focus,
+                title_bar_contract,
+                desktop_caption,
+            }))
+            .map_err(|_| SessionError::Gone)
+    }
+
+    /// The title bar band the host's task windows draw at each density its monitors have. The
+    /// session keeps the latest word in every state; the guest is told now if it is up, and
+    /// each time it connects, so a task that starts is given its band before its window opens.
+    pub fn caption_geometry(
+        &self,
+        bands: Vec<crate::tasks::DensityCaption>,
+    ) -> Result<(), SessionError> {
+        self.commands
+            .send(Command::CaptionGeometry(control::CaptionGeometry {
+                caption: bands
+                    .into_iter()
+                    .map(|band| control::DensityCaption {
+                        density_dpi: band.density_dpi,
+                        height: band.height,
+                        start_width: band.start_width,
+                        end_width: band.end_width,
+                    })
+                    .collect(),
             }))
             .map_err(|_| SessionError::Gone)
     }
@@ -3153,6 +3223,30 @@ impl Session {
     /// a HAL that could not reach the port tries again then rather than on a timer.
     pub fn device_port_listening(&self, port: u32) {
         let _ = self.commands.send(Command::DevicePortListening(port));
+    }
+
+    /// The running VM's graphics memory window, when it has one: the renderer's requests to
+    /// back and drop pieces go straight to it, without waiting on the session's worker.
+    pub fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
+        self.shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .window
+            .clone()
+    }
+
+    /// Why the running VM has no graphics memory window although one was configured: what
+    /// refused it this boot. Android started without it, and host-visible memory is copied
+    /// through the graphics stream. None while the window is there, while the VM is not
+    /// running, and when the settings turn it off.
+    pub fn graphics_memory_unavailable(&self) -> Option<String> {
+        self.shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unavailable
+            .clone()
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -3965,7 +4059,17 @@ impl Session {
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
-            } => return self.caption_compat(below_title_bar, keep_focus),
+                title_bar_contract,
+                desktop_caption,
+            } => {
+                return self.caption_compat(
+                    below_title_bar,
+                    keep_focus,
+                    title_bar_contract,
+                    desktop_caption,
+                )
+            }
+            TaskRequest::CaptionGeometry { bands } => return self.caption_geometry(bands),
             TaskRequest::Launch { package_name } => Body::LaunchApp(control::LaunchApp {
                 package_name,
                 new_window: false,
@@ -4040,6 +4144,24 @@ impl Session {
             TaskRequest::SetFullScreen { task_id, in_window } => {
                 Body::SetTaskFullScreen(control::SetTaskFullScreen { task_id, in_window })
             }
+            TaskRequest::SetReturnSize {
+                task_id,
+                width,
+                height,
+            } => Body::SetTaskReturnSize(control::SetTaskReturnSize {
+                task_id,
+                width,
+                height,
+            }),
+            TaskRequest::SetTurnSize {
+                task_id,
+                width,
+                height,
+            } => Body::SetTaskTurnSize(control::SetTaskTurnSize {
+                task_id,
+                width,
+                height,
+            }),
             TaskRequest::RequestFrame { task_id } => {
                 Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
             }
@@ -5390,6 +5512,11 @@ struct Worker {
     caption_compat: Option<control::CaptionCompat>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
     caption_compat_pending: bool,
+    /// The title bar band at each density the host's monitors have, as last recorded, once
+    /// the window manager has said.
+    caption_geometry: Option<control::CaptionGeometry>,
+    /// Set when it changed while the guest was frozen, so it is told after the thaw.
+    caption_geometry_pending: bool,
     /// The host's system settings, as last recorded.
     system_settings: Option<SystemSettings>,
     /// The host's game controllers that are connected, and the latest state of each.
@@ -5500,6 +5627,9 @@ impl Worker {
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
+                        Ok(Command::CaptionGeometry(geometry)) => {
+                            self.set_caption_geometry(geometry)
+                        }
                         Ok(Command::System(input)) => self.system_input(input),
                         Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
                         Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
@@ -5539,6 +5669,9 @@ impl Worker {
                         Ok(Command::DevicePortListening(port)) => self.device_port_listening(port),
                         Ok(Command::TasksShown(task_ids)) => self.set_tasks_shown(task_ids),
                         Ok(Command::CaptionCompat(packages)) => self.set_caption_compat(packages),
+                        Ok(Command::CaptionGeometry(geometry)) => {
+                            self.set_caption_geometry(geometry)
+                        }
                         Ok(Command::System(input)) => self.system_input(input),
                         Ok(Command::FreezeAfter(after)) => self.config.freeze_after = after,
                         Ok(Command::LinksInAndroid(on)) => self.set_links_in_android(on),
@@ -5693,6 +5826,10 @@ impl Worker {
             }
             Command::CaptionCompat(packages) => {
                 self.set_caption_compat(packages);
+                true
+            }
+            Command::CaptionGeometry(geometry) => {
+                self.set_caption_geometry(geometry);
                 true
             }
             Command::System(input) => {
@@ -6927,6 +7064,9 @@ impl Worker {
         if std::mem::take(&mut self.caption_compat_pending) {
             self.send_caption_compat();
         }
+        if std::mem::take(&mut self.caption_geometry_pending) {
+            self.send_caption_geometry();
+        }
         if std::mem::take(&mut self.system_pending) {
             self.replay_system_settings();
             self.replay_gamepads();
@@ -7173,6 +7313,29 @@ impl Worker {
     fn send_caption_compat(&mut self) {
         if let Some(compat) = self.caption_compat.clone() {
             self.send_body(Body::CaptionCompat(compat));
+        }
+    }
+
+    /// Records the title bar band at each density, and tells a guest that is up.
+    fn set_caption_geometry(&mut self, geometry: control::CaptionGeometry) {
+        if self.caption_geometry.as_ref() == Some(&geometry) {
+            return;
+        }
+        self.caption_geometry = Some(geometry);
+        match self.state() {
+            SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing => self.send_caption_geometry(),
+            SessionState::Frozen => self.caption_geometry_pending = true,
+            _ => {}
+        }
+    }
+
+    /// Tells the guest the title bar band at each density, once the window manager has said.
+    fn send_caption_geometry(&mut self) {
+        if let Some(geometry) = self.caption_geometry.clone() {
+            self.send_body(Body::CaptionGeometry(geometry));
         }
     }
 
@@ -7778,7 +7941,16 @@ impl Worker {
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor
-        // binds its sockets to this ID, so it is known from the moment the guest runs.
+        // binds its sockets to this ID, so it is known from the moment the guest runs. Its
+        // graphics memory window is there from then on too, for the renderer's first grant.
+        *self
+            .shared
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory {
+            window: self.launcher.graphics_memory(),
+            unavailable: self.launcher.graphics_memory_unavailable(),
+        };
         self.shared.set_vm_id(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);
         self.memory_growth = self.launcher.memory_range_mb().map(|(base, max)| {
@@ -7956,6 +8128,9 @@ impl Worker {
         // start below it.
         self.caption_compat_pending = false;
         self.send_caption_compat();
+        // Nor does it know the title bar's band at any density until it is told.
+        self.caption_geometry_pending = false;
+        self.send_caption_geometry();
         // A new boot's control daemon has no controller yet.
         self.system_pending = false;
         self.replay_gamepads();
@@ -8028,6 +8203,10 @@ impl Worker {
             }
             Command::CaptionCompat(packages) => {
                 self.set_caption_compat(packages);
+                true
+            }
+            Command::CaptionGeometry(geometry) => {
+                self.set_caption_geometry(geometry);
                 true
             }
             Command::System(input) => {
@@ -8820,8 +8999,11 @@ impl Worker {
             | Some(Body::SetOverlayDensity(_))
             | Some(Body::LaunchPlacement(_))
             | Some(Body::CaptionCompat(_))
+            | Some(Body::CaptionGeometry(_))
             | Some(Body::SetTaskCaption(_))
             | Some(Body::SetTaskFullScreen(_))
+            | Some(Body::SetTaskReturnSize(_))
+            | Some(Body::SetTaskTurnSize(_))
             | Some(Body::PointerEvent(_))
             | Some(Body::KeyEvent(_))
             | Some(Body::ImeComposition(_))

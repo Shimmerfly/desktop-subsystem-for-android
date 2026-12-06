@@ -22,7 +22,7 @@ use dsa_host_core::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
 use dsa_host_core::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
-    FrameRectRequest, KeptFrame, MoveLoop,
+    turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
 };
 use dsa_host_core::tasks::Bounds;
 use dsa_host_core::ui_text::caption::back_name;
@@ -190,14 +190,35 @@ unsafe fn x_range(view: *mut AnyObject) -> (f64, f64) {
 /// The band `window`'s title bar takes over its content: none with a standard title bar,
 /// else its height and what the window buttons and a shown back button take at its ends.
 unsafe fn band_of(window: *mut AnyObject) -> CaptionBand {
+    let Some((width, height, mut items)) = band_points(window) else {
+        return CaptionBand::default();
+    };
+    let back = TITLES.with(|titles| {
+        titles
+            .borrow()
+            .get(&(window as usize))
+            .filter(|parts| parts.back)
+            .map(|parts| Retained::as_ptr(&parts.button) as *mut AnyObject)
+    });
+    if let Some(button) = back {
+        items.push(x_range(button));
+    }
+    let scale: f64 = msg_send![window, backingScaleFactor];
+    CaptionBand::from_items(width, height, &items, scale, ITEM_GAP_POINTS)
+}
+
+/// What `window`'s title bar takes over its content, in points: the content's width, the
+/// title bar's height, and the left and right edges of the window buttons. None with a
+/// standard title bar.
+unsafe fn band_points(window: *mut AnyObject) -> Option<(f64, f64, Vec<(f64, f64)>)> {
     let mask: usize = msg_send![window, styleMask];
     if mask & STYLE_FULL_SIZE_CONTENT == 0 {
-        return CaptionBand::default();
+        return None;
     }
     let _: () = msg_send![window, layoutIfNeeded];
     let content: *mut AnyObject = msg_send![window, contentView];
     if content.is_null() {
-        return CaptionBand::default();
+        return None;
     }
     let bounds: CGRect = msg_send![content, bounds];
     // The part of the content no title bar covers, in window coordinates (from the bottom).
@@ -215,18 +236,67 @@ unsafe fn band_of(window: *mut AnyObject) -> CaptionBand {
             items.push(x_range(button));
         }
     }
-    let back = TITLES.with(|titles| {
-        titles
-            .borrow()
-            .get(&(window as usize))
-            .filter(|parts| parts.back)
-            .map(|parts| Retained::as_ptr(&parts.button) as *mut AnyObject)
-    });
-    if let Some(button) = back {
-        items.push(x_range(button));
+    Some((bounds.size.width, height, items))
+}
+
+/// The title bar band a task window shows on each screen, with the screen's DPI
+/// ([`super::sizing::dpi_of`] of its backing scale), in its pixels: what a task window there
+/// reports when it opens, back button aside, which the window manager tells the guest for each
+/// screen before any window opens on it. AppKit places the window buttons only in a window, so
+/// they are measured in a window made as a task window is, which is never shown and is closed
+/// at once. Runs on the main thread, when the window manager starts and when the screens
+/// change; empty elsewhere or when AppKit makes no window.
+pub fn screen_bands() -> Vec<(u32, CaptionBand)> {
+    if !crate::objc::is_main_thread() {
+        return Vec::new();
     }
-    let scale: f64 = msg_send![window, backingScaleFactor];
-    CaptionBand::from_items(bounds.size.width, height, &items, scale, ITEM_GAP_POINTS)
+    unsafe {
+        let (Ok(window_class), Ok(screen_class)) = (class(c"NSWindow"), class(c"NSScreen")) else {
+            return Vec::new();
+        };
+        let rect = CGRect {
+            origin: CGPoint::default(),
+            size: CGSize {
+                width: 800.0,
+                height: 600.0,
+            },
+        };
+        let allocated: Allocated<AnyObject> = msg_send![window_class, alloc];
+        let window: Option<Retained<AnyObject>> = msg_send![
+            allocated,
+            initWithContentRect: rect,
+            styleMask: STYLE_TITLED | STYLE_CLOSABLE | STYLE_MINIATURIZABLE | STYLE_RESIZABLE
+                | STYLE_FULL_SIZE_CONTENT,
+            backing: BACKING_BUFFERED,
+            defer: true
+        ];
+        let Some(window) = window else {
+            return Vec::new();
+        };
+        let _: () = msg_send![&*window, setReleasedWhenClosed: false];
+        let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+        let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
+        let points = band_points(Retained::as_ptr(&window) as *mut AnyObject);
+        let _: () = msg_send![&*window, close];
+        let Some((width, height, items)) = points else {
+            return Vec::new();
+        };
+        let screens: *mut AnyObject = msg_send![screen_class, screens];
+        if screens.is_null() {
+            return Vec::new();
+        }
+        let count: usize = msg_send![screens, count];
+        (0..count)
+            .map(|index| {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                let scale: f64 = msg_send![screen, backingScaleFactor];
+                (
+                    super::sizing::dpi_of(scale),
+                    CaptionBand::from_items(width, height, &items, scale, ITEM_GAP_POINTS),
+                )
+            })
+            .collect()
+    }
 }
 
 /// The size of the title bar over `window`'s content, in points: the window's width and the
@@ -674,6 +744,12 @@ unsafe extern "C-unwind" fn did_change_backing(_this: &AnyObject, _: Sel, note: 
     report_band(window);
 }
 
+unsafe extern "C-unwind" fn did_change_screen(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
+    // On another screen the window can turn to another size.
+    let window: *mut AnyObject = msg_send![note, object];
+    with_events(window, |events| events.view_changed());
+}
+
 unsafe extern "C-unwind" fn did_miniaturize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     if let Some(view) = content_view(window) {
@@ -735,6 +811,10 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
             builder.add_method(
                 sel!(windowDidChangeBackingProperties:),
                 did_change_backing as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(windowDidChangeScreen:),
+                did_change_screen as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
                 sel!(windowDidMiniaturize:),
@@ -803,6 +883,9 @@ pub struct TaskWindow {
     /// Whether the window manager was last told the window keeps its size
     /// ([`held_change`](Self::held_change)).
     told_held: bool,
+    /// The largest content area the window manager was last told the window can have on its
+    /// screen ([`room_change`](Self::room_change)); 0 by 0 until it has been.
+    told_room: (u32, u32),
     /// A frame of another size than the window's, kept out of sight until the window takes
     /// its size: its texture and the task's part of it.
     kept: Option<(u64, (u32, u32))>,
@@ -916,6 +999,7 @@ impl TaskWindow {
                 overlay: false,
                 follow: FrameFollow::new(task_pixels((rect.size.width, rect.size.height), scale)),
                 told_held: false,
+                told_room: (0, 0),
                 kept: None,
                 waiting: None,
                 on_screen: None,
@@ -1013,6 +1097,37 @@ impl TaskWindow {
     pub fn held_change(&mut self) -> Option<bool> {
         let held = self.follow.held() && !self.overlay;
         (std::mem::replace(&mut self.told_held, held) != held).then_some(held)
+    }
+
+    /// The largest content area, in pixels, the window can have within its screen's visible
+    /// frame with its title bar and frame around it, when that changed since the window manager
+    /// was last told: a window that turns ([`turn_to`](Self::turn_to)) takes no more, so the
+    /// size Android is told in advance for a turn is the size the window takes.
+    pub fn room_change(&mut self) -> Option<(u32, u32)> {
+        if self.overlay {
+            return None;
+        }
+        let room = unsafe {
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            if screen.is_null() {
+                return None;
+            }
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let backing = if backing > 0.0 { backing } else { 1.0 };
+            let frame: CGRect = msg_send![&*self.window, frame];
+            let content: CGRect = msg_send![&*self.window, contentRectForFrameRect: frame];
+            let px = |points: f64| (points * backing).round() as i32;
+            let around = (
+                px(frame.size.width) - px(content.size.width),
+                px(frame.size.height) - px(content.size.height),
+            );
+            (
+                (px(visible.size.width) - around.0).max(1) as u32,
+                (px(visible.size.height) - around.1).max(1) as u32,
+            )
+        };
+        (std::mem::replace(&mut self.told_room, room) != room).then_some(room)
     }
 
     /// The window's content may have changed size, or whether it holds its size may have
@@ -1284,6 +1399,56 @@ impl TaskWindow {
     pub fn resize_to(&mut self, pixels: (u32, u32)) {
         self.task = to_task_size(pixels, self.frame_scale);
         self.set_content_pixels(pixels);
+    }
+
+    /// Turns the window to a content area of `pixels`, the orientation its task's top activity
+    /// declares or back from it: it keeps its centre, and fits the visible frame of its screen
+    /// ([`turned_rect`]). AppKit counts y from the bottom, which turning about a centre and
+    /// keeping within an area do not mind.
+    pub fn turn_to(&mut self, pixels: (u32, u32)) {
+        unsafe {
+            let screen: *mut AnyObject = msg_send![&*self.window, screen];
+            if screen.is_null() {
+                self.resize_to(pixels);
+                return;
+            }
+            let visible: CGRect = msg_send![screen, visibleFrame];
+            let backing: f64 = msg_send![&*self.window, backingScaleFactor];
+            let backing = if backing > 0.0 { backing } else { 1.0 };
+            let frame: CGRect = msg_send![&*self.window, frame];
+            let content: CGRect = msg_send![&*self.window, contentRectForFrameRect: frame];
+            let px = |points: f64| (points * backing).round() as i32;
+            let old = (
+                px(frame.origin.x),
+                px(frame.origin.y),
+                px(frame.size.width),
+                px(frame.size.height),
+            );
+            let around = (
+                px(frame.size.width) - px(content.size.width),
+                px(frame.size.height) - px(content.size.height),
+            );
+            let area = (
+                px(visible.origin.x),
+                px(visible.origin.y),
+                px(visible.size.width),
+                px(visible.size.height),
+            );
+            let ((x, y, width, height), client) = turned_rect(old, pixels, around, area);
+            let points = |pixels: i32| f64::from(pixels) / backing;
+            let target = CGRect {
+                origin: CGPoint {
+                    x: points(x),
+                    y: points(y),
+                },
+                size: CGSize {
+                    width: points(width),
+                    height: points(height),
+                },
+            };
+            self.task = to_task_size(client, self.frame_scale);
+            let _: () = msg_send![&*self.window, setFrame: target, display: true];
+        }
     }
 
     /// Enters or leaves full screen in its own space.

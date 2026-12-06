@@ -462,6 +462,12 @@ msgstr "从标题栏下方开始"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "适用于顶部栏被标题栏挤压或遮挡的应用。\n应用从标题栏下方开始显示，而不是绘制在标题栏后面。\n下次打开该应用的窗口时生效。"
 
+msgid "Draw in the title bar"
+msgstr "在标题栏中绘制"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "适用于顶部有标签页或工具栏的应用，例如浏览器。\n应用的顶部栏会移到标题栏中，拖动其空白处即可移动窗口。\n下次打开该应用的窗口时生效。"
+
 msgid "Window size when it opens"
 msgstr "打开时的窗口大小"
 

@@ -462,6 +462,12 @@ msgstr "Начинать под строкой заголовка"
 msgid "For apps whose top bar is squeezed or hidden under the title bar.\nThe app starts below the title bar instead of drawing behind it.\nApplies the next time the app's window opens."
 msgstr "Для приложений, у которых верхняя панель сжимается или скрывается под строкой заголовка.\nПриложение начинается под строкой заголовка, а не рисует позади неё.\nПрименяется при следующем открытии окна приложения."
 
+msgid "Draw in the title bar"
+msgstr "Рисовать в строке заголовка"
+
+msgid "For apps with tabs or a toolbar at the top, such as a browser.\nThe app's top bar moves up into the title bar, and dragging its empty space moves the window.\nApplies the next time the app's window opens."
+msgstr "Для приложений с вкладками или панелью инструментов сверху, например браузера.\nВерхняя панель приложения поднимается в строку заголовка, а перетаскивание её пустого места перемещает окно.\nПрименяется при следующем открытии окна приложения."
+
 msgid "Window size when it opens"
 msgstr "Размер окна при открытии"
 
