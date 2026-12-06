@@ -69,6 +69,12 @@
 #include "vulkan/VkCommonOperations.h"
 #include "vulkan/VulkanDispatch.h"
 
+// On Linux the renderer's headers bring in X11's X.h, whose None macro would replace the
+// PipelineRecovery value of that name below.
+#ifdef None
+#undef None
+#endif
+
 /* The embedder's log (dsa_gfx_backend.cpp). */
 void dsa_gfx_log_line(char severity, const char* message);
 
