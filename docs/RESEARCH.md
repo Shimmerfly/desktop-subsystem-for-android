@@ -4555,36 +4555,47 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 - 한 장치가 쥘 수 있는 할당 수는 `maxMemoryAllocationCount`이고, Vulkan 명세는 그 최솟값을 4096으로 정한다. 이 한도는 장치마다, 곧 게스트 프로세스마다 따로다. 최솟값만 주는 드라이버에서도 앱 넷이 작은 할당을 다 쓰면 16384개로 고정 칸을 넘는다. gralloc 준비 허가는 장치마다 하나씩 더해진다.
 - 그래서 닿을 수 있다. 칸 수를 고정하지 않고 위의 단위로 늘리고 줄인다. 64 KiB 허가 16383개는 1 GiB여서, 고정 칸은 호스트에 메모리가 넉넉한데도 복사 경로로 보낼 수 있었다. 지금 표는 창이 담을 수 있는 가장 많은 허가(창 ÷ 64 KiB)까지 늘 수 있으므로 창보다 먼저 차지 않는다.
 
-## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 계속 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
+## R70. Firefox의 파이프라인이 `VK_ERROR_INITIALIZATION_FAILED`로 거절되어 창이 멈춘 까닭 (PR-3, NFR-5)
 
-2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1)에서 Firefox가 YouTube(AV1 1920x1080)를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 9초 동안 33번째 프레임에 머물렀다.
+2026-12-06 소유자 PC(DSA 1.1.1-dev.76, Android 17 x86_64 이미지, Firefox 161.0.1, Samsung Galaxy Book, Intel Arc 내장 GPU, 32 GiB)에서 Firefox가 YouTube를 재생하는 동안 창에 글자만 보이고 영상 자리가 비었으며 페이지가 더 바뀌지 않았다. DSA 디코더 `c2.dsa.av1.decoder`는 초당 30장을 0장 버림으로 넘겼다. Gecko의 SurfaceView 레이어는 33번째 프레임에 머물렀다. 자료는 `.scratch/firefox-pipeline/`(Firefox GPU 프로세스 logcat, 게스트 그래픽 logcat, 창 관리자 로그의 렌더러 줄, SurfaceFlinger 덤프)이다.
 
 ### 본 것
 
-- Firefox GPU 프로세스(pid 11610)의 WebRender Renderer 스레드(tid 11644)가 02:39:50부터 20초마다 한 번씩(13분에 40번) ANGLE의 `vk_cache_utils.cpp` `createPipeline:8302`에서 `Internal Vulkan error (-3)`을 남겼다. 그 줄은 AOSP `external/angle`의 `android17-release` 브랜치에서 `GraphicsPipelineCache::createPipeline`의 `ANGLE_VK_TRY(context, desc.initializePipeline(...))`이다.
-- 렌더러 로그에는 그 실패의 줄이 하나도 없었다. 렌더러의 "GPU shared"는 02:14의 21.7 GB에서 02:55의 30.1 GB까지 줄지 않고 늘었고, "GPU dedicated"는 0이다. 렌더러는 내장 GPU(Intel Arc)에서 돌았다.
-- 같은 스레드가 한 번 `Failed to lock ExternalImage`를 남겼고, 다른 스레드의 `IGraphicBufferProducer` 바인더 호출 하나가 12초 걸렸다.
+- Firefox GPU 프로세스(pid 11610)의 WebRender Renderer 스레드(tid 11644)가 02:39:50부터 20초마다 한 번씩 ANGLE의 `vk_cache_utils.cpp` `createPipeline:8302`에서 `Internal Vulkan error (-3)`을 남겼다. 그 줄은 AOSP `external/angle` `android17-release`의 `GraphicsPipelineCache::createPipeline` 안 `ANGLE_VK_TRY(context, desc.initializePipeline(...))`이다(`android16-qpr2-release`에서는 8263행이라 Android 17 빌드와 맞는다).
+- 실패마다 ANGLE이 메모리 표를 찍었다. 실패 사이에 그 프로세스의 할당은 계속 성공했다. 02:41:10에 `RenderBufferStorageImage` 4개가 02:41:30에 5개가 되었고, `TextureImage`는 70개와 67개 사이를 오갔다.
+- 실패는 창을 바꾸자 Firefox를 다시 시작하지 않고 멈췄다. 마지막 실패는 02:59:32.945다. 소유자가 02:59:44에 창을 1949x1261에서 889x1261로 줄였고, 02:59:51에 보조 모니터(2560x1440, 120 dpi, 120 Hz)에서 주 모니터(2880x1800, 192 dpi, 60 Hz)로 옮겼다. 그 뒤 실패가 없었고 SurfaceView는 33번째에서 1151번째 프레임으로 갔다. 실패하는 동안 작업은 게스트 픽셀로 3085x2000이었고, SurfaceView의 버퍼는 3085x1939, 호스트의 창 텍스처는 3328x2048이었다.
+- 같은 시간 게스트 디코더는 3840x2160 AV1을 디코딩했다(02:54 이후 로그). 창이 3085 픽셀 너비일 때 YouTube가 2160p를 골랐다.
+- 렌더러 로그에는 실패의 줄이 없었다. 렌더러의 "GPU shared"는 02:14의 21.7 GB에서 02:55의 30.1 GB로 늘었다.
 
-### 결과가 어디서 오는가 (소스를 읽은 것)
+### 파이프라인의 입력 가운데 창 크기에 따르는 것 (소스를 읽은 것)
 
-- gfxstream `d047a57228332d995d36600792fa9ccc26cf8ae6`의 `host/vulkan/VkDecoder.cpp` `OP_vkCreateGraphicsPipelines`는 생성 정보 안의 핸들을 읽기 스트림의 unbox 매핑으로 풀고, `VkDecoderGlobalState.cpp`의 `on_vkCreateGraphicsPipelines`(4222행)는 드라이버의 `vkCreateGraphicsPipelines`를 부른 결과가 실패면 로그 없이 그대로 돌려준다. 디코더는 그 결과를 게스트에 쓴다.
-- 장치의 디스패치 표는 렌더러의 감싸개(`dsa/graphics/host/dsa_gfx_memory.cpp`의 `counted_graphics_pipelines`)를 거친다. 감싸개는 장치의 항목을 찾지 못하면 드라이버를 부르지 않고 `VK_ERROR_INITIALIZATION_FAILED`를 로그 없이 돌려줬다. 그러나 장치 표가 채워질 때마다 항목이 생기고, 찾지 못해도 처음 장치의 항목으로 넘어가므로 이 길은 실제로 타지 않는다.
-- 게스트 쪽(Mesa `224e91e39836d3ca31f80df2e0379e55c70574f8`의 `ResourceTracker::on_vkCreateGraphicsPipelines`)은 생성 정보의 쓰지 않는 상태 포인터를 지우고 인코더로 보낼 뿐, 이 결과를 만들지 않는다. 스트림을 잃었을 때 우리 패치가 내는 값은 `VK_ERROR_DEVICE_LOST`다.
-- 그래서 결과는 호스트 드라이버의 것이다. 시작 뒤 몇 분부터 같은 프로세스에서 매번 실패하고 회복하지 않은 것은, 그 프로세스의 장치에 쌓이는 상태(세션 내내 자라고 다음 세션에 앱의 blob 캐시에서 돌아오는 `VkPipelineCache`, 또는 그 장치가 쥔 드라이버 메모리)가 드라이버가 받아들이지 못하는 데까지 간 것과 맞는다. 둘 가운데 어느 것인지는 소유자 PC에서 아래 줄로 가린다.
-- 20초 간격의 원인은 찾지 못했다. ANGLE의 파이프라인 캐시 동기화는 60프레임마다이고, gfxstream 디코더의 순번 대기에는 시간 제한이 없다.
+- ANGLE `android17-release`의 `GraphicsPipelineDesc::initializePipeline`(3467-3668행)이 채우는 `VkGraphicsPipelineCreateInfo`에는 창 크기가 들어가지 않는다. 뷰포트와 시저는 언제나 동적 상태다(4072-4079행). 특수화 상수는 `Dither` 하나뿐이고(`ShaderLang.h` 1013-1019행) 4444, 5551, 565 첨부에서만 0이 아니다. 화면 회전은 드라이버 유니폼으로 가고 파이프라인 키가 아니다. 렌더 패스(또는 동적 렌더링)는 형식과 샘플 수만 담는다.
+- 창 표면의 크기가 바뀌면 `WindowSurfaceVk`는 `recreateSwapchain`(`SurfaceVk.cpp` 1613-1650행)으로 스왑체인 이미지와 깊이 및 MSAA 이미지만 다시 만든다. 파이프라인, 렌더 패스 캐시, 파이프라인 캐시는 그대로다.
+- Firefox 161.0.1의 `RenderCompositorEGL::Resume`(195-255행)은 표면이 바뀌면 `EGLSurface`만 없애고 새로 만든다. GL 컨텍스트와 WebRender `Renderer`는 그대로다.
+- 호스트에서 창의 표시 경로(창 텍스처, 모니터의 주사율)는 렌더러 자신의 장치에서 돈다. 게스트 장치의 `vkCreateGraphicsPipelines`와 함께 쓰는 것은 같은 프로세스의 드라이버뿐이다.
+- 그래서 창의 크기와 모니터는 파이프라인의 입력을 바꾸지 않는다. 바꾸는 것은 앱이 그리는 내용(YouTube가 고르는 영상 해상도, 창 크기의 렌더 타깃)과, 이 프로세스가 드라이버에 쥐게 하는 GPU 메모리의 양이다.
+- ANGLE은 거절된 파이프라인을 기억하지 않는다. 실패하면 `DIRTY_BIT_PIPELINE_DESC`가 남아 다음 그리기가 다시 만든다. 오류 줄은 거르지 않으므로 줄 하나가 `vkCreateGraphicsPipelines` 하나다. 그래서 20초에 한 줄은 그 그리기가 20초에 한 번만 있었다는 뜻이다. ANGLE, Android `libvulkan`, Firefox에서 20초 주기의 상수는 찾지 못했다(펜스 대기와 이미지 획득은 시간 제한 없음, 파이프라인 캐시 동기화는 60프레임마다, Firefox의 20초 상수는 GPU 프로세스를 끝내는 IPC 시간 제한뿐).
 
-### ANGLE과 WebRender가 실패 뒤 하는 일
+### 결과가 어디서 오는가
 
-- ANGLE(`android17-release`와 `android16-qpr2-release`의 `ContextVk::handleError`)은 모든 오류에서 메모리 표를 찍고(위 로그의 메모리 줄), `VK_ERROR_DEVICE_LOST`일 때만 `handleDeviceLost`로 장치를 잃었다고 표시한다. 그 밖의 결과는 `GL_INVALID_OPERATION`일 뿐이고, 다음 그리기가 같은 파이프라인을 다시 청해 같은 실패를 받는다. 장치를 잃으면 `ContextVk::getResetStatus`가 `UnknownContextReset`을 돌려준다.
-- Firefox 161.0.1(`FIREFOX_161_0_1_RELEASE`)의 `RenderThread`는 갱신 뒤마다 `RendererOGL::CheckGraphicsResetStatus`로 `glGetGraphicsResetStatus`를 보고, 리셋이면 `HandleDeviceReset`으로 GPU 프로세스에 장치 리셋을 알린다. `GPUProcessManager::OnRemoteProcessDeviceReset`은 컴포지터를 다시 만들고, 리셋이 잦으면 안정된 GPU 프로세스를 끝내 새로 띄운다. 그래서 원격 계층이 이런 실패를 장치 손실로 알리면 Firefox는 GPU 상태를 새로 만들고 다시 그린다.
+- gfxstream `d047a57228332d995d36600792fa9ccc26cf8ae6`의 `on_vkCreateGraphicsPipelines`(`VkDecoderGlobalState.cpp` 4222행)는 드라이버의 결과를 로그 없이 그대로 돌려준다. 게스트 Mesa(`224e91e39836d3ca31f80df2e0379e55c70574f8`)는 이 값을 만들지 않는다. 렌더러의 감싸개가 장치 항목이 없을 때 내던 같은 값은 표가 채워질 때마다 항목이 생기므로 타지 않는다. 그래서 결과는 호스트 드라이버의 것이다.
+- 같은 장치의 메모리 할당이 실패 사이에 성공했으므로, 드라이버가 거절한 것은 일반 메모리가 아니라 새 파이프라인을 만드는 데 드는 그 장치나 그 프로세스의 드라이버 자원이다. 창을 줄이고 옮긴 뒤 실패가 멈춘 것은 두 가지로 설명된다. 하나는 그 자원이 드라이버가 이 프로세스에 세는 GPU 메모리에 묶여 있고, 큰 창의 버퍼와 4K 영상이 줄면서 자리가 난 것이다. 다른 하나는 거절된 파이프라인이 큰 창에서만 그리던 내용의 것이어서, 창이 바뀐 뒤 그 파이프라인을 청하지 않게 된 것이다. 코드와 이 로그로는 둘을 가르지 못한다. 드라이버는 거절의 까닭을 결과 값 밖에 알리지 않고, 이 로그에는 장치의 파이프라인 수도 드라이버의 메모리 예산도 없다.
+
+### 렌더러의 "GPU shared"
+
+- 이 값은 창 관리자가 PDH로 읽는 `\GPU Process Memory(*)\Shared Usage`를 프로세스의 모든 인스턴스(어댑터와 물리 GPU마다)에 걸쳐 더한 것이다(`compositor/gpu_counters.rs`). 비디오 메모리 관리자가 그 프로세스의 GPU 장치가 시스템 메모리 세그먼트에 둔 할당의 크기를 센다. 공유 텍스처와 가져온 메모리처럼 다른 곳에서 이미 커밋된 페이지도 그 할당의 크기로 센다.
+- 커밋이 아니다. 30.1 GB는 드라이버가 알리는 힙(17.96 GiB)보다 크고, 이 PC의 메모리(32 GiB, 가용 2-3 GiB로 "short"가 잦음)로는 둘 수 없다. 같은 시각 렌더러의 비공개 커밋은 568에서 1366 MiB 사이를 오르내렸고 02:55에 921 MiB였다. 창 관리자의 비공개 커밋은 119에서 271 MiB였다. 렌더러가 스스로 센 할당(GPU 전용과 가져온 것)은 02:21의 2.6 GB가 가장 컸고 02:55에는 1.26 GB였다. "GPU shared"만 줄지 않고 늘었다.
+- 렌더러의 코드에서 놓지 않고 쌓이는 것은 찾지 못했다. 창 텍스처는 새것이 오면 옛것의 Vulkan 객체와 NT 핸들을 닫는다(`dsa_gfx_display.cpp`의 `destroy_target`, `renderer/process.rs`의 `HeldTargets::keeping(1)`). 손님 장치의 할당은 감싸개가 세고, 장치가 없어지면 함께 지운다. 영상 디코더는 창 관리자 안에서 돈다. 렌더러가 세지 않는 것은 드라이버가 장치, 파이프라인, 셰이더 바이너리에 쓰는 메모리다. 드라이버 자신의 예산과 사용량(`VK_EXT_memory_budget`)이 그것을 보여 준다.
 
 ### 결정
 
-- 렌더러는 손님이 청한 파이프라인을 드라이버가 거절하면, 앱의 파이프라인 캐시가 있었을 때 캐시 없이 한 번 더 만든다. 그러면 만들어지면 그 캐시는 그 장치의 다음 파이프라인에서 빠진다(앱이 그 캐시를 없앨 때까지).
-- 캐시 없이도 장치 상태를 말하는 결과(`VK_ERROR_INITIALIZATION_FAILED`, 호스트나 장치 메모리 부족)로 거절되면, 손님의 장치를 잃었다고 알린다. 그 호출은 `VK_ERROR_DEVICE_LOST`를 받고, 장치의 큐와 펜스 호출도 그 뒤로 같은 값을 받는다. 렌더러 자신의 장치는 이렇게 하지 않는다.
-- 거절은 손님 프로세스마다 한 줄로 렌더러 로그에 남는다. 호출, 프로세스, 드라이버의 결과, 렌더러가 한 일이 그 줄에 있다. 매 프레임 같은 줄을 쓰지 않는다.
+- 거절된 파이프라인은 앱의 파이프라인 캐시가 있었을 때 캐시 없이 한 번 더 만든다. 만들어지면 그 캐시는 그 장치의 다음 파이프라인에서 빠진다.
+- 장치 손실은 드라이버가 `VK_ERROR_DEVICE_LOST`를 줄 때만 앱에 간다. 잃은 장치는 큐와 펜스 호출에도 스스로 같은 값을 준다. 그 밖의 거절은 드라이버가 준 대로 앱에 간다. 앞 구현은 이 거절을 장치 손실로 바꿔 알렸고, 그러려고 손님 스레드가 읽는 디스패치 표의 함수 포인터를 실행 중에 고쳐 썼다(C++에서 정의되지 않은 동작). 그 길을 없앴다. 표는 gfxstream이 장치를 손님에게 넘기기 전 `wrap_device_table`에서만 쓴다.
+- 거절은 손님 프로세스마다 한 줄로 렌더러 로그에 남는다. 호출, 프로세스, 드라이버의 결과, 렌더러가 한 일, 그 장치가 쥔 파이프라인 수, 드라이버가 이 프로세스에 세는 힙 사용량과 예산이 그 줄에 있다. 예산은 그 줄을 쓸 때만 묻는다.
 - 규칙은 `dsa/graphics/include/dsa_pipeline_failure.h`에 있고, `dsa/graphics/tests/pipeline_failure_test.cpp`가 가짜 드라이버로 시험한다.
 
 ### 확인하지 못한 것
 
-- 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다. 다음 측정에서 렌더러 로그의 그 한 줄이 "made without"(캐시)인지 "reported lost"(장치 상태)인지를 보고, 뒤의 경우면 그때의 "GPU shared"와 장치의 할당을 함께 기록한다.
+- 원인을 가르지 못했다(위). 다음에 같은 거절이 나오면 렌더러 로그의 한 줄에서 장치의 파이프라인 수와 드라이버의 사용량 대 예산을 본다. 사용량이 예산을 넘었으면 메모리 쪽이고, 넘지 않았는데 파이프라인이 수천이면 장치의 파이프라인 자원 쪽이다.
+- 소유자 PC에서 고친 빌드로 같은 재생을 하지 않았다.
+- 20초 주기의 원인을 코드에서 찾지 못했다.
