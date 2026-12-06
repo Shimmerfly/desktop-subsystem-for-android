@@ -213,3 +213,26 @@ fn pr1_a_new_vm_during_a_wait_without_a_limit_is_followed_at_once() {
     let _guest = connector.connect(WAIT).unwrap();
     assert_eq!(finished.recv_timeout(WAIT).expect("accepted"), Ok(()));
 }
+
+#[test]
+fn nfr3_a_watcher_of_the_vm_hears_each_change_and_nothing_while_it_stays() {
+    let slot = VmIdSlot::default();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&heard);
+    let reader = slot.clone();
+    // The watcher may read the slot: it is called outside the slot's lock.
+    slot.watch(move || record.lock().unwrap().push(reader.get()));
+    thread::sleep(QUIET);
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "nothing changed, so nothing is heard"
+    );
+
+    slot.set(Some(id(1)));
+    // The same ID again is no change.
+    slot.set(Some(id(1)));
+    slot.update(|_| Some(id(2)));
+    slot.set(None);
+    thread::sleep(QUIET);
+    assert_eq!(*heard.lock().unwrap(), vec![Some(id(1)), Some(id(2)), None]);
+}

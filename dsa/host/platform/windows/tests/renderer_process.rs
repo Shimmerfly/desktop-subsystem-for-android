@@ -173,7 +173,6 @@ struct WindowManager {
     client: Arc<RendererClient>,
     stop: Arc<AtomicBool>,
     supervisor: Option<thread::JoinHandle<()>>,
-    vm_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl WindowManager {
@@ -195,12 +194,11 @@ impl WindowManager {
         .unwrap();
         // The guest is this computer, over Hyper-V loopback.
         let vm = VmIdSlot::with(Some(Guid::LOOPBACK));
-        let vm_thread = client.follow_vm(vm, Arc::clone(&stop)).unwrap();
+        client.follow_vm(vm);
         WindowManager {
             client,
             stop,
             supervisor: Some(supervisor),
-            vm_thread: Some(vm_thread),
         }
     }
 
@@ -216,9 +214,6 @@ impl Drop for WindowManager {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
-        }
-        if let Some(vm_thread) = self.vm_thread.take() {
-            let _ = vm_thread.join();
         }
     }
 }

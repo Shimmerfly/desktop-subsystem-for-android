@@ -39,7 +39,12 @@ struct SlotState {
     next: u64,
     /// Used when the ID changes: the closers of listeners bound to the ID before.
     on_change: Vec<(u64, Closer)>,
+    /// Called after every change of the ID, for as long as the slot lives.
+    watchers: Vec<Watcher>,
 }
+
+/// What [`VmIdSlot::watch`] calls after a change.
+type Watcher = Arc<dyn Fn() + Send + Sync>;
 
 impl VmIdSlot {
     /// A slot that already holds `id`.
@@ -61,36 +66,39 @@ impl VmIdSlot {
     /// Publishes `id` (or withdraws it with `None`) and wakes whoever waits on the slot. A
     /// listener bound to the ID before is ended, so its accept returns at once.
     pub fn set(&self, id: Option<Guid>) {
-        let ended = {
-            let mut state = self.lock();
-            if state.id == id {
-                return;
-            }
-            state.id = id;
-            std::mem::take(&mut state.on_change)
-        };
-        self.inner.changed.notify_all();
-        for (_, closer) in ended {
-            closer.close();
-        }
+        self.update(|_| id);
     }
 
     /// Replaces the ID with what `update` makes of it, as one step.
     pub fn update(&self, update: impl FnOnce(Option<Guid>) -> Option<Guid>) -> Option<Guid> {
-        let (id, ended) = {
+        let (id, ended, watchers) = {
             let mut state = self.lock();
             let id = update(state.id);
             if state.id == id {
                 return id;
             }
             state.id = id;
-            (id, std::mem::take(&mut state.on_change))
+            (
+                id,
+                std::mem::take(&mut state.on_change),
+                state.watchers.clone(),
+            )
         };
         self.inner.changed.notify_all();
         for (_, closer) in ended {
             closer.close();
         }
+        for watcher in watchers {
+            watcher();
+        }
         id
+    }
+
+    /// Calls `watch` after every change of the ID, on the thread that made it and outside the
+    /// slot's lock, so `watch` may read the slot. Nothing calls it while the ID stays: whoever
+    /// follows the VM sleeps until it changes.
+    pub fn watch(&self, watch: impl Fn() + Send + Sync + 'static) {
+        self.lock().watchers.push(Arc::new(watch));
     }
 
     /// Uses `closer` when the ID changes from `id` (at once, when it already has).
