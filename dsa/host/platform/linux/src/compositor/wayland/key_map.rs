@@ -1,7 +1,7 @@
 //! The keyboard to touch map on the task windows: the compositor's side of
 //! [`dsa_host_core::key_map_windows::KeyMapWindows`].
 //!
-//! What the map does with each key and mouse button, the shortcuts (Ctrl+Shift+K, H and E),
+//! What the map does with each key and mouse button, the shortcuts (Ctrl+Shift+K, H, E and M),
 //! the editor and what shows over the game are core's; this is the Wayland part. The seat
 //! hands each key and mouse button of a task window here before the window takes it; a key
 //! the map takes never makes text or reaches the app, and its touches go to the guest as
@@ -114,11 +114,33 @@ impl State {
                 None => log("key map: the map is not kept: no service to keep it"),
             }
         }
+        // The touches the mouse view lifted are out first; then its pointer lock follows.
+        for (task_id, on) in out.view_lock {
+            self.lock_mouse_view(task_id, on);
+        }
         // The window system gives a button's release to the window that saw its press, so
         // the mouse is never taken here.
         for task_id in out.redraw {
             self.key_map_redraw(task_id);
         }
+    }
+
+    /// The mouse moved by (`dx`, `dy`) of its own counts while task `task_id`'s window holds
+    /// the pointer for the mouse view: the view's touch drags by it.
+    pub(crate) fn key_map_view_motion(&mut self, task_id: i32, dx: f32, dy: f32) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self.key_maps.host.view_motion(task_id, dx, dy, &frame);
+        self.key_map_apply(out);
+    }
+
+    /// Task `task_id`'s pointer lock took the mouse's motion from the mouse view (an app took
+    /// pointer capture): the view's touch lifts, and the view stays on.
+    pub(crate) fn key_map_view_lost(&mut self, task_id: i32) {
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self.key_maps.host.view_lost(task_id, &frame);
+        self.key_map_apply(out);
     }
 
     /// The service's maps, every one the user has.

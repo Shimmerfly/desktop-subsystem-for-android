@@ -8,8 +8,13 @@
 //! deltas). Its buttons and wheel still come as `wl_pointer` events, which go to the app's
 //! capture instead of the window. Both objects are made when the lock begins and destroyed when
 //! it ends, so no relative motion reaches the window otherwise.
+//!
+//! The key map's mouse view locks the pointer the same way while no app holds capture: its
+//! motion then goes to the key map, which drags a touch by it, and the buttons the map works
+//! still touch the game.
 
 use dsa_host_core::input::PointerMapper;
+use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
@@ -49,9 +54,26 @@ impl State {
         self.lock_step(task_id, |lock, mapper| lock.focus(active, mapper));
     }
 
-    /// The task's window was minimized (the desktop suspended it), or shown again.
+    /// The key map's mouse view of the task's window turned on or off: the pointer is locked
+    /// for it while no app holds capture.
+    pub(crate) fn lock_mouse_view(&mut self, task_id: i32, on: bool) {
+        self.lock_step(task_id, |lock, mapper| lock.mouse_view(on, mapper));
+    }
+
+    /// Whether the task's window holds the pointer for the key map's mouse view now.
+    pub(crate) fn view_has_mouse(&self, task_id: i32) -> bool {
+        self.windows
+            .get(&task_id)
+            .is_some_and(|window| window.lock.view_has_mouse())
+    }
+
+    /// The task's window was minimized (the desktop suspended it), or shown again. The key
+    /// map's mouse view turns off with it, and its touches lift.
     pub(crate) fn lock_shown(&mut self, task_id: i32, shown: bool) {
         self.lock_step(task_id, |lock, mapper| lock.minimized(!shown, mapper));
+        if !shown {
+            self.key_map_ended(task_id, MapEnd::Minimized);
+        }
     }
 
     /// The user asked the task's window to close: a pointer capture it held the pointer for
@@ -66,14 +88,19 @@ impl State {
         self.lock_step(task_id, |lock, mapper| lock.closed(mapper));
     }
 
-    /// The mouse while the task's window holds the pointer: to the app's capture.
+    /// The mouse while the task's window holds the pointer: to the app's capture, or its
+    /// motion to the key map's mouse view.
     pub(crate) fn locked_raw(&mut self, task_id: i32, report: RawMouse) {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
         let events = window.lock.raw(report);
+        let motion = window.lock.view_motion(&report);
         for event in events {
             self.input(event);
+        }
+        if let Some((dx, dy)) = motion {
+            self.key_map_view_motion(task_id, dx, dy);
         }
     }
 
@@ -102,6 +129,11 @@ impl State {
             Some(true) => self.hold_pointer(task_id),
             Some(false) => self.free_pointer(task_id),
             None => {}
+        }
+        // The app took the mouse's motion from the key map's mouse view (or the lock ended):
+        // its touch lifts.
+        if step.view_lost {
+            self.key_map_view_lost(task_id);
         }
     }
 

@@ -1044,6 +1044,17 @@ impl Dispatch<WlPointer, ()> for State {
                 ..
             } => {
                 let down = button_state == wl_pointer::ButtonState::Pressed;
+                // While a window holds the pointer for the key map's mouse view, the buttons
+                // the map works touch the game, and the others go nowhere: the pointer is
+                // hidden.
+                if let Some(task_id) = state
+                    .locked_task()
+                    .filter(|task_id| state.view_has_mouse(*task_id))
+                {
+                    state.serial = serial;
+                    state.key_map_mouse(task_id, button, down);
+                    return;
+                }
                 // While a window holds the pointer for a pointer capture, its buttons are the
                 // app's capture's, never the title bar's or the window's.
                 if let Some(task_id) = state.locked_task() {
