@@ -2052,10 +2052,12 @@ msgstr "DSA tuş eşlemeleri (*.json)"
 msgid "Who approves root requests"
 msgstr "Root isteklerini kim onaylar"
 
-msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."
-msgstr "Hesabınıza ait bir ayar. Her isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından kendi parolanız gelir. Yalnızca siz seçeneğinde yalnızca kendi parolanız siz olduğunuzu doğrular.
-Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
+msgid ""
+"Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.\n"
+"Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr ""
+"Hesabınıza ait bir ayar. Her isteği bir yönetici onaylar; başka bir hesap onayladıysa ardından kendi parolanız gelir. Yalnızca siz seçeneğinde yalnızca kendi parolanız siz olduğunuzu doğrular.\n"
+"Yalnızca siz seçeneğine geçmek için bir kez yönetici onayı gerekir; geri dönmek için gerekmez."
 
 msgid "An administrator (default)"
 msgstr "Bir yönetici (varsayılan)"

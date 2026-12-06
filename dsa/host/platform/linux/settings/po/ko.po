@@ -2056,10 +2056,12 @@ msgstr "DSA 키 매핑 (*.json)"
 msgid "Who approves root requests"
 msgstr "루트 권한 요청을 승인하는 사람"
 
-msgid "Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.
-Switching to Only you needs an administrator's approval once; switching back needs none."
-msgstr "이 계정만의 설정입니다. 요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 내 암호로 확인합니다. 본인만이면 내 암호로 본인인지만 확인합니다.
-본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
+msgid ""
+"Your own setting. An administrator approves each request, and your own password follows when another account approved. With Only you, your own password alone checks that it is you.\n"
+"Switching to Only you needs an administrator's approval once; switching back needs none."
+msgstr ""
+"이 계정만의 설정입니다. 요청마다 관리자가 승인하고, 다른 계정이 승인했으면 이어서 내 암호로 확인합니다. 본인만이면 내 암호로 본인인지만 확인합니다.\n"
+"본인만으로 바꾸려면 관리자 승인이 한 번 필요하고, 되돌릴 때는 필요하지 않습니다."
 
 msgid "An administrator (default)"
 msgstr "관리자(기본)"
