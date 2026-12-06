@@ -48,10 +48,6 @@ inputs:
     description: "A release: refuse to build without avb-key"
     required: false
     default: "false"
-  windows-renderer-only:
-    description: "A development build: take the graphics library from the newest Graphics test run on develop whose Windows x64 renderer job passed, even while other jobs of that run are still running or failed"
-    required: false
-    default: "false"
 runs:
   using: composite
   steps:
@@ -67,39 +63,33 @@ runs:
         name: guest-kernel
         path: .scratch/kernel-out
 
-    # The host graphics renderer is built by the graphics workflow; the newest build that
-    # passed is the one shipped.
-    - name: Take the graphics library from the newest graphics build
+    # The host graphics renderer is built by the graphics workflow. The run taken is one that
+    # built it from this commit's renderer sources, never merely the newest: the renderer holds
+    # the graphics memory allocator, which must agree with this commit's service, renderer
+    # process and guest kernel (.github/scripts/graphics/find-renderer-run.sh says why). Only
+    # its Windows x64 job has to have finished, so a build does not wait for the other hosts'
+    # jobs of the same run.
+    - name: Find the graphics library built from this commit's renderer sources
+      shell: bash
+      run: |
+        found="$(.github/scripts/graphics/find-renderer-run.sh "${{ github.repository }}" \
+          host-gfxstream-windows 'Build the host graphics renderer (windows, x64)')"
+        read -r run artifact <<< "$found"
+        echo "the renderer comes from Graphics test run $run (artifact $artifact)"
+        echo "RENDERER_RUN=$run" >> "$GITHUB_ENV"
+        echo "RENDERER_ARTIFACT=$artifact" >> "$GITHUB_ENV"
+
+    - name: Take the graphics library
       shell: pwsh
-      env:
-        WINDOWS_RENDERER_ONLY: ${{ inputs.windows-renderer-only }}
       run: |
         $repo = '${{ github.repository }}'
-        if ($env:WINDOWS_RENDERER_ONLY -eq 'true') {
-          # A development build only needs the Windows x64 library, so it does not wait for
-          # the other hosts' jobs of the same run.
-          $run = $null
-          $runs = gh run list --repo $repo --workflow test-graphics.yml --branch develop --limit 10 --json databaseId --jq '.[].databaseId'
-          foreach ($candidate in $runs) {
-            $job = gh api "repos/$repo/actions/runs/$candidate/jobs?per_page=50" --jq '.jobs[] | select(.name == "Build the host graphics renderer (windows, x64)") | .conclusion'
-            if ($job -ne 'success') { continue }
-            $artifact = gh api "repos/$repo/actions/runs/$candidate/artifacts?per_page=50" --jq '.artifacts[] | select(.name == "host-gfxstream-windows" and (.expired | not)) | .id' | Select-Object -First 1
-            if ($artifact) { $run = $candidate; break }
-          }
-          if (-not $run) { throw "no Graphics test run on develop has a passing Windows x64 renderer with its library" }
-          New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
-          # The artifact API serves a run's artifact while the run is still going; gh run
-          # download waits for the run to end.
-          Invoke-WebRequest -Uri "https://api.github.com/repos/$repo/actions/artifacts/$artifact/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
-          Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
-        } else {
-          $run = gh run list --repo $repo --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { throw "no graphics build has succeeded, so there is no renderer to link into dsa-gfx.exe" }
-          gh run download $run --repo $repo --name host-gfxstream-windows --dir .scratch\host-gfxstream
-          if ($LASTEXITCODE -ne 0) { throw "downloading host-gfxstream-windows from run $run failed" }
-        }
+        New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
+        # The artifact API serves a run's artifact while the run is still going; gh run
+        # download waits for the run to end.
+        Invoke-WebRequest -Uri "https://api.github.com/repos/$repo/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
+        Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
         $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
-        if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable dsa_gfx_backend.lib" }
+        if (-not $lib -or $lib.Length -eq 0) { throw "run $env:RENDERER_RUN has no usable dsa_gfx_backend.lib" }
         "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
     - name: Install WiX 5
