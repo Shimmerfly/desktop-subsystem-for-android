@@ -1124,6 +1124,84 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
 }
 
 #[test]
+fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
+    use dsa_host_core::keys::keycode;
+    let key = parse(&args("key com.example.game Ctrl+C W --hold 250 --json")).unwrap();
+    assert_eq!(key.command, Cmd::Key);
+    assert!(key.json);
+    let press = key.key.expect("the keys to press");
+    assert_eq!(press.package, "com.example.game");
+    assert_eq!(
+        press.key_codes,
+        vec![
+            keycode::CTRL_LEFT,
+            keycode::letter('c').unwrap(),
+            keycode::letter('w').unwrap()
+        ]
+    );
+    assert_eq!(press.hold_ms, 250);
+    // The minus key is a key's name, not an option.
+    let minus = parse(&args("key com.example.game -")).unwrap();
+    assert_eq!(minus.key.unwrap().key_codes, vec![keycode::MINUS]);
+    for wrong in [
+        "key",
+        "key com.example.game",
+        "key com.example.game Jump",
+        "key com.example.game W --hold",
+        "key com.example.game W --hold later",
+        "keymap list --hold 5",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
+    use dsa_host_core::host_api_conformance::sample_task;
+    use dsa_host_core::keys::{keycode, WindowKeys};
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let mut focused = sample_task(5, "Focused");
+    focused.focused = true;
+    android.publish(TaskEvent::Updated(focused));
+    android.publish(TaskEvent::Updated(sample_task(9, "Newest")));
+
+    let output = dsa(&endpoint, "key com.example.app W --hold 100");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Pressed W in com.example.app for 100 ms, and released"
+    );
+    // The answer came after the release.
+    let given: Vec<WindowKeys> = android
+        .window_keys
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(keys, _)| keys.clone())
+        .collect();
+    let w = keycode::letter('w').unwrap();
+    let pressed = |down| WindowKeys {
+        task_id: 5,
+        key_codes: vec![w],
+        down,
+    };
+    assert_eq!(given, vec![pressed(true), pressed(false)]);
+
+    let missing = dsa(&endpoint, "key com.example.none W");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("com.example.none has no open window"),
+        "{}",
+        stderr(&missing)
+    );
+}
+
+#[test]
 fn nfr2_dsa_stop_app_names_the_app_to_stop() {
     let stop = parse(&args("stop-app com.example.music")).unwrap();
     assert_eq!(stop.command, Cmd::StopApp);

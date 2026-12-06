@@ -1,9 +1,11 @@
-//! `dsa gamepads` and `dsa keymap`: the Games page's controllers and keyboard to touch maps.
+//! `dsa gamepads`, `dsa keymap` and `dsa key`: the Games page's controllers and keyboard to
+//! touch maps, and keys pressed in a game's window from the command line.
 //!
 //! ```text
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
 //!             export <package> <file> | import <file>] [--json]
+//! dsa key <package> <key>... [--hold <ms>] [--json]
 //! ```
 //!
 //! `dsa gamepads` lists every controller the user's window manager sees, whether Android has it
@@ -25,6 +27,18 @@
 //! `sensitivity` the touch pixels it moves for each count of the mouse. `import` also
 //! says how many of the file's controls it left out because they had no key or mouse button
 //! and would do nothing (`left_out` with `--json`), so the Games page can say so.
+//!
+//! `dsa key` puts into the app's window the same key input the window gets from the keyboard,
+//! without moving the desktop's focus to it, so a game and its key map can be tried without
+//! touching the desktop. With the app's key map on, the keys go through it and become touches;
+//! with it off, they go to the app as key events. Keys are named without regard to case (`W`,
+//! `Space`, `Up`, `F5`, `Num+`), and keys joined by `+` (`Ctrl+C`) or written as separate
+//! words are pressed together, in the order written. `--hold` is how long they stay down, in
+//! milliseconds; without it they are released at once. The window is the app's task that
+//! holds the focus in Android, else its newest. The command ends once the keys are released;
+//! an app with no open window is refused with the reason, and the exit code is not zero. The
+//! key map's shortcuts are never taken from these keys. With `--json` it prints `package`,
+//! `keys` and `hold_ms`.
 
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
@@ -53,11 +67,23 @@ pub enum KeyMapAction {
     Import(String),
 }
 
-/// The usage of the two commands, for their errors.
+/// What `dsa key` presses: the app, its keys (the guest's key codes, in the order they go
+/// down) with the names they were written as, and how long they are held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyPress {
+    pub package: String,
+    pub key_codes: Vec<u32>,
+    pub names: Vec<String>,
+    pub hold_ms: u32,
+}
+
+/// The usage of the commands, for their errors.
 pub const GAMEPADS_USAGE: &str =
     "dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]";
 pub const KEYMAP_USAGE: &str = "dsa keymap [list | show <package> | on|off <package> | \
      delete <package> | export <package> <file> | import <file>] [--json]";
+pub const KEY_USAGE: &str =
+    "dsa key <package> <key>... [--hold <ms>] [--json], such as dsa key com.example.game W --hold 500";
 
 fn on_off(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {
@@ -108,6 +134,76 @@ pub fn parse_keymap(words: &[String]) -> Result<KeyMapAction, String> {
         )),
         _ => Err(KEYMAP_USAGE.into()),
     }
+}
+
+/// What the words after `dsa key` press, held for `hold` milliseconds (the value of `--hold`;
+/// without it the keys are released at once): the app's package, then the keys' names, each
+/// word one key or keys joined by `+`, all pressed together.
+pub fn parse_key(words: &[String], hold: Option<&str>) -> Result<KeyPress, String> {
+    let Some((package, names)) = words.split_first() else {
+        return Err(format!(
+            "dsa key needs the app's package and the keys\n{KEY_USAGE}"
+        ));
+    };
+    if !super::is_package_name(package) {
+        return Err(format!(
+            "{package:?} is not a package name, such as com.example.game\n{KEY_USAGE}"
+        ));
+    }
+    if names.is_empty() {
+        return Err(format!("dsa key needs the keys to press\n{KEY_USAGE}"));
+    }
+    let words: Vec<&str> = names.iter().map(String::as_str).collect();
+    let key_codes = dsa_host_core::keys::parse_key_names(&words)?;
+    let hold_ms = match hold {
+        None => 0,
+        Some(value) => value.parse::<u32>().map_err(|_| {
+            format!(
+                "--hold takes the milliseconds to hold the keys, such as --hold 500, not {value:?}"
+            )
+        })?,
+    };
+    Ok(KeyPress {
+        package: package.clone(),
+        key_codes,
+        names: names.to_vec(),
+        hold_ms,
+    })
+}
+
+/// Presses the keys in the app's window through the service, which answers once they are
+/// released, and says what it pressed. An app with no open window is refused with the reason.
+pub fn press_key(
+    invocation: &Invocation,
+    mut client: HostApiClient,
+    press: KeyPress,
+) -> Result<String, String> {
+    client
+        .press_keys(&press.package, &press.key_codes, press.hold_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(key_press_text(&press, invocation.json))
+}
+
+/// What `dsa key` prints once the keys were released.
+pub fn key_press_text(press: &KeyPress, json: bool) -> String {
+    if json {
+        return json!({
+            "package": press.package,
+            "keys": press.names,
+            "hold_ms": press.hold_ms,
+        })
+        .to_string();
+    }
+    let held = if press.hold_ms > 0 {
+        format!(" for {} ms", press.hold_ms)
+    } else {
+        String::new()
+    };
+    format!(
+        "Pressed {} in {}{held}, and released",
+        press.names.join(" "),
+        press.package
+    )
 }
 
 /// The names of the buttons `held` holds, as the Games page's test shows them.
@@ -470,6 +566,42 @@ mod tests {
         );
         assert!(parse_keymap(&words("on not/a/package")).is_err());
         assert!(parse_keymap(&words("frobnicate")).is_err());
+    }
+
+    #[test]
+    fn fr44_dsa_key_reads_the_app_its_keys_and_the_hold() {
+        use dsa_host_core::keys::keycode;
+        let w = keycode::letter('w').unwrap();
+        let c = keycode::letter('c').unwrap();
+        let press = parse_key(&words("com.example.game W"), None).unwrap();
+        assert_eq!(press.package, "com.example.game");
+        assert_eq!(press.key_codes, vec![w]);
+        assert_eq!(press.hold_ms, 0, "released at once");
+        let press = parse_key(&words("com.example.game ctrl+c space"), Some("500")).unwrap();
+        assert_eq!(press.key_codes, vec![keycode::CTRL_LEFT, c, keycode::SPACE]);
+        assert_eq!(press.hold_ms, 500);
+        assert_eq!(
+            key_press_text(&press, false),
+            "Pressed ctrl+c space in com.example.game for 500 ms, and released"
+        );
+        let json: Value = serde_json::from_str(&key_press_text(&press, true)).unwrap();
+        assert_eq!(json["keys"][0], "ctrl+c");
+        assert_eq!(json["hold_ms"], 500);
+        for (wrong, hold) in [
+            ("", None),
+            ("com.example.game", None),
+            ("not/a/package W", None),
+            ("com.example.game Jump", None),
+            ("com.example.game W", Some("soon")),
+            ("com.example.game W", Some("-5")),
+        ] {
+            assert!(parse_key(&words(wrong), hold).is_err(), "{wrong} {hold:?}");
+        }
+        let unknown = parse_key(&words("com.example.game Jump"), None).unwrap_err();
+        assert!(
+            unknown.contains("Space"),
+            "names the keys there are: {unknown}"
+        );
     }
 
     #[test]
