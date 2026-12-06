@@ -21,6 +21,9 @@ pub struct KeyMapText {
     pub delete: &'static str,
     /// Makes the right mouse button work the control the menu was opened on.
     pub right_button: &'static str,
+    /// Makes the left mouse button work the control the menu was opened on, and says it does
+    /// so only while the mouse view is on.
+    pub left_button: &'static str,
     /// A repeat's interval, with `{ms}` for the milliseconds.
     pub every_ms: &'static str,
     pub save_close: &'static str,
@@ -57,6 +60,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Repeat",
             delete: "Delete",
             right_button: "Use the right mouse button",
+            left_button: "Use the left mouse button (only while the mouse view is on)",
             every_ms: "Every {ms} ms",
             save_close: "Save and close",
             discard: "Close without saving",
@@ -80,6 +84,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "반복",
             delete: "삭제",
             right_button: "마우스 오른쪽 단추 사용",
+            left_button: "마우스 왼쪽 단추 사용(마우스 시점이 켜져 있을 때만)",
             every_ms: "{ms}ms마다",
             save_close: "저장하고 닫기",
             discard: "저장하지 않고 닫기",
@@ -103,6 +108,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "連打",
             delete: "削除",
             right_button: "マウスの右ボタンを使う",
+            left_button: "マウスの左ボタンを使う（マウス視点がオンのときのみ）",
             every_ms: "{ms} ミリ秒ごと",
             save_close: "保存して閉じる",
             discard: "保存せずに閉じる",
@@ -125,6 +131,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "连点",
             delete: "删除",
             right_button: "使用鼠标右键",
+            left_button: "使用鼠标左键（仅在鼠标视角开启时）",
             every_ms: "每 {ms} 毫秒",
             save_close: "保存并关闭",
             discard: "关闭但不保存",
@@ -147,6 +154,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "連點",
             delete: "刪除",
             right_button: "使用滑鼠右鍵",
+            left_button: "使用滑鼠左鍵（僅在滑鼠視角開啟時）",
             every_ms: "每 {ms} 毫秒",
             save_close: "儲存並關閉",
             discard: "關閉但不儲存",
@@ -170,6 +178,8 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Repetir",
             delete: "Eliminar",
             right_button: "Usar el botón derecho del ratón",
+            left_button:
+                "Usar el botón izquierdo del ratón (solo con la vista con el ratón activada)",
             every_ms: "Cada {ms} ms",
             save_close: "Guardar y cerrar",
             discard: "Cerrar sin guardar",
@@ -194,6 +204,8 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Répétition",
             delete: "Supprimer",
             right_button: "Utiliser le bouton droit de la souris",
+            left_button:
+                "Utiliser le bouton gauche de la souris (seulement avec la vue à la souris activée)",
             every_ms: "Toutes les {ms} ms",
             save_close: "Enregistrer et fermer",
             discard: "Fermer sans enregistrer",
@@ -218,6 +230,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Wiederholen",
             delete: "Löschen",
             right_button: "Rechte Maustaste verwenden",
+            left_button: "Linke Maustaste verwenden (nur bei eingeschaltetem Mausblick)",
             every_ms: "Alle {ms} ms",
             save_close: "Speichern und schließen",
             discard: "Schließen ohne Speichern",
@@ -242,6 +255,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Repetir",
             delete: "Excluir",
             right_button: "Usar o botão direito do mouse",
+            left_button: "Usar o botão esquerdo do mouse (só com a visão com o mouse ativada)",
             every_ms: "A cada {ms} ms",
             save_close: "Salvar e fechar",
             discard: "Fechar sem salvar",
@@ -266,6 +280,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Повтор",
             delete: "Удалить",
             right_button: "Использовать правую кнопку мыши",
+            left_button: "Использовать левую кнопку мыши (только при включенном обзоре мышью)",
             every_ms: "Каждые {ms} мс",
             save_close: "Сохранить и закрыть",
             discard: "Закрыть без сохранения",
@@ -290,6 +305,8 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Ripeti",
             delete: "Elimina",
             right_button: "Usa il pulsante destro del mouse",
+            left_button:
+                "Usa il pulsante sinistro del mouse (solo con la visuale con il mouse attivata)",
             every_ms: "Ogni {ms} ms",
             save_close: "Salva e chiudi",
             discard: "Chiudi senza salvare",
@@ -313,6 +330,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Lặp lại",
             delete: "Xóa",
             right_button: "Dùng nút chuột phải",
+            left_button: "Dùng nút chuột trái (chỉ khi đã bật góc nhìn bằng chuột)",
             every_ms: "Mỗi {ms} ms",
             save_close: "Lưu và đóng",
             discard: "Đóng không lưu",
@@ -337,6 +355,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Ulangi",
             delete: "Hapus",
             right_button: "Gunakan tombol kanan mouse",
+            left_button: "Gunakan tombol kiri mouse (hanya saat pandangan mouse aktif)",
             every_ms: "Setiap {ms} md",
             save_close: "Simpan dan tutup",
             discard: "Tutup tanpa menyimpan",
@@ -360,6 +379,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
             repeat: "Yineleme",
             delete: "Sil",
             right_button: "Farenin sağ düğmesini kullan",
+            left_button: "Farenin sol düğmesini kullan (yalnızca fareyle bakış açıkken)",
             every_ms: "Her {ms} ms'de",
             save_close: "Kaydet ve kapat",
             discard: "Kaydetmeden kapat",
@@ -378,7 +398,7 @@ pub fn key_map_text(language: UiLanguage) -> KeyMapText {
 mod tests {
     use super::*;
 
-    fn fields(text: KeyMapText) -> [&'static str; 19] {
+    fn fields(text: KeyMapText) -> [&'static str; 20] {
         [
             text.menu_item,
             text.instructions,
@@ -389,6 +409,7 @@ mod tests {
             text.repeat,
             text.delete,
             text.right_button,
+            text.left_button,
             text.every_ms,
             text.save_close,
             text.discard,
@@ -412,6 +433,7 @@ mod tests {
             );
             assert!(text.every_ms.contains("{ms}"), "{language:?}");
             assert!(text.sensitivity.contains("{value}"), "{language:?}");
+            assert_ne!(text.left_button, text.right_button, "{language:?}");
             assert!(text.instructions.contains("Esc"), "{language:?}");
             if language != UiLanguage::English {
                 assert_ne!(

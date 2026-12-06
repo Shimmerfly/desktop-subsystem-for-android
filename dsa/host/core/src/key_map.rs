@@ -76,9 +76,14 @@ const SWIPE_STEPS: u32 = 6;
 /// slot whatever its ID, so a mapped touch and a real finger never take each other's place.
 pub const FIRST_POINTER_ID: u32 = 0x4b4d_0000;
 
-/// The mouse buttons a control may take, as the bits of a pointer event's buttons: secondary,
-/// middle, back and forward. The primary button stays the user's own, to click the game.
-pub const MOUSE_BUTTONS: [u32; 4] = [2, 4, 8, 16];
+/// The mouse buttons a control may take, as the bits of a pointer event's buttons: primary,
+/// secondary, middle, back and forward. The primary (left) button works its control only while
+/// the mouse view is on, when a shooting game fires with it; otherwise it stays the user's own
+/// click on the game ([`TouchMapper::mouse`]).
+pub const MOUSE_BUTTONS: [u32; 5] = [LEFT_BUTTON, 2, 4, 8, 16];
+
+/// The primary (left) mouse button, as its bit in a pointer event's buttons.
+pub const LEFT_BUTTON: u32 = 1;
 
 /// What a control does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -641,6 +646,7 @@ pub fn trigger_label(trigger: Trigger) -> String {
 /// How a mouse button is written on a control's mark.
 pub fn mouse_label(button: u32) -> &'static str {
     match button {
+        LEFT_BUTTON => "LMB",
         2 => "RMB",
         4 => "MMB",
         8 => "M4",
@@ -1163,6 +1169,46 @@ impl TouchMapper {
         Some(out)
     }
 
+    /// A mouse button went down (`down`) or up, as [`TouchMapper::press`] takes a key.
+    /// `view_has_mouse` says whether the window's pointer is locked for the mouse view now
+    /// ([`crate::pointer_lock::PointerLock::view_has_mouse`]). The left button presses its
+    /// control only then: with the mouse view off, or while an app of the window holds pointer
+    /// capture, a left press is the app's (`None`), as a click or as the captured mouse's
+    /// button, and so is its release.
+    pub fn mouse(
+        &mut self,
+        button: u32,
+        down: bool,
+        view_has_mouse: bool,
+        now: Instant,
+    ) -> Option<Vec<Touch>> {
+        let trigger = Trigger::Mouse(button);
+        if button == LEFT_BUTTON && down && !(self.view_on && view_has_mouse) {
+            // A release the map still waited for after its control let go is not the map's
+            // once the button is the app's again: the app hears this press, and its release.
+            self.released_unseen.retain(|known| *known != trigger);
+            return None;
+        }
+        self.press(trigger, down, now)
+    }
+
+    /// The left button's control lets go while the button may still be down: the mouse view
+    /// turned off, or an app took the mouse from it. Its touch lifts as if the button came up,
+    /// and the button's release, if it comes, is still the map's.
+    fn left_let_go(&mut self, out: &mut Vec<Touch>) {
+        let trigger = Trigger::Mouse(LEFT_BUTTON);
+        if !self.down.contains(&trigger) {
+            return;
+        }
+        self.down.retain(|known| *known != trigger);
+        if let Some(index) = self.map.control_of(trigger) {
+            self.released(index, Instant::now(), out);
+        }
+        if !self.released_unseen.contains(&trigger) {
+            self.released_unseen.push(trigger);
+        }
+    }
+
     /// Whether the mouse view is on.
     pub fn view_on(&self) -> bool {
         self.view_on
@@ -1177,16 +1223,19 @@ impl TouchMapper {
         } else {
             self.view_on = false;
             self.view_lost(&mut out);
+            self.left_let_go(&mut out);
         }
         out
     }
 
     /// The mouse view lost the mouse's motion for a while (an app of the window took pointer
     /// capture): its touch lifts, and the next motion presses it again at the centre. It stays
-    /// on.
+    /// on. The left button's control lets go too: the button is the app's while it holds the
+    /// mouse.
     pub fn view_paused(&mut self) -> Vec<Touch> {
         let mut out = Vec::new();
         self.view_lost(&mut out);
+        self.left_let_go(&mut out);
         out
     }
 
@@ -2302,9 +2351,14 @@ mod tests {
         let mut outside = game_map();
         outside.controls[0].x = 1.5;
         assert!(outside.checked().is_err());
+        // The left button may work a control (while the mouse view is on); a bit that is no
+        // button a control takes may not.
         let mut left_button = game_map();
-        left_button.controls[5].mouse_button = 1;
-        assert!(left_button.checked().is_err());
+        left_button.controls[5].mouse_button = LEFT_BUTTON;
+        assert!(left_button.checked().is_ok());
+        let mut not_a_button = game_map();
+        not_a_button.controls[5].mouse_button = 32;
+        assert!(not_a_button.checked().is_err());
         let mut short_joystick = game_map();
         short_joystick.controls[1].keys.pop();
         assert!(short_joystick.checked().is_err());
@@ -2711,5 +2765,135 @@ mod tests {
             control_label(&KeyControl::new(ControlKind::Tap, 0.5, 0.5)),
             "?"
         );
+    }
+
+    /// A map whose hold the left button works, with a mouse view.
+    fn left_hold_map() -> KeyMap {
+        KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![
+                KeyControl {
+                    mouse_button: LEFT_BUTTON,
+                    ..KeyControl::new(ControlKind::Hold, 0.8, 0.8)
+                },
+                KeyControl::new(ControlKind::MouseView, 0.5, 0.5),
+            ],
+        }
+    }
+
+    #[test]
+    fn fr44_the_mapper_takes_the_left_button_only_while_the_mouse_view_has_the_mouse() {
+        let now = Instant::now();
+        let mut mapper = TouchMapper::new(left_hold_map());
+        mapper.set_size(1000.0, 500.0);
+        // The mouse view is off: the left button is the app's click, press and release.
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        // The view on but the pointer not locked for it (an app holds capture): still the
+        // app's.
+        mapper.set_view(true);
+        assert!(mapper.view_on());
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        // The view on and holding the mouse: the left button holds its touch, and its release
+        // lifts it. Neither reaches the app.
+        let down = mapper
+            .mouse(LEFT_BUTTON, true, true, now)
+            .expect("the map's");
+        assert_eq!(down.len(), 1);
+        assert_eq!(down[0].phase, TouchPhase::Down);
+        assert_eq!((down[0].x, down[0].y), (800.0, 400.0));
+        assert!(mapper.holds_mouse());
+        let up = mapper
+            .mouse(LEFT_BUTTON, false, true, now)
+            .expect("the map's");
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].phase, TouchPhase::Up);
+        // Off again: the app's click once more.
+        mapper.set_view(false);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, true, true, now), None);
+        assert_eq!(mapper.mouse(LEFT_BUTTON, false, true, now), None);
+    }
+
+    #[test]
+    fn fr44_the_left_buttons_control_lets_go_when_the_mouse_view_loses_the_mouse() {
+        let now = Instant::now();
+        for paused in [false, true] {
+            let mut mapper = TouchMapper::new(left_hold_map());
+            mapper.set_size(1000.0, 500.0);
+            mapper.set_view(true);
+            mapper
+                .mouse(LEFT_BUTTON, true, true, now)
+                .expect("the map's");
+            // The view turned off (its shortcut), or an app took capture, with the button down:
+            // the touch lifts once.
+            let lifted = if paused {
+                mapper.view_paused()
+            } else {
+                mapper.set_view(false)
+            };
+            let ups = lifted
+                .iter()
+                .filter(|touch| touch.phase == TouchPhase::Up)
+                .count();
+            assert_eq!(ups, 1, "paused: {paused}");
+            assert!(!mapper.holds_mouse(), "paused: {paused}");
+            // The button's release, when it comes, is still the map's and lifts nothing more.
+            assert_eq!(
+                mapper.mouse(LEFT_BUTTON, false, false, now),
+                Some(Vec::new()),
+                "paused: {paused}"
+            );
+            // The next press with the view off (or without the mouse) is the app's, release too.
+            assert_eq!(mapper.mouse(LEFT_BUTTON, true, false, now), None);
+            assert_eq!(mapper.mouse(LEFT_BUTTON, false, false, now), None);
+        }
+    }
+
+    #[test]
+    fn fr44_the_left_button_works_a_tap_and_a_repeat_while_the_mouse_view_is_on() {
+        let now = Instant::now();
+        for kind in [ControlKind::Tap, ControlKind::Repeat] {
+            let mut map = left_hold_map();
+            map.controls[0].kind = kind;
+            map.controls[0].interval_ms = DEFAULT_INTERVAL_MS;
+            assert!(map.clone().checked().is_ok(), "{kind:?}");
+            let mut mapper = TouchMapper::new(map);
+            mapper.set_size(1000.0, 500.0);
+            mapper.set_view(true);
+            let down = mapper
+                .mouse(LEFT_BUTTON, true, true, now)
+                .expect("the map's");
+            let phases: Vec<TouchPhase> = down.iter().map(|touch| touch.phase).collect();
+            assert_eq!(phases, vec![TouchPhase::Down, TouchPhase::Up], "{kind:?}");
+            if kind == ControlKind::Repeat {
+                assert!(mapper.next_due().is_some(), "a held repeat taps again");
+            }
+            mapper
+                .mouse(LEFT_BUTTON, false, true, now)
+                .expect("the map's");
+            assert_eq!(mapper.next_due(), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn fr44_the_left_button_is_kept_exported_and_imported_with_its_label() {
+        let map = left_hold_map();
+        let (imported, left_out) = import(&export(&map)).unwrap();
+        assert_eq!((imported.clone(), left_out), (map.clone(), 0));
+        assert_eq!(imported.controls[0].mouse_button, LEFT_BUTTON);
+        assert_eq!(control_label(&imported.controls[0]), "LMB");
+        let wire = KeyMap::from_wire(&map.to_wire());
+        assert_eq!(wire, map);
+        // The editor gives the left button to a control, and takes it from any other.
+        let mut both = map.clone();
+        both.controls.push(KeyControl {
+            keys: vec![SPACE],
+            ..KeyControl::new(ControlKind::Tap, 0.2, 0.2)
+        });
+        let moved = both.assigned(2, Trigger::Mouse(LEFT_BUTTON));
+        assert_eq!(moved.controls[2].mouse_button, LEFT_BUTTON);
+        assert_eq!(moved.controls[0].mouse_button, 0);
     }
 }

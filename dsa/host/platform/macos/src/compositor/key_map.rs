@@ -396,9 +396,11 @@ pub fn key(task_id: i32, code: u32, down: bool, flags: u64) -> bool {
 }
 
 /// The bit of [`dsa_host_core::input::buttons`] of AppKit's button `number`, for the buttons a
-/// map can work: the right one, the middle one, back and forward.
+/// map can work: the right one, the middle one, back and forward, and the left one, which works
+/// its control only while the mouse view is on and is the app's click otherwise.
 pub fn map_button(number: isize) -> Option<u32> {
     match number {
+        0 => Some(1),
         1 => Some(2),
         2 => Some(4),
         3 => Some(8),
@@ -408,8 +410,9 @@ pub fn map_button(number: isize) -> Option<u32> {
 }
 
 /// A mouse button of the window (a bit of [`dsa_host_core::input::buttons`]) went down or up:
-/// whether the map took it.
-pub fn mouse(task_id: i32, button: u32, down: bool) -> bool {
+/// whether the map took it. `view_has_mouse` says whether the window's pointer is locked for
+/// the mouse view now, which the left button's control needs.
+pub fn mouse(task_id: i32, button: u32, down: bool, view_has_mouse: bool) -> bool {
     with_state(|state| {
         let (taken, out) = {
             let State { host, windows, .. } = &mut *state;
@@ -418,7 +421,10 @@ pub fn mouse(task_id: i32, button: u32, down: bool) -> bool {
                 task_id,
                 button,
                 down,
-                MouseState::default(),
+                MouseState {
+                    view_has_mouse,
+                    ..MouseState::default()
+                },
                 &frame,
                 Instant::now(),
             )

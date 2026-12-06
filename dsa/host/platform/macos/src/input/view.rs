@@ -418,7 +418,7 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
     // touch the game, and the others go nowhere: the pointer is hidden.
     if view_has_mouse(view) {
         if let (Some(task_id), Some(mapped)) = (task_of(view), key_map::map_button(number)) {
-            key_map::mouse(task_id, mapped, down);
+            key_map::mouse(task_id, mapped, down, true);
         }
         return;
     }
@@ -461,9 +461,10 @@ unsafe fn mouse_button(view: &AnyObject, event: *mut AnyObject, down: bool) {
             }
         }
     }
-    // A button the app's key map works touches the game instead of reaching it.
+    // A button the app's key map works touches the game instead of reaching it. The pointer is
+    // not locked for the mouse view here, so the left button stays the app's click.
     if let (Some(task_id), Some(mapped)) = (task_of(view), key_map::map_button(number)) {
-        if key_map::mouse(task_id, mapped, down) {
+        if key_map::mouse(task_id, mapped, down, false) {
             return;
         }
     }

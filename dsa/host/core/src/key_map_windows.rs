@@ -103,11 +103,14 @@ pub enum MouseCapture {
 }
 
 /// The mouse as the host sees it when a button goes down or up: whether the window holds the
-/// mouse, and whether any button is still held.
+/// mouse, whether any button is still held, and whether the window's pointer is locked for the
+/// key map's mouse view now ([`crate::pointer_lock::PointerLock::view_has_mouse`]), which the
+/// left button's control needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MouseState {
     pub has_capture: bool,
     pub buttons_held: bool,
+    pub view_has_mouse: bool,
 }
 
 /// What the host does after a call.
@@ -201,6 +204,8 @@ pub enum EditorCommand {
     Delete,
     /// The right mouse button works the control.
     RightButton,
+    /// The left mouse button works the control, while the mouse view is on.
+    LeftButton,
     /// A repeat's interval, in milliseconds.
     Interval(u32),
     /// A mouse view's sensitivity, in hundredths ([`SENSITIVITY_CHOICES`]).
@@ -213,6 +218,7 @@ impl EditorCommand {
     const ADD: u32 = 1;
     const DELETE: u32 = 20;
     const RIGHT_BUTTON: u32 = 21;
+    const LEFT_BUTTON: u32 = 22;
     const INTERVAL: u32 = 30;
     const SAVE: u32 = 40;
     const DISCARD: u32 = 41;
@@ -230,6 +236,7 @@ impl EditorCommand {
             }
             EditorCommand::Delete => Self::DELETE,
             EditorCommand::RightButton => Self::RIGHT_BUTTON,
+            EditorCommand::LeftButton => Self::LEFT_BUTTON,
             EditorCommand::Interval(ms) => {
                 Self::INTERVAL
                     + REPEAT_CHOICES
@@ -260,6 +267,7 @@ impl EditorCommand {
             }
             Self::DELETE => EditorCommand::Delete,
             Self::RIGHT_BUTTON => EditorCommand::RightButton,
+            Self::LEFT_BUTTON => EditorCommand::LeftButton,
             Self::SAVE => EditorCommand::SaveClose,
             Self::DISCARD => EditorCommand::Discard,
             id if (Self::ADD..Self::ADD + kinds).contains(&id) => {
@@ -296,7 +304,8 @@ pub struct EditorMenu {
 }
 
 /// The menu the editor offers at a control (`hit`, with the control), or at an empty place:
-/// remove the control, give it the right mouse button, a repeat's interval or a mouse view's
+/// remove the control, give it the right mouse button or the left one (whose label says it works
+/// only while the mouse view is on), a repeat's interval or a mouse view's
 /// sensitivity, then a control of each kind to add, and save or discard.
 pub fn editor_menu_entries(
     text: &KeyMapText,
@@ -316,6 +325,11 @@ pub fn editor_menu_entries(
                 EditorCommand::RightButton,
                 text.right_button,
                 control.mouse_button == 2,
+            ));
+            entries.push(item(
+                EditorCommand::LeftButton,
+                text.left_button,
+                control.mouse_button == key_map::LEFT_BUTTON,
             ));
         }
         if control.kind == ControlKind::Repeat {
@@ -913,6 +927,9 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
     /// [`crate::input::buttons`]): whether the map took it, and what the host does. A mapped
     /// button takes the mouse while it is down, so its release comes back to the window even
     /// off it; the window lets go once the map holds no button and no other button is down.
+    /// The left button works its control only while the mouse view is on and has the mouse
+    /// (`mouse.view_has_mouse`); otherwise it is the app's, as a click or, while the app holds
+    /// pointer capture, as the captured mouse's button ([`TouchMapper::mouse`]).
     pub fn mouse(
         &mut self,
         window: W,
@@ -934,7 +951,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 .mapper
                 .set_size(frame.task_size.0 as f32, frame.task_size.1 as f32);
         }
-        let Some(touches) = mapped.mapper.press(Trigger::Mouse(button), down, now) else {
+        let Some(touches) = mapped.mapper.mouse(button, down, mouse.view_has_mouse, now) else {
             return (false, out);
         };
         out.capture = if down && mapped.mapper.holds_mouse() && !mouse.has_capture {
@@ -1250,6 +1267,10 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 editor.selected = Some(index);
                 editor.assign(Trigger::Mouse(2));
             }
+            (EditorCommand::LeftButton, Some(index)) => {
+                editor.selected = Some(index);
+                editor.assign(Trigger::Mouse(key_map::LEFT_BUTTON));
+            }
             (EditorCommand::Interval(ms), Some(index)) => editor.set_interval(index, ms),
             (EditorCommand::Sensitivity(hundredths), Some(index)) => {
                 editor.set_sensitivity(index, hundredths)
@@ -1481,6 +1502,7 @@ mod tests {
         for command in [
             EditorCommand::Delete,
             EditorCommand::RightButton,
+            EditorCommand::LeftButton,
             EditorCommand::SaveClose,
             EditorCommand::Discard,
         ] {
@@ -1614,6 +1636,131 @@ mod tests {
         let out = windows.ended(1, MapEnd::MouseLost, &frame);
         assert!(out.view_lock.is_empty());
         assert!(windows.view_on(1));
+    }
+
+    /// The view map with its tap on the left button.
+    fn left_view_map() -> KeyMap {
+        let mut map = view_map(true);
+        map.controls[0].keys.clear();
+        map.controls[0].mouse_button = key_map::LEFT_BUTTON;
+        map
+    }
+
+    fn locked_for_view() -> MouseState {
+        MouseState {
+            view_has_mouse: true,
+            ..MouseState::default()
+        }
+    }
+
+    #[test]
+    fn fr44_the_left_button_triggers_its_control_only_while_the_mouse_view_is_on() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[left_view_map()], &frame);
+        let now = Instant::now();
+        // The mouse view is off: the left button goes to the app as its click.
+        let (taken, out) = windows.mouse(1, 1, true, MouseState::default(), &frame, now);
+        assert!(!taken);
+        assert!(out.input.is_empty());
+        assert!(
+            !windows
+                .mouse(1, 1, false, MouseState::default(), &frame, now)
+                .0
+        );
+        // On, with the pointer locked for it: the left button taps the control's point, and
+        // neither its press nor its release reaches the app.
+        windows.key(1, m(), true, ctrl_shift(), &frame, now);
+        assert!(windows.view_on(1));
+        let (taken, out) = windows.mouse(1, 1, true, locked_for_view(), &frame, now);
+        assert!(taken);
+        let actions: Vec<PointerAction> = out.input.iter().map(|event| event.action).collect();
+        assert_eq!(actions, vec![PointerAction::Down, PointerAction::Up]);
+        assert_eq!((out.input[0].x, out.input[0].y), (500.0, 250.0));
+        assert_eq!(out.input[0].task_id, 7);
+        assert!(windows.mouse(1, 1, false, locked_for_view(), &frame, now).0);
+        // While the app holds pointer capture the pointer is locked for the app, not the mouse
+        // view: the captured left button is the app's.
+        windows.view_lost(1, &frame);
+        assert!(windows.view_on(1));
+        assert!(
+            !windows
+                .mouse(1, 1, true, MouseState::default(), &frame, now)
+                .0
+        );
+        assert!(
+            !windows
+                .mouse(1, 1, false, MouseState::default(), &frame, now)
+                .0
+        );
+        // Turned off: the app's click again.
+        windows.key(1, m(), true, ctrl_shift(), &frame, now);
+        assert!(!windows.view_on(1));
+        assert!(!windows.mouse(1, 1, true, locked_for_view(), &frame, now).0);
+        assert!(!windows.mouse(1, 1, false, locked_for_view(), &frame, now).0);
+    }
+
+    #[test]
+    fn fr44_the_left_buttons_hold_lifts_when_the_mouse_view_turns_off_and_its_release_is_kept() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        let mut map = left_view_map();
+        map.controls[0].kind = ControlKind::Hold;
+        windows.set_maps(&[map], &frame);
+        let now = Instant::now();
+        windows.key(1, m(), true, ctrl_shift(), &frame, now);
+        let (taken, out) = windows.mouse(1, 1, true, locked_for_view(), &frame, now);
+        assert!(taken);
+        assert_eq!(out.capture, Some((1, MouseCapture::Take)));
+        assert!(windows.holds_mouse(1));
+        // The shortcut turns the view off with the button still down: the hold lifts once.
+        let (_, out) = windows.key(1, m(), true, ctrl_shift(), &frame, now);
+        assert_eq!(out.view_lock, vec![(1, false)]);
+        let ups = out
+            .input
+            .iter()
+            .filter(|event| event.action == PointerAction::Up)
+            .count();
+        assert_eq!(ups, 1);
+        // The release the app never saw pressed stays the map's, and lets the mouse go.
+        let held = MouseState {
+            has_capture: true,
+            ..MouseState::default()
+        };
+        let (taken, out) = windows.mouse(1, 1, false, held, &frame, now);
+        assert!(taken);
+        assert!(out.input.is_empty());
+        assert_eq!(out.capture, Some((1, MouseCapture::Release)));
+    }
+
+    #[test]
+    fn fr44_the_editor_gives_a_control_the_left_button_and_says_it_needs_the_mouse_view() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[view_map(true)], &frame);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        // The tap sits at the view's centre, over it: its menu.
+        let menu = windows.editor_menu(1, (500.0, 250.0), &frame).unwrap();
+        let text = key_map_text(UiLanguage::English);
+        assert!(menu.entries.iter().any(|entry| matches!(
+            entry,
+            EditorMenuEntry::Item {
+                command: EditorCommand::LeftButton,
+                label,
+                checked: false,
+                ..
+            } if label == text.left_button
+        )));
+        assert!(text.left_button.contains("mouse view"));
+        windows.editor_command(1, &menu, EditorCommand::LeftButton, &frame, now);
+        let scene = windows.scene(1, &frame, now).unwrap();
+        assert_eq!(scene.marks[0].label, "LMB");
+        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let saved = out.save.expect("the map is kept");
+        assert_eq!(saved.controls[0].mouse_button, key_map::LEFT_BUTTON);
+        assert!(saved.controls[0].keys.is_empty());
     }
 
     #[test]

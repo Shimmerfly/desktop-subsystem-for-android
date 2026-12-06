@@ -458,6 +458,13 @@ impl PointerWindow {
         }
     }
 
+    /// Whether the pointer is locked for the key map's mouse view now.
+    pub fn view_has_mouse(&self) -> bool {
+        self.lock
+            .try_borrow()
+            .is_ok_and(|lock| lock.view_has_mouse())
+    }
+
     /// What the window does with a message while the pointer is locked: the whole window is
     /// its client area (no title bar to drag, no edge to size, no caption button under a
     /// pointer nobody sees), the pointer stays hidden, the mouse's raw reports go to the app,

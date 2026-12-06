@@ -62,10 +62,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow,
     UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENWSE,
     MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::accessibility::ApiConnect;
@@ -376,6 +377,11 @@ pub unsafe fn intercept(message: &MSG) -> bool {
             let down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
             key_message(hwnd, message.wParam, message.lParam, down)
         }
+        // The left button works a control only while the mouse view has the mouse; the map
+        // says no otherwise, and the click goes on to the window as before.
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {
+            mouse_message(hwnd, 1, message.message != WM_LBUTTONUP)
+        }
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
             mouse_message(hwnd, 2, message.message != WM_RBUTTONUP)
         }
@@ -456,6 +462,7 @@ unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
             || held(VK_MBUTTON)
             || held(VK_XBUTTON1)
             || held(VK_XBUTTON2),
+        view_has_mouse: super::window::view_has_mouse(hwnd),
     };
     let Some((taken, capture)) = with_state(|state| {
         let frame_of = state.frame_of;

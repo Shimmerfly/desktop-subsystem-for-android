@@ -858,6 +858,16 @@ unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     data.as_ref()
 }
 
+/// Whether a task window's pointer is locked for its key map's mouse view now, which the left
+/// button's control needs.
+///
+/// # Safety
+///
+/// `hwnd` is a window of this thread.
+pub unsafe fn view_has_mouse(hwnd: HWND) -> bool {
+    window_data(hwnd).is_some_and(|data| data.pointer.view_has_mouse())
+}
+
 /// Where a task window's task frame is, for its key map.
 ///
 /// # Safety

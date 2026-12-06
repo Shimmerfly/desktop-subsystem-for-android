@@ -3581,7 +3581,9 @@ message KeyControl {
   // works the control.
   repeated uint32 key_codes = 2;
   // A mouse button in place of a key, for every kind but JOYSTICK: the bit of
-  // PointerEvent.buttons (2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+  // PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+  // The primary (left) button works its control only while the map's mouse view is on, and
+  // is the app's click otherwise.
   uint32 mouse_button = 3;
   float x = 4;
   float y = 5;

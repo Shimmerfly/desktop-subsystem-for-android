@@ -254,14 +254,18 @@ impl State {
     }
 
     /// A mouse button (evdev `code`) of task `task_id`'s window went down or up: whether the
-    /// map took it.
+    /// map took it. The left button's control needs the window's pointer locked for the mouse
+    /// view, which the window's lock says.
     pub(crate) fn key_map_mouse(&mut self, task_id: i32, code: u32, down: bool) -> bool {
         let Some(button) = key_map_button(code) else {
             return false;
         };
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
-        let mouse = MouseState::default();
+        let mouse = MouseState {
+            view_has_mouse: self.view_has_mouse(task_id),
+            ..MouseState::default()
+        };
         let (taken, out) =
             self.key_maps
                 .host
