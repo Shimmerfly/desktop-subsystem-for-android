@@ -615,14 +615,19 @@ impl GraphicsDevice {
             }
         };
         if hresult < 0 || host.is_null() {
-            return Err(format!(
-                "HCS would not let the service host the VM's devices ({:#010x}){}",
-                hresult as u32,
-                if hresult == E_ACCESSDENIED {
-                    ": the VM worker process may not call this process over COM"
-                } else {
-                    ""
+            // What decides access, read now that it was refused: which of HDV's steps was
+            // reached, and the integrity of both sides (see `crate::com_security`).
+            let why = if hresult == E_ACCESSDENIED {
+                match system.runtime_id(std::time::Duration::from_secs(30)) {
+                    Ok(vm) => format!(": {}", crate::com_security::worker_access(&vm)),
+                    Err(e) => format!(": the VM's ID could not be read to say why ({e})"),
                 }
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "HCS would not let the service host the VM's devices ({:#010x}){why}",
+                hresult as u32,
             ));
         }
         let context = Box::new(DeviceContext {
