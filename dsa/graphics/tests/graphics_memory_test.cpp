@@ -41,6 +41,16 @@ struct FakeHost {
     int grows = 0;
     int shrinks = 0;
     int localUnmaps = 0;
+    // The table's units backed past the first, and what was asked of them. `tableLimit` is how
+    // many units past the first the host still commits; -1 for no limit.
+    uint64_t tableUnits = 1;
+    int tableGrows = 0;
+    int tableShrinks = 0;
+    int tableLocalUnmaps = 0;
+    int tableLimit = -1;
+    // The fake VM's table and slots, which a new unit clears as new memory would read.
+    std::vector<uint8_t>* grants = nullptr;
+    std::vector<uint8_t>* slots = nullptr;
 };
 
 static int fakeGrow(void* context, uint64_t offset, uint64_t length) {
@@ -52,6 +62,31 @@ static int fakeGrow(void* context, uint64_t offset, uint64_t length) {
     host->pieces[offset] = length;
     host->backed += length;
     return dsa::kGrowDone;
+}
+
+static int fakeGrowTable(void* context, uint64_t unit) {
+    FakeHost* host = static_cast<FakeHost*>(context);
+    ++host->tableGrows;
+    if (unit != host->tableUnits) return dsa::kGrowFailed;
+    if (host->tableLimit >= 0 && static_cast<int>(host->tableUnits - 1) >= host->tableLimit) {
+        return dsa::kGrowCommitRefused;
+    }
+    if (host->grants) {
+        std::memset(host->grants->data() + unit * dsa::kUnitTableBytes, 0, dsa::kUnitTableBytes);
+        std::memset(host->slots->data() + unit * dsa::kUnitSlotBytes, 0, dsa::kUnitSlotBytes);
+    }
+    ++host->tableUnits;
+    return dsa::kGrowDone;
+}
+
+static void fakeShrinkTable(void* context, uint64_t unit, int tell) {
+    FakeHost* host = static_cast<FakeHost*>(context);
+    if (!tell) {
+        ++host->tableLocalUnmaps;
+        return;
+    }
+    ++host->tableShrinks;
+    if (unit + 1 == host->tableUnits) --host->tableUnits;
 }
 
 static void fakeShrink(void* context, uint64_t offset, int tell) {
@@ -67,17 +102,25 @@ static void fakeShrink(void* context, uint64_t offset, int tell) {
     host->pieces.erase(it);
 }
 
-// The table and slots the service makes, as this process's memory, and a window of `length`.
+// The table and slots the service makes, as this process's memory with room for every unit
+// they may grow to, and a window of `length`.
 struct FakeVm {
-    std::vector<uint8_t> grants = std::vector<uint8_t>(dsa::kGrantsTableBytes, 0);
-    std::vector<uint8_t> slots = std::vector<uint8_t>(dsa::kReleaseSlotBytes, 0);
+    std::vector<uint8_t> grants;
+    std::vector<uint8_t> slots;
     uint64_t length;
     // Never touched: an address range only.
     uint8_t* window = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x100000000ull));
 
-    explicit FakeVm(uint64_t windowLength, uint64_t id = 0x51) : length(windowLength) {
+    explicit FakeVm(uint64_t windowLength, uint64_t id = 0x51)
+        : grants(dsa::tableUnitsMax(windowLength) * dsa::kUnitTableBytes, 0),
+          slots(dsa::tableUnitsMax(windowLength) * dsa::kUnitSlotBytes, 0),
+          length(windowLength) {
         dsa::writeGrantsHeader(grants.data(), id, windowLength);
     }
+
+    // Entry `slot` of the table, and its release slot.
+    uint8_t* entry(uint64_t slot) { return grants.data() + dsa::grantEntryAt(slot); }
+    uint8_t* slot(uint64_t slot) { return slots.data() + dsa::releaseSlotAt(slot); }
 
     dsa::GuestGrantTable guest() { return dsa::GuestGrantTable(slots.data(), grants.data()); }
 };
@@ -91,9 +134,12 @@ static bool attach(dsa::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
         lengths.push_back(piece.second);
     }
     memory.seedKeys(7);
+    host.grants = &vm.grants;
+    host.slots = &vm.slots;
     return memory.attach(vm.grants.data(), vm.grants.size(), vm.slots.data(), vm.slots.size(),
-                         vm.window, vm.length, offsets.data(), lengths.data(),
-                         static_cast<uint32_t>(offsets.size()), fakeGrow, fakeShrink, &host);
+                         host.tableUnits, vm.window, vm.length, offsets.data(), lengths.data(),
+                         static_cast<uint32_t>(offsets.size()), fakeGrow, fakeShrink,
+                         fakeGrowTable, fakeShrinkTable, &host);
 }
 
 // pr7: no fixed cap: a game's host-visible memory grows far past the 512 MiB the region once
@@ -268,13 +314,13 @@ static void pr7_a_restarted_renderer_recovers_every_piece() {
     // The guest lets go of it (its kernel writes "released" in the slot, and its note wakes the
     // trim): it goes back too.
     bool found = false;
-    for (uint64_t slot = 0; slot < dsa::kGrantSlots; ++slot) {
-        const uint8_t* at =
-            vm.grants.data() + dsa::kGrantsHeaderBytes + slot * dsa::kGrantEntryBytes;
+    for (uint64_t slot = 0; slot < dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt);
+         ++slot) {
+        const uint8_t* at = vm.entry(slot);
         if (dsa::sharedLoad(at + dsa::kGrantOffsetAt) == heldAt &&
             dsa::sharedLoad(at + dsa::kGrantLengthAt) == kMiB) {
             found = true;
-            dsa::sharedStore(vm.slots.data() + slot * 8,
+            dsa::sharedStore(vm.slot(slot),
                              dsa::slotValue(dsa::sharedLoad(at + dsa::kGrantSeqAt),
                                             dsa::kSlotReleased));
         }
@@ -349,11 +395,112 @@ static void pr7_a_staging_copy_stays_inside_its_own_grant() {
 
 static void pr7_the_layout_is_the_kernels() {
     EXPECT(dsa::kGraphicsGranule == 65536);
-    EXPECT(std::memcmp(dsa::kGrantsMagic, "DSAGRNT2", 8) == 0);
+    EXPECT(std::memcmp(dsa::kGrantsMagic, "DSAGRNT3", 8) == 0);
     EXPECT(dsa::kGrantsHeaderBytes == 64 && dsa::kGrantEntryBytes == 64);
-    EXPECT(dsa::kGrantSlots == 16383 && dsa::kGrantsTableBytes == kMiB);
-    EXPECT(dsa::kReleaseSlotBytes == 128 * 1024);
+    EXPECT(dsa::kUnitSlots == 8192 && dsa::kUnitTableBytes == 512 * 1024);
+    EXPECT(dsa::kUnitSlotBytes == 64 * 1024 && dsa::kTableUnitBytes == 576 * 1024);
+    EXPECT(dsa::grantEntryAt(0) == 64 && dsa::releaseSlotAt(0) == 8);
+    EXPECT(dsa::tableSlots(1) == 8191 && dsa::tableSlots(2) == 16383);
+    EXPECT(dsa::tableUnitOf(8190) == 0 && dsa::tableUnitOf(8191) == 1);
     EXPECT(dsa::slotValue(5, dsa::kSlotBound) == 21 && dsa::slotValue(5, dsa::kSlotReleased) == 22);
+}
+
+// pr7: the table is never what refuses a grant while the window has room: it may grow to hold
+// a grant of one granule, the smallest, for every granule of the window.
+static void pr7_the_table_holds_a_grant_of_every_granule_of_the_window() {
+    for (uint64_t window = 16 * kMiB; window <= 1024 * kGiB; window *= 2) {
+        EXPECT(dsa::tableSlots(dsa::tableUnitsMax(window)) >= window / kGranule);
+    }
+}
+
+// pr7: past the 16383 grants the table once held, every allocation still gets a grant: the
+// table grows by a unit when every entry is in use, none copied, and the guest finds a grant
+// in the new unit.
+static void pr7_the_table_grows_past_16383_grants_without_the_copy_path() {
+    FakeVm vm(4 * kGiB);
+    FakeHost host;
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, vm, host));
+    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 8191);
+    std::vector<dsa::GraphicsGrant> grants;
+    for (int i = 0; i < 16400; ++i) {
+        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        auto grant = memory.allocate(kGranule, 100, &why);
+        EXPECT(grant.has_value() && why == dsa::GrantRefusal::NotRefused);
+        if (grant) grants.push_back(*grant);
+    }
+    EXPECT(grants.size() == 16400);
+    EXPECT(host.tableUnits == 3 && host.tableGrows == 2);
+    EXPECT(memory.stats().tableUnits == 3 && memory.stats().grants == 16400);
+    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 24575);
+    auto guest = vm.guest();
+    EXPECT(guest.bind(1, grants.back().offset, grants.back().length, grants.back().key) == 0);
+    EXPECT(guest.mayMap(1, grants.back().offset, kGranule));
+}
+
+// nfr2: a unit of the table none of whose entries is in use goes back while the VM runs, the
+// last first; a unit with an entry the guest still holds stays until it lets go.
+static void nfr2_a_table_unit_let_go_returns_its_commit_while_the_vm_runs() {
+    FakeVm vm(4 * kGiB);
+    FakeHost host;
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, vm, host));
+    std::vector<dsa::GraphicsGrant> grants;
+    for (int i = 0; i < 16400; ++i) grants.push_back(*memory.allocate(kGranule, 100));
+    EXPECT(host.tableUnits == 3);
+    auto guest = vm.guest();
+    // The last grant lies in the third unit; the guest holds it.
+    EXPECT(guest.bind(1, grants.back().offset, grants.back().length, grants.back().key) == 0);
+    for (const auto& grant : grants) memory.release(grant.offset);
+    memory.reclaim();
+    EXPECT(host.tableUnits == 3 && host.tableShrinks == 0);
+    guest.close(1);
+    memory.reclaim();
+    EXPECT(host.tableUnits == 1 && host.tableShrinks == 2);
+    EXPECT(memory.stats().tableUnits == 1);
+    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 8191);
+    EXPECT(host.backed == 0);
+    // And it grows again when it is needed.
+    for (int i = 0; i < 8192; ++i) EXPECT(memory.allocate(kGranule, 200).has_value());
+    EXPECT(host.tableUnits == 2 && host.tableGrows == 3);
+}
+
+// pr7: a unit of the table the host will not commit takes that allocation down the copy path,
+// as a piece it will not commit does.
+static void pr7_a_table_unit_the_host_will_not_commit_takes_the_copy_path() {
+    FakeVm vm(4 * kGiB);
+    FakeHost host;
+    host.tableLimit = 0;
+    dsa::GraphicsMemory memory;
+    EXPECT(attach(memory, vm, host));
+    for (int i = 0; i < 8191; ++i) EXPECT(memory.allocate(kGranule, 100).has_value());
+    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
+    EXPECT(why == dsa::GrantRefusal::CommitFailed);
+    EXPECT(host.backed == 8191 * kGranule);
+}
+
+// pr7: a renderer that starts again takes the table's units over as they are, and lets go of
+// the last ones once no grant the guest holds is in them.
+static void pr7_a_restarted_renderer_takes_the_tables_units_over() {
+    FakeVm vm(4 * kGiB);
+    FakeHost host;
+    std::vector<std::pair<uint64_t, uint64_t>> pieces;
+    dsa::GraphicsGrant held{};
+    {
+        dsa::GraphicsMemory before;
+        EXPECT(attach(before, vm, host));
+        for (int i = 0; i < 8200; ++i) held = *before.allocate(kGranule, 100);
+        auto guest = vm.guest();
+        EXPECT(guest.bind(1, held.offset, held.length, held.key) == 0);
+        EXPECT(host.tableUnits == 2);
+        for (const auto& piece : host.pieces) pieces.push_back(piece);
+    }
+    dsa::GraphicsMemory after;
+    EXPECT(attach(after, vm, host, pieces));
+    // The held grant lies in the second unit, which stays; the rest went back.
+    EXPECT(host.tableUnits == 2 && host.backed == kGranule);
+    EXPECT(after.stats().heldBytes == kGranule && after.stats().tableUnits == 2);
 }
 
 // nfr1: a staging grant is the next MiB up from its copy, and only one up to 16 MiB stays with
@@ -428,6 +575,11 @@ int main() {
     pr7_a_table_that_is_not_the_services_is_refused();
     pr7_a_staging_copy_stays_inside_its_own_grant();
     pr7_the_layout_is_the_kernels();
+    pr7_the_table_holds_a_grant_of_every_granule_of_the_window();
+    pr7_the_table_grows_past_16383_grants_without_the_copy_path();
+    nfr2_a_table_unit_let_go_returns_its_commit_while_the_vm_runs();
+    pr7_a_table_unit_the_host_will_not_commit_takes_the_copy_path();
+    pr7_a_restarted_renderer_takes_the_tables_units_over();
     nfr1_a_staging_grant_larger_than_16_mib_is_not_kept();
     nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note();
     nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant();

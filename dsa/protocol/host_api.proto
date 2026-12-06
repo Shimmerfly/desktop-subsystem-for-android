@@ -398,6 +398,24 @@ message ShrinkGraphicsMemory {
 // whose grant the guest no longer holds. The service answers GraphicsMemoryPieces.
 message ListGraphicsMemory {}
 
+// The grants table and the release slots grow and shrink with use too, a unit of 8192 entries
+// at a time: the first unit is there while Android runs, and the renderer asks for the next
+// when every entry is in use, and lets the last go once none of its entries is.
+
+// Backs the unit `unit` of the table, the one after the last backed. The service answers
+// GraphicsMemoryGrowth: the unit (`offset` is the unit, `length` its bytes, the table's part
+// then the slots' part) or why it was refused, in which case the renderer copies that
+// allocation through the graphics stream instead.
+message GrowGraphicsTable {
+  uint64 unit = 1;
+}
+
+// Drops the unit `unit` of the table, the last backed, none of whose entries is in use. The
+// service answers Done, also when that is not the last unit.
+message ShrinkGraphicsTable {
+  uint64 unit = 1;
+}
+
 // A backed piece of the window, and the name of the section that backs it, which only the
 // caller may open.
 message GraphicsMemoryPiece {
@@ -441,6 +459,9 @@ message GraphicsMemoryPieces {
   uint64 cap = 2;
   repeated GraphicsMemoryPiece pieces = 3;
   string unavailable = 4;
+  // The units of the grants table backed now past the first, in order (`offset` is the unit,
+  // `length` its bytes), which a renderer that starts again maps as they are.
+  repeated GraphicsMemoryPiece table_units = 5;
 }
 
 // Freezes the caller's Android: its processes stop until a task window is shown again. Its
@@ -3741,6 +3762,8 @@ message Request {
     GrowGraphicsMemory grow_graphics_memory = 840;
     ShrinkGraphicsMemory shrink_graphics_memory = 841;
     ListGraphicsMemory list_graphics_memory = 842;
+    GrowGraphicsTable grow_graphics_table = 843;
+    ShrinkGraphicsTable shrink_graphics_table = 844;
   }
 }
 

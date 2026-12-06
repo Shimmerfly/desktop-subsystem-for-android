@@ -13,10 +13,21 @@
 // Three parts, which the host gives the guest (on Windows as the bars of a PCI device the
 // service emulates; a host that names fixed regions puts the slots at the start of the data):
 //
-// - the grants table, which the guest may only read: a header, then kGrantSlots entries of
+// - the grants table, which the guest may only read: a header, then entries of
 //   kGrantEntryBytes, one for each grant out: its key, where it lies in the data window, its
-//   length, its sequence number and its owner.
-// - the release slots, which the guest writes: one u64 for each entry.
+//   length, its sequence number and its owner. Entry n lies at (n + 1) * kGrantEntryBytes.
+// - the release slots, which the guest writes: one u64 for each entry, entry n's at
+//   (n + 1) * 8 (the first u64 is unused, so an entry and its slot lie in the same unit).
+//
+// The table and the slots grow and shrink by units of kUnitSlots entries, as the window does
+// by pieces: a unit is one piece of memory, its part of the table then its part of the slots.
+// The first unit holds the header and is there for as long as the VM runs. When every entry is
+// in use, the renderer asks the platform to back the next unit (`growUnit`) and writes the new
+// count of entries in the header, which is how far the guest kernel reads; when none of the
+// last unit's entries is in use any more, it lowers the count and drops the unit
+// (`shrinkUnit`), whose pages and commit go back to the host. The table may grow to hold as
+// many grants as the window holds grants of one granule, so it is never what refuses a grant
+// while the window has room.
 // - the data window, a range of guest addresses as large as the host's memory (or the cap the
 //   user set). Nothing backs it at first.
 //
@@ -78,7 +89,7 @@ namespace dsa {
 inline constexpr uint64_t kGraphicsGranule = 64 * 1024;
 
 // The grants table's header: the magic, then little-endian u64s at these offsets.
-inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '2'};
+inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'};
 inline constexpr uint64_t kGrantsHeaderBytes = 64;
 inline constexpr uint64_t kGrantsRegionIdAt = 8;
 inline constexpr uint64_t kGrantsDataLengthAt = 16;
@@ -89,24 +100,41 @@ inline constexpr uint64_t kGrantsAckBytesAt = 32;
 inline constexpr uint64_t kGrantsGenerationAt = 40;
 // The next sequence number, kept in the table so a renderer that starts again never reuses one.
 inline constexpr uint64_t kGrantsNextSeqAt = 48;
-// How many entries follow the header.
+// How many entries the units backed now hold: the guest reads none past it.
 inline constexpr uint64_t kGrantsSlotsAt = 56;
 
-// The entries: how many, and each one's fields (key, offset in the window, length in bytes,
-// sequence number, owner: the guest process, for logs). An entry with a length is in use; its
-// grant is live while its key is not 0.
-inline constexpr uint64_t kGrantSlots = 16383;
+// Each entry's fields (key, offset in the window, length in bytes, sequence number, owner: the
+// guest process, for logs). An entry with a length is in use; its grant is live while its key
+// is not 0.
 inline constexpr uint64_t kGrantEntryBytes = 64;
 inline constexpr uint64_t kGrantKeyAt = 0;
 inline constexpr uint64_t kGrantOffsetAt = 8;
 inline constexpr uint64_t kGrantLengthAt = 16;
 inline constexpr uint64_t kGrantSeqAt = 24;
 inline constexpr uint64_t kGrantOwnerAt = 32;
-inline constexpr uint64_t kGrantsTableBytes = kGrantsHeaderBytes + kGrantSlots * kGrantEntryBytes;
+inline constexpr uint64_t kReleaseSlotEntryBytes = 8;
 
-// The release slots: a u64 for each entry, in whole granules.
-inline constexpr uint64_t kReleaseSlotBytes = 128 * 1024;
-static_assert(kGrantSlots * 8 <= kReleaseSlotBytes, "a release slot for each entry");
+// A unit of the table: kUnitSlots rooms of the table (the first unit's first is the header),
+// and as many release slots, each part whole granules.
+inline constexpr uint64_t kUnitSlots = 8192;
+inline constexpr uint64_t kUnitTableBytes = kUnitSlots * kGrantEntryBytes;
+inline constexpr uint64_t kUnitSlotBytes = kUnitSlots * kReleaseSlotEntryBytes;
+inline constexpr uint64_t kTableUnitBytes = kUnitTableBytes + kUnitSlotBytes;
+static_assert(kUnitSlotBytes % kGraphicsGranule == 0, "a unit's slots are whole granules");
+
+// Where entry `slot` and its release slot are, from the table's and the slots' starts.
+inline constexpr uint64_t grantEntryAt(uint64_t slot) { return (slot + 1) * kGrantEntryBytes; }
+inline constexpr uint64_t releaseSlotAt(uint64_t slot) {
+    return (slot + 1) * kReleaseSlotEntryBytes;
+}
+// The entries `units` units hold, and the unit entry `slot` lies in.
+inline constexpr uint64_t tableSlots(uint64_t units) { return units ? units * kUnitSlots - 1 : 0; }
+inline constexpr uint64_t tableUnitOf(uint64_t slot) { return (slot + 1) / kUnitSlots; }
+// The most units the table of a window of `windowLength` grows to: room for as many grants as
+// the window holds when each is one granule.
+inline constexpr uint64_t tableUnitsMax(uint64_t windowLength) {
+    return windowLength / kGraphicsGranule / kUnitSlots + 1;
+}
 
 // A release slot holds (seq << 2) | state, written by the guest kernel.
 inline constexpr uint64_t kSlotBound = 1;
@@ -142,7 +170,7 @@ inline void writeGrantsHeader(uint8_t* grants, uint64_t regionId, uint64_t windo
     sharedStore(grants + kGrantsAckBytesAt, ackBytes);
     sharedStore(grants + kGrantsGenerationAt, 0);
     sharedStore(grants + kGrantsNextSeqAt, 1);
-    sharedStore(grants + kGrantsSlotsAt, kGrantSlots);
+    sharedStore(grants + kGrantsSlotsAt, tableSlots(1));
 }
 
 // A grant: where it starts in the data window, how long it is, and its key.
@@ -194,17 +222,21 @@ inline constexpr int kGrowCommitRefused = 2;
 inline constexpr int kGrowFailed = 3;
 
 // The renderer's side: hands out the data window, backs and drops its pieces, and keeps the
-// grants table.
+// grants table, which it grows and shrinks by units.
 //
 // Thread safe. `grow` and `shrink` are called with no lock held: `grow(context, offset,
 // length)` backs `length` bytes at `offset` of the window with new memory that reads as zeros,
 // mapped at `window + offset` here, and answers kGrowDone or why not; `shrink(context, offset,
 // tell)` drops the piece at `offset` (its pages and commit go back), and with `tell` 0 only
-// unmaps it here (the VM it was backed for has gone).
+// unmaps it here (the VM it was backed for has gone). `growUnit(context, unit)` and
+// `shrinkUnit(context, unit, tell)` do the same for a unit of the table, mapped at
+// `grants + unit * kUnitTableBytes` and `slots + unit * kUnitSlotBytes`.
 class GraphicsMemory {
    public:
     using Grow = int (*)(void* context, uint64_t offset, uint64_t length);
     using Shrink = void (*)(void* context, uint64_t offset, int tell);
+    using GrowTable = int (*)(void* context, uint64_t unit);
+    using ShrinkTable = void (*)(void* context, uint64_t unit, int tell);
 
     struct Stats {
         uint64_t regionBytes = 0;
@@ -214,25 +246,32 @@ class GraphicsMemory {
         // Backed now: what is granted or held, and nothing more.
         uint64_t committedBytes = 0;
         uint32_t grants = 0;
+        // Units of the table backed now, the first among them.
+        uint32_t tableUnits = 0;
     };
 
-    // Takes over the window: the grants table (`grants`, `grantsLength` bytes), the release
-    // slots (`slots`, `slotsLength`) and this process's reservation of the window (`window`,
-    // `windowLength` bytes). `pieces` offsets and lengths are the pieces the platform backs now,
-    // from a renderer before this one. Every grant that renderer wrote is revoked; the pieces
-    // the guest no longer holds are dropped at once, and the others once it lets them go. A
-    // window taken over before is let go of first: its pieces are unmapped here only. False,
-    // with nothing taken, when the table is not the service's (its magic, window or granule
-    // differ) or the slots are too short; `failure`, when given, then says which.
+    // Takes over the window: this process's reservations of the grants table (`grants`,
+    // `grantsLength` bytes) and the release slots (`slots`, `slotsLength`), of which the first
+    // `tableUnits` units are backed and mapped, and of the window (`window`, `windowLength`
+    // bytes). `pieces` offsets and lengths are the pieces the platform backs now, from a
+    // renderer before this one. Every grant that renderer wrote is revoked; the pieces the
+    // guest no longer holds are dropped at once, and the others once it lets them go, and so
+    // are the table's last units none of whose entries the guest holds. A window taken over
+    // before is let go of first: its pieces and units are unmapped here only. False, with
+    // nothing taken, when the table is not the service's (its magic, window or granule differ)
+    // or the reservations are too short for the table to grow; `failure`, when given, then says
+    // which.
     bool attach(uint8_t* grants, uint64_t grantsLength, uint8_t* slots, uint64_t slotsLength,
-                uint8_t* window, uint64_t windowLength, const uint64_t* pieceOffsets,
-                const uint64_t* pieceLengths, uint32_t pieces, Grow grow, Shrink shrink,
+                uint64_t tableUnits, uint8_t* window, uint64_t windowLength,
+                const uint64_t* pieceOffsets, const uint64_t* pieceLengths, uint32_t pieces,
+                Grow grow, Shrink shrink, GrowTable growUnit, ShrinkTable shrinkUnit,
                 void* context, const char** failure = nullptr) {
         if (failure) *failure = "the memory the service shares is not a grants table this "
                                 "renderer knows";
-        if (!grants || !slots || !window || grantsLength < kGrantsTableBytes ||
-            slotsLength < kGrantSlots * 8 || windowLength == 0 ||
-            windowLength % kGraphicsGranule != 0 ||
+        const uint64_t maxUnits = windowLength ? tableUnitsMax(windowLength) : 0;
+        if (!grants || !slots || !window || windowLength == 0 ||
+            windowLength % kGraphicsGranule != 0 || tableUnits == 0 || tableUnits > maxUnits ||
+            grantsLength < maxUnits * kUnitTableBytes || slotsLength < maxUnits * kUnitSlotBytes ||
             std::memcmp(grants, kGrantsMagic, sizeof(kGrantsMagic)) != 0 ||
             sharedLoad(grants + kGrantsDataLengthAt) != windowLength ||
             sharedLoad(grants + kGrantsGranuleAt) != kGraphicsGranule) {
@@ -246,15 +285,19 @@ class GraphicsMemory {
             mSlots = slots;
             mWindow = window;
             mWindowLength = windowLength;
+            mMaxUnits = maxUnits;
             mGrow = grow;
             mShrink = shrink;
+            mGrowTable = growUnit;
+            mShrinkTable = shrinkUnit;
             mContext = context;
             ++mGeneration;
             sharedStore(grants + kGrantsGenerationAt,
                         sharedLoad(grants + kGrantsGenerationAt) + 1);
-            takeOverLocked(pieceOffsets, pieceLengths, pieces, &drops);
+            takeOverLocked(tableUnits, pieceOffsets, pieceLengths, pieces, &drops);
         }
         runDrops(drops, 1);
+        shrinkTable();
         return true;
     }
 
@@ -262,29 +305,43 @@ class GraphicsMemory {
     // is unmapped here only (the VM it was backed for has gone, or another renderer takes
     // over). What the guest maps stays its own until it lets go of it.
     void detach() {
+        std::lock_guard<std::mutex> table(mTableMutex);
         std::vector<std::pair<uint64_t, uint64_t>> drops;
         Shrink shrink;
+        ShrinkTable shrinkUnit;
         void* context;
+        uint64_t units;
         {
             std::lock_guard<std::mutex> lock(mMutex);
             for (const auto& entry : mGrantsByOffset) {
                 if (entry.second.mapped) drops.emplace_back(entry.first, entry.second.length);
             }
             shrink = mShrink;
+            shrinkUnit = mShrinkTable;
             context = mContext;
+            units = mUnits;
             mGrants = nullptr;
             mSlots = nullptr;
             mWindow = nullptr;
             mWindowLength = 0;
             mGrantsByOffset.clear();
             mFree.clear();
-            mFreeSlots.clear();
+            mFreeBits.clear();
+            mUnitUsed.clear();
+            mFreeCount = 0;
+            mUnits = 0;
+            mMaxUnits = 0;
             mGrow = nullptr;
             mShrink = nullptr;
+            mGrowTable = nullptr;
+            mShrinkTable = nullptr;
             mContext = nullptr;
         }
         for (const auto& drop : drops) {
             if (shrink) shrink(context, drop.first, 0);
+        }
+        for (uint64_t unit = units; unit-- > 1;) {
+            if (shrinkUnit) shrinkUnit(context, unit, 0);
         }
     }
 
@@ -316,24 +373,32 @@ class GraphicsMemory {
             kGraphicsGranule;
         uint64_t offset = 0;
         uint32_t slot = 0;
-        Grow grow;
-        void* context;
-        uint64_t generation;
-        {
-            std::lock_guard<std::mutex> lock(mMutex);
-            if (!mWindow) {
-                refusal = GrantRefusal::NoRegion;
-            } else if (size > mWindowLength || length > mWindowLength) {
-                refusal = GrantRefusal::TooLarge;
-            } else if (mFreeSlots.empty() || !takeRangeLocked(length, &offset)) {
-                refusal = GrantRefusal::Full;
-            } else {
-                slot = mFreeSlots.back();
-                mFreeSlots.pop_back();
+        Grow grow = nullptr;
+        void* context = nullptr;
+        uint64_t generation = 0;
+        for (;;) {
+            uint64_t unit = 0;
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                if (!mWindow) {
+                    refusal = GrantRefusal::NoRegion;
+                } else if (size > mWindowLength || length > mWindowLength) {
+                    refusal = GrantRefusal::TooLarge;
+                } else if (mFreeCount == 0) {
+                    // Every entry is in use: the table grows by a unit, then this tries again.
+                    unit = mUnits;
+                } else if (!takeRangeLocked(length, &offset)) {
+                    refusal = GrantRefusal::Full;
+                } else {
+                    slot = takeSlotLocked();
+                }
+                grow = mGrow;
+                context = mContext;
+                generation = mGeneration;
             }
-            grow = mGrow;
-            context = mContext;
-            generation = mGeneration;
+            if (refusal != GrantRefusal::NotRefused || unit == 0) break;
+            refusal = growTable(unit);
+            if (refusal != GrantRefusal::NotRefused) break;
         }
         if (refusal == GrantRefusal::NotRefused) {
             // No lock is held while the platform backs the memory: on Windows that is a call to
@@ -350,7 +415,7 @@ class GraphicsMemory {
                 refusal = GrantRefusal::NoRegion;
             } else if (refusal != GrantRefusal::NotRefused) {
                 giveRangeLocked(offset, length, true);
-                mFreeSlots.push_back(slot);
+                freeSlotLocked(slot);
             } else {
                 return finishLocked(slot, offset, length, owner, why);
             }
@@ -405,7 +470,7 @@ class GraphicsMemory {
                 const Grant& grant = it->second;
                 if (!grant.live && !guestHoldsLocked(grant.slot, grant.seq)) {
                     clearEntryLocked(grant.slot);
-                    mFreeSlots.push_back(grant.slot);
+                    freeSlotLocked(grant.slot);
                     drops.emplace_back(it->first, grant.length);
                     it = mGrantsByOffset.erase(it);
                     continue;
@@ -416,6 +481,7 @@ class GraphicsMemory {
         uint64_t bytes = 0;
         for (const auto& drop : drops) bytes += drop.second;
         runDrops(drops, 1);
+        if (!drops.empty()) shrinkTable();
         return bytes;
     }
 
@@ -463,6 +529,7 @@ class GraphicsMemory {
             }
         }
         stats.committedBytes = stats.grantedBytes + stats.heldBytes;
+        stats.tableUnits = static_cast<uint32_t>(mUnits);
         return stats;
     }
 
@@ -486,8 +553,109 @@ class GraphicsMemory {
         bool mapped = true;
     };
 
-    uint8_t* entry(uint64_t slot) const {
-        return mGrants + kGrantsHeaderBytes + slot * kGrantEntryBytes;
+    uint8_t* entry(uint64_t slot) const { return mGrants + grantEntryAt(slot); }
+
+    // The first entry of `unit` and the one past its last.
+    static uint64_t unitFirstSlot(uint64_t unit) { return unit ? unit * kUnitSlots - 1 : 0; }
+    static uint64_t unitEndSlot(uint64_t unit) { return tableSlots(unit + 1); }
+
+    // Marks every entry of `unit`, just backed, free, and counts it in the header.
+    void addUnitLocked(uint64_t unit) {
+        const uint64_t end = unitEndSlot(unit);
+        if (mFreeBits.size() < (end + 63) / 64) mFreeBits.resize((end + 63) / 64, 0);
+        if (mUnitUsed.size() < unit + 1) mUnitUsed.resize(unit + 1, 0);
+        for (uint64_t slot = unitFirstSlot(unit); slot < end; ++slot) {
+            mFreeBits[slot / 64] |= uint64_t(1) << (slot % 64);
+        }
+        mFreeCount += end - unitFirstSlot(unit);
+        mUnits = unit + 1;
+        sharedStore(mGrants + kGrantsSlotsAt, tableSlots(mUnits));
+    }
+
+    // Takes the lowest free entry, so the last units empty first and go back. One is free.
+    uint32_t takeSlotLocked() {
+        for (size_t word = 0; word < mFreeBits.size(); ++word) {
+            const uint64_t bits = mFreeBits[word];
+            if (!bits) continue;
+            uint64_t bit = 0;
+            while (!(bits & (uint64_t(1) << bit))) ++bit;
+            const uint64_t slot = word * 64 + bit;
+            mFreeBits[word] &= ~(uint64_t(1) << bit);
+            --mFreeCount;
+            ++mUnitUsed[tableUnitOf(slot)];
+            return static_cast<uint32_t>(slot);
+        }
+        return 0;
+    }
+
+    void freeSlotLocked(uint32_t slot) {
+        mFreeBits[slot / 64] |= uint64_t(1) << (slot % 64);
+        ++mFreeCount;
+        --mUnitUsed[tableUnitOf(slot)];
+    }
+
+    // Backs the unit `unit` of the table, when it is still the next and no entry has come free
+    // meanwhile. Called with no lock held; one thread grows or shrinks the table at a time.
+    GrantRefusal growTable(uint64_t unit) {
+        std::lock_guard<std::mutex> table(mTableMutex);
+        GrowTable grow;
+        void* context;
+        uint64_t generation;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            if (!mWindow) return GrantRefusal::NoRegion;
+            if (mUnits != unit || mFreeCount) return GrantRefusal::NotRefused;
+            // Cannot happen while the window has room: the table may hold a grant of one
+            // granule for each granule of the window.
+            if (unit >= mMaxUnits) return GrantRefusal::Full;
+            grow = mGrowTable;
+            context = mContext;
+            generation = mGeneration;
+        }
+        // No lock of the allocator is held while the platform backs it: on Windows that is a
+        // call to the service.
+        const int grown = grow ? grow(context, unit) : kGrowDone;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (generation != mGeneration) return GrantRefusal::NoRegion;
+        if (grown != kGrowDone) {
+            return grown == kGrowCommitRefused ? GrantRefusal::CommitFailed
+                                               : GrantRefusal::GrowFailed;
+        }
+        addUnitLocked(unit);
+        return GrantRefusal::NotRefused;
+    }
+
+    // Drops the last units of the table while none of their entries is in use: the count in
+    // the header is lowered first, so the guest reads none of them, and every entry of theirs
+    // is clear already.
+    void shrinkTable() {
+        std::lock_guard<std::mutex> table(mTableMutex);
+        std::vector<uint64_t> units;
+        ShrinkTable shrink;
+        void* context;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            if (!mWindow) return;
+            while (mUnits > 1 && mUnitUsed[mUnits - 1] == 0) {
+                const uint64_t unit = mUnits - 1;
+                for (uint64_t slot = unitFirstSlot(unit); slot < unitEndSlot(unit); ++slot) {
+                    mFreeBits[slot / 64] &= ~(uint64_t(1) << (slot % 64));
+                }
+                mFreeCount -= unitEndSlot(unit) - unitFirstSlot(unit);
+                mUnits = unit;
+                units.push_back(unit);
+            }
+            if (units.empty()) return;
+            mUnitUsed.resize(mUnits);
+            mFreeBits.resize((tableSlots(mUnits) + 63) / 64);
+            sharedStore(mGrants + kGrantsSlotsAt, tableSlots(mUnits));
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            shrink = mShrinkTable;
+            context = mContext;
+        }
+        for (uint64_t unit : units) {
+            if (shrink) shrink(context, unit, 1);
+        }
     }
 
     // From the system's random source: an app sees the keys of its own grants, and a
@@ -514,7 +682,7 @@ class GraphicsMemory {
 
     // Whether the guest kernel shows grant `seq` of entry `slot` as bound and not yet released.
     bool guestHoldsLocked(uint32_t slot, uint64_t seq) const {
-        return sharedLoad(mSlots + slot * 8) == slotValue(seq, kSlotBound);
+        return sharedLoad(mSlots + releaseSlotAt(slot)) == slotValue(seq, kSlotBound);
     }
 
     void clearEntryLocked(uint32_t slot) {
@@ -586,25 +754,28 @@ class GraphicsMemory {
         return GraphicsGrant{offset, length, key, mGeneration};
     }
 
-    // The grants a renderer before this one made: each revoked now; the memory the guest no
-    // longer holds is dropped (into `drops`), and the rest waits for the guest.
-    void takeOverLocked(const uint64_t* pieceOffsets, const uint64_t* pieceLengths,
-                        uint32_t pieces, std::vector<std::pair<uint64_t, uint64_t>>* drops) {
+    // The grants a renderer before this one made in the `units` units of the table: each
+    // revoked now; the memory the guest no longer holds is dropped (into `drops`), and the rest
+    // waits for the guest.
+    void takeOverLocked(uint64_t units, const uint64_t* pieceOffsets,
+                        const uint64_t* pieceLengths, uint32_t pieces,
+                        std::vector<std::pair<uint64_t, uint64_t>>* drops) {
         mGrantsByOffset.clear();
         mFree.clear();
-        mFreeSlots.clear();
+        mFreeBits.clear();
+        mUnitUsed.clear();
+        mFreeCount = 0;
+        mUnits = 0;
+        for (uint64_t unit = 0; unit < units; ++unit) addUnitLocked(unit);
         mFree.emplace(0, mWindowLength);
         std::map<uint64_t, uint64_t> backed;
         for (uint32_t i = 0; pieceOffsets && pieceLengths && i < pieces; ++i) {
             backed.emplace(pieceOffsets[i], pieceLengths[i]);
         }
-        for (uint32_t slot = kGrantSlots; slot-- > 0;) {
+        for (uint32_t slot = static_cast<uint32_t>(tableSlots(units)); slot-- > 0;) {
             uint8_t* at = entry(slot);
             const uint64_t length = sharedLoad(at + kGrantLengthAt);
-            if (length == 0) {
-                mFreeSlots.push_back(slot);
-                continue;
-            }
+            if (length == 0) continue;
             sharedStore(at + kGrantKeyAt, 0);
             std::atomic_thread_fence(std::memory_order_seq_cst);
             const uint64_t offset = sharedLoad(at + kGrantOffsetAt);
@@ -624,11 +795,13 @@ class GraphicsMemory {
                 grant.live = false;
                 grant.mapped = false;
                 mGrantsByOffset.emplace(offset, grant);
+                mFreeBits[slot / 64] &= ~(uint64_t(1) << (slot % 64));
+                --mFreeCount;
+                ++mUnitUsed[tableUnitOf(slot)];
                 backed.erase(piece);
                 continue;
             }
             clearEntryLocked(slot);
-            mFreeSlots.push_back(slot);
         }
         // Every piece no grant the guest holds covers goes back; its range is granted again only
         // once it has (runDrops).
@@ -698,18 +871,29 @@ class GraphicsMemory {
     }
 
     mutable std::mutex mMutex;
+    // Held while the table grows or shrinks, and never taken inside mMutex, so a unit is backed
+    // or dropped once, and never both at a time.
+    std::mutex mTableMutex;
     uint8_t* mGrants = nullptr;
     uint8_t* mSlots = nullptr;
     uint8_t* mWindow = nullptr;
     uint64_t mWindowLength = 0;
     Grow mGrow = nullptr;
     Shrink mShrink = nullptr;
+    GrowTable mGrowTable = nullptr;
+    ShrinkTable mShrinkTable = nullptr;
     void* mContext = nullptr;
     // The grants out or held, by offset in the window.
     std::map<uint64_t, Grant> mGrantsByOffset;
     // The free ranges of the window, by offset: their lengths.
     std::map<uint64_t, uint64_t> mFree;
-    std::vector<uint32_t> mFreeSlots;
+    // The table's units backed now and the most it may grow to; a bit for each of their
+    // entries, set while it is free; and how many entries of each unit are in use.
+    uint64_t mUnits = 0;
+    uint64_t mMaxUnits = 0;
+    std::vector<uint64_t> mFreeBits;
+    uint64_t mFreeCount = 0;
+    std::vector<uint32_t> mUnitUsed;
     std::mt19937_64 mRandom;
     bool mSeeded = false;
     uint64_t mGeneration = 0;
@@ -756,35 +940,36 @@ class GuestGrantTable {
    public:
     GuestGrantTable(uint8_t* slots, const uint8_t* grants) : mSlots(slots), mGrants(grants) {
         mLength = sharedLoad(grants + kGrantsDataLengthAt);
-        mBound.assign(kGrantSlots, 0);
     }
 
     // DSA_GRAPHICS_MEMORY_BIND from `file`: 0, or the errno the driver returns. The driver
-    // finds the entry whose key it is shown, and checks its offset and length.
+    // finds the entry whose key it is shown among as many as the header counts now, and checks
+    // its offset and length.
     int bind(uint64_t file, uint64_t offset, uint64_t length, uint64_t key) {
         if (offset % kGraphicsGranule || length % kGraphicsGranule || length == 0 ||
             offset >= mLength || length > mLength - offset || key == 0) {
             return 22;  // EINVAL
         }
-        uint64_t slot = kGrantSlots;
-        for (uint64_t i = 0; i < kGrantSlots; ++i) {
+        const uint64_t count = sharedLoad(mGrants + kGrantsSlotsAt);
+        uint64_t slot = count;
+        for (uint64_t i = 0; i < count; ++i) {
             if (sharedLoad(entry(i) + kGrantKeyAt) == key) {
                 slot = i;
                 break;
             }
         }
-        if (slot == kGrantSlots) return 13;  // EACCES
+        if (slot == count) return 13;  // EACCES
         const uint8_t* at = entry(slot);
         std::atomic_thread_fence(std::memory_order_acquire);
         const uint64_t seq = sharedLoad(at + kGrantSeqAt);
         if (sharedLoad(at + kGrantOffsetAt) != offset || sharedLoad(at + kGrantLengthAt) != length) {
             return 13;
         }
-        if (mBound[slot]) return 16;  // EBUSY
-        sharedStore(mSlots + slot * 8, slotValue(seq, kSlotBound));
+        if (mBound.count(slot)) return 16;  // EBUSY
+        sharedStore(mSlots + releaseSlotAt(slot), slotValue(seq, kSlotBound));
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (sharedLoad(at + kGrantKeyAt) != key) {
-            sharedStore(mSlots + slot * 8, slotValue(seq, kSlotReleased));
+            sharedStore(mSlots + releaseSlotAt(slot), slotValue(seq, kSlotReleased));
             return 13;
         }
         mBound[slot] = file;
@@ -834,16 +1019,14 @@ class GuestGrantTable {
         uint64_t seq;
     };
 
-    const uint8_t* entry(uint64_t slot) const {
-        return mGrants + kGrantsHeaderBytes + slot * kGrantEntryBytes;
-    }
+    const uint8_t* entry(uint64_t slot) const { return mGrants + grantEntryAt(slot); }
 
     void letGo(size_t i) {
         const Binding binding = mBindings[i];
         // The driver takes the mappings away first (unmap_mapping_range), then says so.
-        mBound[binding.slot] = 0;
+        mBound.erase(binding.slot);
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        sharedStore(mSlots + binding.slot * 8, slotValue(binding.seq, kSlotReleased));
+        sharedStore(mSlots + releaseSlotAt(binding.slot), slotValue(binding.seq, kSlotReleased));
         // Then reads the key: gone means the renderer revoked the grant already and may be
         // waiting for it, so the driver sends kReleasedNote.
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -855,7 +1038,8 @@ class GuestGrantTable {
     uint8_t* mSlots;
     const uint8_t* mGrants;
     uint64_t mLength = 0;
-    std::vector<uint64_t> mBound;
+    // The entries bound, by slot: the file that holds each.
+    std::map<uint64_t, uint64_t> mBound;
     std::vector<Binding> mBindings;
 };
 

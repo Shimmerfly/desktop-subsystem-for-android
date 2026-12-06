@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The graphics memory the host shares with the guest (dsa_graphics_memory.h): handing the
- * embedder's views of the grants table and the release slots, its reservation of the data
- * window and its way of backing and dropping pieces of the window to the renderer's allocator.
+ * embedder's reservations of the grants table, the release slots and the data window, and its
+ * way of backing and dropping pieces of the window and units of the table, to the renderer's
+ * allocator.
  *
- * The embedder backs each piece with memory of its own (on Windows a section the service makes
- * and maps into the VM), so a piece the guest lets go of gives its pages and its commit back to
- * the host at once; nothing here keeps a high-water mark or scrubs memory for reuse, since a
- * new grant always gets new memory.
+ * The embedder backs each piece and each unit with memory of its own (on Windows a section the
+ * service makes and maps into the VM), so a piece the guest lets go of, or a unit of the table
+ * none of whose entries is in use, gives its pages and its commit back to the host at once;
+ * nothing here keeps a high-water mark or scrubs memory for reuse, since a new grant always
+ * gets new memory.
  *
  * Kept apart from dsa_gfx_backend.cpp so the allocator's header meets no gfxstream header.
  */
@@ -23,20 +25,21 @@
 
 void dsa_gfx_log_line(char severity, const char* message);
 
-extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory2(
+extern "C" DSA_GFX_EXPORT int dsa_gfx_set_shared_graphics_memory3(
     uint8_t* grants, uint64_t grants_length, uint8_t* slots, uint64_t slots_length,
-    uint8_t* window, uint64_t window_length, const uint64_t* piece_offsets,
-    const uint64_t* piece_lengths, uint32_t piece_count, dsa_gfx_grow_piece_fn grow,
-    dsa_gfx_shrink_piece_fn shrink, void* context) {
+    uint64_t table_units, uint8_t* window, uint64_t window_length,
+    const uint64_t* piece_offsets, const uint64_t* piece_lengths, uint32_t piece_count,
+    dsa_gfx_grow_piece_fn grow, dsa_gfx_shrink_piece_fn shrink,
+    dsa_gfx_grow_table_fn grow_table, dsa_gfx_shrink_table_fn shrink_table, void* context) {
     dsa::GraphicsMemory& memory = dsa::graphicsMemory();
     if (!grants || !slots || !window || window_length == 0) {
         memory.detach();
         return 0;
     }
     const char* failure = nullptr;
-    if (!memory.attach(grants, grants_length, slots, slots_length, window, window_length,
-                       piece_offsets, piece_lengths, piece_count, grow, shrink, context,
-                       &failure)) {
+    if (!memory.attach(grants, grants_length, slots, slots_length, table_units, window,
+                       window_length, piece_offsets, piece_lengths, piece_count, grow, shrink,
+                       grow_table, shrink_table, context, &failure)) {
         char line[240];
         std::snprintf(line, sizeof(line),
                       "graphics memory: %s; host-visible memory is copied through the stream",

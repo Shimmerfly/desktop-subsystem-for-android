@@ -5,11 +5,12 @@
 use std::sync::{Arc, Mutex};
 
 use dsa_host_core::graphics_memory::{
-    data_window, high_mmio_gap_mb, kernel_parameter, write_grants_header, ConfigSpace, DataWindow,
+    data_window, grants_bar_bytes, high_mmio_gap_mb, kernel_parameter, slots_bar_bytes,
+    table_slots, table_unit_of, table_units_max, write_grants_header, ConfigSpace, DataWindow,
     GraphicsMemoryHost, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA, BAR_GRANTS, BAR_SLOTS,
-    DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANTS_TABLE_BYTES, GRANT_ENTRY_BYTES, GRANT_SLOTS,
-    GRANULE, PCI_DEVICE_ID, PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID,
-    RELEASE_SLOT_BYTES,
+    DATA_NAME, GRANTS_MAGIC, GRANTS_NAME, GRANT_ENTRY_BYTES, GRANULE, PCI_DEVICE_ID,
+    PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID, RELEASE_SLOT_ENTRY_BYTES,
+    TABLE_UNIT_BYTES, UNIT_SLOTS, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -71,6 +72,24 @@ impl PieceMapper for FakeHost {
         state.calls.push(format!("unmap {offset:#x} {length:#x}"));
         state.committed -= length;
         state.resident = state.resident.saturating_sub(length);
+    }
+    fn map_table(&mut self, unit: u64) -> Result<String, PieceRefusal> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("map table {unit}"));
+        if state
+            .limit
+            .is_some_and(|limit| state.committed + TABLE_UNIT_BYTES > limit)
+        {
+            return Err(PieceRefusal::CommitRefused("1455".into()));
+        }
+        state.committed += TABLE_UNIT_BYTES;
+        Ok(format!("table-{unit}"))
+    }
+    fn unmap_table(&mut self, unit: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("unmap table {unit}"));
+        state.committed -= TABLE_UNIT_BYTES;
+        state.resident = state.resident.saturating_sub(TABLE_UNIT_BYTES);
     }
 }
 
@@ -255,8 +274,12 @@ fn pr7_the_device_shows_its_bars_as_the_guest_probes_them() {
         config.read(0x2C),
         u32::from(PCI_SUBSYSTEM_VENDOR_ID) | (u32::from(PCI_SUBSYSTEM_ID) << 16)
     );
-    assert_eq!(config.bar_size(BAR_GRANTS), MIB);
-    assert_eq!(config.bar_size(BAR_SLOTS), 128 * 1024);
+    // Room for a grant of one granule in every granule of the window: 65 units of the table.
+    assert_eq!(table_units_max(&window), 65);
+    assert_eq!(config.bar_size(BAR_GRANTS), 64 * MIB);
+    assert_eq!(config.bar_size(BAR_GRANTS), grants_bar_bytes(&window));
+    assert_eq!(config.bar_size(BAR_SLOTS), 8 * MIB);
+    assert_eq!(config.bar_size(BAR_SLOTS), slots_bar_bytes(&window));
     assert_eq!(config.bar_size(BAR_DATA), 32 * GIB);
     // Sizing the data bar as the guest does: all ones in both halves, read back.
     config.write(0x20, 0xFFFF_FFFF);
@@ -266,7 +289,7 @@ fn pr7_the_device_shows_its_bars_as_the_guest_probes_them() {
     let probed = config.probed_bars();
     assert_eq!(probed[4], 0xC);
     assert_eq!(probed[5], 0xFFFF_FFF8);
-    assert_eq!(probed[0], 0xFFF0_0004);
+    assert_eq!(probed[0], 0xFC00_0004);
     assert_eq!(probed[1], 0xFFFF_FFFF);
     // Placed: the address comes back masked to the bar's alignment.
     config.write(0x20, 0x0000_0000);
@@ -280,16 +303,105 @@ fn pr7_the_device_shows_its_bars_as_the_guest_probes_them() {
     config.write(0x04, 0x0006);
     assert_eq!(config.read(0x04), 0x0006);
     assert_eq!(config.read(0x0C), 0);
-    // The window and the small bars fit in the high MMIO room the VM is given.
-    assert!(high_mmio_gap_mb(&window) * MIB >= 2 * 32 * GIB + 2 * MIB);
+    // The window and the table's bars fit in the high MMIO room the VM is given.
+    assert!(high_mmio_gap_mb(&window) * MIB >= 2 * (32 * GIB + 64 * MIB + 8 * MIB));
+}
+
+#[test]
+fn pr7_the_table_never_refuses_a_grant_while_the_window_has_room() {
+    // A grant is at least one granule, so a window holds at most a grant per granule: the
+    // table may grow to hold that many, whatever the window.
+    let mut window = 16 * MIB;
+    while window <= 1024 * GIB {
+        let data = DataWindow {
+            window_bytes: window,
+            cap_bytes: None,
+        };
+        assert!(
+            table_slots(table_units_max(&data)) >= window / GRANULE,
+            "{window}"
+        );
+        assert!(table_units_max(&data) * UNIT_TABLE_BYTES <= grants_bar_bytes(&data));
+        assert!(table_units_max(&data) * UNIT_SLOT_BYTES <= slots_bar_bytes(&data));
+        window *= 2;
+    }
+}
+
+#[test]
+fn pr7_the_table_grows_by_units_past_16383_grants_while_the_host_has_memory() {
+    let host = FakeHost::default();
+    let mut pieces = GraphicsPieces::new(no_cap(32 * GIB), host.clone());
+    assert_eq!(pieces.table_units(), 1);
+    assert_eq!(table_slots(1), 8191);
+    // Past the 16383 entries the table had: a unit at a time, each committed whole.
+    for unit in 1..4 {
+        let piece = pieces.grow_table(unit).expect("the host has memory");
+        assert_eq!(piece.offset, unit);
+        assert_eq!(piece.length, TABLE_UNIT_BYTES);
+        assert_eq!(piece.name, format!("table-{unit}"));
+    }
+    assert_eq!(pieces.table_units(), 4);
+    assert!(table_slots(pieces.table_units()) > 16383);
+    assert_eq!(host.committed(), 3 * TABLE_UNIT_BYTES);
+    assert_eq!(pieces.table_bytes(), 3 * TABLE_UNIT_BYTES);
+    // Only at its end, and never past the most the window needs.
+    assert_eq!(pieces.grow_table(6), Err(PieceRefusal::Outside));
+    let mut small = GraphicsPieces::new(no_cap(16 * MIB), FakeHost::default());
+    assert_eq!(table_units_max(&small.window()), 1);
+    assert_eq!(small.grow_table(1), Err(PieceRefusal::Outside));
+    // A unit the host will not commit is refused, and the allocation is copied.
+    let mut limited = GraphicsPieces::new(no_cap(32 * GIB), FakeHost::limited(GRANULE));
+    assert!(matches!(
+        limited.grow_table(1),
+        Err(PieceRefusal::CommitRefused(_))
+    ));
+    assert_eq!(limited.table_units(), 1);
+    // The units a renderer that starts again maps, by name.
+    let listed = pieces.table_pieces();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[2].offset, 3);
+    assert_eq!(listed[2].name, "table-3");
+}
+
+#[test]
+fn nfr2_a_table_unit_let_go_returns_its_commit_while_the_vm_runs() {
+    let host = FakeHost::default();
+    let pieces = std::sync::Mutex::new(GraphicsPieces::new(no_cap(32 * GIB), host.clone()));
+    for unit in 1..4 {
+        pieces.grow_table(unit).unwrap();
+    }
+    host.touch_all();
+    // Only the last unit goes, and never the first, which holds the header.
+    assert!(!pieces.shrink_table(2));
+    assert!(pieces.shrink_table(3));
+    assert!(pieces.shrink_table(2));
+    assert!(!pieces.shrink_table(0));
+    assert_eq!(pieces.table_pieces().len(), 1);
+    assert_eq!(host.committed(), TABLE_UNIT_BYTES);
+    assert_eq!(host.resident(), TABLE_UNIT_BYTES);
+    // The VM stops: every unit past the first goes with its pieces.
+    pieces.lock().unwrap().clear();
+    assert_eq!(host.committed(), 0);
+    assert_eq!(pieces.table_pieces().len(), 0);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|call| call.starts_with("unmap table"))
+            .count(),
+        3
+    );
 }
 
 #[test]
 fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
-    assert_eq!(GRANTS_TABLE_BYTES, MIB);
-    assert_eq!(GRANT_SLOTS, 16383);
     assert_eq!(GRANT_ENTRY_BYTES, 64);
-    assert_eq!(RELEASE_SLOT_BYTES, 128 * 1024);
+    assert_eq!(RELEASE_SLOT_ENTRY_BYTES, 8);
+    assert_eq!(UNIT_SLOTS, 8192);
+    assert_eq!(UNIT_TABLE_BYTES, 512 * 1024);
+    assert_eq!(UNIT_SLOT_BYTES, 64 * 1024);
+    assert_eq!(TABLE_UNIT_BYTES, 576 * 1024);
+    assert_eq!(table_unit_of(8190), 0);
+    assert_eq!(table_unit_of(8191), 1);
     let mut table = vec![0xFFu8; 128];
     assert!(write_grants_header(&mut table, 0x1234, 32 * GIB, 0));
     assert_eq!(&table[..8], &GRANTS_MAGIC);
@@ -301,14 +413,14 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
     // No renderer has taken it over yet, and sequence numbers start at 1.
     assert_eq!(field(40), 0);
     assert_eq!(field(48), 1);
-    assert_eq!(field(56), GRANT_SLOTS);
+    assert_eq!(field(56), table_slots(1));
     assert!(!write_grants_header(&mut [0u8; 16], 1, 32 * GIB, 0));
     // The renderer's and the guest kernel's layout.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
         std::fs::read_to_string(root.join("graphics/include/dsa_graphics_memory.h")).unwrap();
     for line in [
-        "inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '2'};",
+        "inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'};",
         "inline constexpr uint64_t kGraphicsGranule = 64 * 1024;",
         "inline constexpr uint64_t kGrantsHeaderBytes = 64;",
         "inline constexpr uint64_t kGrantsRegionIdAt = 8;",
@@ -318,18 +430,23 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
         "inline constexpr uint64_t kGrantsGenerationAt = 40;",
         "inline constexpr uint64_t kGrantsNextSeqAt = 48;",
         "inline constexpr uint64_t kGrantsSlotsAt = 56;",
-        "inline constexpr uint64_t kGrantSlots = 16383;",
         "inline constexpr uint64_t kGrantEntryBytes = 64;",
-        "inline constexpr uint64_t kReleaseSlotBytes = 128 * 1024;",
+        "inline constexpr uint64_t kReleaseSlotEntryBytes = 8;",
+        "inline constexpr uint64_t kUnitSlots = 8192;",
+        "inline constexpr uint64_t kUnitTableBytes = kUnitSlots * kGrantEntryBytes;",
+        "inline constexpr uint64_t kUnitSlotBytes = kUnitSlots * kReleaseSlotEntryBytes;",
+        "return windowLength / kGraphicsGranule / kUnitSlots + 1;",
     ] {
         assert!(header.contains(line), "{line}");
     }
     let kernel =
         std::fs::read_to_string(root.join("kernel/patches/dsa-shared-memory.patch")).unwrap();
     for line in [
-        "+#define DSA_GRANTS_MAGIC \"DSAGRNT2\"",
-        "+#define DSA_GRANT_SLOTS 16383",
+        "+#define DSA_GRANTS_MAGIC \"DSAGRNT3\"",
+        "+#define DSA_UNIT_SLOTS 8192ULL",
         "+#define DSA_GRANT_ENTRY_BYTES 64",
+        "+#define DSA_RELEASE_SLOT_ENTRY_BYTES 8",
+        "+#define DSA_GRANTS_SLOTS_AT 56",
         &format!("+#define DSA_GFX_PCI_VENDOR {PCI_VENDOR_ID:#06x}"),
         &format!("+#define DSA_GFX_PCI_DEVICE {PCI_DEVICE_ID:#06x}"),
         &format!("+#define DSA_GFX_PCI_SUBVENDOR {PCI_SUBSYSTEM_VENDOR_ID:#06x}"),

@@ -131,7 +131,7 @@ fn pr7_the_hcs_document_shares_the_picture_section_read_only_with_the_guest() {
 #[test]
 fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that_follows_use() {
     use dsa_host_windows::graphics_region::{
-        grants_section_name, graphics_region, slots_section_name, EMULATOR_ID, INSTANCE_ID,
+        grants_section_name, graphics_region, EMULATOR_ID, INSTANCE_ID,
     };
     use dsa_host_windows::picture_region::{hcs_section_name, picture_region};
     const GIB: u64 = 1 << 30;
@@ -139,7 +139,6 @@ fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that
     vm.graphics_region = graphics_region(Some(USER_SID), None, 32 * GIB);
     let region = vm.graphics_region.clone().expect("on by default");
     assert_eq!(region.grants_section, grants_section_name(USER_SID));
-    assert_eq!(region.slots_section, slots_section_name(USER_SID));
     assert!(
         region.grants_section.starts_with(r"Global\") && region.grants_section.ends_with(USER_SID)
     );
@@ -158,11 +157,14 @@ fn pr7_the_hcs_document_gives_the_graphics_memory_as_a_device_with_a_window_that
         devices["FlexibleIov"][INSTANCE_ID]["HostingModel"],
         "External"
     );
-    // Room in the high MMIO window for the data bar wherever HCS places it.
+    // Room in the high MMIO window for the data bar wherever HCS places it, and for the table's
+    // bars at their largest.
     let gap = doc["VirtualMachine"]["ComputeTopology"]["Memory"]["HighMmioGapInMB"]
         .as_u64()
         .unwrap();
-    assert!(gap * (1 << 20) >= 2 * 32 * GIB, "{gap}");
+    let most = dsa_host_core::graphics_memory::grants_bar_bytes(&region.window)
+        + dsa_host_core::graphics_memory::slots_bar_bytes(&region.window);
+    assert!(gap * (1 << 20) >= 2 * (32 * GIB + most), "{gap}");
     // With the pictures' region: that region alone in SharedMemory, under its kernel path.
     vm.picture_region = picture_region(Some(USER_SID), None);
     let doc = document(&vm);
@@ -191,6 +193,23 @@ fn pr7_each_piece_has_a_section_name_of_its_own_boot_and_offset() {
     assert_ne!(a, piece_section_name(USER_SID, 0x1234, 0x20000));
     // A piece a renderer kept from the boot before is never this boot's.
     assert_ne!(a, piece_section_name(USER_SID, 0x1235, 0x10000));
+}
+
+#[test]
+fn pr7_each_unit_of_the_grants_table_has_a_section_name_of_its_own_boot_and_unit() {
+    use dsa_host_windows::graphics_region::{
+        grants_section_name, piece_section_name, table_unit_section_name,
+    };
+    let a = table_unit_section_name(USER_SID, 0x1234, 1);
+    assert!(
+        a.starts_with(r"Global\DSA-GraphicsTable-") && a.contains(USER_SID),
+        "{a}"
+    );
+    assert_ne!(a, table_unit_section_name(USER_SID, 0x1234, 2));
+    assert_ne!(a, table_unit_section_name(USER_SID, 0x1235, 1));
+    // Never a piece's, nor the first unit's, which is there for the whole boot.
+    assert_ne!(a, piece_section_name(USER_SID, 0x1234, 1));
+    assert_ne!(a, grants_section_name(USER_SID));
 }
 
 #[test]

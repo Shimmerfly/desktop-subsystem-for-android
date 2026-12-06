@@ -143,23 +143,31 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn('+\t.name = "dsa_graphics_memory",', patch)
         # The layout dsa/graphics/include/dsa_graphics_memory.h gives the renderer.
         header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
-        self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '2'}", header)
-        self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT2"', patch)
+        self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'}", header)
+        self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT3"', patch)
         for name, value in [("kGraphicsGranule", "64 * 1024"), ("kGrantsHeaderBytes", "64"),
-                            ("kGrantEntryBytes", "64"), ("kGrantSlots", "16383"),
-                            ("kReleaseSlotBytes", "128 * 1024"), ("kGrantsRegionIdAt", "8"),
+                            ("kGrantEntryBytes", "64"), ("kReleaseSlotEntryBytes", "8"),
+                            ("kUnitSlots", "8192"), ("kGrantsRegionIdAt", "8"),
                             ("kGrantsDataLengthAt", "16"), ("kGrantsGranuleAt", "24"),
+                            ("kGrantsSlotsAt", "56"),
                             ("kGrantKeyAt", "0"), ("kGrantOffsetAt", "8"), ("kGrantLengthAt", "16"),
                             ("kGrantSeqAt", "24"), ("kSlotBound", "1"), ("kSlotReleased", "2")]:
             self.assertIn(f"inline constexpr uint64_t {name} = {value};", header)
         for line in ["+#define DSA_GRAPHICS_GRANULE 0x10000ULL", "+#define DSA_GRANTS_HEADER_BYTES 64",
-                     "+#define DSA_GRANT_ENTRY_BYTES 64", "+#define DSA_GRANT_SLOTS 16383",
-                     "+#define DSA_RELEASE_SLOT_BYTES 0x20000ULL", "+#define DSA_GRANTS_REGION_ID_AT 8",
+                     "+#define DSA_GRANT_ENTRY_BYTES 64", "+#define DSA_RELEASE_SLOT_ENTRY_BYTES 8",
+                     "+#define DSA_UNIT_SLOTS 8192ULL", "+#define DSA_GRANTS_REGION_ID_AT 8",
                      "+#define DSA_GRANTS_DATA_LENGTH_AT 16", "+#define DSA_GRANTS_GRANULE_AT 24",
+                     "+#define DSA_GRANTS_SLOTS_AT 56",
                      "+#define DSA_GRANT_KEY_AT 0", "+#define DSA_GRANT_OFFSET_AT 8",
                      "+#define DSA_GRANT_LENGTH_AT 16", "+#define DSA_GRANT_SEQ_AT 24",
                      "+#define DSA_SLOT_BOUND 1", "+#define DSA_SLOT_RELEASED 2"]:
             self.assertIn(line, patch)
+        # Entry n and its release slot lie at (n + 1) of their sizes, in the same unit, on both
+        # sides.
+        self.assertIn("return (slot + 1) * kGrantEntryBytes;", header)
+        self.assertIn("return (slot + 1) * kReleaseSlotEntryBytes;", header)
+        self.assertIn("+\treturn dsa_gfx_table_units[(slot + 1) / DSA_UNIT_SLOTS] +", patch)
+        self.assertIn("+\treturn (u64 *)(dsa_gfx_slot_units[(slot + 1) / DSA_UNIT_SLOTS] +", patch)
         body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
                      patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
         # Bind finds the entry by its key, checks its offset and length, says "bound", fences,
@@ -172,7 +180,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertLess(bind.index("+\tsmp_mb();", bound),
                         bind.index("dsa_gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key", bound))
         # One file holds a grant at a time.
-        self.assertIn("test_bit(slot, dsa_gfx_bound)", bind)
+        self.assertIn("xa_load(&dsa_gfx_bound, slot)", bind)
         # Letting go takes every mapping away before the slot says "released".
         let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static u64 dsa_gfx_find(")]
         self.assertLess(let_go.index("unmap_mapping_range("), let_go.index("DSA_SLOT_RELEASED"))
@@ -203,11 +211,12 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("PCI_DEVICE_SUB(DSA_GFX_PCI_VENDOR, DSA_GFX_PCI_DEVICE, DSA_GFX_PCI_SUBVENDOR,", body)
         self.assertIn("+\terr = pci_register_driver(&dsa_gfx_pci_driver);", body)
         probe = body[body.index("+static int dsa_gfx_probe("):body.index("+static const struct pci_device_id dsa_gfx_pci_ids[]")]
-        self.assertIn("dsa_gfx_take(grants, grants_length, slots, data, data_length, 0);", probe)
+        self.assertIn("dsa_gfx_take(grants, grants_length, slots, slots_length, data, data_length, 0);", probe)
         # The window may be as large as the host's memory: it is never mapped whole, only each
-        # bound grant, for as long as it is bound.
+        # bound grant, for as long as it is bound. The table is mapped a unit at a time.
         take = body[body.index("+static int dsa_gfx_take("):body.index("+static int dsa_gfx_take_regions(")]
-        self.assertIn("slot_map = memremap(slots, DSA_RELEASE_SLOT_BYTES, MEMREMAP_WB);", take)
+        self.assertIn("err = dsa_gfx_map_unit(0);", take)
+        self.assertNotIn("memremap(grants,", take)
         bind = body[body.index("+static long dsa_gfx_bind("):body.index("+static long dsa_gfx_release_grant(")]
         self.assertIn("binding->mapped = memremap(dsa_gfx_data_base + grant.offset, grant.length,", bind)
         let_go = body[body.index("+static void dsa_gfx_let_go("):body.index("+static u64 dsa_gfx_find(")]
@@ -220,6 +229,27 @@ class AndroidKernelConfigTests(unittest.TestCase):
             self.assertIn(name, CONFIG.read_text())
         build = (Path(__file__).parent / "build.sh").read_text()
         self.assertEqual(build.count('"$kernel_dir/android.config"'), 2)
+
+    def test_pr7_the_driver_reads_the_grants_table_as_far_as_it_has_grown(self):
+        # The table grows and shrinks by units with use: a bind reads entries only as far as
+        # the header counts, maps a unit when the search reaches it, and unmaps the units past
+        # the count, so the guest's mappings and bookkeeping follow use too.
+        patch = (PATCHES / "dsa-shared-memory.patch").read_text()
+        body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
+                     patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
+        find = body[body.index("+static u64 dsa_gfx_find("):body.index("+static long dsa_gfx_bind(")]
+        self.assertIn("dsa_gfx_load(dsa_gfx_grants + DSA_GRANTS_SLOTS_AT)", find)
+        self.assertIn("dsa_gfx_units_max * DSA_UNIT_SLOTS - 1", find)
+        self.assertIn("dsa_gfx_unmap_units_past(count);", find)
+        self.assertIn("dsa_gfx_map_unit((slot + 1) / DSA_UNIT_SLOTS)", find)
+        # The bound entries are kept by entry, not in a bitmap as large as the table may grow.
+        self.assertIn("+static DEFINE_XARRAY(dsa_gfx_bound);", body)
+        self.assertNotIn("bitmap_zalloc", body)
+        # The unit size is the renderer's.
+        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        self.assertIn("inline constexpr uint64_t kUnitSlots = 8192;", header)
+        self.assertIn("+#define DSA_UNIT_TABLE_BYTES (DSA_UNIT_SLOTS * DSA_GRANT_ENTRY_BYTES)", body)
+        self.assertIn("+#define DSA_UNIT_SLOT_BYTES (DSA_UNIT_SLOTS * DSA_RELEASE_SLOT_ENTRY_BYTES)", body)
 
     def test_nfr3_the_driver_tells_the_renderer_when_it_lets_go_of_a_revoked_grant(self):
         # A grant the renderer revoked while an app still held it comes back once the release

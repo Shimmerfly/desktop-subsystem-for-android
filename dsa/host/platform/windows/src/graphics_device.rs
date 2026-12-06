@@ -9,11 +9,14 @@
 //! grants table, the release slots and the data window without being told on the control
 //! channel.
 //!
-//! Once the VM runs, the service backs the table's and the slots' bars with their sections
-//! (`HdvCreateSectionBackedMmioRange`), so the guest reads and writes them as memory. Until
-//! then a guest access traps into the device ([`read_intercepted`], [`write_intercepted`]) and
-//! is served from the service's own views of the same sections, so nothing the guest does
-//! early is lost. The data window starts empty: each piece the renderer asks for is a section
+//! Once the VM runs, the service backs the first unit of the table's and the slots' bars with
+//! its section (`HdvCreateSectionBackedMmioRange`), so the guest reads and writes it as memory.
+//! Until then a guest access traps into the device ([`read_intercepted`],
+//! [`write_intercepted`]) and is served from the service's own view of the same section, so
+//! nothing the guest does early is lost. Each further unit is a section of its own, mapped
+//! into both bars when the renderer finds every entry in use and unmapped when none of its
+//! entries is; a part of those bars no unit backs reads as zeros and writes nowhere, and the
+//! guest reads no entry past the count in the table's header. The data window starts empty: each piece the renderer asks for is a section
 //! of its own, mapped into the window while the VM runs and unmapped when the guest has let go
 //! of it, which gives its pages and its commit back to the host. An access to a part of the
 //! window no piece backs reads as zeros and writes nowhere; the guest kernel maps only granted
@@ -29,8 +32,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use dsa_host_core::graphics_memory::{
     ConfigSpace, DataWindow, GraphicsPieces, PieceMapper, PieceRefusal, BAR_DATA, BAR_GRANTS,
-    BAR_SLOTS, GRANTS_TABLE_BYTES, PCI_CLASS, PCI_DEVICE_ID, PCI_SUBCLASS, PCI_SUBSYSTEM_ID,
-    PCI_SUBSYSTEM_VENDOR_ID, PCI_VENDOR_ID, RELEASE_SLOT_BYTES,
+    BAR_SLOTS, PCI_CLASS, PCI_DEVICE_ID, PCI_SUBCLASS, PCI_SUBSYSTEM_ID, PCI_SUBSYSTEM_VENDOR_ID,
+    PCI_VENDOR_ID, TABLE_UNIT_BYTES, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
 };
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE};
@@ -44,7 +47,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 
-use crate::graphics_region::{create_section, piece_section_name, GraphicsSections, Section};
+use crate::graphics_region::{
+    create_section, piece_section_name, table_unit_section_name, GraphicsSections, Section,
+};
 
 const S_OK: HRESULT = 0;
 const E_INVALIDARG: HRESULT = 0x8007_0057_u32 as HRESULT;
@@ -167,8 +172,8 @@ fn guid(text: &str) -> GUID {
 }
 
 /// What the device's callbacks work on: its configuration space, and the service's views of
-/// the table and the slots, which serve the guest's accesses to those bars until HCS backs
-/// them with the sections.
+/// the first unit's parts of the table and the slots, which serve the guest's accesses to them
+/// until HCS backs the bars with the section.
 struct DeviceContext {
     config: Mutex<ConfigSpace>,
     grants: *mut u8,
@@ -273,17 +278,18 @@ unsafe extern "system" fn on_write_config(
     S_OK
 }
 
-/// The service's view of bar `bar` and its length, for the bars it holds views of.
+/// The service's view of the first unit's part of bar `bar` and its length, for the bars it
+/// holds views of.
 fn view_of(device: &DeviceContext, bar: HDV_PCI_BAR_SELECTOR) -> Option<(*mut u8, u64)> {
     match bar as usize {
-        BAR_GRANTS => Some((device.grants, GRANTS_TABLE_BYTES)),
-        BAR_SLOTS => Some((device.slots, RELEASE_SLOT_BYTES)),
+        BAR_GRANTS => Some((device.grants, UNIT_TABLE_BYTES)),
+        BAR_SLOTS => Some((device.slots, UNIT_SLOT_BYTES)),
         _ => None,
     }
 }
 
-/// A guest read of a bar HCS does not back (yet): the table and the slots from the service's
-/// views, and zeros for the data window where no piece is.
+/// A guest read of a part of a bar HCS does not back (yet): the first unit of the table and
+/// the slots from the service's view, and zeros where no unit or piece is.
 unsafe extern "system" fn read_intercepted(
     device: *const c_void,
     bar: HDV_PCI_BAR_SELECTOR,
@@ -307,9 +313,9 @@ unsafe extern "system" fn read_intercepted(
     S_OK
 }
 
-/// A guest write to a bar HCS does not back (yet): the release slots go to the service's view
-/// of their section; the table is the guest's to read only, and a write where no piece is goes
-/// nowhere.
+/// A guest write to a part of a bar HCS does not back (yet): the first unit's release slots go
+/// to the service's view of its section; the table is the guest's to read only, and a write
+/// where no unit or piece is goes nowhere.
 unsafe extern "system" fn write_intercepted(
     device: *const c_void,
     bar: HDV_PCI_BAR_SELECTOR,
@@ -323,7 +329,7 @@ unsafe extern "system" fn write_intercepted(
     if bar as usize == BAR_SLOTS
         && offset
             .checked_add(length)
-            .is_some_and(|end| end <= RELEASE_SLOT_BYTES)
+            .is_some_and(|end| end <= UNIT_SLOT_BYTES)
     {
         // SAFETY: the context the device was made with; inside its view of the slots.
         unsafe {
@@ -386,6 +392,8 @@ pub struct HdvPieces {
     sddl: String,
     id: u64,
     sections: HashMap<u64, Section>,
+    /// The units of the table past the first, by unit.
+    table: HashMap<u64, Section>,
     backed: Arc<AtomicU64>,
     /// Set once the device is torn down: a request that comes after is refused.
     closed: bool,
@@ -451,6 +459,101 @@ impl PieceMapper for HdvPieces {
         self.sections.remove(&offset);
         self.backed.fetch_sub(length, Ordering::Relaxed);
     }
+
+    fn map_table(&mut self, unit: u64) -> Result<String, PieceRefusal> {
+        if self.closed {
+            return Err(PieceRefusal::NoWindow);
+        }
+        let name = table_unit_section_name(&self.user_sid, self.id, unit);
+        let section = create_section(&name, &self.sddl, TABLE_UNIT_BYTES).map_err(|error| {
+            match error.raw_os_error() {
+                Some(code) if COMMIT_ERRORS.contains(&code) => {
+                    PieceRefusal::CommitRefused(error.to_string())
+                }
+                _ => PieceRefusal::Failed(format!("the section could not be made ({error})")),
+            }
+        })?;
+        // SAFETY: a live device and section; the unit lies inside both bars (the caller checked
+        // it against the most units the table may grow to). The table's part is read only to
+        // the guest.
+        let table = unsafe {
+            (self.api.create_section_backed_mmio_range)(
+                self.device.0,
+                BAR_GRANTS as HDV_PCI_BAR_SELECTOR,
+                unit * UNIT_TABLE_BYTES / PAGE,
+                UNIT_TABLE_BYTES / PAGE,
+                HdvMmioMappingFlagNone,
+                section.raw(),
+                0,
+            )
+        };
+        if table < 0 {
+            return Err(PieceRefusal::Failed(format!(
+                "HCS did not map the table's unit into the VM ({:#010x})",
+                table as u32
+            )));
+        }
+        // SAFETY: as above, the slots' part of the same section into the slots' bar.
+        let slots = unsafe {
+            (self.api.create_section_backed_mmio_range)(
+                self.device.0,
+                BAR_SLOTS as HDV_PCI_BAR_SELECTOR,
+                unit * UNIT_SLOT_BYTES / PAGE,
+                UNIT_SLOT_BYTES / PAGE,
+                HdvMmioMappingFlagWriteable,
+                section.raw(),
+                UNIT_TABLE_BYTES / PAGE,
+            )
+        };
+        if slots < 0 {
+            // SAFETY: the range mapped just above.
+            unsafe {
+                (self.api.destroy_section_backed_mmio_range)(
+                    self.device.0,
+                    BAR_GRANTS as HDV_PCI_BAR_SELECTOR,
+                    unit * UNIT_TABLE_BYTES / PAGE,
+                )
+            };
+            return Err(PieceRefusal::Failed(format!(
+                "HCS did not map the slots' unit into the VM ({:#010x})",
+                slots as u32
+            )));
+        }
+        self.table.insert(unit, section);
+        self.backed.fetch_add(TABLE_UNIT_BYTES, Ordering::Relaxed);
+        Ok(name)
+    }
+
+    fn unmap_table(&mut self, unit: u64) {
+        let mut unmapped = true;
+        for (bar, at) in [
+            (BAR_GRANTS, unit * UNIT_TABLE_BYTES),
+            (BAR_SLOTS, unit * UNIT_SLOT_BYTES),
+        ] {
+            // SAFETY: ranges map_table mapped into the device's bars.
+            let hresult = unsafe {
+                (self.api.destroy_section_backed_mmio_range)(
+                    self.device.0,
+                    bar as HDV_PCI_BAR_SELECTOR,
+                    at / PAGE,
+                )
+            };
+            if hresult < 0 {
+                unmapped = false;
+                eprintln!(
+                    "graphics memory: HCS did not unmap unit {unit} of the table from bar {bar} \
+                     ({:#010x}); its memory stays until the VM stops",
+                    hresult as u32
+                );
+            }
+        }
+        if !unmapped {
+            return;
+        }
+        // With the renderer's views gone too, the section's pages and commit go back here.
+        self.table.remove(&unit);
+        self.backed.fetch_sub(TABLE_UNIT_BYTES, Ordering::Relaxed);
+    }
 }
 
 /// The device of one running VM, and the pieces of its data window. Dropping it drops every
@@ -490,8 +593,8 @@ impl GraphicsDevice {
         }
         let context = Box::new(DeviceContext {
             config: Mutex::new(ConfigSpace::new(&window)),
-            grants: sections.grants_view.as_ptr(),
-            slots: sections.slots_view.as_ptr(),
+            grants: sections.grants_view(),
+            slots: sections.slots_view(),
         });
         let class = guid(crate::graphics_region::EMULATOR_ID);
         let instance = guid(crate::graphics_region::INSTANCE_ID);
@@ -531,6 +634,7 @@ impl GraphicsDevice {
                 sddl: sddl.to_string(),
                 id: sections.id,
                 sections: HashMap::new(),
+                table: HashMap::new(),
                 backed,
                 closed: false,
             },
@@ -547,27 +651,23 @@ impl GraphicsDevice {
         })
     }
 
-    /// Once the VM runs: backs the table's bar (read only to the guest) and the slots' bar with
-    /// their sections, so the guest's accesses no longer trap into the device. A failure leaves
-    /// them served through the device's callbacks, which is slower and works the same.
+    /// Once the VM runs: backs the first unit of the table's bar (read only to the guest) and
+    /// of the slots' bar with its section, so the guest's accesses no longer trap into the
+    /// device. A failure leaves them served through the device's callbacks, which is slower and
+    /// works the same.
     pub fn map_fixed_bars(&mut self) {
         let ranges = [
-            (
-                BAR_GRANTS,
-                GRANTS_TABLE_BYTES,
-                HdvMmioMappingFlagNone,
-                &self.sections.grants,
-            ),
+            (BAR_GRANTS, UNIT_TABLE_BYTES, HdvMmioMappingFlagNone, 0),
             (
                 BAR_SLOTS,
-                RELEASE_SLOT_BYTES,
+                UNIT_SLOT_BYTES,
                 HdvMmioMappingFlagWriteable,
-                &self.sections.slots,
+                UNIT_TABLE_BYTES,
             ),
         ];
         let mut mapped = true;
-        for (bar, length, flags, section) in ranges {
-            // SAFETY: a live device and section, the whole section into its own bar.
+        for (bar, length, flags, section_offset) in ranges {
+            // SAFETY: a live device and section, the unit's part into the start of its bar.
             let hresult = unsafe {
                 (self.api.create_section_backed_mmio_range)(
                     self.device.0,
@@ -575,8 +675,8 @@ impl GraphicsDevice {
                     0,
                     length / PAGE,
                     flags,
-                    section.raw(),
-                    0,
+                    self.sections.first_unit.raw(),
+                    section_offset / PAGE,
                 )
             };
             if hresult < 0 {

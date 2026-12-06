@@ -6980,6 +6980,15 @@ impl HostApiService {
                 response::Body::Done(types::Done {})
             }
             Some(request::Body::ListGraphicsMemory(_)) => self.list_graphics_memory(peer),
+            Some(request::Body::GrowGraphicsTable(grow)) => {
+                self.grow_graphics_table(peer, grow.unit)
+            }
+            Some(request::Body::ShrinkGraphicsTable(shrink)) => {
+                if let Some(memory) = self.graphics_memory_of(peer) {
+                    memory.shrink_table(shrink.unit);
+                }
+                response::Body::Done(types::Done {})
+            }
             Some(request::Body::ReportDevicePort(report)) => {
                 match self.androids.android(&peer.user) {
                     Err(why) => error(ErrorCode::Unavailable, why),
@@ -7169,6 +7178,8 @@ impl HostApiService {
                         | request::Body::GrowGraphicsMemory(_)
                         | request::Body::ShrinkGraphicsMemory(_)
                         | request::Body::ListGraphicsMemory(_)
+                        | request::Body::GrowGraphicsTable(_)
+                        | request::Body::ShrinkGraphicsTable(_)
                         | request::Body::WatchGeocoding(_)
                         | request::Body::ReportGeocode(_)
                         | request::Body::WatchShares(_)
@@ -8622,12 +8633,31 @@ impl HostApiService {
     /// Backs a piece of the caller's graphics memory window for its renderer, which hands it
     /// to a guest process as a grant; or says why not, and the renderer copies instead.
     fn grow_graphics_memory(&self, peer: &Peer, offset: u64, length: u64) -> response::Body {
-        use crate::graphics_memory::PieceRefusal;
-        use types::GraphicsMemoryRefusal as Refusal;
         let grown = match self.graphics_memory_of(peer) {
             Some(memory) => memory.grow(offset, length),
-            None => Err(PieceRefusal::NoWindow),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
         };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// Backs the next unit of the caller's grants table for its renderer, which found every
+    /// entry in use; or says why not, and the renderer copies instead.
+    fn grow_graphics_table(&self, peer: &Peer, unit: u64) -> response::Body {
+        let grown = match self.graphics_memory_of(peer) {
+            Some(memory) => memory.grow_table(unit),
+            None => Err(crate::graphics_memory::PieceRefusal::NoWindow),
+        };
+        self.graphics_growth(peer, grown)
+    }
+
+    /// The answer to a request to back graphics memory.
+    fn graphics_growth(
+        &self,
+        peer: &Peer,
+        grown: Result<crate::graphics_memory::Piece, crate::graphics_memory::PieceRefusal>,
+    ) -> response::Body {
+        use crate::graphics_memory::PieceRefusal;
+        use types::GraphicsMemoryRefusal as Refusal;
         // Without a window, the detail says what refused it this boot, when something did.
         let unavailable = match &grown {
             Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
@@ -8673,6 +8703,11 @@ impl HostApiService {
             cap: window.cap_bytes.unwrap_or(0),
             pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
             unavailable: String::new(),
+            table_units: memory
+                .table_pieces()
+                .iter()
+                .map(graphics_piece_to_wire)
+                .collect(),
         })
     }
 
@@ -9535,9 +9570,24 @@ pub struct GraphicsMemoryList {
     pub cap: u64,
     /// Every piece backed now.
     pub pieces: Vec<GraphicsPiece>,
+    /// The units of the grants table backed now past the first, in order: each piece's offset
+    /// is its unit.
+    pub table_units: Vec<GraphicsPiece>,
     /// Why Android runs without the window, when something refused it this boot: Android
     /// started without it, and host-visible memory is copied through the graphics stream.
     pub unavailable: Option<String>,
+}
+
+/// A GraphicsMemoryGrowth as the client reads it.
+fn growth_from_wire(growth: types::GraphicsMemoryGrowth) -> Result<GraphicsPiece, GraphicsRefusal> {
+    match growth.piece {
+        Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
+        _ => Err(GraphicsRefusal {
+            commit_refused: growth.refused == types::GraphicsMemoryRefusal::CommitRefused as i32,
+            cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
+            detail: growth.detail,
+        }),
+    }
 }
 
 /// Why the service did not back a piece of graphics memory.
@@ -9658,19 +9708,37 @@ impl HostApiClient {
             request::Body::GrowGraphicsMemory(types::GrowGraphicsMemory { offset, length }),
             timeout,
         )? {
-            response::Body::GraphicsMemoryGrowth(growth) => Ok(match growth.piece {
-                Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
-                _ => Err(GraphicsRefusal {
-                    commit_refused: growth.refused
-                        == types::GraphicsMemoryRefusal::CommitRefused as i32,
-                    cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
-                    detail: growth.detail,
-                }),
-            }),
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
             _ => Err(ClientError::Malformed(
                 "expected graphics memory pieces".into(),
             )),
         }
+    }
+
+    /// Asks the service to back the unit `unit` of the caller's grants table. The unit (its
+    /// offset is the unit), or why it was refused.
+    pub fn grow_graphics_table(
+        &mut self,
+        unit: u64,
+    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
+        let timeout = self.timeout;
+        match self.exchange(
+            request::Body::GrowGraphicsTable(types::GrowGraphicsTable { unit }),
+            timeout,
+        )? {
+            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
+            _ => Err(ClientError::Malformed(
+                "expected a unit of the graphics grants table".into(),
+            )),
+        }
+    }
+
+    /// Tells the service no entry of the unit `unit` of the grants table is in use, and it
+    /// drops it.
+    pub fn shrink_graphics_table(&mut self, unit: u64) -> Result<(), ClientError> {
+        self.done(request::Body::ShrinkGraphicsTable(
+            types::ShrinkGraphicsTable { unit },
+        ))
     }
 
     /// Tells the service the guest let go of the piece at `offset`, which it then drops.
@@ -9693,6 +9761,11 @@ impl HostApiClient {
                 cap: list.cap,
                 pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
                 unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
+                table_units: list
+                    .table_units
+                    .iter()
+                    .map(GraphicsPiece::from_wire)
+                    .collect(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected graphics memory pieces".into(),

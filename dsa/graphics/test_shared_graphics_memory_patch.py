@@ -93,9 +93,10 @@ class HostPatchTests(unittest.TestCase):
 
 class BackendTests(unittest.TestCase):
     def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory2", read(HERE / "host" / "dsa_gfx_backend.h"))
+        self.assertIn("dsa_gfx_set_shared_graphics_memory3", read(HERE / "host" / "dsa_gfx_backend.h"))
         shared = read(SHARED)
-        self.assertIn("memory.attach(grants, grants_length, slots, slots_length, window, window_length,", shared)
+        self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
+        self.assertIn("grow_table, shrink_table, context, &failure)", shared)
         # No scrub and no high-water mark: a new grant always gets new memory.
         self.assertNotIn("DiscardVirtualMemory", shared)
         self.assertNotIn("MEM_COMMIT", shared)
@@ -120,6 +121,18 @@ class BackendTests(unittest.TestCase):
                         finish.index("sharedStore(at + kGrantKeyAt, key);"))
         self.assertIn("GrantRefusal::CommitFailed", allocate)
         self.assertIn("GrantRefusal::CapReached", allocate)
+        # The table grows by a unit, backed before any of its entries is written, only when every
+        # entry is in use, and its last units go back once none of their entries is.
+        self.assertIn("} else if (mFreeCount == 0) {", allocate)
+        self.assertLess(allocate.index("refusal = growTable(unit);"),
+                        allocate.index("return finishLocked(slot, offset, length, owner, why);"))
+        grow_table = header[header.index("GrantRefusal growTable(uint64_t unit) {"):]
+        self.assertLess(grow_table.index("grow(context, unit)"), grow_table.index("addUnitLocked(unit);"))
+        shrink_table = header[header.index("void shrinkTable() {"):]
+        self.assertIn("while (mUnits > 1 && mUnitUsed[mUnits - 1] == 0) {", shrink_table)
+        self.assertLess(shrink_table.index("sharedStore(mGrants + kGrantsSlotsAt, tableSlots(mUnits));"),
+                        shrink_table.index("shrink(context, unit, 1);"))
+        self.assertIn("table_unit_section_name", read(windows / "graphics_device.rs"))
         # A piece goes back only once the guest's slot says it let go.
         reclaim = header[header.index("uint64_t reclaim() {"):]
         self.assertIn("!grant.live && !guestHoldsLocked(grant.slot, grant.seq)", reclaim)

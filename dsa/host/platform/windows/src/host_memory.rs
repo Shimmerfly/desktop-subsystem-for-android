@@ -153,12 +153,12 @@ pub fn section_kb(role: HostRole, process: &ProcessInfo, section_committed_kb: u
 }
 
 /// The names of the sections the VM of `user_sid` shares under fixed names: the graphics
-/// memory's grants table and release slots, and the video pictures. The pieces of the graphics
-/// memory have names of their own and are counted apart (`crate::graphics_device::backed_bytes`).
-pub fn section_names(user_sid: &str) -> [String; 3] {
+/// memory's first unit of its grants table and release slots, and the video pictures. The
+/// pieces of the graphics memory and the table's further units have names of their own and are
+/// counted apart (`crate::graphics_device::backed_bytes`).
+pub fn section_names(user_sid: &str) -> [String; 2] {
     [
         crate::graphics_region::grants_section_name(user_sid),
-        crate::graphics_region::slots_section_name(user_sid),
         crate::picture_region::section_name(user_sid),
     ]
 }

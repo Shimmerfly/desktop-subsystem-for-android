@@ -5,11 +5,19 @@
 //! kernel's driver keep the rest of the layout, `dsa/graphics/include/dsa_graphics_memory.h`, and
 //! a test keeps the constants here in step with that header):
 //!
-//! - the grants table, which the guest may only read: a header, then [`GRANT_SLOTS`] entries,
-//!   one for each grant the renderer gives out. An entry names where its grant lies in the data
-//!   window, how long it is and its key.
+//! - the grants table, which the guest may only read: a header, then one entry for each grant
+//!   the renderer may give out. An entry names where its grant lies in the data window, how
+//!   long it is and its key.
 //! - the release slots, which the guest writes: one u64 for each entry, where the guest's
 //!   kernel says it bound or let go of that entry's grant.
+//!
+//! The table and the slots follow use too, a unit of [`UNIT_SLOTS`] entries at a time
+//! ([`TABLE_UNIT_BYTES`]: the unit's part of the table, then its part of the slots, in one
+//! piece of memory). The first unit is there from the start, since it holds the header; the
+//! renderer asks for the next when every entry is in use ([`GraphicsPieces::grow_table`]) and
+//! lets the last go once none of its entries is ([`GraphicsPieces::shrink_table`]). The table
+//! can hold as many grants as the window can, each of a granule ([`table_units_max`]), so an
+//! allocation never finds the table full while the window has room.
 //! - the data window, where Vulkan host-visible memory and gralloc buffers' staging copies
 //!   live. Only the parts a grant covers are backed by memory: each grant is a piece of its
 //!   own, made when the renderer needs it and dropped when the guest has let go of it, so the
@@ -42,23 +50,56 @@ pub const DATA_NAME: &str = "graphics_memory";
 /// The unit the data window is handed out in.
 pub const GRANULE: u64 = 64 * 1024;
 
-/// The first eight bytes of the grants table. The 2 says entries are by grant, not by granule.
-pub const GRANTS_MAGIC: [u8; 8] = *b"DSAGRNT2";
+/// The first eight bytes of the grants table. The 3 says the table and the slots grow by units,
+/// entry `n` at `(n + 1) * 64` of the table and its slot at `(n + 1) * 8` of the slots.
+pub const GRANTS_MAGIC: [u8; 8] = *b"DSAGRNT3";
 
-/// The table's header, then [`GRANT_SLOTS`] entries of [`GRANT_ENTRY_BYTES`].
+/// The table's header, then the entries of [`GRANT_ENTRY_BYTES`], the first right after it.
 pub const GRANTS_HEADER_BYTES: u64 = 64;
 pub const GRANT_ENTRY_BYTES: u64 = 64;
 
-/// How many grants may be out at once: the table is then exactly 1 MiB. A guest driver takes
-/// host-visible memory in blocks of 16 MiB and more, so this is far more grants than an app
-/// makes.
-pub const GRANT_SLOTS: u64 = 16383;
+/// A release slot: one u64 for each entry, the first u64 of the slots unused, so entry `n`'s
+/// slot lies in the same unit as the entry.
+pub const RELEASE_SLOT_ENTRY_BYTES: u64 = 8;
 
-/// The grants table's size.
-pub const GRANTS_TABLE_BYTES: u64 = GRANTS_HEADER_BYTES + GRANT_SLOTS * GRANT_ENTRY_BYTES;
+/// The entries a unit of the table holds room for: the first unit's first room is the header.
+pub const UNIT_SLOTS: u64 = 8192;
 
-/// The release slots' size: a u64 for each entry, in whole granules.
-pub const RELEASE_SLOT_BYTES: u64 = (GRANT_SLOTS * 8).div_ceil(GRANULE) * GRANULE;
+/// A unit's part of the table, and of the release slots: whole granules, so each maps into its
+/// bar on its own.
+pub const UNIT_TABLE_BYTES: u64 = UNIT_SLOTS * GRANT_ENTRY_BYTES;
+pub const UNIT_SLOT_BYTES: u64 = UNIT_SLOTS * RELEASE_SLOT_ENTRY_BYTES;
+
+/// The memory of a unit: its part of the table, then its part of the slots.
+pub const TABLE_UNIT_BYTES: u64 = UNIT_TABLE_BYTES + UNIT_SLOT_BYTES;
+
+/// The grants `units` units of the table hold: every room but the header's.
+pub fn table_slots(units: u64) -> u64 {
+    (units * UNIT_SLOTS).saturating_sub(1)
+}
+
+/// The unit of the table that holds entry `slot` and its release slot.
+pub fn table_unit_of(slot: u64) -> u64 {
+    (slot + 1) / UNIT_SLOTS
+}
+
+/// The most units the table of `window` may grow to: room for as many grants as the window
+/// holds when each is one granule, the smallest a grant is. So the table is never what refuses
+/// a grant while the window has room.
+pub fn table_units_max(window: &DataWindow) -> u64 {
+    window.window_bytes / GRANULE / UNIT_SLOTS + 1
+}
+
+/// The size of the bar the table of `window` lies in, and of the slots' bar: a power of two,
+/// as a PCI bar is, with room for [`table_units_max`] units. Address space only: a unit is
+/// backed only while it is in use.
+pub fn grants_bar_bytes(window: &DataWindow) -> u64 {
+    (table_units_max(window) * UNIT_TABLE_BYTES).next_power_of_two()
+}
+
+pub fn slots_bar_bytes(window: &DataWindow) -> u64 {
+    (table_units_max(window) * UNIT_SLOT_BYTES).next_power_of_two()
+}
 
 /// The header's fields, as little-endian u64s at these offsets after the magic.
 pub const GRANTS_REGION_ID_AT: usize = 8;
@@ -68,6 +109,8 @@ pub const GRANTS_GRANULE_AT: usize = 24;
 pub const GRANTS_ACK_BYTES_AT: usize = 32;
 pub const GRANTS_GENERATION_AT: usize = 40;
 pub const GRANTS_NEXT_SEQ_AT: usize = 48;
+/// How many entries the table holds now ([`table_slots`] of the units backed): the renderer
+/// writes it as the table grows and shrinks, and the guest reads no entry past it.
 pub const GRANTS_SLOTS_AT: usize = 56;
 
 /// The smallest window worth making: one 16 MiB block, the unit a guest driver allocates
@@ -119,23 +162,22 @@ pub fn data_window(mb: Option<u64>, host_memory_bytes: u64) -> Option<DataWindow
     }
 }
 
-/// The room the VM's high MMIO window needs for the device's bars, in MiB: twice the data
-/// window, so a range aligned to its size always fits wherever the window lands, and the table
-/// and release slots' bars beside it.
+/// The room the VM's high MMIO window needs for the device's bars, in MiB: twice each bar, so
+/// a range aligned to its size always fits wherever the bar lands.
 pub fn high_mmio_gap_mb(window: &DataWindow) -> u64 {
-    let bars = 2 * window.window_bytes + GRANTS_TABLE_BYTES.next_power_of_two() * 2;
+    let bars = 2 * (window.window_bytes + grants_bar_bytes(window) + slots_bar_bytes(window));
     bars.div_ceil(1024 * 1024)
 }
 
-/// Writes the grants table's header into `table` (the start of the section, zero after the
+/// Writes the grants table's header into `table` (the start of the first unit, zero after the
 /// header) for a data window of `data_len` whose release slots take its first `ack_bytes`,
-/// with the id `id`. False when `table` is too short.
+/// with the id `id`, and the entries of one unit. False when `table` is too short.
 pub fn write_grants_header(table: &mut [u8], id: u64, data_len: u64, ack_bytes: u64) -> bool {
     if (table.len() as u64) < GRANTS_HEADER_BYTES {
         return false;
     }
     table[..8].copy_from_slice(&GRANTS_MAGIC);
-    let fields = [id, data_len, GRANULE, ack_bytes, 0, 1, GRANT_SLOTS];
+    let fields = [id, data_len, GRANULE, ack_bytes, 0, 1, table_slots(1)];
     for (i, value) in fields.iter().enumerate() {
         let at = 8 + i * 8;
         table[at..at + 8].copy_from_slice(&value.to_le_bytes());
@@ -146,7 +188,7 @@ pub fn write_grants_header(table: &mut [u8], id: u64, data_len: u64, ack_bytes: 
 /// The value `vendor.dsa.graphics_memory` and the kernel's parameter take once both regions of
 /// a host that names fixed regions are known: `0x<grants address>,<grants length>,0x<data
 /// address>,<data length>`, the addresses as the host reported them. The release slots are
-/// then the data region's first [`RELEASE_SLOT_BYTES`].
+/// then the data region's first bytes, as many as the header's ack bytes say.
 pub fn kernel_parameter(grants: (u64, u64), data: (u64, u64)) -> Option<String> {
     if grants.0 == 0 || grants.1 == 0 || data.0 == 0 || data.1 == 0 {
         return None;
@@ -191,8 +233,8 @@ impl ConfigSpace {
     pub fn new(window: &DataWindow) -> ConfigSpace {
         ConfigSpace {
             sizes: [
-                GRANTS_TABLE_BYTES.next_power_of_two(),
-                RELEASE_SLOT_BYTES.next_power_of_two(),
+                grants_bar_bytes(window),
+                slots_bar_bytes(window),
                 window.window_bytes,
             ],
             bars: [0; 3],
@@ -324,6 +366,13 @@ pub trait PieceMapper: Send {
     fn map(&mut self, offset: u64, length: u64) -> Result<String, PieceRefusal>;
     /// Drops the piece at `offset` that [`PieceMapper::map`] made.
     fn unmap(&mut self, offset: u64, length: u64);
+    /// Backs the unit `unit` of the table and the slots ([`TABLE_UNIT_BYTES`]) with new memory
+    /// that reads as zeros, its table part at `unit * UNIT_TABLE_BYTES` of the table's bar and
+    /// its slots part at `unit * UNIT_SLOT_BYTES` of the slots' bar, and returns the name the
+    /// renderer opens it by. Never the first unit, which is there for as long as the VM runs.
+    fn map_table(&mut self, unit: u64) -> Result<String, PieceRefusal>;
+    /// Drops the unit `unit` that [`PieceMapper::map_table`] made.
+    fn unmap_table(&mut self, unit: u64);
 }
 
 /// A piece of the data window that is backed by memory.
@@ -342,6 +391,8 @@ pub struct GraphicsPieces<M: PieceMapper> {
     mapper: M,
     pieces: BTreeMap<u64, Piece>,
     backed: u64,
+    /// The units of the table past the first, in order, by the names they open by.
+    table_units: Vec<String>,
 }
 
 impl<M: PieceMapper> GraphicsPieces<M> {
@@ -351,7 +402,58 @@ impl<M: PieceMapper> GraphicsPieces<M> {
             mapper,
             pieces: BTreeMap::new(),
             backed: 0,
+            table_units: Vec::new(),
         }
+    }
+
+    /// How many units of the table are backed now, the first among them.
+    pub fn table_units(&self) -> u64 {
+        1 + self.table_units.len() as u64
+    }
+
+    /// The units of the table past the first, in order: each [`Piece`]'s offset is its unit.
+    pub fn table_pieces(&self) -> Vec<Piece> {
+        self.table_units
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Piece {
+                offset: index as u64 + 1,
+                length: TABLE_UNIT_BYTES,
+                name: name.clone(),
+            })
+            .collect()
+    }
+
+    /// The bytes the units past the first back now.
+    pub fn table_bytes(&self) -> u64 {
+        self.table_units.len() as u64 * TABLE_UNIT_BYTES
+    }
+
+    /// Backs the unit `unit` of the table, the one after the last backed, for an allocation
+    /// that found every entry in use. The table grows only at its end, so the guest reads the
+    /// entries below the count in the header and nothing past it.
+    pub fn grow_table(&mut self, unit: u64) -> Result<Piece, PieceRefusal> {
+        if unit != self.table_units() || unit >= table_units_max(&self.window) {
+            return Err(PieceRefusal::Outside);
+        }
+        let name = self.mapper.map_table(unit)?;
+        self.table_units.push(name.clone());
+        Ok(Piece {
+            offset: unit,
+            length: TABLE_UNIT_BYTES,
+            name,
+        })
+    }
+
+    /// Drops the unit `unit`, the last backed, once none of its entries is in use. False when
+    /// it is not the last, or is the first.
+    pub fn shrink_table(&mut self, unit: u64) -> bool {
+        if unit == 0 || unit + 1 != self.table_units() {
+            return false;
+        }
+        self.table_units.pop();
+        self.mapper.unmap_table(unit);
+        true
     }
 
     pub fn window(&self) -> DataWindow {
@@ -419,12 +521,13 @@ impl<M: PieceMapper> GraphicsPieces<M> {
         true
     }
 
-    /// Drops every piece: the VM has stopped.
+    /// Drops every piece and every unit of the table past the first: the VM has stopped.
     pub fn clear(&mut self) {
         let offsets: Vec<u64> = self.pieces.keys().copied().collect();
         for offset in offsets {
             self.shrink(offset);
         }
+        while self.shrink_table(self.table_units() - 1) {}
     }
 }
 
@@ -435,6 +538,12 @@ pub trait GraphicsMemoryHost: Send + Sync {
     fn shrink(&self, offset: u64) -> bool;
     fn pieces(&self) -> Vec<Piece>;
     fn window(&self) -> DataWindow;
+    /// Backs the next unit of the table (see [`GraphicsPieces::grow_table`]).
+    fn grow_table(&self, unit: u64) -> Result<Piece, PieceRefusal>;
+    /// Drops the last unit of the table (see [`GraphicsPieces::shrink_table`]).
+    fn shrink_table(&self, unit: u64) -> bool;
+    /// The units of the table backed now past the first (see [`GraphicsPieces::table_pieces`]).
+    fn table_pieces(&self) -> Vec<Piece>;
 }
 
 impl<M: PieceMapper> GraphicsMemoryHost for std::sync::Mutex<GraphicsPieces<M>> {
@@ -453,5 +562,20 @@ impl<M: PieceMapper> GraphicsMemoryHost for std::sync::Mutex<GraphicsPieces<M>> 
     }
     fn window(&self) -> DataWindow {
         self.lock().unwrap_or_else(|e| e.into_inner()).window()
+    }
+    fn grow_table(&self, unit: u64) -> Result<Piece, PieceRefusal> {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .grow_table(unit)
+    }
+    fn shrink_table(&self, unit: u64) -> bool {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shrink_table(unit)
+    }
+    fn table_pieces(&self) -> Vec<Piece> {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .table_pieces()
     }
 }

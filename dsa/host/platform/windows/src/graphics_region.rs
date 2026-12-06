@@ -3,8 +3,13 @@
 //!
 //! The VM gets it as a PCI device the service emulates (`crate::graphics_device`), with three
 //! bars: the grants table, which the guest may only read, the release slots, which it writes,
-//! and the data window. The service makes the table's and the slots' sections when it makes
-//! the VM, and names the device in the VM's document (`Devices.FlexibleIov`). The data window
+//! and the data window. The table and the slots grow and shrink by units of 8192 entries, each
+//! unit one section that holds its part of the table and then its part of the slots. The
+//! service makes the first unit's section, which holds the table's header, when it makes the
+//! VM, and names the device in the VM's document (`Devices.FlexibleIov`). The renderer asks for
+//! the next unit (`GrowGraphicsTable`) when every entry is in use and lets the last go
+//! (`ShrinkGraphicsTable`) once none of its entries is, as it does with the data window's
+//! pieces. The data window
 //! is a range of guest physical addresses that nothing backs at first. Each time the renderer
 //! grants a guest process memory, it asks the service (the local API's `GrowGraphicsMemory`)
 //! for a piece of the window: the service makes a page-file backed section of exactly that
@@ -33,15 +38,17 @@
 use dsa_host_core::graphics_memory::{self, DataWindow};
 use serde_json::{json, Value};
 
-/// The grants table's section name for the VM of the user `user_sid`, in the global namespace:
-/// the service runs in session 0 and the renderer in the user's session.
+/// The name of the section of the grants table's first unit (the header, then the first
+/// entries, then their release slots) for the VM of the user `user_sid`, in the global
+/// namespace: the service runs in session 0 and the renderer in the user's session.
 pub fn grants_section_name(user_sid: &str) -> String {
     format!(r"Global\DSA-GraphicsGrants-{user_sid}")
 }
 
-/// The release slots' section name for the VM of the user `user_sid`.
-pub fn slots_section_name(user_sid: &str) -> String {
-    format!(r"Global\DSA-GraphicsSlots-{user_sid}")
+/// The name of the section that backs the unit `unit` of the grants table past the first, for
+/// the boot `id` of the VM of the user `user_sid`.
+pub fn table_unit_section_name(user_sid: &str, id: u64, unit: u64) -> String {
+    format!(r"Global\DSA-GraphicsTable-{user_sid}-{id:016x}-{unit:x}")
 }
 
 /// The name of the section that backs the piece at `offset` of the window, for the boot `id` of
@@ -57,11 +64,10 @@ pub const EMULATOR_ID: &str = "8e3b5c1d-4a72-4f0e-9d16-2b7c5e0a9f41";
 /// The device's instance, the key of its `Devices.FlexibleIov` entry.
 pub const INSTANCE_ID: &str = "d5a64447-6d2c-4b8e-a1f3-7e0b9c2d5f18";
 
-/// What a VM's graphics memory is: its window, and the two sections that describe it.
+/// What a VM's graphics memory is: its window, and the section of its table's first unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsRegion {
     pub grants_section: String,
-    pub slots_section: String,
     pub window: DataWindow,
     /// The user the VM belongs to, whose renderer opens the sections.
     pub user_sid: String,
@@ -79,7 +85,6 @@ pub fn graphics_region(
     let user = user_sid?;
     Some(GraphicsRegion {
         grants_section: grants_section_name(user),
-        slots_section: slots_section_name(user),
         window,
         user_sid: user.to_string(),
     })
@@ -131,10 +136,11 @@ pub use system::{
 mod system {
     use std::collections::BTreeMap;
     use std::io;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use dsa_host_core::graphics_memory::{
-        write_grants_header, GRANTS_MAGIC, GRANTS_TABLE_BYTES, RELEASE_SLOT_BYTES,
+        table_units_max, write_grants_header, DataWindow, GRANTS_MAGIC, TABLE_UNIT_BYTES,
+        UNIT_SLOT_BYTES, UNIT_TABLE_BYTES,
     };
     use dsa_host_core::video_slots::{new_region_id, SharedRegion};
     use windows_sys::Win32::Foundation::{
@@ -297,52 +303,58 @@ mod system {
         }
     }
 
-    /// The grants table's and release slots' sections the service makes for a VM, held for as
-    /// long as the VM runs, with the service's own views of them: the device serves the guest's
-    /// reads of its bars from them until HCS backs the bars with the sections themselves.
+    /// The section of the grants table's first unit the service makes for a VM, held for as
+    /// long as the VM runs, with the service's own view of it: the device serves the guest's
+    /// reads of the first unit's parts of its bars from it until HCS backs the bars with the
+    /// section itself.
     pub struct GraphicsSections {
-        pub grants: Section,
-        pub slots: Section,
-        pub grants_view: SectionMemory,
-        pub slots_view: SectionMemory,
+        pub first_unit: Section,
+        pub view: SectionMemory,
         pub id: u64,
     }
 
     impl GraphicsSections {
-        /// Makes both sections of `region`, which `sddl` admits, committed whole (1 MiB and
-        /// 128 KiB, for as long as the VM runs), and writes the table's header with a new id.
-        /// Fails, and the boot goes without graphics memory, when a section of either name is
-        /// still open from a boot before or the system will not commit them.
+        /// Makes the first unit's section of `region`, which `sddl` admits, committed whole
+        /// (576 KiB, for as long as the VM runs), and writes the table's header with a new id.
+        /// Fails, and the boot goes without graphics memory, when a section of that name is
+        /// still open from a boot before or the system will not commit it.
         pub fn create(region: &GraphicsRegion, sddl: &str) -> io::Result<GraphicsSections> {
-            let grants = create_section(&region.grants_section, sddl, GRANTS_TABLE_BYTES)?;
-            let slots = create_section(&region.slots_section, sddl, RELEASE_SLOT_BYTES)?;
-            let grants_view = SectionMemory::map(&grants, GRANTS_TABLE_BYTES)?;
-            let slots_view = SectionMemory::map(&slots, RELEASE_SLOT_BYTES)?;
+            let first_unit = create_section(&region.grants_section, sddl, TABLE_UNIT_BYTES)?;
+            let view = SectionMemory::map(&first_unit, TABLE_UNIT_BYTES)?;
             let id = new_region_id();
-            // SAFETY: the whole view, committed; nothing else maps it yet.
+            // SAFETY: the table's part of the view, committed; nothing else maps it yet.
             let table =
-                unsafe { std::slice::from_raw_parts_mut(grants_view.as_ptr(), grants_view.len()) };
+                unsafe { std::slice::from_raw_parts_mut(view.as_ptr(), UNIT_TABLE_BYTES as usize) };
             if !write_grants_header(table, id, region.window.window_bytes, 0) {
                 return Err(io::Error::other(
                     "the graphics grants section has no room for its header",
                 ));
             }
             Ok(GraphicsSections {
-                grants,
-                slots,
-                grants_view,
-                slots_view,
+                first_unit,
+                view,
                 id,
             })
         }
+
+        /// The service's view of the first unit's part of the table.
+        pub fn grants_view(&self) -> *mut u8 {
+            self.view.as_ptr()
+        }
+
+        /// The service's view of the first unit's part of the release slots.
+        pub fn slots_view(&self) -> *mut u8 {
+            // SAFETY: inside the view, which is a whole unit.
+            unsafe { self.view.as_ptr().add(UNIT_TABLE_BYTES as usize) }
+        }
     }
 
-    /// The renderer's side: its views of the table and the slots, and its reservation of the
-    /// whole data window, where each piece's section is mapped at its own offset, so that an
-    /// offset in the window is the same offset from the reservation's start.
+    /// The renderer's side: its reservations of the grants table, of the release slots and of
+    /// the whole data window, where each unit's and each piece's section is mapped at its own
+    /// offset, so that an offset in a bar is the same offset from its reservation's start.
     pub struct RendererGraphicsMemory {
-        pub grants: Arc<SectionView>,
-        pub slots: Arc<SectionView>,
+        table: Mutex<Window>,
+        slots: Mutex<Window>,
         window: Mutex<Window>,
     }
 
@@ -471,7 +483,15 @@ mod system {
             self.free.insert(start, end - start);
         }
 
-        fn map(&mut self, name: &str, offset: u64, length: u64) -> io::Result<*mut u8> {
+        /// Maps `length` bytes at `section_offset` of the section `name` at `offset` of the
+        /// reservation; its start.
+        fn map(
+            &mut self,
+            name: &str,
+            offset: u64,
+            length: u64,
+            section_offset: u64,
+        ) -> io::Result<*mut u8> {
             if offset.checked_add(length).is_none_or(|end| end > self.len) {
                 return Err(io::Error::other("the piece lies outside the window"));
             }
@@ -490,7 +510,7 @@ mod system {
                     section.0,
                     GetCurrentProcess(),
                     self.base.add(offset as usize).cast(),
-                    0,
+                    section_offset,
                     length as usize,
                     MEM_REPLACE_PLACEHOLDER,
                     PAGE_READWRITE,
@@ -530,19 +550,30 @@ mod system {
     }
 
     impl RendererGraphicsMemory {
-        /// Opens the table and slots the service made for the VM of `user_sid` and reserves
-        /// address space for the window the table's header names. Nothing of the window is
-        /// mapped until a piece is.
+        /// Opens the first unit of the table the service made for the VM of `user_sid` and
+        /// reserves address space for the table, the slots and the window as large as the
+        /// table's header says they may grow. Nothing past the first unit, and nothing of the
+        /// window, is mapped until it is backed.
         pub fn open(user_sid: &str) -> io::Result<RendererGraphicsMemory> {
-            let grants = SectionView::open(&super::grants_section_name(user_sid))?;
-            let slots = SectionView::open(&super::slots_section_name(user_sid))?;
-            let window_len = header_field(&grants, 16)
-                .filter(|&len| len > 0)
-                .ok_or_else(|| io::Error::other("the grants table has no header"))?;
+            let first = super::grants_section_name(user_sid);
+            let window_len = {
+                let header = SectionView::open(&first)?;
+                header_field(header.as_ptr(), header.len(), 16)
+                    .filter(|&len| len > 0)
+                    .ok_or_else(|| io::Error::other("the grants table has no header"))?
+            };
+            let units = table_units_max(&DataWindow {
+                window_bytes: window_len,
+                cap_bytes: None,
+            });
+            let mut table = Window::reserve(units * UNIT_TABLE_BYTES)?;
+            let mut slots = Window::reserve(units * UNIT_SLOT_BYTES)?;
+            table.map(&first, 0, UNIT_TABLE_BYTES, 0)?;
+            slots.map(&first, 0, UNIT_SLOT_BYTES, UNIT_TABLE_BYTES)?;
             let window = Window::reserve(window_len)?;
             Ok(RendererGraphicsMemory {
-                grants,
-                slots,
+                table: Mutex::new(table),
+                slots: Mutex::new(slots),
                 window: Mutex::new(window),
             })
         }
@@ -550,7 +581,20 @@ mod system {
         /// The id in the grants table's header, which changes with each boot; `None` when the
         /// table has no header.
         pub fn region_id(&self) -> Option<u64> {
-            header_field(&self.grants, 8)
+            let (base, len) = self.table();
+            header_field(base, len as usize, 8)
+        }
+
+        /// The table's reservation in this process and its length.
+        pub fn table(&self) -> (*mut u8, u64) {
+            let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            (table.base, table.len)
+        }
+
+        /// The release slots' reservation in this process and its length.
+        pub fn slots(&self) -> (*mut u8, u64) {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            (slots.base, slots.len)
         }
 
         /// The window's start in this process and its length.
@@ -564,7 +608,7 @@ mod system {
             self.window
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .map(name, offset, length)
+                .map(name, offset, length, 0)
         }
 
         /// Unmaps the piece at `offset` and closes its section.
@@ -574,16 +618,48 @@ mod system {
                 .unwrap_or_else(|e| e.into_inner())
                 .unmap(offset)
         }
+
+        /// Maps the section `name` that backs the unit `unit` of the table: its part of the
+        /// table where the table's reservation has the unit, and its part of the slots where
+        /// the slots' reservation has it.
+        pub fn map_table_unit(&self, name: &str, unit: u64) -> io::Result<()> {
+            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            table.map(name, unit * UNIT_TABLE_BYTES, UNIT_TABLE_BYTES, 0)?;
+            if let Err(error) = slots.map(
+                name,
+                unit * UNIT_SLOT_BYTES,
+                UNIT_SLOT_BYTES,
+                UNIT_TABLE_BYTES,
+            ) {
+                table.unmap(unit * UNIT_TABLE_BYTES);
+                return Err(error);
+            }
+            Ok(())
+        }
+
+        /// Unmaps the unit `unit` of the table and closes its section.
+        pub fn unmap_table_unit(&self, unit: u64) {
+            self.table
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unmap(unit * UNIT_TABLE_BYTES);
+            self.slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unmap(unit * UNIT_SLOT_BYTES);
+        }
     }
 
-    /// The header field at `at` of the grants table `grants`, when the table has the header.
-    fn header_field(grants: &SectionView, at: usize) -> Option<u64> {
-        if grants.len() < 64 {
+    /// The header field at `at` of the grants table mapped at `grants` for `len` bytes, when
+    /// the table has the header.
+    fn header_field(grants: *const u8, len: usize, at: usize) -> Option<u64> {
+        if grants.is_null() || len < 64 {
             return None;
         }
-        // SAFETY: the view is at least 64 bytes long; the service wrote the header before the
-        // VM started.
-        let header = unsafe { std::slice::from_raw_parts(grants.as_ptr(), 64) };
+        // SAFETY: the mapping is at least 64 bytes long; the service wrote the header before
+        // the VM started.
+        let header = unsafe { std::slice::from_raw_parts(grants, 64) };
         (header[..8] == GRANTS_MAGIC)
             .then(|| u64::from_le_bytes(header[at..at + 8].try_into().unwrap_or_default()))
     }
