@@ -428,6 +428,24 @@ class AgentTest {
         assertEquals(listOf(Triple(1, TaskBounds(0, 0, 400, 300), 262 as Int?)), actions.resized)
     }
 
+    @Test
+    fun fr4_an_app_mode_task_moved_to_a_125_percent_monitor_takes_164_dpi_as_its_own_density() {
+        // The host gives Chrome's task, moved from a 200% to a 125% monitor, 164 dpi without
+        // the forced mark: the agent sets it as the task's own density in the window manager
+        // (WindowContainerTransaction.setDensityDpi), which the image's framework then gives to
+        // the Display the app reads and to its window contexts. The task is not marked, so a
+        // change of density still relaunches an activity that does not handle one.
+        actions.forcedDensity = true
+        tasks.running = listOf(appTask(1, bounds = TaskBounds(0, 0, 1000, 750)))
+        started()
+
+        density(1, 164)
+        scheduler.runDue()
+
+        assertTrue(actions.forcedMarks.none { it.second })
+        assertEquals(listOf(Triple(1, TaskBounds(0, 0, 1000, 750), 164 as Int?)), actions.resized)
+    }
+
     /** The display's windows, as a fake SurfaceFlinger lists them, and its listener. */
     private class FakeOverlayWindows : io.github.thisisthepy.dsa.agent.overlays.OverlaySource {
         var listener: ((List<io.github.thisisthepy.dsa.agent.overlays.GuestWindow>) -> Unit)? = null

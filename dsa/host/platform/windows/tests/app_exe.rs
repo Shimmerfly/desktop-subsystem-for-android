@@ -612,6 +612,73 @@ fn fr7_a_program_of_an_older_window_host_is_made_again_at_start_with_its_name_an
 }
 
 #[test]
+fn fr22_a_window_host_update_followed_by_the_installed_list_keeps_the_caption_icon() {
+    let dir = fresh_dir("list-after-update");
+    let template = Path::new(TEMPLATE);
+    let program = clock_made_from_both(&dir);
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // The list of installed apps comes before the window manager made the program again: it
+    // draws the same icon smaller, and has no title bar's icon.
+    let (same, note) = ensure_installed(template, &dir, &listed_clock(other_png(), 1)).unwrap();
+    assert_eq!(same, program);
+    assert!(note.is_none(), "{note:?}");
+    // Made from the installed window host, with the icons the window's description drew.
+    let after = note_of(&dir, "com.example.clock");
+    assert_eq!(after["template"], template_stamp(template).unwrap());
+    assert_eq!(after["source"], "window");
+    assert_ne!(after["caption_icon"], "");
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(png()));
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+}
+
+#[test]
+fn fr22_a_changed_app_icon_replaces_both_icons_of_the_program() {
+    let dir = fresh_dir("list-new-icon");
+    let template = Path::new(TEMPLATE);
+    let program = clock_made_from_both(&dir);
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // The app was updated with a new icon while DSA was updated too.
+    ensure_installed(template, &dir, &listed_clock(other_png(), 2)).unwrap();
+    assert_eq!(resource(&program, RT_ICON, 1, 0), Some(other_png()));
+    assert_eq!(resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0), None);
+    assert_eq!(note_of(&dir, "com.example.clock")["caption_icon"], "");
+}
+
+#[test]
+fn fr22_a_program_that_lost_its_caption_icon_takes_it_from_the_next_window() {
+    // An earlier release made the program again from the list, without the title bar's icon.
+    let dir = fresh_dir("recover-caption");
+    let template = Path::new(TEMPLATE);
+    let (program, _) = ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    made_from_an_older_window_host(&dir, "com.example.clock");
+    // DSA is updated again: the window manager carries over what the program holds, and the
+    // list leaves it as it is.
+    refresh_all(template, &dir).unwrap();
+    ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    assert_eq!(resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0), None);
+    // The first description the agent sends for the app brings the foreground back.
+    let window = AppInfo {
+        icon_png: other_png(),
+        caption_icon_png: png(),
+        ..clock()
+    };
+    ensure(template, &dir, "com.example.clock", Some(&window)).unwrap();
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+    // And the next list keeps it.
+    ensure_installed(template, &dir, &listed_clock(png(), 1)).unwrap();
+    assert_eq!(
+        resource(&program, RT_RCDATA, CAPTION_ICON_ID, 0),
+        Some(png())
+    );
+}
+
+#[test]
 fn fr7_a_running_program_of_an_older_window_host_is_skipped_and_made_again_later() {
     use dsa_host_windows::compositor::hosts::HostLauncher;
     let dir = fresh_dir("refresh-running");

@@ -247,11 +247,31 @@ fn controllers_reach_changed() {
     }
 }
 
+/// Which icon a window program that was started shows before it is told anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramIcon {
+    /// The app's icon it was started with: its program holds it.
+    AsGiven,
+    /// The one its program was made with before: the program runs already, or its file is
+    /// held, so it could not be made again with the app's icon.
+    Older,
+}
+
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
     /// window host then connects by itself.
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String>;
+
+    /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
+    /// programs always hold the app's icon has nothing to add.
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&AppInfo>,
+    ) -> Result<ProgramIcon, String> {
+        self.start(package, app).map(|()| ProgramIcon::AsGiven)
+    }
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
@@ -1922,15 +1942,23 @@ impl Manager {
         for action in actions {
             match action {
                 HostAction::Start { package, app } => {
-                    if let Err(why) = self.setup.launcher.start(&package, app.as_deref()) {
-                        self.log(&format!(
-                            "could not start {package}'s window program: {why}"
-                        ));
-                        self.hosts.start_failed(&package);
-                    } else {
-                        // It is about to dial: a listener that could not take a connection
-                        // tries again.
-                        self.setup.accept_again.ring();
+                    match self.setup.launcher.start_showing(&package, app.as_deref()) {
+                        Err(why) => {
+                            self.log(&format!(
+                                "could not start {package}'s window program: {why}"
+                            ));
+                            self.hosts.start_failed(&package);
+                        }
+                        Ok(shows) => {
+                            // Its windows are sent the app's icon when it connects, since its
+                            // program could not take it.
+                            if shows == ProgramIcon::Older {
+                                self.hosts.started_with_older_icon(&package);
+                            }
+                            // It is about to dial: a listener that could not take a
+                            // connection tries again.
+                            self.setup.accept_again.ring();
+                        }
                     }
                 }
                 HostAction::Send { host, message } => {
