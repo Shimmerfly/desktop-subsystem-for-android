@@ -4481,7 +4481,9 @@ Google의 가상 환경용 라벨 MEETS_VIRTUAL_INTEGRITY는 지금 Google Play 
 
 ### GPU 점수
 
-- DSA: 21787(Vulkan, `Intel(R) Arc(TM) Graphics`, ANGLE over Vulkan 1.3). Windows의 같은 GPU 점수는 아직 재지 않았다.
+- Windows: 26803(Vulkan, `Intel(R) Arc(TM) Graphics`). 결과 `https://browser.geekbench.com/v7/gpu/473442`(2026-12-06 01:43 UTC 올림). 항목별: Background Blur 28866, Face Tracking 22815, Super Resolution 41997, Horizon Detection 25654, Photo Filter 30839, Video Filter 23123, RAW 27771, Feature Matching 29121, Path Tracer 27867, Particle Physics 40607, Fluid Simulation 11076.
+- DSA: 21787(Vulkan, 게스트의 원격 Vulkan이 같은 Arc에서 돈다). Windows의 81%다. 항목별 점수는 옮겨 적지 못했다.
+- 같은 GPU와 같은 드라이버에서 19%가 빠진다. 원격 경로(명령 스트림 인코딩과 디코딩, 게스트와 호스트 사이 메모리 복사, 동기화)의 비용으로 보이지만, 항목별 수치가 없어 어디서 빠지는지는 아직 모른다. 다음 측정에서 DSA의 항목별 점수를 함께 남긴다.
 
 ### 읽은 것
 
