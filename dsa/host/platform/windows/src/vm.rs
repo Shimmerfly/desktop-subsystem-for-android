@@ -200,9 +200,10 @@ pub struct AndroidVmConfig {
     /// `crate::picture_region`). `None` attaches none, and every picture goes through the
     /// video port.
     pub picture_region: Option<crate::picture_region::PictureRegion>,
-    /// The sections the VM shares with the renderer for graphics memory, attached as two
-    /// shared memory regions (see `crate::graphics_region`). `None` attaches neither, and every
-    /// host-visible byte goes through the graphics stream.
+    /// The graphics memory the VM shares with the renderer, attached as a PCI device the
+    /// service emulates, whose data window grows and shrinks with use (see
+    /// `crate::graphics_region`). `None` attaches none, and every host-visible byte goes
+    /// through the graphics stream.
     pub graphics_region: Option<crate::graphics_region::GraphicsRegion>,
     /// The section the VM shares with the window manager for the PDFs apps print, attached as a
     /// shared memory region the guest writes (see `crate::print_section`). `None` attaches none,
@@ -385,6 +386,9 @@ pub fn shared_memory_regions_supported(build: u32) -> bool {
 pub enum StartAttempt {
     /// The VM as configured.
     AsConfigured,
+    /// Without the graphics memory device alone: host-visible graphics memory is then copied
+    /// through the graphics stream, and every shared memory region stays.
+    WithoutGraphicsDevice,
     /// Without the memory shared for graphics, and for print documents: the regions the guest
     /// writes.
     WithoutGraphicsMemory,
@@ -392,10 +396,18 @@ pub enum StartAttempt {
     WithoutPictureMemory,
 }
 
-/// Creates and starts the VM named `vm` through `attempt`. A Windows build whose HCS does not
-/// take the shared memory regions refuses the whole VM: Android then starts without the
-/// graphics region first (when `graphics` is configured), then without the pictures region
-/// (when `pictures` is), and what they would carry goes through the sockets.
+/// Makes one attempt at starting the VM: told what to leave out, and the refusal of the attempt
+/// before, which is why.
+pub type StartAttemptFn<'a> = dyn FnMut(StartAttempt, Option<&str>) -> Result<(), String> + 'a;
+
+/// Creates and starts the VM named `vm` through `attempt`. A host that refuses the graphics
+/// memory device (`graphics_device`) refuses the whole VM, at its creation, as the service
+/// registers as the device's host, or as the VM starts: Android then starts at once without
+/// the device, its host-visible graphics memory copied through the graphics stream, and
+/// `attempt` hears of the refusal with that attempt. A Windows build whose HCS does not take the
+/// shared memory regions refuses the whole VM too: Android then starts without the regions the
+/// guest writes (when `graphics` is configured), then without the pictures region (when
+/// `pictures` is), and what they would carry goes through the sockets.
 ///
 /// Every refusal goes to `log` with its reason, the last one too. When every attempt was
 /// refused, the error is the last attempt's reason together with the first one's, so the
@@ -403,28 +415,34 @@ pub enum StartAttempt {
 /// last what was left once nothing more could be left out.
 pub fn start_dropping_shared_memory(
     vm: &str,
+    graphics_device: bool,
     graphics: bool,
     pictures: bool,
-    attempt: &mut dyn FnMut(StartAttempt) -> Result<(), String>,
+    attempt: &mut StartAttemptFn<'_>,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let mut reasons = Vec::new();
-    let mut started = attempt(StartAttempt::AsConfigured);
-    if let (Err(why), true) = (&started, graphics) {
+    let mut started = attempt(StartAttempt::AsConfigured, None);
+    if let (Err(why), true) = (&started, graphics_device) {
         log(&format!(
-            "{vm}: Android did not start with memory shared for graphics ({why}); it starts \
-             without it"
+            "{vm}: Android did not start with its graphics memory device ({why}); it starts              without it, and host-visible graphics memory is copied through the graphics stream"
         ));
         reasons.push(why.clone());
-        started = attempt(StartAttempt::WithoutGraphicsMemory);
+        started = attempt(StartAttempt::WithoutGraphicsDevice, Some(why));
+    }
+    if let (Err(why), true) = (&started, graphics) {
+        log(&format!(
+            "{vm}: Android did not start with memory shared for graphics ({why}); it starts              without it"
+        ));
+        reasons.push(why.clone());
+        started = attempt(StartAttempt::WithoutGraphicsMemory, Some(why));
     }
     if let (Err(why), true) = (&started, pictures) {
         log(&format!(
-            "{vm}: Android did not start with memory shared for decoded video pictures ({why}); \
-             it starts without it"
+            "{vm}: Android did not start with memory shared for decoded video pictures ({why});              it starts without it"
         ));
         reasons.push(why.clone());
-        started = attempt(StartAttempt::WithoutPictureMemory);
+        started = attempt(StartAttempt::WithoutPictureMemory, Some(why));
     }
     let Err(last) = started else {
         return Ok(());
@@ -845,10 +863,12 @@ impl AndroidVmConfig {
         }
         if let Some(shared) = crate::graphics_region::shared_memory_device(
             self.picture_region.as_ref(),
-            self.graphics_region.as_ref(),
             self.print_region.as_ref(),
         ) {
             devices["SharedMemory"] = shared;
+        }
+        if let Some(graphics) = &self.graphics_region {
+            devices["FlexibleIov"] = graphics.to_flexible_iov();
         }
         let mut memory = json!({
             "SizeInMB": memory_mb,
@@ -867,10 +887,18 @@ impl AndroidVmConfig {
         if let Some(suffix) = &self.hosting_process_name_suffix {
             memory["HostingProcessNameSuffix"] = Value::String(suffix.clone());
         }
+        // Only the window's size: HCS places it. WSL also pins its base below a 36-bit guest
+        // address space, which would cap a VM that grows its memory to the host's. The
+        // graphics memory device's bars, its data window above all, need room there too.
+        let mut high_mmio_gap_mb = 0;
         if self.gpu_paravirtualization {
-            // Only the window's size: HCS places it. WSL also pins its base below a 36-bit
-            // guest address space, which would cap a VM that grows its memory to the host's.
-            memory["HighMmioGapInMB"] = json!(GPU_HIGH_MMIO_GAP_MB);
+            high_mmio_gap_mb += GPU_HIGH_MMIO_GAP_MB;
+        }
+        if let Some(graphics) = &self.graphics_region {
+            high_mmio_gap_mb += graphics.high_mmio_gap_mb();
+        }
+        if high_mmio_gap_mb > 0 {
+            memory["HighMmioGapInMB"] = json!(high_mmio_gap_mb);
         }
         let mut chipset = json!({ "UseUtc": true });
         chipset[boot_key] = boot;

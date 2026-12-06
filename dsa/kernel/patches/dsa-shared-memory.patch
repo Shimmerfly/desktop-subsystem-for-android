@@ -2,7 +2,7 @@ diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 index b9c11f67..104771e6 100644
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig
-@@ -661,4 +661,33 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
+@@ -661,4 +661,34 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
  source "drivers/misc/keba/Kconfig"
  source "drivers/misc/amd-sbi/Kconfig"
  source "drivers/misc/rp1/Kconfig"
@@ -19,7 +19,8 @@ index b9c11f67..104771e6 100644
 +	  /dev/dsa_video_pictures, each app map its own graphics allocations
 +	  through /dev/dsa_graphics_memory, and the agent map the printed
 +	  documents through /dev/dsa_print_documents, once init has written
-+	  where they are.
++	  where they are. A host that gives the graphics memory as a PCI
++	  device needs no word from init: the device's arrival names it.
 +
 +	  Unless you are building the DSA guest kernel, say N.
 +
@@ -278,48 +279,67 @@ new file mode 100644
 index 00000000..5d1a0c3e
 --- /dev/null
 +++ b/drivers/misc/dsa_graphics_memory.c
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,814 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * DSA graphics memory: the region of host memory the Desktop Subsystem for
-+ * Android host shares with its guest for Vulkan host-visible memory and for
-+ * the staging copies of gralloc buffers, as a device each app maps its own
-+ * allocations of.
++ * DSA graphics memory: the host memory the Desktop Subsystem for Android host
++ * shares with its guest for Vulkan host-visible memory and for the staging
++ * copies of gralloc buffers, as a device each app maps its own allocations of.
 + *
 + * Without it the guest's Vulkan driver keeps a copy of host-visible memory,
 + * looks for what changed in it before every submit and sends that through a
-+ * socket. With it the host's renderer imports part of this region into
++ * socket. With it the host's renderer imports part of the host's memory into
 + * Vulkan for each allocation, and the app writes the same pages the GPU reads.
 + *
-+ * There are two regions, both outside the guest's RAM (on Windows, HCS shared
-+ * memory regions backed by named sections):
++ * Three parts:
 + *
-+ * - the data region, which the guest may write. Its first ack_bytes hold one
-+ *   release slot (a __u64) for each 64 KiB granule, and are never granted.
 + * - the grants table, which the guest may only read: a 64 byte header (the
-+ *   eight bytes "DSAGRNT1", then the region's id, the data region's length,
-+ *   the granule, ack_bytes, as __u64s), then one 32 byte entry for each
-+ *   granule (key, length, sequence number, owner). Entry i describes the grant
-+ *   that starts at granule i; a grant is live while its key is not 0.
++ *   eight bytes "DSAGRNT3", then the window's id, the window's length, the
++ *   granule, the release slots' bytes in the window, the renderer's
++ *   generation, the next sequence number and how many entries there are now,
++ *   as __u64s), then entries of 64 bytes (key, offset in the window, length,
++ *   sequence number, owner), entry n at (n + 1) * 64. An entry with a length
++ *   is in use; its grant is live while its key is not 0.
++ * - the release slots, which the guest writes: one __u64 for each entry,
++ *   entry n's at (n + 1) * 8.
 + *
-+ * Where they are becomes known only once the VM runs, so init writes
++ * The table and the slots grow and shrink by units of DSA_UNIT_SLOTS
++ * entries: the host backs a unit only while one of its entries may be in
++ * use, and the header says how many entries the units backed now hold. The
++ * driver reads no entry past that count, and maps a unit only when a bind
++ * reads it.
++ * - the data window, where the grants lie. The host backs only the parts its
++ *   renderer has granted, each with memory of its own, and drops a part once
++ *   the guest has let go of it; the rest of the window is backed by nothing.
 + *
-+ *   /sys/module/dsa_graphics_memory/parameters/graphics_memory
++ * A host gives them in one of two ways:
 + *
-+ * with "<grants address>,<grants length>,<data address>,<data length>" (the
-+ * addresses in hex, 0x first; the lengths in bytes). The addresses are as the
-+ * host reports them: either byte addresses or page numbers, whichever puts the
-+ * table's header at the grants address. The first value that names the
-+ * regions holds for the rest of the boot.
++ * - as a PCI device (Windows: emulated by the host's service on Hyper-V's
++ *   virtual PCI bus): bar 0 is the grants table, bar 2 the release slots, bar
++ *   4 the data window, and the device's arrival is all the driver needs.
++ * - as fixed regions it names on the control channel: init then writes
++ *
++ *     /sys/module/dsa_graphics_memory/parameters/graphics_memory
++ *
++ *   with "<grants address>,<grants length>,<data address>,<data length>"
++ *   (the addresses in hex, 0x first; the lengths in bytes), the addresses as
++ *   the host reports them: byte addresses or page numbers, whichever puts the
++ *   table's header at the grants address. The release slots are then the data
++ *   region's first DSA_FIXED_SLOT_BYTES, which are never granted.
++ *
++ * The first that names the memory holds for the rest of the boot.
 + *
 + * The renderer writes an entry with a random key when a guest process
-+ * allocates, and sends the key on that process's own stream only. The process
-+ * shows it with DSA_GRAPHICS_MEMORY_BIND; from then on its file, and only its
-+ * file, may map the grant (one file holds a grant at a time). Pages come in on
-+ * a fault, which checks the binding again, so nothing stays mapped once the
-+ * binding goes. DSA_GRAPHICS_MEMORY_RELEASE, or the file's last close, lets
-+ * the grant go: every mapping of its pages is taken away, then the release
-+ * slot says so, and only then does the renderer hand those pages out again.
++ * allocates, after the memory behind it is backed, and sends the key on that
++ * process's own stream only. The process shows it with
++ * DSA_GRAPHICS_MEMORY_BIND, with the grant's offset and length; the driver
++ * finds the entry by its key, and from then on the process's file, and only
++ * its file, may map the grant (one file holds a grant at a time). Pages come
++ * in on a fault, which checks the binding again, so nothing stays mapped once
++ * the binding goes. DSA_GRAPHICS_MEMORY_RELEASE, or the file's last close,
++ * lets the grant go: every mapping of its pages is taken away, then the
++ * release slot says so, and only then does the renderer drop the memory and
++ * hand that range out again, with new memory.
 + *
 + * Binding and the renderer revoking a grant meet without a lock: the driver
 + * writes "bound" in the slot, then reads the key again and backs out when it
@@ -327,18 +347,18 @@ index 00000000..5d1a0c3e
 + * between the write and the read on each side means one of them sees the
 + * other.
 + *
-+ * The mappings have no struct pages (VM_PFNMAP): the region costs the guest no
-+ * memory of its own. Until the regions are known the device refuses to open,
-+ * which tells the driver to keep its copies as before.
++ * The mappings have no struct pages (VM_PFNMAP): the memory costs the guest
++ * none of its own. A bound grant of the window is mapped write-back in the
++ * kernel while it is bound, which gives its pages the memory type the faults
++ * insert them with; the window as a whole is never mapped, since it may be as
++ * large as the host's memory. Until the memory is known the device refuses to
++ * open, which tells the driver to keep its copies as before.
 + *
 + * Only init may write the parameter (the image's SELinux policy). Every
 + * process that may use the GPU may open the device; the keys keep each app to
 + * its own memory.
-+ *
-+ * Unless you are building the DSA guest kernel, say N.
 + */
 +
-+#include <linux/bitmap.h>
 +#include <linux/fs.h>
 +#include <linux/io.h>
 +#include <linux/ioport.h>
@@ -348,6 +368,7 @@ index 00000000..5d1a0c3e
 +#include <linux/module.h>
 +#include <linux/moduleparam.h>
 +#include <linux/mutex.h>
++#include <linux/pci.h>
 +#include <linux/slab.h>
 +#include <linux/string.h>
 +#include <linux/sysfs.h>
@@ -362,17 +383,34 @@ index 00000000..5d1a0c3e
 +#include <net/sock.h>
 +
 +#define DSA_GRAPHICS_GRANULE 0x10000ULL
-+#define DSA_GRANTS_MAGIC "DSAGRNT1"
++#define DSA_GRANTS_MAGIC "DSAGRNT3"
 +#define DSA_GRANTS_HEADER_BYTES 64
-+#define DSA_GRANT_ENTRY_BYTES 32
++#define DSA_GRANT_ENTRY_BYTES 64
++#define DSA_RELEASE_SLOT_ENTRY_BYTES 8
++#define DSA_UNIT_SLOTS 8192ULL
++#define DSA_UNIT_TABLE_BYTES (DSA_UNIT_SLOTS * DSA_GRANT_ENTRY_BYTES)
++#define DSA_UNIT_SLOT_BYTES (DSA_UNIT_SLOTS * DSA_RELEASE_SLOT_ENTRY_BYTES)
++/* The release slots at the start of a fixed data region: two units' worth. */
++#define DSA_FIXED_SLOT_BYTES 0x20000ULL
 +#define DSA_GRANTS_REGION_ID_AT 8
 +#define DSA_GRANTS_DATA_LENGTH_AT 16
 +#define DSA_GRANTS_GRANULE_AT 24
++#define DSA_GRANTS_SLOTS_AT 56
 +#define DSA_GRANT_KEY_AT 0
-+#define DSA_GRANT_LENGTH_AT 8
-+#define DSA_GRANT_SEQ_AT 16
++#define DSA_GRANT_OFFSET_AT 8
++#define DSA_GRANT_LENGTH_AT 16
++#define DSA_GRANT_SEQ_AT 24
 +#define DSA_SLOT_BOUND 1
 +#define DSA_SLOT_RELEASED 2
++
++/* The device a host that gives the memory over PCI emulates, and its bars. */
++#define DSA_GFX_PCI_VENDOR 0x1af4
++#define DSA_GFX_PCI_DEVICE 0x10fd
++#define DSA_GFX_PCI_SUBVENDOR 0x1af4
++#define DSA_GFX_PCI_SUBDEVICE 0x4447
++#define DSA_GFX_BAR_GRANTS 0
++#define DSA_GFX_BAR_SLOTS 2
++#define DSA_GFX_BAR_DATA 4
 +
 +struct dsa_graphics_memory_info {
 +	__u64 length;
@@ -395,20 +433,33 @@ index 00000000..5d1a0c3e
 +struct dsa_gfx_binding {
 +	u64 start;
 +	u64 count;
++	u64 slot;
 +	u64 seq;
++	/* The kernel's write-back mapping of the grant, or NULL when the whole region has one. */
++	void *mapped;
 +};
 +
 +struct dsa_gfx_file {
 +	struct xarray grants;
 +};
 +
-+/* Guards the bindings of every file, the bound bitmap and the regions' state. */
++/* Guards the bindings of every file, the bound entries and the regions' state. */
 +static DEFINE_MUTEX(dsa_gfx_lock);
 +static phys_addr_t dsa_gfx_data_base;
 +static u64 dsa_gfx_ack_bytes;
++/* Where the table and the slots are, and the most units they hold. */
++static phys_addr_t dsa_gfx_grants_base;
++static phys_addr_t dsa_gfx_slots_base;
++static u64 dsa_gfx_units_max;
++/* The first unit's part of the table, with the header: mapped for the boot. */
 +static u8 *dsa_gfx_grants;
-+static u64 *dsa_gfx_slots;
-+static unsigned long *dsa_gfx_bound;
++/* Each unit's part of the table and of the slots, while mapped. */
++static u8 **dsa_gfx_table_units;
++static u8 **dsa_gfx_slot_units;
++/* The whole data region, when it is mapped write-back (fixed regions only). */
++static u8 *dsa_gfx_data_map;
++/* The entries some file holds, by entry: only those take memory. */
++static DEFINE_XARRAY(dsa_gfx_bound);
 +static struct address_space *dsa_gfx_mapping;
 +/* Set last, once the rest is: a reader that sees a length sees the regions. */
 +static u64 dsa_gfx_length;
@@ -423,9 +474,69 @@ index 00000000..5d1a0c3e
 +	return READ_ONCE(*(const u64 *)at);
 +}
 +
-+static const u8 *dsa_gfx_entry(u64 index)
++/*
++ * Maps the unit `unit` of the table and of the slots, if it is not yet: a
++ * bind reads it. Under dsa_gfx_lock.
++ */
++static int dsa_gfx_map_unit(u64 unit)
 +{
-+	return dsa_gfx_grants + DSA_GRANTS_HEADER_BYTES + index * DSA_GRANT_ENTRY_BYTES;
++	u8 *table, *slots;
++
++	if (unit >= dsa_gfx_units_max)
++		return -EINVAL;
++	if (dsa_gfx_table_units[unit])
++		return 0;
++	table = memremap(dsa_gfx_grants_base + unit * DSA_UNIT_TABLE_BYTES, DSA_UNIT_TABLE_BYTES,
++			 MEMREMAP_WB);
++	if (!table)
++		return -ENOMEM;
++	if (dsa_gfx_data_map)
++		slots = dsa_gfx_data_map + unit * DSA_UNIT_SLOT_BYTES;
++	else
++		slots = memremap(dsa_gfx_slots_base + unit * DSA_UNIT_SLOT_BYTES,
++				 DSA_UNIT_SLOT_BYTES, MEMREMAP_WB);
++	if (!slots) {
++		memunmap(table);
++		return -ENOMEM;
++	}
++	dsa_gfx_table_units[unit] = table;
++	dsa_gfx_slot_units[unit] = slots;
++	return 0;
++}
++
++/*
++ * Unmaps the units past those `count` entries take, which the host no longer
++ * backs: none of their entries is in use, so no binding reaches them. The
++ * first unit stays. Under dsa_gfx_lock.
++ */
++static void dsa_gfx_unmap_units_past(u64 count)
++{
++	u64 unit;
++
++	for (unit = max_t(u64, 1, (count + 1 + DSA_UNIT_SLOTS - 1) / DSA_UNIT_SLOTS);
++	     unit < dsa_gfx_units_max; unit++) {
++		if (!dsa_gfx_table_units[unit])
++			continue;
++		memunmap(dsa_gfx_table_units[unit]);
++		if (!dsa_gfx_data_map)
++			memunmap(dsa_gfx_slot_units[unit]);
++		dsa_gfx_table_units[unit] = NULL;
++		dsa_gfx_slot_units[unit] = NULL;
++	}
++}
++
++/* Entry `slot`, whose unit is mapped. Under dsa_gfx_lock. */
++static const u8 *dsa_gfx_entry(u64 slot)
++{
++	return dsa_gfx_table_units[(slot + 1) / DSA_UNIT_SLOTS] +
++	       ((slot + 1) % DSA_UNIT_SLOTS) * DSA_GRANT_ENTRY_BYTES;
++}
++
++/* Entry `slot`'s release slot, whose unit is mapped. Under dsa_gfx_lock. */
++static u64 *dsa_gfx_slot(u64 slot)
++{
++	return (u64 *)(dsa_gfx_slot_units[(slot + 1) / DSA_UNIT_SLOTS] +
++		       ((slot + 1) % DSA_UNIT_SLOTS) * DSA_RELEASE_SLOT_ENTRY_BYTES);
 +}
 +
 +static bool dsa_gfx_outside_ram(phys_addr_t base, u64 length)
@@ -435,66 +546,89 @@ index 00000000..5d1a0c3e
 +		       REGION_DISJOINT;
 +}
 +
-+/* Whether the grants table's header lies at `base`, for a data region of `data_length`. */
-+static bool dsa_gfx_has_header(phys_addr_t base, u64 length, u64 data_length)
++/* Whether the table mapped at `table` is the host's, for a data window of `data_length`. */
++static bool dsa_gfx_is_table(const u8 *table, u64 data_length)
 +{
-+	void *header;
-+	bool found;
-+
-+	if (!dsa_gfx_outside_ram(base, length) || length < DSA_GRANTS_HEADER_BYTES)
-+		return false;
-+	header = memremap(base, PAGE_SIZE, MEMREMAP_WB);
-+	if (!header)
-+		return false;
-+	found = !memcmp(header, DSA_GRANTS_MAGIC, 8) &&
-+		dsa_gfx_load(header + DSA_GRANTS_DATA_LENGTH_AT) == data_length &&
-+		dsa_gfx_load(header + DSA_GRANTS_GRANULE_AT) == DSA_GRAPHICS_GRANULE;
-+	memunmap(header);
-+	return found;
++	return !memcmp(table, DSA_GRANTS_MAGIC, 8) &&
++	       dsa_gfx_load(table + DSA_GRANTS_DATA_LENGTH_AT) == data_length &&
++	       dsa_gfx_load(table + DSA_GRANTS_GRANULE_AT) == DSA_GRAPHICS_GRANULE;
 +}
 +
-+static int dsa_gfx_take(phys_addr_t grants, u64 grants_length, phys_addr_t data,
-+			u64 data_length)
++/*
++ * Takes the memory as found: the table at `grants`, the slots at `slots`
++ * (`slots_length` bytes, in the data region at its start when `ack_bytes` is
++ * not 0), the window at `data`. Under dsa_gfx_lock.
++ */
++static int dsa_gfx_take(phys_addr_t grants, u64 grants_length, phys_addr_t slots,
++			u64 slots_length, phys_addr_t data, u64 data_length, u64 ack_bytes)
 +{
-+	u64 granules = data_length / DSA_GRAPHICS_GRANULE;
-+	u64 ack_bytes = ALIGN(granules * 8, DSA_GRAPHICS_GRANULE);
++	u64 units = min(grants_length / DSA_UNIT_TABLE_BYTES, slots_length / DSA_UNIT_SLOT_BYTES);
++	u8 *data_map = NULL;
++	int err;
 +
-+	if (!granules || data_length % DSA_GRAPHICS_GRANULE || ack_bytes >= data_length ||
-+	    grants_length < DSA_GRANTS_HEADER_BYTES + granules * DSA_GRANT_ENTRY_BYTES ||
-+	    !dsa_gfx_outside_ram(data, data_length))
++	if (!data_length || data_length % DSA_GRAPHICS_GRANULE || ack_bytes >= data_length ||
++	    !units || !dsa_gfx_outside_ram(data, data_length) ||
++	    !dsa_gfx_outside_ram(grants, units * DSA_UNIT_TABLE_BYTES))
 +		return -EINVAL;
-+	if (!dsa_gfx_has_header(grants, grants_length, data_length))
-+		return -ENODEV;
-+	dsa_gfx_bound = bitmap_zalloc(granules, GFP_KERNEL);
-+	if (!dsa_gfx_bound)
-+		return -ENOMEM;
-+	dsa_gfx_grants = memremap(grants, grants_length, MEMREMAP_WB);
++	dsa_gfx_table_units = kcalloc(units, sizeof(*dsa_gfx_table_units), GFP_KERNEL);
++	dsa_gfx_slot_units = kcalloc(units, sizeof(*dsa_gfx_slot_units), GFP_KERNEL);
 +	/*
-+	 * The whole data region, mapped write-back: the release slots are written
-+	 * through it, and it gives the range its memory type, which the faults
-+	 * below insert the app's pages with.
++	 * Fixed regions are mapped whole, write-back: the slots are written
++	 * through it, and it gives the range its memory type. A window is only
++	 * ever mapped grant by grant.
 +	 */
-+	dsa_gfx_slots = memremap(data, data_length, MEMREMAP_WB);
-+	if (!dsa_gfx_grants || !dsa_gfx_slots) {
-+		if (dsa_gfx_grants)
-+			memunmap(dsa_gfx_grants);
-+		if (dsa_gfx_slots)
-+			memunmap(dsa_gfx_slots);
-+		dsa_gfx_grants = NULL;
-+		dsa_gfx_slots = NULL;
-+		bitmap_free(dsa_gfx_bound);
-+		dsa_gfx_bound = NULL;
-+		return -ENOMEM;
++	if (ack_bytes)
++		data_map = memremap(data, data_length, MEMREMAP_WB);
++	err = -ENOMEM;
++	if (!dsa_gfx_table_units || !dsa_gfx_slot_units || (ack_bytes && !data_map))
++		goto fail;
++	dsa_gfx_grants_base = grants;
++	dsa_gfx_slots_base = slots;
++	dsa_gfx_units_max = units;
++	dsa_gfx_data_map = data_map;
++	err = dsa_gfx_map_unit(0);
++	if (err)
++		goto fail;
++	if (!dsa_gfx_is_table(dsa_gfx_table_units[0], data_length)) {
++		err = -ENODEV;
++		dsa_gfx_unmap_units_past(0);
++		memunmap(dsa_gfx_table_units[0]);
++		if (!data_map)
++			memunmap(dsa_gfx_slot_units[0]);
++		goto fail;
 +	}
-+	if (!request_mem_region(grants, grants_length, "dsa_graphics_grants") ||
-+	    !request_mem_region(data, data_length, "dsa_graphics_memory"))
-+		pr_warn("dsa_graphics_memory: the regions are held by another driver; using them anyway\n");
++	dsa_gfx_grants = dsa_gfx_table_units[0];
 +	dsa_gfx_data_base = data;
 +	dsa_gfx_ack_bytes = ack_bytes;
 +	smp_store_release(&dsa_gfx_length, data_length);
-+	pr_info("dsa_graphics_memory: %llu MiB of host memory for graphics at %pa\n",
++	pr_info("dsa_graphics_memory: a window of %llu MiB of host memory for graphics at %pa\n",
 +		data_length >> 20, &data);
 +	return 0;
++fail:
++	if (data_map)
++		memunmap(data_map);
++	kfree(dsa_gfx_table_units);
++	kfree(dsa_gfx_slot_units);
++	dsa_gfx_table_units = NULL;
++	dsa_gfx_slot_units = NULL;
++	dsa_gfx_units_max = 0;
++	dsa_gfx_data_map = NULL;
++	return err;
++}
++
++static int dsa_gfx_take_regions(phys_addr_t grants, u64 grants_length, phys_addr_t data,
++				u64 data_length)
++{
++	int err;
++
++	if (data_length <= DSA_FIXED_SLOT_BYTES || !dsa_gfx_outside_ram(grants, grants_length))
++		return -EINVAL;
++	err = dsa_gfx_take(grants, grants_length, data, DSA_FIXED_SLOT_BYTES, data, data_length,
++			   DSA_FIXED_SLOT_BYTES);
++	if (!err && (!request_mem_region(grants, grants_length, "dsa_graphics_grants") ||
++		     !request_mem_region(data, data_length, "dsa_graphics_memory")))
++		pr_warn("dsa_graphics_memory: the regions are held by another driver; using them anyway\n");
++	return err;
 +}
 +
 +static int dsa_set_graphics_memory(const char *val, const struct kernel_param *kp)
@@ -507,15 +641,15 @@ index 00000000..5d1a0c3e
 +		return -EINVAL;
 +	mutex_lock(&dsa_gfx_lock);
 +	if (dsa_gfx_region_length()) {
-+		/* The regions do not move within a boot. */
++		/* The memory does not move within a boot. */
 +		err = data_length == dsa_gfx_region_length() ? 0 : -EBUSY;
 +		goto out;
 +	}
-+	err = dsa_gfx_take(grants, grants_length, data, data_length);
++	err = dsa_gfx_take_regions(grants, grants_length, data, data_length);
 +	if (err && grants < (1ULL << (63 - PAGE_SHIFT)) &&
 +	    data < (1ULL << (63 - PAGE_SHIFT)))
-+		err = dsa_gfx_take((phys_addr_t)grants << PAGE_SHIFT, grants_length,
-+				   (phys_addr_t)data << PAGE_SHIFT, data_length);
++		err = dsa_gfx_take_regions((phys_addr_t)grants << PAGE_SHIFT, grants_length,
++					   (phys_addr_t)data << PAGE_SHIFT, data_length);
 +	if (err)
 +		pr_warn("dsa_graphics_memory: no regions at %#llx and %#llx: %d\n", grants, data,
 +			err);
@@ -544,11 +678,67 @@ index 00000000..5d1a0c3e
 +		 "Where the host's graphics memory is: <grants>,<length>,<data>,<length>");
 +
 +/*
++ * The device a host gives the memory through: its arrival on the PCI bus is
++ * the event that names the memory, so nothing waits for it or asks for it.
++ */
++static int dsa_gfx_probe(struct pci_dev *pdev, const struct pci_device_id *id)
++{
++	resource_size_t grants = pci_resource_start(pdev, DSA_GFX_BAR_GRANTS);
++	resource_size_t slots = pci_resource_start(pdev, DSA_GFX_BAR_SLOTS);
++	resource_size_t data = pci_resource_start(pdev, DSA_GFX_BAR_DATA);
++	u64 grants_length = pci_resource_len(pdev, DSA_GFX_BAR_GRANTS);
++	u64 slots_length = pci_resource_len(pdev, DSA_GFX_BAR_SLOTS);
++	u64 data_length = pci_resource_len(pdev, DSA_GFX_BAR_DATA);
++	int err;
++
++	if (!grants || !slots || !data || slots_length < DSA_UNIT_SLOT_BYTES ||
++	    grants_length < DSA_UNIT_TABLE_BYTES) {
++		dev_warn(&pdev->dev, "the graphics memory device has bars the driver cannot use\n");
++		return -ENODEV;
++	}
++	err = pci_enable_device_mem(pdev);
++	if (err)
++		return err;
++	err = pci_request_regions(pdev, "dsa_graphics_memory");
++	if (err)
++		goto disable;
++	mutex_lock(&dsa_gfx_lock);
++	err = dsa_gfx_region_length() ? -EBUSY :
++		dsa_gfx_take(grants, grants_length, slots, slots_length, data, data_length, 0);
++	mutex_unlock(&dsa_gfx_lock);
++	if (err) {
++		dev_warn(&pdev->dev, "the graphics memory device could not be used: %d\n", err);
++		goto release;
++	}
++	return 0;
++release:
++	pci_release_regions(pdev);
++disable:
++	pci_disable_device(pdev);
++	return err;
++}
++
++static const struct pci_device_id dsa_gfx_pci_ids[] = {
++	{ PCI_DEVICE_SUB(DSA_GFX_PCI_VENDOR, DSA_GFX_PCI_DEVICE, DSA_GFX_PCI_SUBVENDOR,
++			 DSA_GFX_PCI_SUBDEVICE) },
++	{ 0 },
++};
++MODULE_DEVICE_TABLE(pci, dsa_gfx_pci_ids);
++
++/* The memory stays for the boot: the device is never unbound. */
++static struct pci_driver dsa_gfx_pci_driver = {
++	.name = "dsa_graphics_memory",
++	.id_table = dsa_gfx_pci_ids,
++	.probe = dsa_gfx_probe,
++	.driver.suppress_bind_attrs = true,
++};
++
++/*
 + * Telling the renderer. A grant the renderer revoked while a file still held
-+ * it comes back only once its slot says "released", and the regions carry no
-+ * event of their own, so the renderer would have to keep looking. Instead,
-+ * when the driver lets go of a grant whose key the renderer has zeroed, it
-+ * says so on the renderer's process pipe port: it connects, writes
++ * it comes back only once its slot says "released", and the shared memory
++ * carries no event of its own, so the renderer would have to keep looking.
++ * Instead, when the driver lets go of a grant whose key the renderer has
++ * zeroed, it says so on the renderer's process pipe port: it connects, writes
 + * DSA_GFX_NOTE_HELLO where a process writes its confirm word, then
 + * DSA_GFX_NOTE_RELEASED, and closes. The note wakes the renderer's trim,
 + * which reads the slots and takes back every grant they say is released. A
@@ -561,7 +751,7 @@ index 00000000..5d1a0c3e
 + * started again), so a connection for each costs less than one kept open,
 + * which would hold a thread of the renderer's for as long as Android runs.
 + * With no renderer to reach the note is dropped: a renderer that starts later
-+ * takes back every grant whose slot says "released" when it takes the regions
++ * takes back every grant whose slot says "released" when it takes the table
 + * over.
 + */
 +#define DSA_GFX_NOTE_PORT 5567
@@ -632,18 +822,42 @@ index 00000000..5d1a0c3e
 +	if (dsa_gfx_mapping)
 +		unmap_mapping_range(dsa_gfx_mapping, binding->start * DSA_GRAPHICS_GRANULE,
 +				    binding->count * DSA_GRAPHICS_GRANULE, 1);
-+	bitmap_clear(dsa_gfx_bound, binding->start, binding->count);
++	if (binding->mapped)
++		memunmap(binding->mapped);
++	xa_erase(&dsa_gfx_bound, binding->slot);
 +	smp_mb();
-+	WRITE_ONCE(dsa_gfx_slots[binding->start], (binding->seq << 2) | DSA_SLOT_RELEASED);
++	WRITE_ONCE(*dsa_gfx_slot(binding->slot), (binding->seq << 2) | DSA_SLOT_RELEASED);
 +	/*
 +	 * Then the key, after a full barrier: the renderer zeroes the key, then
 +	 * reads the slot. Either it sees "released", or this sees the key gone
 +	 * and tells it, so a revoked grant never waits for a look on a timer.
 +	 */
 +	smp_mb();
-+	if (!dsa_gfx_load(dsa_gfx_entry(binding->start) + DSA_GRANT_KEY_AT))
++	if (!dsa_gfx_load(dsa_gfx_entry(binding->slot) + DSA_GRANT_KEY_AT))
 +		schedule_work(&dsa_gfx_note_work);
 +	kfree(binding);
++}
++
++/*
++ * The entry whose key is `key`, among as many as the header counts now, or
++ * U64_MAX. The units the count no longer takes are unmapped, and those it
++ * takes mapped as the search reaches them. Under dsa_gfx_lock.
++ */
++static u64 dsa_gfx_find(u64 key)
++{
++	u64 count = min(dsa_gfx_load(dsa_gfx_grants + DSA_GRANTS_SLOTS_AT),
++			dsa_gfx_units_max * DSA_UNIT_SLOTS - 1);
++	u64 slot;
++
++	dsa_gfx_unmap_units_past(count);
++	for (slot = 0; slot < count; slot++) {
++		if ((slot + 1) % DSA_UNIT_SLOTS == 0 &&
++		    dsa_gfx_map_unit((slot + 1) / DSA_UNIT_SLOTS))
++			break;
++		if (dsa_gfx_load(dsa_gfx_entry(slot) + DSA_GRANT_KEY_AT) == key)
++			return slot;
++	}
++	return U64_MAX;
 +}
 +
 +static long dsa_gfx_bind(struct dsa_gfx_file *file, void __user *arg)
@@ -651,7 +865,7 @@ index 00000000..5d1a0c3e
 +	struct dsa_graphics_memory_grant grant;
 +	struct dsa_gfx_binding *binding;
 +	u64 length = dsa_gfx_region_length();
-+	u64 index, count, seq, i;
++	u64 index, count, slot, seq, i;
 +	const u8 *entry;
 +	long err = 0;
 +
@@ -663,36 +877,57 @@ index 00000000..5d1a0c3e
 +		return -EINVAL;
 +	index = grant.offset / DSA_GRAPHICS_GRANULE;
 +	count = grant.length / DSA_GRAPHICS_GRANULE;
-+	entry = dsa_gfx_entry(index);
-+	binding = kmalloc(sizeof(*binding), GFP_KERNEL);
++	binding = kzalloc(sizeof(*binding), GFP_KERNEL);
 +	if (!binding)
 +		return -ENOMEM;
 +
 +	mutex_lock(&dsa_gfx_lock);
-+	if (dsa_gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key) {
++	slot = dsa_gfx_find(grant.key);
++	if (slot == U64_MAX) {
 +		err = -EACCES;
 +		goto out;
 +	}
++	entry = dsa_gfx_entry(slot);
 +	smp_rmb();
 +	seq = dsa_gfx_load(entry + DSA_GRANT_SEQ_AT);
-+	if (dsa_gfx_load(entry + DSA_GRANT_LENGTH_AT) != grant.length) {
++	if (dsa_gfx_load(entry + DSA_GRANT_OFFSET_AT) != grant.offset ||
++	    dsa_gfx_load(entry + DSA_GRANT_LENGTH_AT) != grant.length) {
 +		err = -EACCES;
 +		goto out;
 +	}
-+	if (find_next_bit(dsa_gfx_bound, index + count, index) < index + count) {
++	if (xa_load(&dsa_gfx_bound, slot) || xa_load(&file->grants, index)) {
 +		err = -EBUSY;
 +		goto out;
 +	}
-+	WRITE_ONCE(dsa_gfx_slots[index], (seq << 2) | DSA_SLOT_BOUND);
++	err = xa_err(xa_store(&dsa_gfx_bound, slot, xa_mk_value(1), GFP_KERNEL));
++	if (err)
++		goto out;
++	WRITE_ONCE(*dsa_gfx_slot(slot), (seq << 2) | DSA_SLOT_BOUND);
 +	/* Between saying "bound" and reading the key again; the renderer's revoke mirrors it. */
 +	smp_mb();
 +	if (dsa_gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key) {
-+		WRITE_ONCE(dsa_gfx_slots[index], (seq << 2) | DSA_SLOT_RELEASED);
++		WRITE_ONCE(*dsa_gfx_slot(slot), (seq << 2) | DSA_SLOT_RELEASED);
++		xa_erase(&dsa_gfx_bound, slot);
 +		err = -EACCES;
 +		goto out;
 +	}
++	/*
++	 * The grant's memory type: a window is mapped write-back grant by grant,
++	 * for as long as the grant is bound, never as a whole.
++	 */
++	if (!dsa_gfx_data_map) {
++		binding->mapped = memremap(dsa_gfx_data_base + grant.offset, grant.length,
++					   MEMREMAP_WB);
++		if (!binding->mapped) {
++			WRITE_ONCE(*dsa_gfx_slot(slot), (seq << 2) | DSA_SLOT_RELEASED);
++			xa_erase(&dsa_gfx_bound, slot);
++			err = -ENOMEM;
++			goto out;
++		}
++	}
 +	binding->start = index;
 +	binding->count = count;
++	binding->slot = slot;
 +	binding->seq = seq;
 +	for (i = 0; i < count; i++) {
 +		err = xa_err(xa_store(&file->grants, index + i, binding, GFP_KERNEL));
@@ -702,10 +937,12 @@ index 00000000..5d1a0c3e
 +	if (err) {
 +		while (i--)
 +			xa_erase(&file->grants, index + i);
-+		WRITE_ONCE(dsa_gfx_slots[index], (seq << 2) | DSA_SLOT_RELEASED);
++		if (binding->mapped)
++			memunmap(binding->mapped);
++		WRITE_ONCE(*dsa_gfx_slot(slot), (seq << 2) | DSA_SLOT_RELEASED);
++		xa_erase(&dsa_gfx_bound, slot);
 +		goto out;
 +	}
-+	bitmap_set(dsa_gfx_bound, index, count);
 +	binding = NULL;
 +out:
 +	mutex_unlock(&dsa_gfx_lock);
@@ -844,7 +1081,14 @@ index 00000000..5d1a0c3e
 +
 +static int __init dsa_graphics_memory_init(void)
 +{
-+	return misc_register(&dsa_gfx_device);
++	int err = misc_register(&dsa_gfx_device);
++
++	if (err)
++		return err;
++	err = pci_register_driver(&dsa_gfx_pci_driver);
++	if (err)
++		pr_warn("dsa_graphics_memory: the PCI driver was not registered: %d\n", err);
++	return 0;
 +}
 +device_initcall(dsa_graphics_memory_init);
 +

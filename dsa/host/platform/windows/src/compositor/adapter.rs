@@ -529,16 +529,241 @@ pub struct NativeBackend {
     shared_graphics: Mutex<SharedGraphics>,
 }
 
-/// `dsa_gfx_set_shared_graphics_memory`.
-type SetSharedGraphicsMemoryFn = unsafe extern "C" fn(*mut u8, u64, *mut u8, u64) -> c_int;
+/// `dsa_gfx_set_shared_graphics_memory3`: the grants table's and the release slots'
+/// reservations, how many units of them are backed now, the window's reservation, the pieces
+/// backed now (offsets and lengths), how to back and drop a piece, and how to back and drop a
+/// unit of the table.
+type SetSharedGraphicsMemoryFn = unsafe extern "C" fn(
+    *mut u8,
+    u64,
+    *mut u8,
+    u64,
+    u64,
+    *mut u8,
+    u64,
+    *const u64,
+    *const u64,
+    u32,
+    Option<GrowPieceFn>,
+    Option<ShrinkPieceFn>,
+    Option<GrowTableFn>,
+    Option<ShrinkTableFn>,
+    *mut c_void,
+) -> c_int;
+
+/// Backs the unit of the table: 0 once it is mapped where the table's and the slots'
+/// reservations have it, otherwise why not, as [`GrowPieceFn`] answers (see [`grow_table`]).
+type GrowTableFn = unsafe extern "C" fn(*mut c_void, u64) -> c_int;
+/// Drops the unit of the table, none of whose entries is in use; the last argument is 0 when
+/// only this process's views go.
+type ShrinkTableFn = unsafe extern "C" fn(*mut c_void, u64, c_int);
+
+/// Backs the piece at (offset, length) of the window: 0 once it is mapped where the window's
+/// reservation has that offset, otherwise why not (see [`grow_piece`]).
+type GrowPieceFn = unsafe extern "C" fn(*mut c_void, u64, u64) -> c_int;
+/// Drops the piece at offset, whose grant the guest has let go of; the last argument is 0 when
+/// only this process's view goes (the VM the piece was backed for has gone).
+type ShrinkPieceFn = unsafe extern "C" fn(*mut c_void, u64, c_int);
+
+/// What `grow_piece` answers, as the renderer's allocator reads it.
+const GROW_DONE: c_int = 0;
+const GROW_CAP_REACHED: c_int = 1;
+const GROW_COMMIT_REFUSED: c_int = 2;
+const GROW_FAILED: c_int = 3;
+
+/// The service's local API, which backs and drops the pieces of the window.
+fn service_api() -> crate::pipe::NamedPipeConnector {
+    crate::pipe::NamedPipeConnector {
+        name: crate::host_config::DEFAULT_PIPE_NAME.into(),
+    }
+}
+
+/// Asks the service to back the piece at `offset` and maps it into the window. Called by the
+/// renderer's allocator, on the thread of the allocation that needs it, with no lock of the
+/// allocator held.
+///
+/// # Safety
+/// `context` is the `RendererGraphicsMemory` handed over with this function.
+unsafe extern "C" fn grow_piece(context: *mut c_void, offset: u64, length: u64) -> c_int {
+    // SAFETY: as the caller promises; the views outlive every call (they are retired, never
+    // dropped, while the backend lives).
+    let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    let mut api = service_api();
+    let answer = dsa_host_core::host_api::HostApiClient::connect(
+        &mut api,
+        "dsa-gfx graphics memory",
+        std::time::Duration::from_secs(5),
+    )
+    .and_then(|mut client| client.grow_graphics_memory(offset, length));
+    let piece = match answer {
+        Ok(Ok(piece)) => piece,
+        Ok(Err(refusal)) => {
+            return if refusal.cap_reached {
+                GROW_CAP_REACHED
+            } else if refusal.commit_refused {
+                GROW_COMMIT_REFUSED
+            } else {
+                super::log::renderer_log(
+                    b'W',
+                    &format!(
+                        "graphics memory: the service did not back a piece: {}",
+                        refusal.detail
+                    ),
+                );
+                GROW_FAILED
+            };
+        }
+        Err(why) => {
+            super::log::renderer_log(
+                b'W',
+                &format!("graphics memory: the service could not be asked for a piece: {why}"),
+            );
+            return GROW_FAILED;
+        }
+    };
+    match views.map_piece(&piece.section_name, offset, length) {
+        Ok(_) => GROW_DONE,
+        Err(why) => {
+            super::log::renderer_log(
+                b'W',
+                &format!("graphics memory: a piece could not be mapped here: {why}"),
+            );
+            // SAFETY: as above.
+            unsafe { shrink_piece(context, offset, 1) };
+            GROW_FAILED
+        }
+    }
+}
+
+/// Unmaps the piece at `offset` from the window and, when `tell` is not 0, asks the service to
+/// drop it, which gives its pages and its commit back to the host. A window of a VM that has
+/// gone only unmaps: the service dropped its pieces with the VM, and the offset may be another
+/// piece's in the VM that runs now.
+///
+/// # Safety
+/// `context` is the `RendererGraphicsMemory` handed over with this function.
+unsafe extern "C" fn shrink_piece(context: *mut c_void, offset: u64, tell: c_int) {
+    // SAFETY: as the caller promises.
+    let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    views.unmap_piece(offset);
+    if tell == 0 {
+        return;
+    }
+    let mut api = service_api();
+    let told = dsa_host_core::host_api::HostApiClient::connect(
+        &mut api,
+        "dsa-gfx graphics memory",
+        std::time::Duration::from_secs(5),
+    )
+    .and_then(|mut client| client.shrink_graphics_memory(offset));
+    if let Err(why) = told {
+        super::log::renderer_log(
+            b'W',
+            &format!(
+                "graphics memory: the service was not told to drop the piece at {offset:#x}: \
+                 {why}; it goes with the VM"
+            ),
+        );
+    }
+}
+
+/// Asks the service to back the unit `unit` of the grants table and maps it into the table's
+/// and the slots' reservations. Called by the renderer's allocator when every entry is in use,
+/// with no lock of the allocator held.
+///
+/// # Safety
+/// `context` is the `RendererGraphicsMemory` handed over with this function.
+unsafe extern "C" fn grow_table(context: *mut c_void, unit: u64) -> c_int {
+    // SAFETY: as the caller promises; the views outlive every call.
+    let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    let mut api = service_api();
+    let answer = dsa_host_core::host_api::HostApiClient::connect(
+        &mut api,
+        "dsa-gfx graphics memory",
+        std::time::Duration::from_secs(5),
+    )
+    .and_then(|mut client| client.grow_graphics_table(unit));
+    let piece = match answer {
+        Ok(Ok(piece)) => piece,
+        Ok(Err(refusal)) => {
+            return if refusal.commit_refused {
+                GROW_COMMIT_REFUSED
+            } else {
+                super::log::renderer_log(
+                    b'W',
+                    &format!(
+                        "graphics memory: the service did not back a unit of the grants table: \
+                         {}",
+                        refusal.detail
+                    ),
+                );
+                GROW_FAILED
+            };
+        }
+        Err(why) => {
+            super::log::renderer_log(
+                b'W',
+                &format!(
+                    "graphics memory: the service could not be asked for a unit of the grants \
+                     table: {why}"
+                ),
+            );
+            return GROW_FAILED;
+        }
+    };
+    match views.map_table_unit(&piece.section_name, unit) {
+        Ok(()) => GROW_DONE,
+        Err(why) => {
+            super::log::renderer_log(
+                b'W',
+                &format!(
+                    "graphics memory: a unit of the grants table could not be mapped here: {why}"
+                ),
+            );
+            // SAFETY: as above.
+            unsafe { shrink_table(context, unit, 1) };
+            GROW_FAILED
+        }
+    }
+}
+
+/// Unmaps the unit `unit` of the grants table here and, when `tell` is not 0, asks the service
+/// to drop it, which gives its pages and its commit back to the host.
+///
+/// # Safety
+/// `context` is the `RendererGraphicsMemory` handed over with this function.
+unsafe extern "C" fn shrink_table(context: *mut c_void, unit: u64, tell: c_int) {
+    // SAFETY: as the caller promises.
+    let views = unsafe { &*(context as *const crate::graphics_region::RendererGraphicsMemory) };
+    views.unmap_table_unit(unit);
+    if tell == 0 {
+        return;
+    }
+    let mut api = service_api();
+    let told = dsa_host_core::host_api::HostApiClient::connect(
+        &mut api,
+        "dsa-gfx graphics memory",
+        std::time::Duration::from_secs(5),
+    )
+    .and_then(|mut client| client.shrink_graphics_table(unit));
+    if let Err(why) = told {
+        super::log::renderer_log(
+            b'W',
+            &format!(
+                "graphics memory: the service was not told to drop unit {unit} of the grants \
+                 table: {why}; it goes with the VM"
+            ),
+        );
+    }
+}
 
 /// What the renderer holds of the graphics memory the VM shares.
 #[derive(Default)]
 struct SharedGraphics {
-    views: Option<crate::graphics_region::RendererGraphicsMemory>,
+    views: Option<Arc<crate::graphics_region::RendererGraphicsMemory>>,
     region_id: Option<u64>,
-    /// Views of the boots before, kept mapped (see `share_graphics_memory`).
-    retired: Vec<crate::graphics_region::RendererGraphicsMemory>,
+    /// Views of the boots before, kept (see `share_graphics_memory`).
+    retired: Vec<Arc<crate::graphics_region::RendererGraphicsMemory>>,
     /// The last reason it is not shared, said once until it changes.
     said: Option<String>,
 }
@@ -617,7 +842,7 @@ impl NativeBackend {
                 Self::get_symbol(handle, b"dsa_gfx_device_generation\0").ok();
             let fn_device_losses = Self::get_symbol(handle, b"dsa_gfx_device_losses\0").ok();
             let fn_set_shared_graphics_memory: Option<SetSharedGraphicsMemoryFn> =
-                Self::get_symbol(handle, b"dsa_gfx_set_shared_graphics_memory\0").ok();
+                Self::get_symbol(handle, b"dsa_gfx_set_shared_graphics_memory3\0").ok();
 
             // Before the start, so what the start says reaches the log too.
             let set_log: Option<unsafe extern "C" fn(Option<LogFn>, *mut c_void)> =
@@ -718,16 +943,55 @@ impl NativeBackend {
                 return;
             }
         };
-        use dsa_host_core::video_slots::SharedRegion;
+        let views = Arc::new(views);
         let region_id = views.region_id();
-        // SAFETY: both views stay mapped while `shared` holds them, and they are handed over
-        // again (or taken back) before they go.
+        // The pieces the service backs now, and the units of the table: those a renderer before
+        // this one granted, which this one takes back as the guest lets go of them.
+        let mut api = service_api();
+        let list = dsa_host_core::host_api::HostApiClient::connect(
+            &mut api,
+            "dsa-gfx graphics memory",
+            std::time::Duration::from_secs(5),
+        )
+        .and_then(|mut client| client.list_graphics_memory())
+        .unwrap_or_default();
+        // The units past the first are mapped here as they are there; one that cannot be
+        // mapped ends the table before it, and the allocator lets go of the ones after.
+        let mut table_units = 1;
+        for unit in &list.table_units {
+            if unit.offset != table_units
+                || views
+                    .map_table_unit(&unit.section_name, unit.offset)
+                    .is_err()
+            {
+                break;
+            }
+            table_units += 1;
+        }
+        let offsets: Vec<u64> = list.pieces.iter().map(|piece| piece.offset).collect();
+        let lengths: Vec<u64> = list.pieces.iter().map(|piece| piece.length).collect();
+        let (window, window_len) = views.window();
+        let (table, table_len) = views.table();
+        let (slots, slots_len) = views.slots();
+        // SAFETY: the views stay while `shared` holds them (retired, never dropped), and the
+        // callbacks take them as their context.
         let code = unsafe {
             set(
-                views.data.as_ptr(),
-                views.data.len() as u64,
-                views.grants.as_ptr(),
-                views.grants.len() as u64,
+                table,
+                table_len,
+                slots,
+                slots_len,
+                table_units,
+                window,
+                window_len,
+                offsets.as_ptr(),
+                lengths.as_ptr(),
+                offsets.len() as u32,
+                Some(grow_piece),
+                Some(shrink_piece),
+                Some(grow_table),
+                Some(shrink_table),
+                Arc::as_ptr(&views) as *mut c_void,
             )
         };
         if code != 0 {
@@ -744,15 +1008,18 @@ impl NativeBackend {
         super::log::renderer_log(
             b'W',
             &format!(
-                "graphics memory: {} MiB shared with the guest; host-visible memory goes there \
-                 where the driver takes it, and is copied through the stream elsewhere",
-                views.data.len() >> 20
+                "graphics memory: a window of {} MiB shared with the guest, backed piece by \
+                 piece as apps allocate; host-visible memory goes there where the driver takes \
+                 it, and is copied through the stream elsewhere",
+                window_len >> 20
             ),
         );
         shared.said = None;
         shared.region_id = region_id;
-        // The views handed over before stay mapped: Vulkan memory the renderer imported from
-        // them may outlive the boot by the moment its guest process takes to be cleaned up.
+        // The views handed over before stay: Vulkan memory the renderer imported from them may
+        // outlive the boot by the moment its guest process takes to be cleaned up. Their pieces
+        // went with the VM's device; what a retired window still maps is let go of as the
+        // renderer's allocator drops it.
         if let Some(old) = shared.views.replace(views) {
             shared.retired.push(old);
         }

@@ -92,31 +92,50 @@ class HostPatchTests(unittest.TestCase):
 
 
 class BackendTests(unittest.TestCase):
-    def test_pr7_the_embedder_hands_the_renderer_the_region(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory", read(HERE / "host" / "dsa_gfx_backend.h"))
+    def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
+        self.assertIn("dsa_gfx_set_shared_graphics_memory3", read(HERE / "host" / "dsa_gfx_backend.h"))
         shared = read(SHARED)
-        self.assertIn("memory.attach(data, data_length, grants, grants_length, scrub, nullptr, commit, nullptr,", shared)
-        # Freed pages are zeroed for the next app, then given back.
-        scrub = shared[shared.index("void scrub("):]
-        self.assertLess(scrub.index("std::memset(at, 0, length);"), scrub.index("DiscardVirtualMemory("))
+        self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
+        self.assertIn("grow_table, shrink_table, context, &failure)", shared)
+        # No scrub and no high-water mark: a new grant always gets new memory.
+        self.assertNotIn("DiscardVirtualMemory", shared)
+        self.assertNotIn("MEM_COMMIT", shared)
         self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE / "host" / "CMakeLists.txt"))
 
-    def test_pr7_the_sections_only_reserve_and_a_grant_is_committed_before_its_key(self):
-        # The service makes both graphics sections reserved, never committed whole.
-        region = read(HERE.parent / "host" / "platform" / "windows" / "src" / "graphics_region.rs")
-        self.assertIn("PAGE_READWRITE | SEC_RESERVE", region)
-        self.assertNotIn("SEC_COMMIT", region)
-        # The renderer commits in its own view, and a refusal is said once.
-        shared = read(SHARED)
-        commit = shared[shared.index("bool commit("):]
-        self.assertIn("VirtualAlloc(at, static_cast<SIZE_T>(length), MEM_COMMIT, PAGE_READWRITE)", commit)
-        self.assertIn("s_commit_failure_said.exchange(true)", commit)
-        # The allocator commits the granules before the key that makes the grant visible.
+    def test_pr7_a_grant_is_backed_before_its_key_and_dropped_after_the_guest_lets_go(self):
+        windows = HERE.parent / "host" / "platform" / "windows" / "src"
+        # Each piece is a section committed whole, so dropping it gives the commit back.
+        region = read(windows / "graphics_region.rs")
+        self.assertIn("PAGE_READWRITE | SEC_COMMIT", region)
+        self.assertNotIn("SEC_RESERVE", region)
+        device = read(windows / "graphics_device.rs")
+        self.assertIn("create_section_backed_mmio_range", device)
+        self.assertIn("destroy_section_backed_mmio_range", device)
+        # The allocator backs the piece before the key that makes the grant visible.
         header = read(HEADER)
-        allocate = header[header.index("std::optional<GraphicsGrant> allocateLocked("):]
-        self.assertLess(allocate.index("commitLocked(start, count)"),
-                        allocate.index("sharedStore(at + kGrantKeyAt, key);"))
+        allocate = header[header.index("std::optional<GraphicsGrant> allocate("):]
+        self.assertLess(allocate.index("grow(context, offset, length)"),
+                        allocate.index("return finishLocked(slot, offset, length, owner, why);"))
+        finish = header[header.index("std::optional<GraphicsGrant> finishLocked("):]
+        self.assertLess(finish.index("sharedStore(at + kGrantLengthAt, length);"),
+                        finish.index("sharedStore(at + kGrantKeyAt, key);"))
         self.assertIn("GrantRefusal::CommitFailed", allocate)
+        self.assertIn("GrantRefusal::CapReached", allocate)
+        # The table grows by a unit, backed before any of its entries is written, only when every
+        # entry is in use, and its last units go back once none of their entries is.
+        self.assertIn("} else if (mFreeCount == 0) {", allocate)
+        self.assertLess(allocate.index("refusal = growTable(unit);"),
+                        allocate.index("return finishLocked(slot, offset, length, owner, why);"))
+        grow_table = header[header.index("GrantRefusal growTable(uint64_t unit) {"):]
+        self.assertLess(grow_table.index("grow(context, unit)"), grow_table.index("addUnitLocked(unit);"))
+        shrink_table = header[header.index("void shrinkTable() {"):]
+        self.assertIn("while (mUnits > 1 && mUnitUsed[mUnits - 1] == 0) {", shrink_table)
+        self.assertLess(shrink_table.index("sharedStore(mGrants + kGrantsSlotsAt, tableSlots(mUnits));"),
+                        shrink_table.index("shrink(context, unit, 1);"))
+        self.assertIn("table_unit_section_name", read(windows / "graphics_device.rs"))
+        # A piece goes back only once the guest's slot says it let go.
+        reclaim = header[header.index("uint64_t reclaim() {"):]
+        self.assertIn("!grant.live && !guestHoldsLocked(grant.slot, grant.seq)", reclaim)
         # Its own one-time log line in the Vulkan path, apart from the other reasons.
         self.assertIn("dsaSayCopied(10 + static_cast<int>(why), dsa::grantRefusalText(why));",
                       added(HOST_PATCH, "host/vulkan/VkDecoderGlobalState.cpp"))
