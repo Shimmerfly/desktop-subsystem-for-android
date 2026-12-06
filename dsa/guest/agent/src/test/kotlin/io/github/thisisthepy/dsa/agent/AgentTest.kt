@@ -1383,12 +1383,20 @@ class AgentTest {
         assertTrue(taskUpdates().last { it.taskId == 2 }.belowTitleBar)
     }
 
-    /** The host's lists: the apps that start below the title bar, and those that draw in it. */
-    private fun captionLists(below: List<String> = emptyList(), drawIn: List<String> = emptyList()) = Envelope.newBuilder()
+    /**
+     * The host's lists: the apps that start below the title bar, those that draw in it with the
+     * contract forced, and those given the desktop caption insets.
+     */
+    private fun captionLists(
+        below: List<String> = emptyList(),
+        drawIn: List<String> = emptyList(),
+        desktop: List<String> = emptyList(),
+    ) = Envelope.newBuilder()
         .setCaptionCompat(
             io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
                 .addAllBelowTitleBar(below)
-                .addAllTitleBarContract(drawIn),
+                .addAllTitleBarContract(drawIn)
+                .addAllDesktopCaption(desktop),
         )
         .build().toByteArray()
 
@@ -1502,6 +1510,123 @@ class AgentTest {
         assertTrue(actions.captionInsets[chrome].second != null)
         assertEquals(2, actions.captionBoundingRects[chrome].size)
         assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+    }
+
+    @Test
+    fun fr22_chrome_gets_the_desktop_caption_insets_and_draws_its_own_title_bar() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val service = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility()
+        var exclusionChanged: ((List<TaskBounds>) -> Unit)? = null
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            editor = { editor },
+            inputMethods = { hostInputMethodSelected++ },
+            accessibility = service,
+            clock = { scheduler.now },
+            gestureExclusion = { onChange ->
+                exclusionChanged = onChange
+                true
+            },
+        ).start()
+        scheduler.runDue()
+        // The host names Chrome as an app that draws in the title bar by the contract itself.
+        daemon.deliver(captionLists(desktop = listOf("com.android.chrome")))
+        scheduler.runDue()
+        val chromeTask = appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
+        val notes = appTask(2, packageName = "com.example.notes", densityDpi = 262)
+        tasks.change(listOf(chromeTask, notes))
+        scheduler.runDue()
+        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        fun lastInset(taskId: Int) = actions.captionInsets.indexOfLast { it.first == taskId }
+
+        // Before its window says anything, Chrome's task has the expected band as a caption bar
+        // inset alone: no status bar inset, as on Android's own desktop windows. The other app
+        // keeps the band as a status bar inset too.
+        val expected = lastInset(1)
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[expected].second)
+        assertFalse(actions.captionStatusBar[expected])
+        assertTrue(actions.captionStatusBar[lastInset(2)])
+        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+
+        // The window says how high its title bar is and how far its icon and buttons reach: the
+        // caption bar inset carries them as its bounding rectangles before Chrome asks for
+        // anything, so Chrome finds the room between them that it draws its tab strip in.
+        daemon.deliver(titleBar(1, 58, 70, 200))
+        scheduler.runDue()
+        val width = at.right - at.left
+        val given = lastInset(1)
+        assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[given].second)
+        assertEquals(listOf(TaskBounds(0, 0, 70, 58), TaskBounds(width - 200, 0, width, 58)), actions.captionBoundingRects[given])
+        assertFalse(actions.captionStatusBar[given])
+        assertFalse(actions.captionOpaque[given])
+
+        // Chrome asks for the transparent caption and marks its tab strip's controls as it does
+        // on Android's own desktop windows. It is then like any app that asks: the host is told
+        // its own controls, the insets stay the same, and no accessibility node is read.
+        val givenBefore = actions.captionInsets.size
+        tasks.change(listOf(chromeTask.copy(transparentCaption = true), notes))
+        exclusionChanged!!.invoke(listOf(TaskBounds(at.left + 80, at.top, at.left + 400, at.top + 58)))
+        scheduler.runDue()
+        val chrome = taskUpdates().last { it.taskId == 1 }
+        assertTrue(chrome.transparentCaption)
+        assertFalse(chrome.belowTitleBar)
+        assertEquals(
+            listOf(listOf(80, 0, 400, 58)),
+            chrome.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) },
+        )
+        assertTrue(actions.captionInsets.drop(givenBefore).none { it.first == 1 })
+        assertFalse("no node is read for an app that marks its own controls", service.on)
+        assertEquals(0, service.reads)
+    }
+
+    @Test
+    fun fr22_the_forced_contract_and_below_the_title_bar_win_over_the_desktop_caption_insets() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        started()
+        daemon.deliver(
+            captionLists(
+                below = listOf("com.chrome.beta"),
+                drawIn = listOf("com.chrome.dev"),
+                desktop = listOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev"),
+            ),
+        )
+        scheduler.runDue()
+        tasks.change(
+            listOf(
+                appTask(1, packageName = "com.chrome.beta", densityDpi = 262),
+                appTask(2, packageName = "com.chrome.dev", densityDpi = 262),
+            ),
+        )
+        scheduler.runDue()
+        // Below the title bar: the consumed caption inset of an app that starts below the band.
+        assertTrue(taskUpdates().last { it.taskId == 1 }.belowTitleBar)
+        assertTrue(actions.captionOpaque[actions.captionInsets.indexOfLast { it.first == 1 }])
+        // Forced: no inset at all.
+        assertTrue(actions.captionInsets.none { it.first == 2 && it.second != null })
+        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+    }
+
+    @Test
+    fun fr22_the_desktop_caption_insets_are_settled_when_a_task_starts() {
+        actions.statusBarHeights = mapOf(262 to 58)
+        val first = appTask(1, packageName = "com.android.chrome", densityDpi = 262)
+        tasks.running = listOf(first)
+        started()
+        scheduler.runDue()
+        assertTrue(actions.captionStatusBar[actions.captionInsets.indexOfLast { it.first == 1 }])
+
+        // Named while Chrome is open: its task keeps the insets it started with.
+        daemon.deliver(captionLists(desktop = listOf("com.android.chrome")))
+        scheduler.runDue()
+        tasks.change(listOf(first.copy(label = "Chrome, another page")))
+        scheduler.runDue()
+        assertTrue(actions.captionStatusBar[actions.captionInsets.indexOfLast { it.first == 1 }])
+
+        // Its next task gets the desktop caption insets.
+        tasks.change(listOf(appTask(2, packageName = "com.android.chrome", densityDpi = 262)))
+        scheduler.runDue()
+        assertFalse(actions.captionStatusBar[actions.captionInsets.indexOfLast { it.first == 2 }])
     }
 
     /** The display's frames, which come only when the test says. */

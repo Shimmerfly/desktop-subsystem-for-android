@@ -59,7 +59,13 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   band, and is reported as drawing its own title bar, with its controls in the band read from
   its accessibility nodes (the agent's accessibility service is on while such a task is open).
   The band is read again at the next display frame after a content or windows event of the
-  task's window, a move of its band, or the service binding, and not otherwise.
+  task's window, a move of its band, or the service binding, and not otherwise. Its
+  `desktop_caption` names the apps that draw in the title bar by Android's desktop caption
+  contract themselves (Chrome by default): a task of one of them, settled when it starts, gets
+  the insets Android's own desktop windows give, a caption bar inset whose bounding rectangles
+  are the host's icon cell and caption buttons and no status bar inset, so the app finds room
+  in the title bar, asks for the transparent caption itself and marks its own controls; no
+  nodes are read for it.
   Its `keep_focus` names
   the apps the user set to keep game focus: the agent gives them to the framework (the window
   manager's `dsa-keep-focus` command), which then does not tell such an app that it lost the

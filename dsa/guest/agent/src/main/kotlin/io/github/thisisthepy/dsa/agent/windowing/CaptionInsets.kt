@@ -49,6 +49,20 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
  * title bar. Its bounding rectangles cannot go either: they reach an app only with a caption bar
  * source. The band's place is still known ([bandOf]), so its controls can be found there.
  *
+ * A task whose app draws in the title bar by Android's desktop caption contract itself
+ * ([update]'s `desktop`, the host's desktop caption list: Chrome) gets the insets Android's own
+ * desktop windows give a freeform task: a caption bar source over the band as wide as the task,
+ * carrying the icon's cell and the caption buttons as its bounding rectangles whether or not the
+ * app has asked for a transparent caption yet, and no status bar source, which a freeform window
+ * there never has. Such an app decides from these insets alone whether it is in a desktop
+ * window: Chrome counts a status bar inset as one more rectangle over the caption bar, and a
+ * caption bar without bounding rectangles as having no free part, so with the band every other
+ * task gets it never finds room in the title bar. Given these, it asks for the transparent
+ * caption itself and marks its controls, and is then an app that draws its own title bar like
+ * any other ([controls]); the insets stay the same, so it keeps finding room. Before the host
+ * says how wide its icon and buttons are, the expected band carries no bounding rectangles, so
+ * such an app waits for the host's band before it moves up.
+ *
  * The host can only say how high the band is once it has opened the task's window, which is
  * after the task's app has started and laid out its first screen. Many apps read their status
  * bar inset when a screen is created and never again (YouTube's home screen, for one), so a
@@ -78,10 +92,15 @@ class CaptionInsets(
     private data class Band(val height: Int, val startWidth: Int, val endWidth: Int)
 
     /**
-     * What a task was last given: the inset's frame, its bounding rectangles, and whether the
-     * app starts below the band.
+     * What a task was last given: the inset's frame, its bounding rectangles, whether the app
+     * starts below the band, and whether the band is a status bar inset too.
      */
-    private data class Given(val frame: TaskBounds, val boundingRects: List<TaskBounds>, val opaque: Boolean = false)
+    private data class Given(
+        val frame: TaskBounds,
+        val boundingRects: List<TaskBounds>,
+        val opaque: Boolean = false,
+        val statusBar: Boolean = true,
+    )
 
     private val bands = HashMap<Int, Band>()
 
@@ -102,6 +121,9 @@ class CaptionInsets(
 
     /** The tasks whose apps have the title bar contract forced, which get no inset. */
     private val forced = HashSet<Int>()
+
+    /** The tasks given the caption bar insets of Android's own desktop windows. */
+    private val desktop = HashSet<Int>()
 
     /** What each task was last given; null once its inset was removed. */
     private val applied = HashMap<Int, Given?>()
@@ -139,6 +161,11 @@ class CaptionInsets(
      * [forced] holds the tasks whose apps have the title bar contract forced: they are given no
      * inset, and one given before (an expected band, while the task's app was not known yet)
      * is taken away, so the app's top bar starts at the window's top edge under the band.
+     *
+     * [desktop] holds the tasks whose apps draw in the title bar by the desktop caption contract
+     * themselves: they get the caption bar inset of Android's own desktop windows, with the
+     * icon's cell and the caption buttons as its bounding rectangles and no status bar inset.
+     * [opaque] and [forced] win over it.
      */
     fun update(
         bounds: Map<Int, TaskBounds>,
@@ -146,6 +173,7 @@ class CaptionInsets(
         awaiting: Map<Int, Int> = emptyMap(),
         opaque: Set<Int> = emptySet(),
         forced: Set<Int> = emptySet(),
+        desktop: Set<Int> = emptySet(),
     ) {
         bands.keys.retainAll(bounds.keys)
         expected.keys.retainAll(bounds.keys)
@@ -157,6 +185,8 @@ class CaptionInsets(
         below.addAll(opaque intersect bounds.keys)
         this.forced.clear()
         this.forced.addAll(forced intersect bounds.keys)
+        this.desktop.clear()
+        this.desktop.addAll(desktop intersect bounds.keys)
         for (taskId in bounds.keys) {
             val density = awaiting[taskId]
             // Back in a window: the 0 of its full screen goes, until the host speaks again.
@@ -217,6 +247,7 @@ class CaptionInsets(
             band == null || band.height <= 0 -> null
             taskId in below -> opaqueBand(bounds, band.height)
             taskId in forced -> null
+            taskId in desktop -> given(bounds, band, appDrawn = true).copy(statusBar = false)
             else -> given(bounds, band, taskId in drawing)
         }
         if (taskId in applied && applied[taskId] == given) return
@@ -224,7 +255,9 @@ class CaptionInsets(
             applied[taskId] = null
             return
         }
-        if (actions.setCaptionInset(taskId, given?.frame, given?.boundingRects.orEmpty(), given?.opaque == true)) {
+        val frame = given?.frame
+        val rects = given?.boundingRects.orEmpty()
+        if (actions.setCaptionInset(taskId, frame, rects, given?.opaque == true, given?.statusBar ?: true)) {
             applied[taskId] = given
         } else if (!warned) {
             warned = true

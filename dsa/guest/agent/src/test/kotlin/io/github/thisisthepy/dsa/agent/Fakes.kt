@@ -337,15 +337,20 @@ class FakeActions : TaskActions {
     /** Whether each of [captionInsets] was for an app that starts below the title bar. */
     val captionOpaque = mutableListOf<Boolean>()
 
+    /** Whether each of [captionInsets] was a status bar inset too. */
+    val captionStatusBar = mutableListOf<Boolean>()
+
     override fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds>,
         opaque: Boolean,
+        statusBar: Boolean,
     ): Boolean {
         captionInsets += taskId to frame
         captionBoundingRects += boundingRects
         captionOpaque += opaque
+        captionStatusBar += statusBar
         return insetsTaken
     }
 

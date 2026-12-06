@@ -358,12 +358,18 @@ class AndroidTaskActions(
      * inset of 0, and the decor paints the app's status bar colour, or its window background,
      * in the band. DecorView does not do so for a window that asks for a transparent caption
      * bar background, which keeps its caption inset.
+     *
+     * Without [statusBar] the task gets only the caption bar source, as the framework's own
+     * desktop windowing gives every freeform task (WindowDecoration.relayout adds a caption bar
+     * source and no status bar one), with [boundingRects] on it; a status bar source given
+     * before is taken away.
      */
     override fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds>,
         opaque: Boolean,
+        statusBar: Boolean,
     ): Boolean = try {
         val token = taskToken(taskId)
         if (token == null) {
@@ -374,9 +380,10 @@ class AndroidTaskActions(
             val transaction = transactionClass.getConstructor().newInstance()
             val types = listOf(WindowInsets.Type.statusBars(), WindowInsets.Type.captionBar())
             for ((index, type) in types.withIndex()) {
-                // A task below the title bar has no status bar inset; one it was given while
-                // it was still expected under the unified title bar is taken away.
-                if (frame == null || (opaque && type == WindowInsets.Type.statusBars())) {
+                // A task below the title bar, or given the desktop caption insets, has no status
+                // bar inset; one it was given while it was still expected under the unified
+                // title bar is taken away.
+                if (frame == null || ((opaque || !statusBar) && type == WindowInsets.Type.statusBars())) {
                     transactionClass.getMethod(
                         "removeInsetsSource",
                         tokenClass,

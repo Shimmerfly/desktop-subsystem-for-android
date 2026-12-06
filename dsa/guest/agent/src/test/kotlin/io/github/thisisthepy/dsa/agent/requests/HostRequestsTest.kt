@@ -235,6 +235,28 @@ class HostRequestsTest {
     }
 
     @Test
+    fun fr22_the_apps_given_the_desktop_caption_insets_are_handed_back() {
+        val frame = { packages: List<String> ->
+            Envelope.newBuilder()
+                .setCaptionCompat(
+                    io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
+                        .addTitleBarContract("org.mozilla.firefox")
+                        .addAllDesktopCaption(packages),
+                )
+                .build().toByteArray()
+        }
+        assertEquals(
+            RequestResult.CaptionCompat(emptySet(), emptySet(), setOf("org.mozilla.firefox"), setOf("com.android.chrome")),
+            requests.handle(frame(listOf("com.android.chrome", "", "com.android.chrome"))),
+        )
+        // The user turned it off for Chrome: an empty list is a list too.
+        assertEquals(
+            RequestResult.CaptionCompat(emptySet(), emptySet(), setOf("org.mozilla.firefox"), emptySet()),
+            requests.handle(frame(emptyList())),
+        )
+    }
+
+    @Test
     fun fr22_the_reach_of_a_windows_icon_and_buttons_is_handed_back_with_its_height() {
         reported += 3
         val frame = Envelope.newBuilder()

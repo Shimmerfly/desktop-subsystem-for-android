@@ -2,6 +2,10 @@ package io.github.thisisthepy.dsa.agent.windowing
 
 /**
  * Which tasks draw in the title bar of their host window as if their app had asked for it.
+ * The agent keeps one of these for the apps the host forces the contract on, and one for the
+ * apps the host names as drawing there by the contract themselves once their tasks get the
+ * caption bar insets of Android's own desktop windows ([CaptionInsets.update]'s `desktop`):
+ * both are settled the same way, when a task is first seen.
  *
  * On Android's own desktop windows an app puts its controls in the title bar row, as a desktop
  * browser puts its tabs there, by asking for a transparent caption bar background

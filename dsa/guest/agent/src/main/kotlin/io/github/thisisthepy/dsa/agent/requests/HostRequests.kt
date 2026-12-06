@@ -94,12 +94,16 @@ interface TaskActions {
      * With [opaque] the task's app starts below the band instead: the task gets no status bar
      * inset, and the caption bar inset is one the framework consumes for the app, which then
      * has no top inset to handle.
+     *
+     * Without [statusBar] the task gets the caption bar inset alone, as a freeform task on
+     * Android's own desktop windows does: no status bar inset.
      */
     fun setCaptionInset(
         taskId: Int,
         frame: TaskBounds?,
         boundingRects: List<TaskBounds> = emptyList(),
         opaque: Boolean = false,
+        statusBar: Boolean = true,
     ): Boolean
 
     /**
@@ -289,13 +293,16 @@ sealed interface RequestResult {
     /**
      * The apps whose tasks start below the title bar, as the host's user chose for each, the
      * apps that keep their focus while another app's window has it ([keepFocus], "keep game
-     * focus"), and the apps whose tasks draw in the title bar as if they had asked for a
-     * transparent caption bar background ([titleBarContract]).
+     * focus"), the apps whose tasks draw in the title bar as if they had asked for a
+     * transparent caption bar background ([titleBarContract]), and the apps whose tasks get the
+     * caption bar insets of Android's own desktop windows, because they draw in the title bar by
+     * that contract themselves once they have them ([desktopCaption]).
      */
     data class CaptionCompat(
         val belowTitleBar: Set<String>,
         val keepFocus: Set<String> = emptySet(),
         val titleBarContract: Set<String> = emptySet(),
+        val desktopCaption: Set<String> = emptySet(),
     ) : RequestResult
 
     /** A resize or density for a task the host was never told about. */
@@ -354,6 +361,7 @@ class HostRequests(
                 envelope.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
                 envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
+                envelope.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
             )
             Envelope.BodyCase.SET_TASK_CAPTION -> caption(
                 envelope.setTaskCaption.taskId,

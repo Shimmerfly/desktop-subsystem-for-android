@@ -562,6 +562,9 @@ class Agent(
     private val captions = CaptionInsets(actions, log)
     private val belowTitleBar = BelowTitleBar()
     private val titleBarContract = TitleBarContract()
+
+    /** The tasks whose apps draw in the title bar by the desktop caption contract themselves. */
+    private val desktopCaption = TitleBarContract()
     private val forcedDensity = ForcedDensity(actions, log)
     private val keepFocus = KeepFocus(actions, log)
 
@@ -1194,10 +1197,12 @@ class Agent(
             is RequestResult.CaptionCompat -> {
                 log.info(
                     "${result.belowTitleBar.size} apps start below the title bar, " +
-                        "${result.titleBarContract.size} draw in it",
+                        "${result.titleBarContract.size} draw in it with the contract forced, " +
+                        "${result.desktopCaption.size} by it themselves",
                 )
                 belowTitleBar.hostSays(result.belowTitleBar)
                 titleBarContract.hostSays(result.titleBarContract)
+                desktopCaption.hostSays(result.desktopCaption)
                 keepFocus.hostSays(result.keepFocus)
             }
             is RequestResult.SizeRefused -> log.warn("did not resize task ${result.taskId}: ${result.reason}")
@@ -1575,6 +1580,10 @@ class Agent(
         val contract = titleBarContract.tasks(taskPackages) - below
         val forced = running.filter { it.taskId in contract && !it.transparentCaption }.map { it.taskId }.toSet()
         forcedTasks = forced
+        // An app that draws in the title bar by the contract itself gets the insets of
+        // Android's own desktop windows, and is then like any app that asks for the transparent
+        // caption: its own controls, no nodes read. A forced or below title bar choice wins.
+        val desktop = desktopCaption.tasks(taskPackages) - below - contract
         captionNodes.keys.retainAll(forced)
         forcedDensity.running(running.map { it.taskId }.toSet())
         val forcedDensityAvailable = forcedDensity.available
@@ -1609,6 +1618,7 @@ class Agent(
             awaiting = titled.associate { it.taskId to it.densityDpi },
             opaque = below,
             forced = forced,
+            desktop = desktop,
         )
         // The bands of the forced tasks are read for their controls while they have one.
         accessibilityExport.captions(
