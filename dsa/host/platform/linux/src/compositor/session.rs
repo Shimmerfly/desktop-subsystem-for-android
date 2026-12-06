@@ -1250,6 +1250,19 @@ impl Main {
                     self.clipboard.copied(clip);
                 }
             }
+            Event::Outputs(scales) => {
+                // The title bar band a window shows on each output, by its density.
+                let bands: Vec<_> = scales
+                    .into_iter()
+                    .map(|scale| {
+                        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
+                        (dpi, super::toplevel::caption_band_at(dpi))
+                    })
+                    .collect();
+                self.windows.set_caption_geometry(bands);
+                let requests = self.windows.reconfigures(now);
+                self.requests(requests);
+            }
             Event::DragOut { mut out, serial } => {
                 let Some(task_id) = self.resets.task_of(out.task_id) else {
                     return;

@@ -1648,6 +1648,7 @@ impl Compositor {
             stop: manager_stop.clone(),
             look,
             covers: hosts::ManagerWake::covers(&events_tx),
+            monitors: hosts::ManagerWake::monitors(&events_tx),
             accept_again: accept_again.clone(),
             idle: Arc::clone(&idle),
             device,

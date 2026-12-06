@@ -349,6 +349,18 @@ const TASK_EX_STYLE: WINDOW_EX_STYLE = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWIND
 /// The resource ID of the program's icon, which the windows show.
 const ICON_ID: usize = 1;
 
+/// The title bar band a task window shows on a monitor of `dpi` (96 is 100%), in its pixels:
+/// the band a window there reports when it opens ([`super::caption::Caption::report_height`]),
+/// which the window manager tells the guest for each monitor before any window opens on it.
+pub fn caption_band_at(dpi: u32) -> dsa_host_core::compositor::caption::CaptionBand {
+    let dpi = dpi.max(96);
+    let height = super::caption::title_bar_height(TASK_STYLE, TASK_EX_STYLE, dpi);
+    dsa_host_core::compositor::caption::CaptionBand {
+        height,
+        ..dsa_host_core::compositor::caption::CaptionLayout::new(0, height, dpi, 0).band()
+    }
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16()
         .filter(|unit| *unit != 0)

@@ -104,6 +104,9 @@ pub enum Event {
         out: dsa_host_core::drag::DragOut,
         serial: u32,
     },
+    /// The outputs came, went or changed their scale: the scale of each now, so the guest is
+    /// told the title bar band a window shows at each.
+    Outputs(Vec<u32>),
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -484,8 +487,15 @@ impl State {
         }
     }
 
-    /// Records the main output's DPI for the service.
+    /// Records the main output's DPI for the service, and tells the session the scale of each
+    /// output, for the title bar band at each.
     fn record_density(&mut self) {
+        let scales: Vec<u32> = self
+            .outputs
+            .values()
+            .map(|(scale, _)| (*scale).max(1) as u32)
+            .collect();
+        self.events.send(Event::Outputs(scales));
         let outputs: Vec<(u32, i32)> = self
             .outputs
             .iter()

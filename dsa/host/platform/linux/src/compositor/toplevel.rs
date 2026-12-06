@@ -207,10 +207,7 @@ impl Toplevel {
         let band = if height == 0 {
             CaptionBand::default()
         } else {
-            CaptionBand {
-                height,
-                ..CaptionLayout::new(0, height, self.dpi(), 0).band()
-            }
+            caption_band_at(self.dpi())
         };
         if self.caption_told == Some(band) {
             return None;
@@ -279,6 +276,17 @@ impl Toplevel {
         let mut views = vec![self.shown];
         views.extend(self.proposed);
         window_size_of(frame, self.frame_scale, &views)
+    }
+}
+
+/// The title bar band a window with a title bar shows on an output of `dpi` (96 is scale 1), in
+/// its pixels: what [`Toplevel::caption_change`] reports for a window there, which the session
+/// tells the guest for each output before any window opens on it.
+pub fn caption_band_at(dpi: u32) -> CaptionBand {
+    let height = scaled(CAPTION_AT_100, dpi);
+    CaptionBand {
+        height,
+        ..CaptionLayout::new(0, height, dpi, 0).band()
     }
 }
 
