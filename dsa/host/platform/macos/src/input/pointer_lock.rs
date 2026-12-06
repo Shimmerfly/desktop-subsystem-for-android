@@ -20,15 +20,27 @@
 //! from the window's events (subtype `NSEventSubtypeTouch`). While the HID manager has matched
 //! no mouse, the window's deltas are the motion; if it cannot be opened at all, that is logged
 //! and they stay the motion for the lock.
+//!
+//! Reading a mouse needs the user's Input Monitoring permission. Without it, opening a mouse
+//! (`IOHIDDeviceOpen`, which `IOHIDManagerOpen` does for each) asks the user itself and waits
+//! for the answer, which on the main thread would stop every window, and once the user said no
+//! it fails with `kIOReturnNotPermitted`. So the lock checks first (`IOHIDCheckAccess`, which
+//! asks nothing) and opens the mice only when it is granted. The first lock that finds it not
+//! yet asked asks once (`IOHIDRequestAccess`) on a queue of the system's, says so in one log
+//! line, and uses the window's event deltas meanwhile; the answer comes back to the main queue
+//! and, granted, opens the mice for the lock still held, so the raw counts start then. Refused,
+//! the event deltas stay, with one log line. Each later lock checks again, so a grant made in
+//! System Settings since is used from the next lock on: macOS sends no event when it changes
+//! there.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
-use super::pointer::HidMotion;
+use super::pointer::{raw_motion_start, HidMotion, InputMonitoring, RawMotionStart};
 use crate::objc::{class, ns_string, CGPoint, CGRect};
 
 type CFTypeRef = *const c_void;
@@ -70,7 +82,36 @@ extern "C" {
     fn IOHIDElementGetUsage(element: CFTypeRef) -> u32;
     /// A `Boolean`.
     fn IOHIDElementIsRelative(element: CFTypeRef) -> u8;
+    /// `IOHIDAccessType IOHIDCheckAccess(IOHIDRequestType)`: asks nothing.
+    fn IOHIDCheckAccess(request: u32) -> u32;
+    /// `bool IOHIDRequestAccess(IOHIDRequestType)`: asks the user if not yet asked, and waits
+    /// for the answer.
+    fn IOHIDRequestAccess(request: u32) -> bool;
 }
+
+/// `kIOHIDRequestTypeListenEvent`: reading input devices, which Input Monitoring grants.
+const LISTEN_EVENT: u32 = 1;
+
+/// A dispatch queue, which only the system's calls look into.
+#[repr(C)]
+struct DispatchQueue {
+    _private: [u8; 0],
+}
+
+// libdispatch, in libSystem.
+extern "C" {
+    /// The main queue, which `dispatch_get_main_queue()` returns.
+    static _dispatch_main_q: DispatchQueue;
+    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *const DispatchQueue;
+    fn dispatch_async_f(
+        queue: *const DispatchQueue,
+        context: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+    );
+}
+
+/// `QOS_CLASS_USER_INITIATED`: the user is waiting for the answer.
+const QOS_USER_INITIATED: isize = 0x19;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
@@ -120,6 +161,10 @@ thread_local! {
     /// The reader of the window whose pointer is locked; there is at most one, on the main
     /// thread, where the locks and the run loop's callbacks are.
     static READER: RefCell<Option<RawReader>> = const { RefCell::new(None) };
+    /// Whether the user is being asked for Input Monitoring now.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the log already says the event deltas stand in for want of Input Monitoring.
+    static TOLD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Hides the pointer, puts it in the middle of `view`, holds it there, and starts reading the
@@ -170,26 +215,98 @@ pub fn reads_raw_motion() -> bool {
     })
 }
 
-/// Makes, opens and schedules the HID manager for the lock of `view`.
+/// Starts the reader for the lock of `view`: the mice's raw counts when Input Monitoring is
+/// granted, the window's event deltas until then.
 unsafe fn start_reading(view: &AnyObject, on_motion: fn(&AnyObject, f32, f32)) {
     let Some(view_kept) = Retained::retain(view as *const AnyObject as *mut AnyObject) else {
         return;
     };
-    let mut reader = RawReader {
-        view: view_kept,
-        on_motion,
-        manager: std::ptr::null(),
-        observer: std::ptr::null(),
-        devices: 0,
-        motion: HidMotion::default(),
-    };
+    READER.with(|slot| {
+        *slot.borrow_mut() = Some(RawReader {
+            view: view_kept,
+            on_motion,
+            manager: std::ptr::null(),
+            observer: std::ptr::null(),
+            devices: 0,
+            motion: HidMotion::default(),
+        })
+    });
+    let access = InputMonitoring::from_access_type(IOHIDCheckAccess(LISTEN_EVENT));
+    match raw_motion_start(access, ASKING.with(Cell::get)) {
+        RawMotionStart::Open => open_mice(),
+        RawMotionStart::Ask => {
+            ASKING.with(|asking| asking.set(true));
+            tell_once(
+                "pointer lock: asking for Input Monitoring to read the mouse's own motion; a \
+                 game that holds the pointer gets the cursor's accelerated motion until it is \
+                 granted",
+            );
+            dispatch_async_f(
+                dispatch_get_global_queue(QOS_USER_INITIATED, 0),
+                std::ptr::null_mut(),
+                ask_for_input_monitoring,
+            );
+        }
+        RawMotionStart::EventDeltas => {
+            if access == InputMonitoring::Denied {
+                tell_once(
+                    "pointer lock: Input Monitoring is not granted in System Settings, so a \
+                     game that holds the pointer gets the cursor's accelerated motion",
+                );
+            }
+        }
+    }
+}
+
+/// Writes `line` to the log, once for all the locks of the program.
+fn tell_once(line: &str) {
+    if !TOLD.with(|told| told.replace(true)) {
+        eprintln!("{line}");
+    }
+}
+
+/// Asks the user for Input Monitoring, on a queue of the system's: the request waits for the
+/// answer. The answer goes to the main queue.
+unsafe extern "C" fn ask_for_input_monitoring(_: *mut c_void) {
+    let granted = IOHIDRequestAccess(LISTEN_EVENT);
+    dispatch_async_f(
+        std::ptr::addr_of!(_dispatch_main_q),
+        usize::from(granted) as *mut c_void,
+        input_monitoring_answered,
+    );
+}
+
+/// The user answered, on the main queue: granted, the mice open for the lock still held, so
+/// its motion is their raw counts from now on.
+unsafe extern "C" fn input_monitoring_answered(granted: *mut c_void) {
+    ASKING.with(|asking| asking.set(false));
+    if granted.is_null() {
+        // The next line says why the event deltas stay; the first said they stood in.
+        TOLD.with(|told| told.set(false));
+        tell_once(
+            "pointer lock: Input Monitoring was not granted, so a game that holds the pointer \
+             gets the cursor's accelerated motion",
+        );
+        return;
+    }
+    let waiting = READER.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|reader| reader.manager.is_null())
+    });
+    if waiting {
+        open_mice();
+    }
+}
+
+/// Makes, opens and schedules the HID manager for the reader in place.
+unsafe fn open_mice() {
     let manager = IOHIDManagerCreate(std::ptr::null(), 0);
     if manager.is_null() {
         eprintln!(
             "pointer lock: macOS made no HID manager; a game that holds the pointer gets the \
              cursor's accelerated motion"
         );
-        READER.with(|slot| *slot.borrow_mut() = Some(reader));
         return;
     }
     let matching = mice_matching();
@@ -202,9 +319,12 @@ unsafe fn start_reading(view: &AnyObject, on_motion: fn(&AnyObject, f32, f32)) {
     IOHIDManagerRegisterInputValueCallback(manager, Some(input_value), std::ptr::null_mut());
     let run_loop = CFRunLoopGetMain();
     IOHIDManagerScheduleWithRunLoop(manager, run_loop, kCFRunLoopCommonModes);
-    // The reader is in place before the manager opens: opening reports the mice already there.
-    reader.manager = manager;
-    READER.with(|slot| *slot.borrow_mut() = Some(reader));
+    // The reader knows the manager before it opens: opening reports the mice already there.
+    READER.with(|slot| {
+        if let Some(reader) = slot.borrow_mut().as_mut() {
+            reader.manager = manager;
+        }
+    });
     let opened = IOHIDManagerOpen(manager, 0);
     if opened != 0 {
         eprintln!(

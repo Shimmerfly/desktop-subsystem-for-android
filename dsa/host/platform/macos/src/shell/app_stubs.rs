@@ -182,6 +182,12 @@ fn localizations_plist() -> String {
     text
 }
 
+/// Why the app's window reads the mice, which macOS's Input Monitoring asks the user about: a
+/// game that holds the pointer gets the mouse's own motion, as on Android. The window host in
+/// each app's bundle is the program that reads them, so each bundle says it.
+pub const INPUT_MONITORING_REASON: &str =
+    "Games in Desktop Subsystem for Android read your mouse's own motion while they hold the pointer, as on Android.";
+
 /// The stub's `Info.plist`.
 pub fn info_plist(app: &AppEntry, has_icon: bool) -> String {
     let icon = if has_icon {
@@ -221,6 +227,8 @@ pub fn info_plist(app: &AppEntry, has_icon: bool) -> String {
 	<string>public.app-category.utilities</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSInputMonitoringUsageDescription</key>
+	<string>{INPUT_MONITORING_REASON}</string>
 	<key>{PACKAGE_KEY}</key>
 	<string>{package}</string>
 {shortcuts}</dict>
@@ -798,6 +806,17 @@ mod tests {
         assert!(plist.contains("<key>DSAPackage</key>\n\t<string>com.example</string>"));
         assert!(!info_plist(&app("p", "l"), false).contains("CFBundleIconFile"));
         assert!(!plist.contains(SHORTCUTS_KEY), "no shortcuts, no list");
+    }
+
+    #[test]
+    fn fr5_an_apps_bundle_says_why_it_reads_the_mouse() {
+        let wanted = format!(
+            "<key>NSInputMonitoringUsageDescription</key>\n\t<string>{INPUT_MONITORING_REASON}</string>"
+        );
+        assert!(info_plist(&app("com.example", "Shooter"), false).contains(&wanted));
+        // The window host's own bundle says the same.
+        let host = include_str!("../../packaging/window-host-Info.plist").replace("\r\n", "\n");
+        assert!(host.contains(&wanted));
     }
 
     #[test]

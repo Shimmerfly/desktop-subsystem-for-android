@@ -114,9 +114,92 @@ impl HidMotion {
     }
 }
 
+/// Whether the user lets this app read the mice (macOS's Input Monitoring), as
+/// `IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` says it. Reading a mouse through
+/// `IOHIDManager` needs it: without it, opening the mouse asks the user and waits for the
+/// answer, and fails with `kIOReturnNotPermitted` once the user said no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMonitoring {
+    Granted,
+    Denied,
+    /// The user has not been asked yet.
+    Unknown,
+}
+
+impl InputMonitoring {
+    /// The `IOHIDAccessType` value: `kIOHIDAccessTypeGranted` (0), `kIOHIDAccessTypeDenied`
+    /// (1) or `kIOHIDAccessTypeUnknown` (2).
+    pub fn from_access_type(value: u32) -> InputMonitoring {
+        match value {
+            0 => InputMonitoring::Granted,
+            1 => InputMonitoring::Denied,
+            _ => InputMonitoring::Unknown,
+        }
+    }
+}
+
+/// What a pointer lock that begins does for the mouse's raw counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawMotionStart {
+    /// Open the mice and read their counts.
+    Open,
+    /// Ask the user for Input Monitoring, away from the main thread (the request waits for the
+    /// answer), and use the window's event deltas until the answer comes.
+    Ask,
+    /// Use the window's event deltas: the user said no, or the question is already asked.
+    EventDeltas,
+}
+
+/// What a lock that begins does, with `access` as it is now and `asking` while an earlier
+/// lock's question has no answer yet. The user is asked once; a later lock checks again, so
+/// a grant made in System Settings since is used from the next lock on.
+pub fn raw_motion_start(access: InputMonitoring, asking: bool) -> RawMotionStart {
+    match access {
+        InputMonitoring::Granted => RawMotionStart::Open,
+        InputMonitoring::Denied => RawMotionStart::EventDeltas,
+        InputMonitoring::Unknown if asking => RawMotionStart::EventDeltas,
+        InputMonitoring::Unknown => RawMotionStart::Ask,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr5_captured_motion_asks_for_input_monitoring_once_and_uses_event_deltas_until_granted() {
+        assert_eq!(
+            InputMonitoring::from_access_type(0),
+            InputMonitoring::Granted
+        );
+        assert_eq!(
+            InputMonitoring::from_access_type(1),
+            InputMonitoring::Denied
+        );
+        assert_eq!(
+            InputMonitoring::from_access_type(2),
+            InputMonitoring::Unknown
+        );
+        // Granted: the mice are opened at once.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Granted, false),
+            RawMotionStart::Open
+        );
+        // Never asked: asked once; a lock that begins before the answer does not ask again.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Unknown, false),
+            RawMotionStart::Ask
+        );
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Unknown, true),
+            RawMotionStart::EventDeltas
+        );
+        // Refused: the event deltas, and no question the system would not show again.
+        assert_eq!(
+            raw_motion_start(InputMonitoring::Denied, false),
+            RawMotionStart::EventDeltas
+        );
+    }
 
     #[test]
     fn fr5_captured_motion_on_macos_is_the_mouses_raw_counts() {
