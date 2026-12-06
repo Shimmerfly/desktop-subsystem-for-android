@@ -116,6 +116,8 @@ class AndroidInputInjector(context: Context) : InputInjector, InputManager.Input
                 if (pointer.tilt != 0f) setAxisValue(MotionEvent.AXIS_TILT, pointer.tilt)
                 if (motion.vscroll != 0f) setAxisValue(MotionEvent.AXIS_VSCROLL, motion.vscroll)
                 if (motion.hscroll != 0f) setAxisValue(MotionEvent.AXIS_HSCROLL, motion.hscroll)
+                if (motion.relativeX != 0f) setAxisValue(MotionEvent.AXIS_RELATIVE_X, motion.relativeX)
+                if (motion.relativeY != 0f) setAxisValue(MotionEvent.AXIS_RELATIVE_Y, motion.relativeY)
             }
         }.toTypedArray()
         val event = MotionEvent.obtain(

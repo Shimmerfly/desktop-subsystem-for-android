@@ -57,6 +57,13 @@ data class InjectedMotion(
     val hscroll: Float = 0f,
     /** MotionEvent.FLAG_*: FLAG_CANCELED on an ACTION_CANCEL, which the framework requires. */
     val flags: Int = 0,
+    /**
+     * AXIS_RELATIVE_X and AXIS_RELATIVE_Y of every pointer: how far a captured mouse moved
+     * since its last event ([PointerCapture]); 0 leaves the axis out, as the framework's input
+     * reader does.
+     */
+    val relativeX: Float = 0f,
+    val relativeY: Float = 0f,
 )
 
 /** What puts a motion or key event into the guest's input, as a real device's would be. */

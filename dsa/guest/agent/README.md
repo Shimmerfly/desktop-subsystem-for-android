@@ -523,6 +523,28 @@ process the SELinux policy allows, which an app is not, and a mouse there report
 not places. Injection takes each event's place, source, tool and buttons as they are. The
 guest's mouse on uinput only names the wheel's device; its events are still injected.
 
+## Pointer capture
+
+An app's view can ask for pointer capture (`View.requestPointerCapture`), as a first person
+game does to turn its view with the mouse (`input/PointerCapture.kt`).
+
+- The guest's input manager tells the agent each time a window gains or loses capture
+  (framework patch 0024), with a broadcast only the agent receives. Android grants capture
+  only to the focused window, so the agent tells the host that the focused task holds it
+  (`PointerCapture`). It tells the host again when the app lets go, or when the guest's focus
+  moves, which ends a capture in Android.
+- While the task holds capture and its window is the active one, the host hides its pointer
+  over the window, keeps it there, and sends the mouse's own motion, buttons and wheel
+  (`CapturedPointer`). The agent injects them as Android's input reader reports a captured
+  mouse: `SOURCE_MOUSE_RELATIVE`, the motion in `AXIS_RELATIVE_X` and `AXIS_RELATIVE_Y` and in
+  the pointer's place, `ACTION_MOVE`, `ACTION_DOWN`, `ACTION_UP`, `ACTION_BUTTON_PRESS`,
+  `ACTION_BUTTON_RELEASE` and `ACTION_SCROLL` in the reader's order. The framework hands them to
+  the view's `onCapturedPointerEvent`. A captured event for a task without capture is dropped.
+- When the window loses the focus, is minimized or closes, the host lets the capture go. The
+  agent ends it as Android does when a window loses the focus
+  (`InputManager.requestPointerCapture` with `UNCAPTURED`), so the app is told
+  (`onPointerCaptureChange(false)`), and the user always gets the pointer back.
+
 ## Key input
 
 The host sends one `KeyEvent` per key press, repeat and release, with Android's key code,

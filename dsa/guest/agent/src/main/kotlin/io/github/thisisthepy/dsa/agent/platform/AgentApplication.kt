@@ -65,6 +65,7 @@ class AgentApplication : Application() {
             locator = BinderChannelLocator(log),
             windowing = AndroidWindowing(this),
             injector = AndroidInputInjector(this),
+            pointerCaptureWindows = AndroidPointerCapture(this, log),
             scheduler = HandlerScheduler(thread.looper),
             log = log,
             apps = AndroidAppInfoSource(this, log),
