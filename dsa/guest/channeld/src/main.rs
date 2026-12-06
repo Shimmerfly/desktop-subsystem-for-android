@@ -1744,6 +1744,24 @@ mod daemon {
                 None
             }
         };
+        // The mouse the host's wheel comes from, made now for the same reason, and kept until
+        // the daemon ends. Without it the wheel still scrolls, from no device of its own.
+        let _guest_mouse = match dsa_guest_channeld::guest_mouse::uinput::make() {
+            Ok(mouse) => Some(mouse),
+            Err(why) => {
+                say!("could not make the guest's mouse ({why}); the wheel scrolls without a device of its own");
+                None
+            }
+        };
+        // The keyboard the host's keys come from, made now for the same reason, and kept until
+        // the daemon ends. Without it the keys still reach the apps, from the virtual keyboard.
+        let _guest_keyboard = match dsa_guest_channeld::guest_keyboard::uinput::make() {
+            Ok(keyboard) => Some(keyboard),
+            Err(why) => {
+                say!("could not make the guest's keyboard ({why}); keys come from the virtual keyboard");
+                None
+            }
+        };
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .on_developer_mode(switch_adb)

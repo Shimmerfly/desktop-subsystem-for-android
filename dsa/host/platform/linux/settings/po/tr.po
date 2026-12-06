@@ -2013,8 +2013,8 @@ msgstr "Klavyeden dokunmaya eşleme"
 msgid "Key maps"
 msgstr "Tuş eşlemeleri"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler. Ctrl+Shift+M fareyle bakışı açar veya kapatır."
 
 msgid "Import"
 msgstr "İçe aktar"
@@ -2030,6 +2030,15 @@ msgstr "Henüz tuş eşlemesi olan oyun yok."
 
 msgid "{0} controls: {1}"
 msgstr "{0} denetim: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Fareyle bakış ({0}, hassasiyet {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (yalnızca fareyle bakış açıkken)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı."
 
 msgid "Export the key map"
 msgstr "Tuş eşlemesini dışa aktar"

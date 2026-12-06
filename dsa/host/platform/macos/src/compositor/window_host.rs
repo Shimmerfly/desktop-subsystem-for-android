@@ -685,6 +685,57 @@ fn handle(message: ToHost) {
                 window.set_back(back);
             }
         }),
+        // The window's view holds the pointer for the app's capture while it is the key window.
+        ToHost::PointerCapture { task_id, captured } => {
+            let view = STATE.with(|state| {
+                state
+                    .borrow()
+                    .windows
+                    .get(&task_id)
+                    .map(|window| window.view() as *const objc2::runtime::AnyObject)
+            });
+            // SAFETY: the window, and its view, stay in the state on this thread meanwhile;
+            // the state is not borrowed while the view sends the app's input on.
+            if let Some(view) = view.and_then(|view| unsafe { view.as_ref() }) {
+                crate::input::view::pointer_capture(view, captured);
+            }
+        }
+        // `dsa key`: the window's key map takes the keys as the keyboard's; the window is not
+        // made the key window or brought forward for them.
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        } => {
+            let (view, reports) = STATE.with(|state| {
+                let state = state.borrow();
+                (
+                    state
+                        .windows
+                        .get(&task_id)
+                        .map(|window| window.view() as *const objc2::runtime::AnyObject),
+                    state.reports.clone(),
+                )
+            });
+            // SAFETY: the window, and its view, stay in the state on this thread meanwhile;
+            // the state is not borrowed while the view sends the keys on.
+            let outcome = match view.and_then(|view| unsafe { view.as_ref() }) {
+                Some(view) => crate::input::view::press_keys(view, &key_codes, down),
+                None => dsa_host_core::keys::KeysOutcome::NoWindow,
+            };
+            // The press is answered at once with how the window took it.
+            if let (true, Some(reports)) = (down, reports) {
+                report(
+                    &reports,
+                    FromHost::KeysAnswered {
+                        task_id,
+                        press_id,
+                        outcome,
+                    },
+                );
+            }
+        }
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}

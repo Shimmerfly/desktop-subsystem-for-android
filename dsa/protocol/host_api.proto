@@ -8,9 +8,10 @@
 // A connection carries requests and their responses, until the client sends WatchTasks.
 // From the answer to that request on, the connection carries only TaskEvent frames from
 // the service; a client that sends anything more on it is disconnected. In the same way,
-// from the answer to StreamInput on, the connection carries only PointerEvent, KeyEvent and
-// text input frames (ImeComposition, ImeCommit, ImeDeleteSurrounding, ImeSetSelection and
-// ImeSetComposingRegion) from the client, and the service answers none of them.
+// from the answer to StreamInput on, the connection carries only PointerEvent, KeyEvent, text
+// input frames (ImeComposition, ImeCommit, ImeDeleteSurrounding, ImeSetSelection and
+// ImeSetComposingRegion) and pointer capture frames (PointerCapture, CapturedPointer) from the
+// client, and the service answers none of them.
 // From the answer to WatchLog on, the connection carries only LogEntries frames from the
 // service, and from the answer to CollectDiagnostics on, only DiagnosticsData frames.
 //
@@ -149,7 +150,11 @@ message ListTasks {}
 // Asks for the app tasks of the caller's Android, and for every change to them from then
 // on. The service answers with Tasks, then sends a TaskEvent for each change. The watch
 // lasts across restarts of the Android: when it stops, its tasks are removed.
-message WatchTasks {}
+message WatchTasks {
+  // The watcher is the caller's window manager: it shows the tasks as windows, so it is given
+  // WindowKeys and answers them. Other watchers are not given them.
+  bool window_manager = 1;
+}
 
 // Asks for the apps installed in the caller's Android that a launcher lists, as the host's
 // start menu shows them. With `refresh`, the caller's Android must be running: it reads the
@@ -363,8 +368,8 @@ message RequestTaskFrame {
 }
 
 // Turns the connection into a stream of input for the caller's Android: after the answer
-// (Done), the client sends only PointerEvent, KeyEvent and text input frames, which the
-// service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
+// (Done), the client sends only PointerEvent, KeyEvent, text input and pointer capture frames,
+// which the service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
 // fast is not held back by the answers.
 message StreamInput {}
 
@@ -1694,6 +1699,29 @@ message ImeSetComposingRegion {
   uint32 end = 3;
 }
 
+// Whether a view of an app in a task holds pointer capture (the control protocol's
+// PointerCapture). From the service, in a TaskEvent: the app took it (`captured`) or it ended.
+// From the client, sent on a connection that streams input with `captured` clear only: the
+// task's window lost the focus, was minimized or closed, and Android is to end the app's capture.
+message PointerCapture {
+  int32 task_id = 1;
+  bool captured = 2;
+}
+
+// The mouse in a task's window while the task holds pointer capture, sent on a connection that
+// streams input: the mouse's own motion since the previous one, without the host's pointer
+// acceleration (positive `dx` to the right, positive `dy` toward the user), the buttons held
+// after it as PointerEvent.buttons counts them, and the wheel's turn in notches as
+// PointerEvent.scroll_x and scroll_y count it.
+message CapturedPointer {
+  int32 task_id = 1;
+  float dx = 2;
+  float dy = 3;
+  uint32 buttons = 4;
+  float scroll_x = 5;
+  float scroll_y = 6;
+}
+
 // A rectangle in Android display pixels: left and top inclusive, right and bottom
 // exclusive.
 message Rect {
@@ -2048,6 +2076,11 @@ message TaskEvent {
     // An app asks for one of its shortcuts on the desktop. It is passed on as it comes and is
     // not part of the tasks a late watcher starts from.
     PinShortcutRequest pin_shortcut = 8;
+    // Whether a view of the task's app holds pointer capture now.
+    PointerCapture pointer_capture = 9;
+    // Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
+    // and is not part of the tasks a late watcher starts from.
+    WindowKeys window_keys = 10;
   }
 }
 
@@ -3325,6 +3358,12 @@ enum ErrorCode {
   // Choosing an older Android major version erases user data, and the request did not agree
   // to that. The detail says what would be lost.
   ERROR_CODE_DATA_WOULD_BE_LOST = 10;
+  // The request acts on a window of an app, and the app has no open window. The detail names
+  // the app.
+  ERROR_CODE_NO_WINDOW = 11;
+  // The window refused keys pressed in it. The detail says why, such as its key map editor
+  // being open.
+  ERROR_CODE_KEYS_REFUSED = 12;
 }
 
 message Error {
@@ -3525,6 +3564,11 @@ enum KeyControlKind {
   KEY_CONTROL_KIND_SWIPE = 4;
   // The key taps the point again and again, every interval, for as long as it is down.
   KEY_CONTROL_KIND_REPEAT = 5;
+  // The mouse's own motion drags a touch inside the circle of radius around (x, y): it presses
+  // at the centre, moves by the motion times the sensitivity, and lifts at the circle's edge to
+  // press at the centre again. A shortcut turns it on and off; it takes no key or mouse
+  // button, and a map holds at most one.
+  KEY_CONTROL_KIND_MOUSE_VIEW = 6;
 }
 
 // One control of a key map. Positions and sizes are fractions of the window's client area
@@ -3537,17 +3581,23 @@ message KeyControl {
   // works the control.
   repeated uint32 key_codes = 2;
   // A mouse button in place of a key, for every kind but JOYSTICK: the bit of
-  // PointerEvent.buttons (2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+  // PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+  // The primary (left) button works its control only while the map's mouse view is on, and
+  // is the app's click otherwise.
   uint32 mouse_button = 3;
   float x = 4;
   float y = 5;
-  // A joystick's reach, and the size of every control's mark on the window.
+  // A joystick's reach, a mouse view's area, and the size of every control's mark on the
+  // window.
   float radius = 6;
   // A swipe's distance and direction.
   float dx = 7;
   float dy = 8;
   // A repeat's time between taps, in milliseconds (at least 20).
   uint32 interval_ms = 9;
+  // A mouse view's touch pixels per count of the mouse's own motion (0.1 to 10); 0 for the
+  // other kinds.
+  float sensitivity = 10;
 }
 
 // The user's key map for one app: keys and mouse buttons that touch its windows.
@@ -3579,6 +3629,69 @@ message KeyMaps {
 // so the windows that show an app take its new map without asking again. The client sends
 // nothing more; closing the connection ends the watch.
 message WatchKeyMaps {}
+
+// Presses keys in a window of an app, as the keyboard would in that window, without moving
+// the desktop's focus to it (`dsa key`). The keys go through the app's key map as a keyboard's
+// do, and become touches where the map takes them; the others go to the app as key events.
+// The key map's shortcuts are never taken from them. The keys go down together in the order
+// given, are held for `hold_ms` (0 releases them at once), and come up in the reverse order.
+// The window is the app's task that holds the focus in Android, else its newest. The window
+// that shows it says how it took the keys (AnswerWindowKeys), and the service answers with
+// KeysPressed once the keys are released. It refuses with ERROR_CODE_NO_WINDOW when the app
+// has no open window: no task, no window manager of the caller's shows windows, or the window
+// manager shows none for the task. ERROR_CODE_KEYS_REFUSED says the window took no key (its
+// key map editor is open), ERROR_CODE_NOT_RUNNING that the caller's Android is not running,
+// and ERROR_CODE_INVALID_SETTING that the keys cannot be taken. A refused press holds nothing.
+// PressKeys takes the connection it comes on: the client sends nothing more on it. Closing the
+// connection before the answer ends the press: the service stops waiting for the window, ends
+// the hold, and releases what was pressed.
+message PressKeys {
+  string package_name = 1;
+  // The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as
+  // KEYCODE_CTRL_LEFT before the key it modifies.
+  repeated uint32 key_codes = 2;
+  uint32 hold_ms = 3;
+}
+
+// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent: only on a
+// watch of a window manager (WatchTasks `window_manager`). The window that shows the task runs
+// them through its app's key map as a keyboard's keys, without activating itself: released in
+// the reverse order of `key_codes`. The window manager answers each press (`down`) with
+// AnswerWindowKeys naming `press_id`, NO_WINDOW when it shows no window for the task.
+message WindowKeys {
+  int32 task_id = 1;
+  repeated uint32 key_codes = 2;
+  bool down = 3;
+  uint64 press_id = 4;
+}
+
+// How a window took the keys of a press.
+enum WindowKeysOutcome {
+  WINDOW_KEYS_OUTCOME_UNSPECIFIED = 0;
+  // Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+  WINDOW_KEYS_OUTCOME_PRESSED = 1;
+  // Refused: the key map editor is open over the window, and every key is the editor's.
+  WINDOW_KEYS_OUTCOME_EDITOR_OPEN = 2;
+  // Refused: no window shows the task.
+  WINDOW_KEYS_OUTCOME_NO_WINDOW = 3;
+}
+
+// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
+// the caller's window manager; the service answers Done, and passes it to the PressKeys that
+// waits for it.
+message AnswerWindowKeys {
+  uint64 press_id = 1;
+  WindowKeysOutcome outcome = 2;
+  uint32 mapped = 3;
+  uint32 key_events = 4;
+}
+
+// The answer to PressKeys once the keys are released: how many of them went through the app's
+// key map, and how many to the app as key events.
+message KeysPressed {
+  uint32 mapped = 1;
+  uint32 key_events = 2;
+}
 
 // The user's window settings for one app.
 message AppWindowSettings {
@@ -3812,6 +3925,8 @@ message Request {
     SetKeyMap set_key_map = 764;
     WatchKeyMaps watch_key_maps = 765;
     WatchGamepadList watch_gamepad_list = 766;
+    PressKeys press_keys = 767;
+    AnswerWindowKeys answer_window_keys = 768;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
@@ -3863,6 +3978,7 @@ message Response {
     WidgetPreviews widget_previews = 740;
     Gamepads gamepads = 760;
     KeyMaps key_maps = 763;
+    KeysPressed keys_pressed = 767;
     GraphicsMemoryGrowth graphics_memory_growth = 840;
     GraphicsMemoryPieces graphics_memory_pieces = 841;
   }
@@ -3884,6 +4000,8 @@ message Envelope {
     ImeDeleteSurrounding ime_delete_surrounding = 333;
     ImeSetSelection ime_set_selection = 334;
     ImeSetComposingRegion ime_set_composing_region = 335;
+    PointerCapture pointer_capture = 336;
+    CapturedPointer captured_pointer = 337;
     OpenLink open_link = 12;
     FileChunk file_chunk = 13;
     ClipboardText clipboard_text = 11;

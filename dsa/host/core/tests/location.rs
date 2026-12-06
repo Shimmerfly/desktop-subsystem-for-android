@@ -367,6 +367,12 @@ impl UserAndroid for Locating {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {

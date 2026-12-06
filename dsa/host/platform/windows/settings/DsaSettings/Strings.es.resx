@@ -2929,7 +2929,7 @@ Gatillos {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas
-en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas.</value>
+en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas. Ctrl+Shift+M activa o desactiva la vista con el ratón.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importar</value>
@@ -2946,6 +2946,12 @@ en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ct
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} controles: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Vista con el ratón ({0}, sensibilidad ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (solo con la vista con el ratón activada)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exportar la asignación de teclas</value>
   </data>
@@ -2954,6 +2960,9 @@ en su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ct
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Asignaciones de teclas de DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>La directiva de la organización bloqueó esta instalación</value>

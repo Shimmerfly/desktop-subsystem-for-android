@@ -100,8 +100,8 @@ use crate::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use crate::graphics_state::GraphicsState;
 use crate::guest_log::{DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogWatch};
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
-use crate::input::{InputEvent, PointerEvent, StreamPointers};
-use crate::keys::KeyEvent;
+use crate::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
+use crate::keys::{KeyEvent, WindowKeys};
 use crate::location::{Fix, LocationEvent, Wanted};
 use crate::memory::{
     snapshot_from_wire, snapshot_to_wire, GuestMemoryReport, HostMemory, MemorySnapshot,
@@ -254,6 +254,19 @@ pub trait UserAndroid: Send + Sync {
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
     /// Passes text composed or committed in a task's window to this Android.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
+    /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
+    /// this Android.
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
+    /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
+    /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
+    /// the window manager watches them. False when this Android has no such task, so the keys
+    /// went nowhere. An Android that cannot says so.
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        let _ = keys;
+        Err(TaskRequestError::Failed(
+            "this Android cannot press keys in its windows".into(),
+        ))
+    }
     /// The last report of how this Android uses its memory, if it has sent one since it
     /// started.
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
@@ -1077,6 +1090,12 @@ impl UserAndroid for Session {
     }
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
+    }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        Session::captured(self, event).map_err(request_error)
+    }
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        Ok(Session::window_keys(self, keys))
     }
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
@@ -2043,6 +2062,15 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
         }),
         TaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
         TaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
+        TaskEvent::PointerCapture { task_id, captured } => {
+            Event::PointerCapture(types::PointerCapture { task_id, captured })
+        }
+        TaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
+        }),
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -2078,6 +2106,16 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             TaskEvent::ImeEditor { task_id, editor }
         }
         Event::PinShortcut(request) => TaskEvent::PinShortcut(pin_request_from_wire(request)?),
+        Event::PointerCapture(capture) => TaskEvent::PointerCapture {
+            task_id: capture.task_id,
+            captured: capture.captured,
+        },
+        Event::WindowKeys(keys) => TaskEvent::WindowKeys(WindowKeys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
+        }),
     })
 }
 
@@ -2100,7 +2138,9 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
             TaskEvent::Removed { .. }
             | TaskEvent::ImeCursor { .. }
             | TaskEvent::ImeEditor { .. }
-            | TaskEvent::PinShortcut(_) => {}
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::PointerCapture { .. }
+            | TaskEvent::WindowKeys(_) => {}
         }
     }
     tasks
@@ -3290,6 +3330,9 @@ pub struct HostApiService {
     gamepad_hub: crate::gamepads::GamepadHub,
     /// The connections that watch each user's key maps.
     key_map_watchers: games::Watchers,
+    /// The presses of `dsa key` that wait for the window manager's answer, and whether a
+    /// window manager of each user watches the tasks.
+    key_presses: games::KeyPresses,
     /// The connections that watch each user's controllers for the Games page.
     gamepad_watchers: games::Watchers,
     /// Each save of settings, which the watches of the status pass on.
@@ -3368,6 +3411,7 @@ impl HostApiService {
             graphics: Mutex::new(HashMap::new()),
             gamepad_hub: crate::gamepads::GamepadHub::default(),
             key_map_watchers: games::Watchers::default(),
+            key_presses: games::KeyPresses::default(),
             gamepad_watchers: games::Watchers::default(),
             settings_saves: Arc::new(SettingsSaves::default()),
         }
@@ -3683,8 +3727,9 @@ impl HostApiService {
                     return;
                 }
             };
-            if let Some(request::Body::WatchTasks(_)) = request.body {
-                return self.watch_tasks(connection, &peer, request.id);
+            if let Some(request::Body::WatchTasks(watch)) = &request.body {
+                let window_manager = watch.window_manager;
+                return self.watch_tasks(connection, &peer, request.id, window_manager);
             }
             if let Some(request::Body::WatchLog(watch)) = &request.body {
                 let android = self.androids.android(&peer.user);
@@ -3712,6 +3757,9 @@ impl HostApiService {
                     &self.hello.build,
                     memory,
                 );
+            }
+            if let Some(request::Body::PressKeys(press)) = &request.body {
+                return self.serve_press_keys(connection, &peer, request.id, press.clone());
             }
             if let Some(request::Body::StreamInput(_)) = request.body {
                 return self.stream_input(connection, &peer, request.id);
@@ -3803,7 +3851,13 @@ impl HostApiService {
 
     /// Answers a WatchTasks request with the tasks there are now, then sends every change
     /// until the client goes away.
-    fn watch_tasks(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    fn watch_tasks(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        window_manager: bool,
+    ) {
         let watch = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_tasks().ok_or_else(|| {
@@ -3826,11 +3880,32 @@ impl HostApiService {
                 return;
             }
         };
+        // The list of tasks carries no pointer capture: a task that holds one is told right
+        // after it, as the event that says so, before any change.
+        let captures: Vec<TaskEvent> = watch
+            .current
+            .iter()
+            .filter(|event| matches!(event, TaskEvent::PointerCapture { .. }))
+            .cloned()
+            .collect();
+        // The window manager answers the keys of `dsa key`; while none watches, a press is
+        // refused at once. It counts from before its answer, so a press made once it has the
+        // answer finds it.
+        if window_manager {
+            self.key_presses.join(&peer.user);
+        }
         let answer = Response {
             id,
             body: Some(response::Body::Tasks(tasks_to_wire(watch.current))),
         };
-        if send(&mut *connection, Body::Response(answer)).is_err() {
+        let mut told = send(&mut *connection, Body::Response(answer)).is_ok();
+        for capture in captures {
+            told = told && send(&mut *connection, Body::TaskEvent(event_to_wire(capture))).is_ok();
+        }
+        if !told {
+            if window_manager {
+                self.key_presses.leave(&peer.user);
+            }
             return;
         }
         let bell = Bell::new();
@@ -3843,6 +3918,10 @@ impl HostApiService {
             bell,
             |out| {
                 pass_on(&events, |event| {
+                    // Only a window manager shows windows to press keys in.
+                    if matches!(event, TaskEvent::WindowKeys(_)) && !window_manager {
+                        return true;
+                    }
                     out.send(Body::TaskEvent(event_to_wire(event)))
                 })
             },
@@ -3855,6 +3934,10 @@ impl HostApiService {
                 false
             },
         );
+        // A press that waits for this window manager's answer gets none now.
+        if window_manager {
+            self.key_presses.leave(&peer.user);
+        }
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
@@ -4230,6 +4313,16 @@ impl HostApiService {
                 }) => ImeEvent::from_wire_composing_region(&region)
                     .map(InputEvent::Ime)
                     .map_err(|why| format!("dropped a composing region: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::CapturedPointer(pointer)),
+                }) => CaptureInput::from_wire_pointer(&pointer)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a captured mouse: {why}")),
+                Ok(Envelope {
+                    body: Some(Body::PointerCapture(capture)),
+                }) => CaptureInput::from_wire_capture(&capture)
+                    .map(InputEvent::Capture)
+                    .map_err(|why| format!("dropped a pointer capture: {why}")),
                 Ok(_) => {
                     eprintln!(
                         "local API: a client of {} sent something other than input on a \
@@ -4249,8 +4342,10 @@ impl HostApiService {
                     break;
                 }
             };
-            if let Ok(InputEvent::Pointer(event)) = &event {
-                pointers.saw(event);
+            match &event {
+                Ok(InputEvent::Pointer(event)) => pointers.saw(event),
+                Ok(InputEvent::Capture(event)) => pointers.saw_capture(event),
+                _ => {}
             }
             let outcome = event.and_then(|event| match event {
                 InputEvent::Pointer(event) => android
@@ -4262,6 +4357,9 @@ impl HostApiService {
                 InputEvent::Ime(event) => android
                     .ime(&event)
                     .map_err(|why| format!("text input did not reach Android: {why}")),
+                InputEvent::Capture(event) => android
+                    .captured(&event)
+                    .map_err(|why| format!("pointer capture input did not reach Android: {why}")),
             });
             match outcome {
                 Ok(()) => failing = false,
@@ -4289,6 +4387,16 @@ impl HostApiService {
             if let Err(why) = android.pointer(&event) {
                 eprintln!(
                     "local API: {}: could not tell Android to drop a pointer: {why}",
+                    peer.user
+                );
+            }
+        }
+        // A window that held the pointer for an app's pointer capture can no longer let it go:
+        // Android ends the capture, so the app is told and gives the mouse back.
+        for release in pointers.ended_captures() {
+            if let Err(why) = android.captured(&release) {
+                eprintln!(
+                    "local API: {}: could not tell Android to end a pointer capture: {why}",
                     peer.user
                 );
             }
@@ -7038,6 +7146,11 @@ impl HostApiService {
             Some(request::Body::SetKeyMap(set)) => {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
+            Some(request::Body::PressKeys(_)) => error(
+                ErrorCode::UnknownRequest,
+                "a key press is served on a connection of its own".into(),
+            ),
+            Some(request::Body::AnswerWindowKeys(answer)) => self.answer_window_keys(peer, answer),
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
@@ -7229,6 +7342,8 @@ impl HostApiService {
                         | request::Body::SetKeyMap(_)
                         | request::Body::WatchKeyMaps(_)
                         | request::Body::WatchGamepadList(_)
+                        | request::Body::PressKeys(_)
+                        | request::Body::AnswerWindowKeys(_)
                         | request::Body::RequestTaskFrame(_) => unreachable!("answered above"),
                     }
                     status(android.as_ref())
@@ -10669,6 +10784,9 @@ impl HostApiClient {
                 height,
             } => self.set_task_turn_size(*task_id, *width, *height),
             TaskRequest::RequestFrame { task_id } => self.request_task_frame(*task_id),
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                self.answer_window_keys(*press_id, *outcome)
+            }
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
@@ -10723,9 +10841,20 @@ impl HostApiClient {
 
     /// Watches the app tasks of the caller's Android. The connection carries nothing else
     /// from here on, so the client is used up.
-    pub fn watch_tasks(mut self) -> Result<TaskStream, ClientError> {
+    pub fn watch_tasks(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(false)
+    }
+
+    /// Watches the tasks as the caller's window manager, which shows them as windows: the
+    /// stream carries the keys of `dsa key` too, and the window manager answers each press
+    /// ([`TaskRequest::AnswerKeys`]). The connection carries nothing else from here on.
+    pub fn watch_tasks_as_window_manager(self) -> Result<TaskStream, ClientError> {
+        self.watch_tasks_as(true)
+    }
+
+    fn watch_tasks_as(mut self, window_manager: bool) -> Result<TaskStream, ClientError> {
         match self.exchange(
-            request::Body::WatchTasks(types::WatchTasks {}),
+            request::Body::WatchTasks(types::WatchTasks { window_manager }),
             self.timeout,
         )? {
             response::Body::Tasks(tasks) => Ok(TaskStream {
@@ -13071,6 +13200,9 @@ impl InputStream {
             InputEvent::Pointer(event) => self.send(event),
             InputEvent::Key(event) => self.send_key(event),
             InputEvent::Ime(event) => self.send_ime(event),
+            InputEvent::Capture(event) => {
+                send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
+            }
         }
     }
 }

@@ -2929,7 +2929,7 @@ Tetikler {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Ctrl+Shift+E'ye basın ya da pencere menüsünden
-Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler.</value>
+Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shift+H tuş ipuçlarını gösterir veya gizler. Ctrl+Shift+M fareyle bakışı açar veya kapatır.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>İçe aktar</value>
@@ -2946,6 +2946,12 @@ Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shif
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} denetim: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Fareyle bakış ({0}, hassasiyet ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (yalnızca fareyle bakış açıkken)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Tuş eşlemesini dışa aktar</value>
   </data>
@@ -2954,6 +2960,9 @@ Tuş eşleme'yi seçin. Oyunda Ctrl+Shift+K eşlemeyi açıp kapatır, Ctrl+Shif
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA tuş eşlemeleri (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Kuruluş ilkesi bu yüklemeyi engelledi</value>

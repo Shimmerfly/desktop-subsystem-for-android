@@ -725,6 +725,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             setup.accessibility.clone(),
             setup.input.clone(),
             key_map_frame,
+            key_map_view_lock,
             message_window as isize,
             setup.logger.clone(),
         );
@@ -857,6 +858,16 @@ unsafe fn window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
     data.as_ref()
 }
 
+/// Whether a task window's pointer is locked for its key map's mouse view now, which the left
+/// button's control needs.
+///
+/// # Safety
+///
+/// `hwnd` is a window of this thread.
+pub unsafe fn view_has_mouse(hwnd: HWND) -> bool {
+    window_data(hwnd).is_some_and(|data| data.pointer.view_has_mouse())
+}
+
 /// Where a task window's task frame is, for its key map.
 ///
 /// # Safety
@@ -869,6 +880,17 @@ unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
         task_size,
         in_client,
     })
+}
+
+/// Locks the pointer of a task window for its key map's mouse view, or lets it go.
+///
+/// # Safety
+///
+/// `hwnd` is a task window of this thread.
+unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
+    if let Some(data) = window_data(hwnd) {
+        data.pointer.mouse_view(hwnd, on);
+    }
 }
 
 /// The registered message dsa tap sends before a press it injects through the local API.
@@ -957,6 +979,12 @@ unsafe extern "system" fn task_window_proc(
                 return 0;
             }
         }
+        // While the pointer is locked for an app's pointer capture or the key map's mouse
+        // view, the mouse is theirs alone: nothing of the window's own (its title bar, its
+        // edges, a revealed band) takes it, and the pointer stays hidden.
+        if let Some(result) = data.pointer.locked_message(hwnd, message, wparam, lparam) {
+            return result;
+        }
         // A window that fills its monitor shows its title bar on Alt alone too, and hides it
         // on Esc or a press in the app. It sees every key first, F11 too, so Alt+F11 is never
         // taken for Alt alone.
@@ -1033,6 +1061,13 @@ unsafe extern "system" fn task_window_proc(
             // lets Android sleep once no window is shown.
             if let Some(data) = window_data(hwnd) {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
+                // A minimized window lets a pointer capture go, and holds the pointer for one
+                // again once it is shown.
+                data.pointer.minimized(hwnd, minimized);
+                // The key map's mouse view turns off with it, and its touches lift.
+                if minimized {
+                    super::key_mapping::ended(hwnd as isize, MapEnd::Minimized);
+                }
                 // A minimized window lets its swapchain go, and a restored one shows its
                 // newest frame again before the frame of its size goes up below.
                 if let Some(presenter) = data.presenter.borrow().clone() {
@@ -1337,6 +1372,10 @@ unsafe extern "system" fn task_window_proc(
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
             // The key map's hints and editor follow the window.
             super::key_mapping::window_moved(hwnd as isize);
+            // A pointer held for a pointer capture stays inside the client area where it is now.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer.placed(hwnd);
+            }
             if let Some(data) = window_data(hwnd).filter(|_| trace_detailed()) {
                 let pos = &*(lparam as *const WINDOWPOS);
                 let rect = window_rect(hwnd);
@@ -1504,6 +1543,12 @@ unsafe extern "system" fn task_window_proc(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_ACTIVATE => {
+            // Any other window that takes the foreground, the window menu's too, takes the
+            // pointer back from a pointer capture.
+            if let Some(data) = window_data(hwnd) {
+                data.pointer
+                    .activated(hwnd, (wparam & 0xffff) as u32 != WA_INACTIVE);
+            }
             // The window menu takes the foreground while it is open; the window stays the
             // user's, and the app keeps its focus, as under Windows' own menu.
             let menu_took_it = (wparam & 0xffff) as u32 == WA_INACTIVE
@@ -1537,6 +1582,7 @@ unsafe extern "system" fn task_window_proc(
         WM_CLOSE => {
             // The window manager asks Android to end the task and closes the window.
             if let Some(data) = window_data(hwnd) {
+                data.pointer.close_requested(hwnd);
                 (data.report)(FromHost::Closed {
                     task_id: data.task_id,
                 });
@@ -1575,6 +1621,8 @@ unsafe extern "system" fn task_window_proc(
         WM_NCDESTROY => {
             drop_target::revoke(hwnd as isize);
             if let Some(data) = window_data(hwnd) {
+                // The window is really gone: it never holds the pointer again.
+                data.pointer.closed(hwnd);
                 data.ime.detach();
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.close(hwnd as isize);
@@ -2903,6 +2951,54 @@ impl Ui {
                                 data.caption.set_back(*hwnd, back, presenter.as_deref());
                                 sync_caption_buttons(*hwnd, data);
                             }
+                        }
+                    }
+                    ToHost::PointerCapture { task_id, captured } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                data.pointer.pointer_capture(*hwnd, captured);
+                            }
+                        }
+                    }
+                    // `dsa key`: the window's key map takes the keys as the keyboard's, and the
+                    // window is neither activated nor focused for them.
+                    ToHost::Keys {
+                        task_id,
+                        key_codes,
+                        down,
+                        press_id,
+                    } => {
+                        use dsa_host_core::keys::{KeysOutcome, PressedKeys};
+                        let outcome = match self.open.get(&task_id) {
+                            None => KeysOutcome::NoWindow,
+                            Some(hwnd) => {
+                                match super::key_mapping::press_keys(
+                                    *hwnd as isize,
+                                    &key_codes,
+                                    down,
+                                ) {
+                                    Some(outcome) => outcome,
+                                    // No key map runs: the keys go to the app as key events.
+                                    None => match window_data(*hwnd) {
+                                        Some(data) => {
+                                            data.keys.press_chord(data.task_id, &key_codes, down);
+                                            KeysOutcome::Pressed(PressedKeys {
+                                                mapped: 0,
+                                                key_events: key_codes.len() as u32,
+                                            })
+                                        }
+                                        None => KeysOutcome::NoWindow,
+                                    },
+                                }
+                            }
+                        };
+                        // The press is answered at once with how the window took it.
+                        if down {
+                            (self.setup.report)(FromHost::KeysAnswered {
+                                task_id,
+                                press_id,
+                                outcome,
+                            });
                         }
                     }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;

@@ -2013,8 +2013,8 @@ msgstr "Pemetaan keyboard ke sentuhan"
 msgid "Key maps"
 msgstr "Pemetaan tombol"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol. Ctrl+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
 
 msgid "Import"
 msgstr "Impor"
@@ -2030,6 +2030,15 @@ msgstr "Belum ada game yang memiliki pemetaan tombol."
 
 msgid "{0} controls: {1}"
 msgstr "{0} kontrol: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Pandangan mouse ({0}, sensitivitas {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (hanya saat pandangan mouse aktif)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun."
 
 msgid "Export the key map"
 msgstr "Ekspor pemetaan tombol"

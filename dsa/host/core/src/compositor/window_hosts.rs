@@ -27,6 +27,7 @@ use super::caption::{CaptionBand, CaptionTone};
 use super::task_windows::WindowChange;
 use super::window_mode::WindowMode;
 use crate::background::{MediaCommand, MediaSession, Playback};
+use crate::keys::{KeysOutcome, PressedKeys};
 use crate::tasks::{AppInfo, AppSettingsPage, Bounds, TaskRequest};
 
 /// The argument that names the package a window host shows, for a program started by hand or by
@@ -133,6 +134,21 @@ pub enum ToHost {
     ImeEditor {
         task_id: i32,
         editor: crate::ime::ImeEditor,
+    },
+    /// Whether a view of the task's app holds pointer capture, which the window holds the
+    /// pointer for while it is the active one ([`crate::pointer_lock`]).
+    PointerCapture {
+        task_id: i32,
+        captured: bool,
+    },
+    /// Keys `dsa key` presses in the window (`down`), or releases, which the window runs through
+    /// its app's key map as the keyboard's keys, without activating itself.
+    Keys {
+        task_id: i32,
+        key_codes: Vec<u32>,
+        down: bool,
+        /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
+        press_id: u64,
     },
     /// The tone of the window's caption buttons, which follows the app's status bar; `None`
     /// when the app expressed nothing, so the window reads it from the pixels under its band.
@@ -273,6 +289,8 @@ impl ToHost {
             | ToHost::TaskSize { task_id, .. }
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
+            | ToHost::PointerCapture { task_id, .. }
+            | ToHost::Keys { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
             | ToHost::Mode { task_id, .. }
             | ToHost::CaptionMode { task_id, .. }
@@ -347,6 +365,13 @@ pub enum FromHost {
     MenuChosen { task_id: i32, action: MenuAction },
     /// The user clicked `button` in the taskbar preview of the window.
     MediaButton { task_id: i32, button: MediaButton },
+    /// How the window took the keys of press `press_id` of `dsa key` ([`ToHost::Keys`]), or
+    /// that it has none for the task.
+    KeysAnswered {
+        task_id: i32,
+        press_id: u64,
+        outcome: crate::keys::KeysOutcome,
+    },
 }
 
 impl FromHost {
@@ -362,7 +387,8 @@ impl FromHost {
             | FromHost::Held { task_id, .. }
             | FromHost::Room { task_id, .. }
             | FromHost::Caption { task_id, .. }
-            | FromHost::MenuChosen { task_id, .. } => *task_id,
+            | FromHost::MenuChosen { task_id, .. }
+            | FromHost::KeysAnswered { task_id, .. } => *task_id,
         }
     }
 }
@@ -483,6 +509,11 @@ pub struct WindowHosts {
     /// The media buttons of each app that has a media session, whether or not its windows
     /// are open, so a window host that attaches later shows them at once.
     media: BTreeMap<String, MediaButtons>,
+    /// The presses of `dsa key` given to a window host and not answered yet, with their task.
+    presses: BTreeMap<u64, i32>,
+    /// The answers to presses no window host can give, until the window manager takes them
+    /// ([`WindowHosts::take_key_answers`]).
+    key_answers: Vec<TaskRequest>,
 }
 
 impl WindowHosts {
@@ -777,6 +808,37 @@ impl WindowHosts {
                 task_id: *task_id,
                 editor: editor.clone(),
             }),
+            WindowChange::PointerCapture { task_id, captured } => {
+                self.forward(ToHost::PointerCapture {
+                    task_id: *task_id,
+                    captured: *captured,
+                })
+            }
+            WindowChange::Keys {
+                task_id,
+                key_codes,
+                down,
+                press_id,
+            } => {
+                let actions = self.forward(ToHost::Keys {
+                    task_id: *task_id,
+                    key_codes: key_codes.clone(),
+                    down: *down,
+                    press_id: *press_id,
+                });
+                if *down {
+                    if self.packages.contains_key(task_id) {
+                        self.presses.insert(*press_id, *task_id);
+                    } else {
+                        // No window host shows the task: the press is answered so at once.
+                        self.key_answers.push(TaskRequest::AnswerKeys {
+                            press_id: *press_id,
+                            outcome: KeysOutcome::NoWindow,
+                        });
+                    }
+                }
+                actions
+            }
             WindowChange::CaptionTone { task_id, tone } => self.forward(ToHost::CaptionTone {
                 task_id: *task_id,
                 tone: *tone,
@@ -1164,8 +1226,34 @@ impl WindowHosts {
 
     /// Checks a report from the window host on `host`: it is passed on only when that window
     /// host shows the task it names.
-    pub fn from_host(&self, host: HostId, report: FromHost) -> Option<FromHost> {
-        (self.host_of(report.task_id()) == Some(host)).then_some(report)
+    /// The answer to a key press is taken off the presses that wait.
+    pub fn from_host(&mut self, host: HostId, report: FromHost) -> Option<FromHost> {
+        if self.host_of(report.task_id()) != Some(host) {
+            return None;
+        }
+        if let FromHost::KeysAnswered { press_id, .. } = &report {
+            self.presses.remove(press_id);
+        }
+        Some(report)
+    }
+
+    /// The answers to presses of `dsa key` whose window host went, or never came, since this
+    /// was last asked: the window manager sends them to the service, which refuses the press.
+    pub fn take_key_answers(&mut self) -> Vec<TaskRequest> {
+        let gone: Vec<u64> = self
+            .presses
+            .iter()
+            .filter(|(_, task_id)| !self.packages.contains_key(task_id))
+            .map(|(press_id, _)| *press_id)
+            .collect();
+        for press_id in gone {
+            self.presses.remove(&press_id);
+            self.key_answers.push(TaskRequest::AnswerKeys {
+                press_id,
+                outcome: KeysOutcome::NoWindow,
+            });
+        }
+        std::mem::take(&mut self.key_answers)
     }
 
     /// Forgets every window host, as when the window manager stops. Returns the
@@ -1329,6 +1417,23 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::CaptionBack { task_id, back } => {
             Body::SetCaptionBack(dsa_protocol::window_host::types::SetCaptionBack { task_id, back })
         }
+        ToHost::PointerCapture { task_id, captured } => {
+            Body::SetPointerCapture(dsa_protocol::window_host::types::SetPointerCapture {
+                task_id,
+                captured,
+            })
+        }
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        } => Body::PressWindowKeys(dsa_protocol::window_host::types::PressWindowKeys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        }),
         ToHost::ShownTask {
             task_id,
             shown_task_id,
@@ -1491,6 +1596,16 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             back: set.back,
         },
+        Body::SetPointerCapture(set) => ToHost::PointerCapture {
+            task_id: set.task_id,
+            captured: set.captured,
+        },
+        Body::PressWindowKeys(keys) => ToHost::Keys {
+            task_id: keys.task_id,
+            key_codes: keys.key_codes,
+            down: keys.down,
+            press_id: keys.press_id,
+        },
         Body::SetShownTask(set) => ToHost::ShownTask {
             task_id: set.task_id,
             shown_task_id: set.shown_task_id,
@@ -1592,6 +1707,27 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 button: button as i32,
             })
         }
+        FromHost::KeysAnswered {
+            task_id,
+            press_id,
+            outcome,
+        } => {
+            use dsa_protocol::window_host::types::{
+                KeysOutcome as WireOutcome, WindowKeysAnswered,
+            };
+            let (kind, pressed) = match outcome {
+                KeysOutcome::Pressed(pressed) => (WireOutcome::Pressed, pressed),
+                KeysOutcome::EditorOpen => (WireOutcome::EditorOpen, PressedKeys::default()),
+                KeysOutcome::NoWindow => (WireOutcome::NoWindow, PressedKeys::default()),
+            };
+            Body::WindowKeysAnswered(WindowKeysAnswered {
+                task_id,
+                press_id,
+                outcome: kind as i32,
+                mapped: pressed.mapped,
+                key_events: pressed.key_events,
+            })
+        }
     }
 }
 
@@ -1664,6 +1800,23 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                     WireButton::Pause => MediaButton::Pause,
                     WireButton::Next => MediaButton::Next,
                     WireButton::Unspecified => return None,
+                },
+            }
+        }
+        Body::WindowKeysAnswered(ref answered) => {
+            use dsa_protocol::window_host::types::KeysOutcome as WireOutcome;
+            FromHost::KeysAnswered {
+                task_id: answered.task_id,
+                press_id: answered.press_id,
+                // An outcome this build does not know answers nothing.
+                outcome: match answered.outcome() {
+                    WireOutcome::Pressed => KeysOutcome::Pressed(PressedKeys {
+                        mapped: answered.mapped,
+                        key_events: answered.key_events,
+                    }),
+                    WireOutcome::EditorOpen => KeysOutcome::EditorOpen,
+                    WireOutcome::NoWindow => KeysOutcome::NoWindow,
+                    WireOutcome::Unspecified => return None,
                 },
             }
         }
@@ -1800,6 +1953,49 @@ mod tests {
         hosts.app(&info(CLOCK), now);
         hosts.app(&info(MAPS), now);
         hosts
+    }
+
+    #[test]
+    fn fr44_dsa_key_is_answered_by_the_window_host_or_as_no_window() {
+        let now = Instant::now();
+        let mut hosts = named_hosts(now);
+        let keys = |task_id, press_id| WindowChange::Keys {
+            task_id,
+            key_codes: vec![crate::keys::keycode::SPACE],
+            down: true,
+            press_id,
+        };
+        let no_window = |press_id| TaskRequest::AnswerKeys {
+            press_id,
+            outcome: KeysOutcome::NoWindow,
+        };
+        // No window host shows task 9.
+        assert!(hosts.change(&keys(9, 1), now).is_empty());
+        assert_eq!(hosts.take_key_answers(), vec![no_window(1)]);
+        // The window host of task 1 is given the press, and its answer is taken off.
+        hosts.change(&open(1, CLOCK), now);
+        let host = HostId(1);
+        hosts.attached(host, CLOCK, false, now);
+        let sent = hosts.change(&keys(1, 2), now);
+        assert!(sent.iter().any(|action| matches!(
+            action,
+            HostAction::Send {
+                message: ToHost::Keys { press_id: 2, .. },
+                ..
+            }
+        )));
+        let answer = FromHost::KeysAnswered {
+            task_id: 1,
+            press_id: 2,
+            outcome: KeysOutcome::EditorOpen,
+        };
+        assert_eq!(hosts.from_host(host, answer.clone()), Some(answer));
+        assert!(hosts.take_key_answers().is_empty());
+        // A press its window host never answers, because it went away, is answered no window.
+        hosts.change(&keys(1, 3), now);
+        assert!(hosts.take_key_answers().is_empty(), "it may still answer");
+        hosts.detached(host);
+        assert_eq!(hosts.take_key_answers(), vec![no_window(3)]);
     }
 
     #[test]
@@ -2355,6 +2551,20 @@ mod tests {
                 task_id: 11,
                 back: true,
             },
+            ToHost::PointerCapture {
+                task_id: 11,
+                captured: true,
+            },
+            ToHost::PointerCapture {
+                task_id: 11,
+                captured: false,
+            },
+            ToHost::Keys {
+                task_id: 11,
+                key_codes: vec![crate::keys::keycode::CTRL_LEFT, crate::keys::keycode::A],
+                down: true,
+                press_id: 9,
+            },
             ToHost::ShownTask {
                 task_id: 12,
                 shown_task_id: 31,
@@ -2431,6 +2641,24 @@ mod tests {
             FromHost::MenuChosen {
                 task_id: 13,
                 action: MenuAction::AppInfo,
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 3,
+                outcome: KeysOutcome::Pressed(PressedKeys {
+                    mapped: 1,
+                    key_events: 2,
+                }),
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 4,
+                outcome: KeysOutcome::EditorOpen,
+            },
+            FromHost::KeysAnswered {
+                task_id: 14,
+                press_id: 5,
+                outcome: KeysOutcome::NoWindow,
             },
         ] {
             assert_eq!(report_from_wire(&report_to_wire(&report)), Some(report));

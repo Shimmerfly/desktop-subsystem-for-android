@@ -97,7 +97,12 @@ pub struct ListTasks {}
 /// on. The service answers with Tasks, then sends a TaskEvent for each change. The watch
 /// lasts across restarts of the Android: when it stops, its tasks are removed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchTasks {}
+pub struct WatchTasks {
+    /// The watcher is the caller's window manager: it shows the tasks as windows, so it is given
+    /// WindowKeys and answers them. Other watchers are not given them.
+    #[prost(bool, tag = "1")]
+    pub window_manager: bool,
+}
 /// Asks for the apps installed in the caller's Android that a launcher lists, as the host's
 /// start menu shows them. With `refresh`, the caller's Android must be running: it reads the
 /// apps again, sizes included, and the answer waits for that fresh list.
@@ -333,8 +338,8 @@ pub struct RequestTaskFrame {
     pub task_id: i32,
 }
 /// Turns the connection into a stream of input for the caller's Android: after the answer
-/// (Done), the client sends only PointerEvent, KeyEvent and text input frames, which the
-/// service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
+/// (Done), the client sends only PointerEvent, KeyEvent, text input and pointer capture frames,
+/// which the service passes on as they come, without answering them. Input is never waited on, so a pointer that moves
 /// fast is not held back by the answers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StreamInput {}
@@ -1779,6 +1784,37 @@ pub struct ImeSetComposingRegion {
     #[prost(uint32, tag = "3")]
     pub end: u32,
 }
+/// Whether a view of an app in a task holds pointer capture (the control protocol's
+/// PointerCapture). From the service, in a TaskEvent: the app took it (`captured`) or it ended.
+/// From the client, sent on a connection that streams input with `captured` clear only: the
+/// task's window lost the focus, was minimized or closed, and Android is to end the app's capture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PointerCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub captured: bool,
+}
+/// The mouse in a task's window while the task holds pointer capture, sent on a connection that
+/// streams input: the mouse's own motion since the previous one, without the host's pointer
+/// acceleration (positive `dx` to the right, positive `dy` toward the user), the buttons held
+/// after it as PointerEvent.buttons counts them, and the wheel's turn in notches as
+/// PointerEvent.scroll_x and scroll_y count it.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct CapturedPointer {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(float, tag = "2")]
+    pub dx: f32,
+    #[prost(float, tag = "3")]
+    pub dy: f32,
+    #[prost(uint32, tag = "4")]
+    pub buttons: u32,
+    #[prost(float, tag = "5")]
+    pub scroll_x: f32,
+    #[prost(float, tag = "6")]
+    pub scroll_y: f32,
+}
 /// A rectangle in Android display pixels: left and top inclusive, right and bottom
 /// exclusive.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2149,7 +2185,7 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8")]
+    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10")]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2176,6 +2212,13 @@ pub mod task_event {
         /// not part of the tasks a late watcher starts from.
         #[prost(message, tag = "8")]
         PinShortcut(super::PinShortcutRequest),
+        /// Whether a view of the task's app holds pointer capture now.
+        #[prost(message, tag = "9")]
+        PointerCapture(super::PointerCapture),
+        /// Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
+        /// and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "10")]
+        WindowKeys(super::WindowKeys),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -3955,14 +3998,17 @@ pub struct KeyControl {
     #[prost(uint32, repeated, tag = "2")]
     pub key_codes: ::prost::alloc::vec::Vec<u32>,
     /// A mouse button in place of a key, for every kind but JOYSTICK: the bit of
-    /// PointerEvent.buttons (2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+    /// PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+    /// The primary (left) button works its control only while the map's mouse view is on, and
+    /// is the app's click otherwise.
     #[prost(uint32, tag = "3")]
     pub mouse_button: u32,
     #[prost(float, tag = "4")]
     pub x: f32,
     #[prost(float, tag = "5")]
     pub y: f32,
-    /// A joystick's reach, and the size of every control's mark on the window.
+    /// A joystick's reach, a mouse view's area, and the size of every control's mark on the
+    /// window.
     #[prost(float, tag = "6")]
     pub radius: f32,
     /// A swipe's distance and direction.
@@ -3973,6 +4019,10 @@ pub struct KeyControl {
     /// A repeat's time between taps, in milliseconds (at least 20).
     #[prost(uint32, tag = "9")]
     pub interval_ms: u32,
+    /// A mouse view's touch pixels per count of the mouse's own motion (0.1 to 10); 0 for the
+    /// other kinds.
+    #[prost(float, tag = "10")]
+    pub sensitivity: f32,
 }
 /// The user's key map for one app: keys and mouse buttons that touch its windows.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4009,6 +4059,71 @@ pub struct KeyMaps {
 /// nothing more; closing the connection ends the watch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchKeyMaps {}
+/// Presses keys in a window of an app, as the keyboard would in that window, without moving
+/// the desktop's focus to it (`dsa key`). The keys go through the app's key map as a keyboard's
+/// do, and become touches where the map takes them; the others go to the app as key events.
+/// The key map's shortcuts are never taken from them. The keys go down together in the order
+/// given, are held for `hold_ms` (0 releases them at once), and come up in the reverse order.
+/// The window is the app's task that holds the focus in Android, else its newest. The window
+/// that shows it says how it took the keys (AnswerWindowKeys), and the service answers with
+/// KeysPressed once the keys are released. It refuses with ERROR_CODE_NO_WINDOW when the app
+/// has no open window: no task, no window manager of the caller's shows windows, or the window
+/// manager shows none for the task. ERROR_CODE_KEYS_REFUSED says the window took no key (its
+/// key map editor is open), ERROR_CODE_NOT_RUNNING that the caller's Android is not running,
+/// and ERROR_CODE_INVALID_SETTING that the keys cannot be taken. A refused press holds nothing.
+/// PressKeys takes the connection it comes on: the client sends nothing more on it. Closing the
+/// connection before the answer ends the press: the service stops waiting for the window, ends
+/// the hold, and releases what was pressed.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PressKeys {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as
+    /// KEYCODE_CTRL_LEFT before the key it modifies.
+    #[prost(uint32, repeated, tag = "2")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+    #[prost(uint32, tag = "3")]
+    pub hold_ms: u32,
+}
+/// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent: only on a
+/// watch of a window manager (WatchTasks `window_manager`). The window that shows the task runs
+/// them through its app's key map as a keyboard's keys, without activating itself: released in
+/// the reverse order of `key_codes`. The window manager answers each press (`down`) with
+/// AnswerWindowKeys naming `press_id`, NO_WINDOW when it shows no window for the task.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowKeys {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, repeated, tag = "2")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+    #[prost(bool, tag = "3")]
+    pub down: bool,
+    #[prost(uint64, tag = "4")]
+    pub press_id: u64,
+}
+/// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
+/// the caller's window manager; the service answers Done, and passes it to the PressKeys that
+/// waits for it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnswerWindowKeys {
+    #[prost(uint64, tag = "1")]
+    pub press_id: u64,
+    #[prost(enumeration = "WindowKeysOutcome", tag = "2")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "3")]
+    pub mapped: u32,
+    #[prost(uint32, tag = "4")]
+    pub key_events: u32,
+}
+/// The answer to PressKeys once the keys are released: how many of them went through the app's
+/// key map, and how many to the app as key events.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeysPressed {
+    #[prost(uint32, tag = "1")]
+    pub mapped: u32,
+    #[prost(uint32, tag = "2")]
+    pub key_events: u32,
+}
 /// The user's window settings for one app.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppWindowSettings {
@@ -4107,7 +4222,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4343,6 +4458,10 @@ pub mod request {
         WatchKeyMaps(super::WatchKeyMaps),
         #[prost(message, tag = "766")]
         WatchGamepadList(super::WatchGamepadList),
+        #[prost(message, tag = "767")]
+        PressKeys(super::PressKeys),
+        #[prost(message, tag = "768")]
+        AnswerWindowKeys(super::AnswerWindowKeys),
         #[prost(message, tag = "800")]
         ServeBluetooth(super::ServeBluetooth),
         #[prost(message, tag = "810")]
@@ -4369,7 +4488,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763, 840, 841"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763, 767, 840, 841"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -4449,6 +4568,8 @@ pub mod response {
         Gamepads(super::Gamepads),
         #[prost(message, tag = "763")]
         KeyMaps(super::KeyMaps),
+        #[prost(message, tag = "767")]
+        KeysPressed(super::KeysPressed),
         #[prost(message, tag = "840")]
         GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
         #[prost(message, tag = "841")]
@@ -4460,7 +4581,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4494,6 +4615,10 @@ pub mod envelope {
         ImeSetSelection(super::ImeSetSelection),
         #[prost(message, tag = "335")]
         ImeSetComposingRegion(super::ImeSetComposingRegion),
+        #[prost(message, tag = "336")]
+        PointerCapture(super::PointerCapture),
+        #[prost(message, tag = "337")]
+        CapturedPointer(super::CapturedPointer),
         #[prost(message, tag = "12")]
         OpenLink(super::OpenLink),
         #[prost(message, tag = "13")]
@@ -5979,6 +6104,12 @@ pub enum ErrorCode {
     /// Choosing an older Android major version erases user data, and the request did not agree
     /// to that. The detail says what would be lost.
     DataWouldBeLost = 10,
+    /// The request acts on a window of an app, and the app has no open window. The detail names
+    /// the app.
+    NoWindow = 11,
+    /// The window refused keys pressed in it. The detail says why, such as its key map editor
+    /// being open.
+    KeysRefused = 12,
 }
 impl ErrorCode {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5998,6 +6129,8 @@ impl ErrorCode {
             Self::InstallRefused => "ERROR_CODE_INSTALL_REFUSED",
             Self::WidgetRefused => "ERROR_CODE_WIDGET_REFUSED",
             Self::DataWouldBeLost => "ERROR_CODE_DATA_WOULD_BE_LOST",
+            Self::NoWindow => "ERROR_CODE_NO_WINDOW",
+            Self::KeysRefused => "ERROR_CODE_KEYS_REFUSED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6014,6 +6147,8 @@ impl ErrorCode {
             "ERROR_CODE_INSTALL_REFUSED" => Some(Self::InstallRefused),
             "ERROR_CODE_WIDGET_REFUSED" => Some(Self::WidgetRefused),
             "ERROR_CODE_DATA_WOULD_BE_LOST" => Some(Self::DataWouldBeLost),
+            "ERROR_CODE_NO_WINDOW" => Some(Self::NoWindow),
+            "ERROR_CODE_KEYS_REFUSED" => Some(Self::KeysRefused),
             _ => None,
         }
     }
@@ -6069,6 +6204,11 @@ pub enum KeyControlKind {
     Swipe = 4,
     /// The key taps the point again and again, every interval, for as long as it is down.
     Repeat = 5,
+    /// The mouse's own motion drags a touch inside the circle of radius around (x, y): it presses
+    /// at the centre, moves by the motion times the sensitivity, and lifts at the circle's edge to
+    /// press at the centre again. A shortcut turns it on and off; it takes no key or mouse
+    /// button, and a map holds at most one.
+    MouseView = 6,
 }
 impl KeyControlKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6083,6 +6223,7 @@ impl KeyControlKind {
             Self::Joystick => "KEY_CONTROL_KIND_JOYSTICK",
             Self::Swipe => "KEY_CONTROL_KIND_SWIPE",
             Self::Repeat => "KEY_CONTROL_KIND_REPEAT",
+            Self::MouseView => "KEY_CONTROL_KIND_MOUSE_VIEW",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6094,6 +6235,43 @@ impl KeyControlKind {
             "KEY_CONTROL_KIND_JOYSTICK" => Some(Self::Joystick),
             "KEY_CONTROL_KIND_SWIPE" => Some(Self::Swipe),
             "KEY_CONTROL_KIND_REPEAT" => Some(Self::Repeat),
+            "KEY_CONTROL_KIND_MOUSE_VIEW" => Some(Self::MouseView),
+            _ => None,
+        }
+    }
+}
+/// How a window took the keys of a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WindowKeysOutcome {
+    Unspecified = 0,
+    /// Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+    Pressed = 1,
+    /// Refused: the key map editor is open over the window, and every key is the editor's.
+    EditorOpen = 2,
+    /// Refused: no window shows the task.
+    NoWindow = 3,
+}
+impl WindowKeysOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WINDOW_KEYS_OUTCOME_UNSPECIFIED",
+            Self::Pressed => "WINDOW_KEYS_OUTCOME_PRESSED",
+            Self::EditorOpen => "WINDOW_KEYS_OUTCOME_EDITOR_OPEN",
+            Self::NoWindow => "WINDOW_KEYS_OUTCOME_NO_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WINDOW_KEYS_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "WINDOW_KEYS_OUTCOME_PRESSED" => Some(Self::Pressed),
+            "WINDOW_KEYS_OUTCOME_EDITOR_OPEN" => Some(Self::EditorOpen),
+            "WINDOW_KEYS_OUTCOME_NO_WINDOW" => Some(Self::NoWindow),
             _ => None,
         }
     }

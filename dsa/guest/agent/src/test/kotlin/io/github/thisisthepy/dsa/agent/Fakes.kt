@@ -497,6 +497,16 @@ class FakeInjector : InputInjector {
     var clock = 1000L
     var refuse = false
 
+    /** The guest's mouse's input device ID, as the framework lists it; null for none. */
+    var guestMouse: Int? = null
+
+    override fun mouseDevice(): Int? = guestMouse
+
+    /** The guest's keyboard's input device ID, as the framework lists it; null for none. */
+    var guestKeyboard: Int? = null
+
+    override fun keyboardDevice(): Int? = guestKeyboard
+
     private val hovering = HashMap<Int, MutableSet<Int>>()
     private val touching = HashMap<Int, MutableSet<Int>>()
 
@@ -520,6 +530,9 @@ class FakeInjector : InputInjector {
      * agent named 0x44534102 refused for "pointers: {0, 2, 1} for device DeviceId(-1)".
      */
     private fun verify(motion: InjectedMotion): String? {
+        // As the framework's input verifier, which skips a source that is not a pointer's, such
+        // as a captured mouse's (SOURCE_MOUSE_RELATIVE).
+        if (motion.source and android.view.InputDevice.SOURCE_CLASS_POINTER == 0) return null
         val device = INJECTED_DEVICE
         val ids = motion.pointers.map { it.id }.toSet()
         val down = touching[device].orEmpty()

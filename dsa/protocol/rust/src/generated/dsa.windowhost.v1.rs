@@ -265,6 +265,52 @@ pub struct ImeEditor {
     #[prost(uint32, tag = "8")]
     pub composition_end: u32,
 }
+/// Window manager to window host: whether a view of the task's app holds pointer capture
+/// (View.requestPointerCapture), as a game that turns its view with the mouse asks for. While it
+/// does and the window is the active one, the window hides the pointer over itself, keeps it
+/// inside its client area, and sends the mouse's own motion, buttons and wheel to Android as
+/// captured pointer input instead of its pointer events. When the window loses the focus, is
+/// minimized or closes while the app holds capture, the window asks Android to end it, so the user
+/// always gets the pointer back. Sent on each change; a window opens without it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPointerCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub captured: bool,
+}
+/// Window manager to window host: keys `dsa key` presses in the task's window (`down`), or
+/// releases. The window runs them through its app's key map as the keyboard's keys, so they
+/// become touches where the map takes them and key events for the app otherwise, with the
+/// modifiers among them held; the map's shortcuts are never taken from them. The window is not
+/// activated or focused. Released in the reverse order of `key_codes` (the guest's key codes).
+/// The window host answers each press (`down`) with WindowKeysAnswered naming `press_id`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PressWindowKeys {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, repeated, tag = "2")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+    #[prost(bool, tag = "3")]
+    pub down: bool,
+    #[prost(uint64, tag = "4")]
+    pub press_id: u64,
+}
+/// Window host to window manager: how the task's window took the keys of PressWindowKeys
+/// `press_id`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowKeysAnswered {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub press_id: u64,
+    #[prost(enumeration = "KeysOutcome", tag = "3")]
+    pub outcome: i32,
+    #[prost(uint32, tag = "4")]
+    pub mapped: u32,
+    #[prost(uint32, tag = "5")]
+    pub key_events: u32,
+}
 /// Window host to window manager: the task's window was minimized (`shown` false), or shown
 /// again after it was. A window that opens is shown until it says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -678,7 +724,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -760,6 +806,12 @@ pub mod envelope {
         WindowHeld(super::WindowHeld),
         #[prost(message, tag = "70")]
         WindowRoom(super::WindowRoom),
+        #[prost(message, tag = "71")]
+        SetPointerCapture(super::SetPointerCapture),
+        #[prost(message, tag = "72")]
+        PressWindowKeys(super::PressWindowKeys),
+        #[prost(message, tag = "73")]
+        WindowKeysAnswered(super::WindowKeysAnswered),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -916,6 +968,42 @@ impl ImeInputKind {
             "IME_INPUT_KIND_DATE" => Some(Self::Date),
             "IME_INPUT_KIND_TIME" => Some(Self::Time),
             "IME_INPUT_KIND_SEARCH" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+/// How a window took the keys of a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum KeysOutcome {
+    Unspecified = 0,
+    /// Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+    Pressed = 1,
+    /// Refused: the key map editor is open over the window.
+    EditorOpen = 2,
+    /// Refused: the window host shows no window for the task.
+    NoWindow = 3,
+}
+impl KeysOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "KEYS_OUTCOME_UNSPECIFIED",
+            Self::Pressed => "KEYS_OUTCOME_PRESSED",
+            Self::EditorOpen => "KEYS_OUTCOME_EDITOR_OPEN",
+            Self::NoWindow => "KEYS_OUTCOME_NO_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "KEYS_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "KEYS_OUTCOME_PRESSED" => Some(Self::Pressed),
+            "KEYS_OUTCOME_EDITOR_OPEN" => Some(Self::EditorOpen),
+            "KEYS_OUTCOME_NO_WINDOW" => Some(Self::NoWindow),
             _ => None,
         }
     }

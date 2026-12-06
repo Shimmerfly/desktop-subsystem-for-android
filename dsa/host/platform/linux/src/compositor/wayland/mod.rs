@@ -17,6 +17,7 @@ mod gpu;
 mod key_map;
 mod menu;
 pub mod pip;
+mod pointer_lock;
 mod seat;
 mod shm;
 mod widgets;
@@ -144,6 +145,14 @@ pub struct State {
     pub(crate) data_manager: Option<WlDataDeviceManager>,
     pub(crate) text_input_manager: Option<ZwpTextInputManagerV3>,
     pub(crate) cursor_shapes: Option<WpCursorShapeManagerV1>,
+    /// What locks the pointer to a window and reads the mouse's own motion, for an app's
+    /// pointer capture; `None` on a desktop without them.
+    pub(crate) pointer_constraints: Option<
+        wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+    >,
+    pub(crate) relative_pointers: Option<
+        wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    >,
     pub(crate) tablet_manager: Option<ZwpTabletManagerV2>,
     pub(crate) dmabuf: Option<ZwpLinuxDmabufV1>,
     pub(crate) viewporter: Option<WpViewporter>,
@@ -228,6 +237,8 @@ impl Desktop {
         let data_manager = globals.bind(&qh, 1..=3, ()).ok();
         let text_input_manager = globals.bind(&qh, 1..=1, ()).ok();
         let cursor_shapes = globals.bind(&qh, 1..=1, ()).ok();
+        let pointer_constraints = globals.bind(&qh, 1..=1, ()).ok();
+        let relative_pointers = globals.bind(&qh, 1..=1, ()).ok();
         let tablet_manager = globals.bind(&qh, 1..=1, ()).ok();
         let dmabuf = globals.bind(&qh, 3..=4, ()).ok();
         let viewporter = globals.bind(&qh, 1..=1, ()).ok();
@@ -270,6 +281,8 @@ impl Desktop {
             data_manager,
             text_input_manager,
             cursor_shapes,
+            pointer_constraints,
+            relative_pointers,
             tablet_manager,
             dmabuf,
             viewporter,
@@ -372,8 +385,8 @@ impl Desktop {
         self.state.key_map_tick(now);
     }
 
-    /// When the loop must run next for the key maps (a tap's lift, a swipe's step, a
-    /// repeat's tap, a note's end), if before its own tick.
+    /// When the loop must run next for the key maps (a swipe's step, a repeat's tap,
+    /// a note's end), if before its own tick.
     pub fn next_due(&self) -> Option<Instant> {
         self.state.key_map_due()
     }

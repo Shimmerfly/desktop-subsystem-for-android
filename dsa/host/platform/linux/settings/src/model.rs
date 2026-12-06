@@ -1205,8 +1205,15 @@ impl GamepadList {
 pub struct KeyMapControl {
     /// What it does on the screen, such as `tap` or `joystick`.
     pub kind: String,
-    /// The keys it takes, as the map's hints show them.
+    /// The keys it takes, as the map's hints show them; for a `mouse-view`, which takes no
+    /// key, the shortcut that turns it on.
     pub label: String,
+    /// A mouse view's sensitivity in hundredths of a touch pixel for each count of the mouse;
+    /// 0 for the other kinds.
+    pub sensitivity: u32,
+    /// The mouse button that works it, as a bit (1 is the left one, which works it only while
+    /// the mouse view is on); 0 for a key.
+    pub mouse_button: u32,
 }
 
 /// One app's keyboard to touch map, as `dsa keymap` prints it.
@@ -1234,12 +1241,27 @@ impl KeyMapEntry {
                     .map(|c| KeyMapControl {
                         kind: text(c, "kind"),
                         label: text(c, "label"),
+                        sensitivity: dsa_host_core::key_map::sensitivity_hundredths(
+                            c["sensitivity"].as_f64().unwrap_or(0.0) as f32,
+                        ),
+                        mouse_button: c["mouse_button"]
+                            .as_u64()
+                            .and_then(|button| u32::try_from(button).ok())
+                            .unwrap_or(0),
                     })
                     .collect(),
             })
             .filter(|m| !m.package.is_empty())
             .collect()
     }
+}
+
+/// What `dsa keymap import --json` gave: every map then, and how many of the file's controls
+/// it left out because they had no key or mouse button and would do nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMapImport {
+    pub maps: Vec<KeyMapEntry>,
+    pub left_out: u64,
 }
 
 /// An app that keeps running in the background, with the notification it keeps shown.
@@ -3013,10 +3035,13 @@ impl Client {
         self.json(&["keymap", "export", package, file]).map(|_| ())
     }
 
-    /// Reads a key map from `file` for the app it names, and gives the maps then.
-    pub fn key_map_import(&self, file: &str) -> Result<Vec<KeyMapEntry>, Failure> {
-        Ok(KeyMapEntry::read_list(
-            &self.json(&["keymap", "import", file])?,
-        ))
+    /// Reads a key map from `file` for the app it names, and gives the maps then, with how
+    /// many of its controls it left out.
+    pub fn key_map_import(&self, file: &str) -> Result<KeyMapImport, Failure> {
+        let json = self.json(&["keymap", "import", file])?;
+        Ok(KeyMapImport {
+            maps: KeyMapEntry::read_list(&json),
+            left_out: number(&json, "left_out"),
+        })
     }
 }

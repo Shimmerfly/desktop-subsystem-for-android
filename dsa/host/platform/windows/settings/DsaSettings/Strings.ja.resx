@@ -2929,7 +2929,7 @@ Android はこれを拒否します。</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの
-キー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。</value>
+キー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Ctrl+Shift+M でオン・オフします。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>インポート</value>
@@ -2946,6 +2946,12 @@ Android はこれを拒否します。</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>コントロール {0} 個: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>マウス視点（{0}、感度 ×{1}）</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}（マウス視点がオンのときのみ）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>キー割り当てのエクスポート</value>
   </data>
@@ -2954,6 +2960,9 @@ Android はこれを拒否します。</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA キー割り当て (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>組織のポリシーによりインストールがブロックされました</value>

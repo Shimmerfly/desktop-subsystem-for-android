@@ -81,6 +81,8 @@
                     <ui:Button Content="{l:Text GamesKeyMapImportButton.Content}" Click="OnImportKeyMap"
                                Icon="{ui:SymbolIcon ArrowImport24}" />
                 </ui:CardControl>
+                <ui:InfoBar Severity="Informational" IsClosable="False"
+                            IsOpen="{Binding HasKeyMapNotice, Mode=OneWay}" Message="{Binding KeyMapNotice, Mode=OneWay}" />
                 <TextBlock Text="{l:Text GamesKeyMapNone.Text}" Style="{StaticResource Note}"
                            Visibility="{Binding HasNoKeyMaps, Converter={StaticResource Visible}}" />
                 <l:RowList ItemsSource="{Binding KeyMaps, Mode=OneWay}">

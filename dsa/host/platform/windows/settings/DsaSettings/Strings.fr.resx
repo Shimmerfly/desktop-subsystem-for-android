@@ -2929,7 +2929,7 @@ Gâchettes {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez
-Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches.</value>
+Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches. Ctrl+Maj+M active ou désactive la vue à la souris.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importer</value>
@@ -2946,6 +2946,12 @@ Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le ma
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} commandes : {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Vue à la souris ({0}, sensibilité ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (seulement avec la vue à la souris activée)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exporter le mappage des touches</value>
   </data>
@@ -2954,6 +2960,9 @@ Mappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le ma
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappages des touches DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>La stratégie de l'organisation a bloqué cette installation</value>

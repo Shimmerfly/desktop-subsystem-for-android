@@ -46,7 +46,7 @@ pub fn watch(
     follow_tasks(
         || {
             HostApiClient::connect(&mut *connector, BUILD, ANSWER)
-                .and_then(|client| client.watch_tasks())
+                .and_then(|client| client.watch_tasks_as_window_manager())
                 .map_err(|error| error.to_string())
         },
         |feed| {

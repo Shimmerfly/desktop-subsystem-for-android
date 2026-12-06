@@ -98,7 +98,7 @@ pub fn games(ctx: &Shared) -> gtk::Widget {
     let maps_group = group(&tr("Keyboard to touch mapping"), None);
     let maps_card = action_row(
         &tr("Key maps"),
-        &tr("Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."),
+        &tr("Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."),
     );
     maps_card.add_prefix(&gtk::Image::from_icon_name("input-keyboard-symbolic"));
     let import = button(&tr("Import"));
@@ -415,7 +415,23 @@ fn import_map(shown: &Shown) {
                 return;
             };
             let path = path.to_string_lossy().into_owned();
-            run_maps(&shown, move |c| c.key_map_import(&path));
+            // The maps take no other change until this one is answered.
+            shown.maps.group.set_sensitive(false);
+            let shown2 = shown.clone();
+            request(
+                &shown.ctx,
+                move |c| c.key_map_import(&path),
+                move |result| {
+                    shown2.maps.group.set_sensitive(true);
+                    let left_out = result.as_ref().map_or(0, |imported| imported.left_out);
+                    show_maps(&shown2, result.map(|imported| imported.maps));
+                    // Controls the file held with no key or mouse button were left out: the
+                    // page says how many, under the maps.
+                    if let Some(note) = view::key_map_left_out(left_out) {
+                        shown2.maps.note(&note);
+                    }
+                },
+            );
         },
     );
 }

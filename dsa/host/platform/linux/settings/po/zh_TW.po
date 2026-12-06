@@ -2013,8 +2013,8 @@ msgstr "鍵盤觸控對應"
 msgid "Key maps"
 msgstr "按鍵對應"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。"
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。滑鼠視角用 Ctrl+Shift+M 開啟或關閉。"
 
 msgid "Import"
 msgstr "匯入"
@@ -2030,6 +2030,15 @@ msgstr "還沒有遊戲設定按鍵對應。"
 
 msgid "{0} controls: {1}"
 msgstr "{0} 個控制項: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "滑鼠視角（{0}，靈敏度 {1}）"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}（僅在滑鼠視角開啟時）"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。"
 
 msgid "Export the key map"
 msgstr "匯出按鍵對應"

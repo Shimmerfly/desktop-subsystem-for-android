@@ -776,6 +776,12 @@ impl UserAndroid for Updated {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
@@ -1115,6 +1121,95 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
     let missing = dsa(&endpoint, "tap com.example.none 1 1");
     assert_eq!(missing.status.code(), Some(1));
     assert!(stderr(&missing).contains("no task"), "{}", stderr(&missing));
+}
+
+#[test]
+fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
+    use dsa_host_core::keys::keycode;
+    let key = parse(&args("key com.example.game Ctrl+C W --hold 250 --json")).unwrap();
+    assert_eq!(key.command, Cmd::Key);
+    assert!(key.json);
+    let press = key.key.expect("the keys to press");
+    assert_eq!(press.package, "com.example.game");
+    assert_eq!(
+        press.key_codes,
+        vec![
+            keycode::CTRL_LEFT,
+            keycode::letter('c').unwrap(),
+            keycode::letter('w').unwrap()
+        ]
+    );
+    assert_eq!(press.hold_ms, 250);
+    // The minus key is a key's name, not an option.
+    let minus = parse(&args("key com.example.game -")).unwrap();
+    assert_eq!(minus.key.unwrap().key_codes, vec![keycode::MINUS]);
+    for wrong in [
+        "key",
+        "key com.example.game",
+        "key com.example.game Jump",
+        "key com.example.game W --hold",
+        "key com.example.game W --hold later",
+        "keymap list --hold 5",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
+    use dsa_host_core::host_api_conformance::{fake_window_manager, sample_task};
+    use dsa_host_core::keys::{keycode, KeysOutcome, PressedKeys};
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, mut connector, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let mut focused = sample_task(5, "Focused");
+    focused.focused = true;
+    android.publish(TaskEvent::Updated(focused));
+    android.publish(TaskEvent::Updated(sample_task(9, "Newest")));
+
+    // No window manager runs: the app has no open window.
+    let unshown = dsa(&endpoint, "key com.example.app W");
+    assert_eq!(unshown.status.code(), Some(1));
+    assert!(
+        stderr(&unshown).contains("no window manager"),
+        "{}",
+        stderr(&unshown)
+    );
+    fake_window_manager(
+        &mut *connector,
+        Some(KeysOutcome::Pressed(PressedKeys {
+            mapped: 1,
+            key_events: 0,
+        })),
+    );
+    let output = dsa(&endpoint, "key com.example.app W --hold 100");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Pressed W in com.example.app for 100 ms, and released: 1 through the key map, 0 as \
+         key events"
+    );
+    // The answer came after the release.
+    let given: Vec<(i32, Vec<u32>, bool)> = android
+        .window_keys
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(keys, _)| (keys.task_id, keys.key_codes.clone(), keys.down))
+        .collect();
+    let w = keycode::letter('w').unwrap();
+    assert_eq!(given, vec![(5, vec![w], true), (5, vec![w], false)]);
+
+    let missing = dsa(&endpoint, "key com.example.none W");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("com.example.none has no open window"),
+        "{}",
+        stderr(&missing)
+    );
 }
 
 #[test]

@@ -22,6 +22,11 @@ uv run dsa/guest/framework/test_idle_virtual_display_patches.py
 uv run dsa/guest/framework/test_webview_zygote_patches.py
 uv run dsa/guest/framework/test_microg_signature_patches.py
 uv run dsa/guest/framework/test_verifier_timeout_patches.py
+uv run dsa/guest/framework/test_mouse_wheel_patches.py
+uv run dsa/guest/framework/test_scrollbar_thumb_patches.py
+uv run dsa/guest/framework/test_keyboard_device_patches.py
+uv run dsa/guest/framework/test_pointer_capture_patches.py
+uv run dsa/guest/framework/test_captured_mouse_device_patches.py
 uv run dsa/guest/framework/test_return_size_patches.py
 uv run dsa/guest/framework/test_turn_size_patches.py
 uv run dsa/guest/framework/test_task_density_display_patches.py

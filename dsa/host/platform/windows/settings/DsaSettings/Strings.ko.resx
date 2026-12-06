@@ -2927,7 +2927,7 @@ Android가 설치를 거부합니다.</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르세요.
-게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다.</value>
+게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Ctrl+Shift+M로 켜고 끕니다.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>가져오기</value>
@@ -2944,6 +2944,12 @@ Android가 설치를 거부합니다.</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>컨트롤 {0}개: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>마우스 시점({0}, 감도 ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}(마우스 시점이 켜져 있을 때만)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>키 매핑 내보내기</value>
   </data>
@@ -2952,6 +2958,9 @@ Android가 설치를 거부합니다.</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 키 매핑 (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>조직 정책으로 설치가 막혔습니다</value>

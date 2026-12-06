@@ -405,6 +405,10 @@ impl<P: Platform> Manager<P> {
             }
             // Only a Windows taskbar preview has media buttons; these windows send none.
             FromHost::MediaButton { .. } => {}
+            // How a window took the keys of `dsa key`: the service answers the press.
+            FromHost::KeysAnswered {
+                press_id, outcome, ..
+            } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
         }
     }
 
@@ -528,6 +532,10 @@ impl<P: Platform> Manager<P> {
     /// Tells the guest when whether any window is shown changed, and the platform where each
     /// display's frames go when that changed.
     fn publish(&mut self) {
+        // A press of `dsa key` that no window can take is answered so.
+        let mut answers = self.windows.take_key_answers();
+        answers.extend(self.hosts.take_key_answers());
+        self.request(answers);
         let windows = self.windows.windows();
         self.hidden.retain(|task_id| windows.contains(task_id));
         self.focused.retain(|task_id| windows.contains(task_id));

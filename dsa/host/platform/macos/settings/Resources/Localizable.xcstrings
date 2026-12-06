@@ -70161,85 +70161,85 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Play games that only take touch with the keyboard and mouse. Open a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints."
+            "value": "Play games that only take touch with the keyboard and mouse. Open a game and press Command+Shift+E, or choose Window > Key Mapping.\nWhile you play, Command+Shift+K turns the map on or off and Command+Shift+H shows or hides the key hints. Command+Shift+M turns the mouse view on or off."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten."
+            "value": "Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Command+Umschalt+E, oder wählen Sie\nTastenbelegung im Fenstermenü. Im Spiel schaltet Command+Umschalt+K die Belegung um, Command+Umschalt+H zeigt oder verbirgt die Tasten. Command+Umschalt+M schaltet den Mausblick ein oder aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Command+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas."
+            "value": "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Command+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Command+Shift+K la activa o desactiva y Command+Shift+H muestra u oculta las teclas. Command+Shift+M activa o desactiva la vista con el ratón."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Command+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches."
+            "value": "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Command+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Command+Maj+K active ou désactive le mappage et Command+Maj+H affiche ou masque les touches. Command+Maj+M active ou désactive la vue à la souris."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Command+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol."
+            "value": "Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Command+Shift+E, atau pilih\nPemetaan tombol di menu jendelanya. Saat bermain, Command+Shift+K menyalakan atau mematikan dan Command+Shift+H menampilkan petunjuk tombol. Command+Shift+M mengaktifkan atau menonaktifkan pandangan mouse."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti\nnel menu della finestra. Durante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti."
+            "value": "Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Command+Maiusc+E, o scegli Mappatura dei tasti\nnel menu della finestra. Durante il gioco, Command+Maiusc+K attiva o disattiva la mappatura e Command+Maiusc+H mostra o nasconde i tasti. Command+Maiusc+M attiva o disattiva la visuale con il mouse."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。"
+            "value": "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Command+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Command+Shift+K でオン/オフ、Command+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Command+Shift+M でオン・オフします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다."
+            "value": "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Command+Shift+E를 누르거나 윈도우 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Command+Shift+K로 매핑을 켜고 끄며, Command+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Command+Shift+M로 켜고 끕니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas."
+            "value": "Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Command+Shift+E, ou escolha Mapeamento de teclas\nno menu da janela. Durante o jogo, Command+Shift+K liga ou desliga o mapeamento e Command+Shift+H mostra ou oculta as teclas. Command+Shift+M ativa ou desativa a visão com o mouse."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Command+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки."
+            "value": "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Command+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Command+Shift+K включает и выключает назначение, Command+Shift+H показывает подсказки. Command+Shift+M включает и выключает обзор мышью."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler."
+            "value": "Yalnızca dokunma alan oyunları klavye ve fareyle oynayın. Bir oyun açıp Command+Shift+E'ye basın ya da pencere menüsünden\nTuş eşleme'yi seçin. Oyunda Command+Shift+K eşlemeyi açıp kapatır, Command+Shift+H tuş ipuçlarını gösterir veya gizler. Command+Shift+M fareyle bakışı açar veya kapatır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím."
+            "value": "Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Command+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.\nKhi chơi, Command+Shift+K bật hoặc tắt gán phím và Command+Shift+H hiện hoặc ẩn gợi ý phím. Command+Shift+M bật hoặc tắt góc nhìn bằng chuột."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。"
+            "value": "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Command+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Command+Shift+K 开启或关闭映射，按 Command+Shift+H 显示或隐藏按键提示。鼠标视角用 Command+Shift+M 开启或关闭。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。"
+            "value": "用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Command+Shift+E，或在視窗功能表中選擇按鍵對應。\n遊戲時按 Command+Shift+K 開啟或關閉對應，按 Command+Shift+H 顯示或隱藏按鍵提示。滑鼠視角用 Command+Shift+M 開啟或關閉。"
           }
         }
       }
@@ -70685,6 +70685,273 @@
           "stringUnit": {
             "state": "translated",
             "value": "{0} 個控制項: {1}"
+          }
+        }
+      }
+    },
+    "GamesKeyMap_LeftButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (only while the mouse view is on)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (nur bei eingeschaltetem Mausblick)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (solo con la vista con el ratón activada)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (seulement avec la vue à la souris activée)"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (hanya saat pandangan mouse aktif)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (solo con la visuale con il mouse attivata)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（マウス視点がオンのときのみ）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}(마우스 시점이 켜져 있을 때만)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (só com a visão com o mouse ativada)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (только при включенном обзоре мышью)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (yalnızca fareyle bakış açıkken)"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} (chỉ khi đã bật góc nhìn bằng chuột)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（仅在鼠标视角开启时）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0}（僅在滑鼠視角開啟時）"
+          }
+        }
+      }
+    },
+    "GamesKeyMap_MouseView": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mouse view ({0}, sensitivity ×{1})"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mausblick ({0}, Empfindlichkeit ×{1})"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vista con el ratón ({0}, sensibilidad ×{1})"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vue à la souris ({0}, sensibilité ×{1})"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pandangan mouse ({0}, sensitivitas ×{1})"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visuale con il mouse ({0}, sensibilità ×{1})"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マウス視点（{0}、感度 ×{1}）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마우스 시점({0}, 감도 ×{1})"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visão com o mouse ({0}, sensibilidade ×{1})"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обзор мышью ({0}, чувствительность ×{1})"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fareyle bakış ({0}, hassasiyet ×{1})"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Góc nhìn bằng chuột ({0}, độ nhạy ×{1})"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标视角（{0}，灵敏度 ×{1}）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滑鼠視角（{0}，靈敏度 ×{1}）"
+          }
+        }
+      }
+    },
+    "GamesKeyMap_LeftOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out {0} controls with no key or mouse button, which would do nothing."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} Steuerelemente ohne Taste oder Maustaste wurden ausgelassen, da sie nichts bewirken würden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sono stati omessi {0} controlli senza tasto né pulsante del mouse, che non farebbero nulla."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} controles sem tecla ou botão do mouse foram deixados de fora, pois não fariam nada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tuşu veya fare düğmesi olmayan {0} denetim, hiçbir şey yapmayacağı için alınmadı."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã bỏ qua {0} điều khiển chưa gán phím hoặc nút chuột vì chúng không làm gì."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。"
           }
         }
       }

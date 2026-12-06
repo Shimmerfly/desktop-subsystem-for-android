@@ -33,11 +33,12 @@ pub fn mouse_button(code: u32) -> Option<MouseButton> {
 }
 
 /// The bit a key map names button `code` by ([`dsa_host_core::input::buttons`]): the right,
-/// middle, back and forward buttons. The left button is never mapped, so the window can always
-/// be used.
+/// middle, back and forward buttons, and the left one, which works its control only while the
+/// mouse view is on and is the app's click otherwise.
 pub fn key_map_button(code: u32) -> Option<u32> {
     use evdev_button as b;
     Some(match code {
+        b::LEFT => 1,
         b::RIGHT => 2,
         b::MIDDLE => 4,
         b::SIDE | b::BACK => 8,
@@ -329,6 +330,6 @@ mod tests {
         assert_eq!(key_map_button(evdev_button::MIDDLE), Some(4));
         assert_eq!(key_map_button(evdev_button::SIDE), Some(8));
         assert_eq!(key_map_button(evdev_button::EXTRA), Some(16));
-        assert_eq!(key_map_button(evdev_button::LEFT), None);
+        assert_eq!(key_map_button(evdev_button::LEFT), Some(1));
     }
 }

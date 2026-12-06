@@ -1011,6 +1011,46 @@ message ImeSetComposingRegion {
   uint32 end = 3;
 }
 
+// Both ways: whether a view of an app in the task holds pointer capture
+// (View.requestPointerCapture), as a game that turns its view with the mouse asks for.
+//
+// Guest to host, from the agent: the app asked for capture and the framework granted it
+// (`captured` set), or the capture ended (`captured` clear): the app let go, or the guest's focus
+// left the task, which ends it in Android. While the task holds it, the host hides the pointer
+// over the task's window, keeps it inside the window, reads the mouse's own motion without the
+// host's pointer acceleration, and sends it as CapturedPointer instead of PointerEvent. The agent
+// sends it on each change.
+//
+// Host to guest, with `captured` clear only: the host let the capture go, because the task's
+// window lost the focus (the user switched to another window), was minimized or closed. The agent
+// releases the app's capture as Android does when its window loses the focus, so the app is told
+// (View.onPointerCaptureChange with false), and the user always gets the pointer back.
+message PointerCapture {
+  int32 task_id = 1;
+  bool captured = 2;
+}
+
+// Host to guest: the mouse in a task's window while the task holds pointer capture
+// (PointerCapture). One message per event of the mouse, sent as it happens. The agent injects it
+// into the task as Android's own mouse driver reports a captured mouse: a relative mouse event
+// (InputDevice.SOURCE_MOUSE_RELATIVE) with the motion in AXIS_RELATIVE_X and AXIS_RELATIVE_Y,
+// which the framework hands to the capturing view's onCapturedPointerEvent. It is dropped while
+// the task does not hold capture.
+message CapturedPointer {
+  int32 task_id = 1;
+  // How far the mouse moved since the previous message, in the mouse's own counts, without the
+  // host's pointer acceleration: positive `dx` is to the right, positive `dy` toward the user.
+  float dx = 2;
+  float dy = 3;
+  // The buttons held down after this event, as PointerEvent.buttons counts them.
+  uint32 buttons = 4;
+  // How far the wheel turned, in notches, as PointerEvent.scroll_x and scroll_y count them:
+  // positive `scroll_y` scrolls up, positive `scroll_x` scrolls right. A part of a notch is sent
+  // as it comes.
+  float scroll_x = 5;
+  float scroll_y = 6;
+}
+
 // Host to guest: whether the guest's screen is on. The host turns it off once no task window
 // has been shown (every window closed or minimized) for the time the host is configured to
 // wait, and on again as soon as a window is shown. While it is off the agent turns the
@@ -4295,6 +4335,8 @@ message Envelope {
     ImeEditor ime_editor = 408;
     ImeSetSelection ime_set_selection = 409;
     ImeSetComposingRegion ime_set_composing_region = 410;
+    PointerCapture pointer_capture = 417;
+    CapturedPointer captured_pointer = 418;
     RequestGuestMemory request_guest_memory = 20;
     GuestMemory guest_memory = 21;
     InstalledApp installed_app = 22;

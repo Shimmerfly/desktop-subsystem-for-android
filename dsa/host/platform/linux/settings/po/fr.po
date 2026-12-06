@@ -2013,8 +2013,8 @@ msgstr "Mappage du clavier vers le tactile"
 msgid "Key maps"
 msgstr "Mappages des touches"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Jouez au clavier et à la souris aux jeux uniquement tactiles. Ouvrez un jeu et appuyez sur Ctrl+Maj+E, ou choisissez\nMappage des touches dans son menu. En jeu, Ctrl+Maj+K active ou désactive le mappage et Ctrl+Maj+H affiche ou masque les touches. Ctrl+Maj+M active ou désactive la vue à la souris."
 
 msgid "Import"
 msgstr "Importer"
@@ -2030,6 +2030,15 @@ msgstr "Aucun jeu n'a encore de mappage des touches."
 
 msgid "{0} controls: {1}"
 msgstr "{0} commandes : {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Vue à la souris ({0}, sensibilité {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (seulement avec la vue à la souris activée)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "{0} commandes sans touche ni bouton de souris ont été ignorées, car elles ne feraient rien."
 
 msgid "Export the key map"
 msgstr "Exporter le mappage des touches"

@@ -7,7 +7,7 @@
 //! and hands every change on as a [`TaskEvent`], so a compositor that connects late starts
 //! from the tasks that exist now rather than from nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::native_abi::NativeLibraries;
@@ -337,6 +337,18 @@ pub struct PinShortcutRequest {
     pub shortcut: AppShortcut,
 }
 
+/// The task of `package` that input meant for the app as a whole goes to (`dsa tap`,
+/// `dsa key`): the one that holds the input focus in the guest, else the newest, whose ID is
+/// the highest. `None` when the app has no task.
+pub fn app_task<'a>(tasks: impl IntoIterator<Item = &'a Task>, package: &str) -> Option<&'a Task> {
+    let tasks: Vec<&Task> = tasks
+        .into_iter()
+        .filter(|task| task.package_name == package)
+        .collect();
+    let newest = tasks.iter().copied().max_by_key(|task| task.task_id);
+    tasks.iter().copied().find(|task| task.focused).or(newest)
+}
+
 /// The name an app goes by: its label without the spaces around it, or its package when it has
 /// none.
 pub fn app_name<'a>(label: &'a str, package: &'a str) -> &'a str {
@@ -400,6 +412,15 @@ pub enum TaskEvent {
     /// An app asks for one of its shortcuts on the desktop. Like the cursor it is passed on as
     /// it comes and is not part of the tasks a late watcher starts from.
     PinShortcut(PinShortcutRequest),
+    /// A view of the task's app holds pointer capture now (`captured`), or no longer does. The
+    /// task's window holds the pointer for it while it is the active window. A task holding it
+    /// is part of the tasks a late watcher starts from, so a window manager that starts again
+    /// knows it.
+    PointerCapture { task_id: i32, captured: bool },
+    /// Keys `dsa key` presses in the task's window, or releases: the window runs them through
+    /// its app's key map as the keyboard's keys. Passed on as it comes, and not part of the
+    /// tasks a late watcher starts from.
+    WindowKeys(crate::keys::WindowKeys),
 }
 
 impl TaskEvent {
@@ -410,7 +431,9 @@ impl TaskEvent {
             TaskEvent::Removed { task_id }
             | TaskEvent::Frames { task_id, .. }
             | TaskEvent::ImeCursor { task_id, .. }
-            | TaskEvent::ImeEditor { task_id, .. } => Some(*task_id),
+            | TaskEvent::ImeEditor { task_id, .. }
+            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            TaskEvent::WindowKeys(keys) => Some(keys.task_id),
             TaskEvent::App(_) | TaskEvent::Installed(_) | TaskEvent::PinShortcut(_) => None,
         }
     }
@@ -553,6 +576,13 @@ pub enum TaskRequest {
     /// the guest presents once and sends the task's current frame even when nothing in it
     /// changed, so a still app's window shows it at once.
     RequestFrame { task_id: i32 },
+    /// The window manager's answer to a press of `dsa key` (a [`TaskEvent::WindowKeys`] going
+    /// down): how the window took the keys, or that no window shows the task. It goes to the
+    /// service, which passes it to the press that waits for it; Android never sees it.
+    AnswerKeys {
+        press_id: u64,
+        outcome: crate::keys::KeysOutcome,
+    },
 }
 
 impl TaskRequest {
@@ -686,6 +716,9 @@ impl TaskRequest {
             } => format!("decline the shortcut of request {request_id}"),
             TaskRequest::RequestFrame { task_id } => {
                 format!("send the current frame of task {task_id}")
+            }
+            TaskRequest::AnswerKeys { press_id, outcome } => {
+                format!("answer key press {press_id}: {outcome:?}")
             }
         }
     }
@@ -891,6 +924,8 @@ pub struct TaskTable {
     /// The editor last focused in each task, so a description that did not change is not
     /// passed on again.
     editors: BTreeMap<i32, crate::ime::ImeEditor>,
+    /// The tasks a view of whose app holds pointer capture.
+    captures: BTreeSet<i32>,
     /// The apps installed in the guest that a launcher lists, once the guest has said which.
     /// They stay while the guest is stopped, because its apps stay installed.
     installed: Option<Vec<AppInfo>>,
@@ -926,6 +961,7 @@ impl TaskTable {
                 let had_frames = self.frames.remove(task_id).is_some();
                 self.cursors.remove(task_id);
                 self.editors.remove(task_id);
+                self.captures.remove(task_id);
                 if let Some(task) = &removed {
                     let package = &task.package_name;
                     if !self.tasks.values().any(|t| &t.package_name == package) {
@@ -982,6 +1018,17 @@ impl TaskTable {
                 self.editors.insert(*task_id, editor.clone());
                 true
             }
+            TaskEvent::PointerCapture { task_id, captured } => {
+                // Only for a task there is a window of; a task holds it or not.
+                if !self.knows(*task_id) {
+                    return false;
+                }
+                if *captured {
+                    self.captures.insert(*task_id)
+                } else {
+                    self.captures.remove(task_id)
+                }
+            }
             TaskEvent::Installed(apps) => {
                 let list = installed_list(apps);
                 if self.installed.as_ref() == Some(&list) {
@@ -992,6 +1039,10 @@ impl TaskTable {
             }
             // Passed on as it comes; nothing of it is kept.
             TaskEvent::PinShortcut(request) => !request.package_name.is_empty(),
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::WindowKeys(keys) => {
+                self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
+            }
         }
     }
 
@@ -1143,7 +1194,8 @@ impl TaskTable {
     }
 
     /// The events that bring an empty table to this one: the installed apps when they are
-    /// known, then every app, then every task, then every pairing of a task with its display.
+    /// known, then every app, then every task, then every pairing of a task with its display,
+    /// then every task that holds pointer capture.
     pub fn snapshot(&self) -> Vec<TaskEvent> {
         let installed = self.installed.clone().map(TaskEvent::Installed);
         let apps = installed
@@ -1157,7 +1209,14 @@ impl TaskTable {
                 task_id: *task_id,
                 display_id: *display_id,
             });
-        apps.chain(tasks).chain(frames).collect()
+        let captures = self
+            .captures
+            .iter()
+            .map(|task_id| TaskEvent::PointerCapture {
+                task_id: *task_id,
+                captured: true,
+            });
+        apps.chain(tasks).chain(frames).chain(captures).collect()
     }
 
     /// Forgets every task, and returns the removals that say so. The installed apps stay:
@@ -1176,6 +1235,7 @@ impl TaskTable {
         self.kept_frames.clear();
         self.apps.clear();
         self.cursors.clear();
+        self.captures.clear();
         ids.into_iter()
             .map(|task_id| TaskEvent::Removed { task_id })
             .collect()
@@ -1677,6 +1737,62 @@ mod tests {
         table.apply(&TaskEvent::Removed { task_id: 7 });
         table.apply(&TaskEvent::Updated(task(7, "Notes")));
         assert!(table.apply(&cursor(6)), "a new task's cursor is news");
+    }
+
+    #[test]
+    fn fr44_dsa_key_goes_to_the_apps_focused_task_else_its_newest() {
+        let mut other = task(3, "Other");
+        other.package_name = "com.example.other".into();
+        let tasks = vec![task(5, "Old"), task(9, "New"), other];
+        assert_eq!(app_task(&tasks, "com.example").map(|t| t.task_id), Some(9));
+        let mut focused = tasks.clone();
+        focused[0].focused = true;
+        assert_eq!(
+            app_task(&focused, "com.example").map(|t| t.task_id),
+            Some(5)
+        );
+        assert!(app_task(&tasks, "com.example.none").is_none());
+    }
+
+    #[test]
+    fn fr44_window_keys_pass_on_for_a_task_and_are_never_kept() {
+        let mut table = TaskTable::new();
+        let keys = TaskEvent::WindowKeys(crate::keys::WindowKeys {
+            task_id: 7,
+            key_codes: vec![crate::keys::keycode::SPACE],
+            down: true,
+            press_id: 1,
+        });
+        assert!(!table.apply(&keys), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&keys));
+        assert!(table.apply(&keys), "each press is passed on");
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
+    }
+
+    #[test]
+    fn fr5_pointer_capture_is_kept_for_a_late_watcher_until_it_ends() {
+        let mut table = TaskTable::new();
+        let capture = |captured| TaskEvent::PointerCapture {
+            task_id: 7,
+            captured,
+        };
+        assert!(!table.apply(&capture(true)), "no such task");
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert!(table.apply(&capture(true)));
+        assert!(!table.apply(&capture(true)), "it holds it already");
+        // A window manager that starts again knows the task holds it.
+        assert_eq!(
+            table.snapshot(),
+            vec![TaskEvent::Updated(task(7, "Game")), capture(true)]
+        );
+        assert!(table.apply(&capture(false)));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
+        // A task that ends holds none.
+        table.apply(&capture(true));
+        table.apply(&TaskEvent::Removed { task_id: 7 });
+        table.apply(&TaskEvent::Updated(task(7, "Game")));
+        assert_eq!(table.snapshot(), vec![TaskEvent::Updated(task(7, "Game"))]);
     }
 
     #[test]

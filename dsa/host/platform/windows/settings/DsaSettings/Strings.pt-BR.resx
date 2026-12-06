@@ -2929,7 +2929,7 @@ Gatilhos {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Jogue com teclado e mouse jogos que só aceitam toque. Abra um jogo e pressione Ctrl+Shift+E, ou escolha Mapeamento de teclas
-no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas.</value>
+no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e Ctrl+Shift+H mostra ou oculta as teclas. Ctrl+Shift+M ativa ou desativa a visão com o mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importar</value>
@@ -2946,6 +2946,12 @@ no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e C
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} controles: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Visão com o mouse ({0}, sensibilidade ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (só com a visão com o mouse ativada)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Exportar o mapeamento de teclas</value>
   </data>
@@ -2954,6 +2960,9 @@ no menu da janela. Durante o jogo, Ctrl+Shift+K liga ou desliga o mapeamento e C
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mapeamentos de teclas do DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} controles sem tecla ou botão do mouse foram deixados de fora, pois não fariam nada.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>A política da organização bloqueou esta instalação</value>

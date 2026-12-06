@@ -659,13 +659,44 @@ pub fn key_map_label(map: &KeyMapEntry) -> String {
     }
 }
 
-/// The line under a key map: how many controls it has and the keys of each.
+/// The line under a key map: how many controls it has and the keys of each. A mouse view,
+/// which takes no key, is named as what it is, with the shortcut that turns it on and its
+/// sensitivity. A control the left button works says it does so only while the mouse view is
+/// on.
 pub fn key_map_detail(map: &KeyMapEntry) -> String {
-    let labels: Vec<&str> = map.controls.iter().map(|c| c.label.as_str()).collect();
+    let labels: Vec<String> = map
+        .controls
+        .iter()
+        .map(|c| {
+            if c.kind == dsa_host_core::key_map::ControlKind::MouseView.name() {
+                let sensitivity =
+                    dsa_host_core::key_map::sensitivity_label(c.sensitivity as f32 / 100.0);
+                trf(
+                    "Mouse view ({0}, sensitivity {1})",
+                    &[&c.label, &sensitivity],
+                )
+            } else if c.mouse_button == dsa_host_core::key_map::LEFT_BUTTON {
+                trf("{0} (only while the mouse view is on)", &[&c.label])
+            } else {
+                c.label.clone()
+            }
+        })
+        .collect();
     trf(
         "{0} controls: {1}",
         &[&map.controls.len().to_string(), &labels.join(", ")],
     )
+}
+
+/// What the page says after an import that left out `left_out` controls with no key or mouse
+/// button; nothing when it left out none.
+pub fn key_map_left_out(left_out: u64) -> Option<String> {
+    (left_out > 0).then(|| {
+        trf(
+            "Left out {0} controls with no key or mouse button, which would do nothing.",
+            &[&left_out.to_string()],
+        )
+    })
 }
 
 /// The name a key map file gets when it is exported: the app's package.

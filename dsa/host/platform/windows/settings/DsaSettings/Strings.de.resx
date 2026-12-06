@@ -2929,7 +2929,7 @@ Trigger {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Spielen Sie reine Touch-Spiele mit Tastatur und Maus. Öffnen Sie ein Spiel und drücken Sie Strg+Umschalt+E, oder wählen Sie
-Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten.</value>
+Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung um, Strg+Umschalt+H zeigt oder verbirgt die Tasten. Strg+Umschalt+M schaltet den Mausblick ein oder aus.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importieren</value>
@@ -2946,6 +2946,12 @@ Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung u
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} Steuerelemente: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Mausblick ({0}, Empfindlichkeit ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (nur bei eingeschaltetem Mausblick)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Tastenbelegung exportieren</value>
   </data>
@@ -2954,6 +2960,9 @@ Tastenbelegung im Fenstermenü. Im Spiel schaltet Strg+Umschalt+K die Belegung u
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA-Tastenbelegungen (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} Steuerelemente ohne Taste oder Maustaste wurden ausgelassen, da sie nichts bewirken würden.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Die Richtlinie der Organisation hat diese Installation blockiert</value>

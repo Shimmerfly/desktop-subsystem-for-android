@@ -256,8 +256,11 @@ fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Stop) {
         .spawn(move || {
             follow_tasks(
                 || {
-                    connect(&host_api)
-                        .and_then(|client| client.watch_tasks().map_err(|e| e.to_string()))
+                    connect(&host_api).and_then(|client| {
+                        client
+                            .watch_tasks_as_window_manager()
+                            .map_err(|e| e.to_string())
+                    })
                 },
                 |feed| {
                     events

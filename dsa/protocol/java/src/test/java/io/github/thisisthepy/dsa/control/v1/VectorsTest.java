@@ -387,6 +387,22 @@ public final class VectorsTest {
                         .setStart(0)
                         .setEnd(1))
                 .build());
+        cases.put("pointer_capture", Envelope.newBuilder()
+                .setPointerCapture(PointerCapture.newBuilder()
+                        .setTaskId(42)
+                        .setCaptured(true))
+                .build());
+        cases.put("pointer_capture_released", Envelope.newBuilder()
+                .setPointerCapture(PointerCapture.newBuilder().setTaskId(42))
+                .build());
+        cases.put("captured_pointer", Envelope.newBuilder()
+                .setCapturedPointer(CapturedPointer.newBuilder()
+                        .setTaskId(42)
+                        .setDx(1.5f)
+                        .setDy(-2.0f)
+                        .setButtons(1)
+                        .setScrollY(0.5f))
+                .build());
         cases.put("screen_state_off", Envelope.newBuilder()
                 .setScreenState(ScreenState.newBuilder().setOn(false))
                 .build());

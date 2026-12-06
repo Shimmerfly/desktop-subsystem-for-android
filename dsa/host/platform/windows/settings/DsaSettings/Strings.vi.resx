@@ -2929,7 +2929,7 @@ Cò {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Chơi game chỉ nhận cảm ứng bằng bàn phím và chuột. Mở game rồi nhấn Ctrl+Shift+E, hoặc chọn Gán phím trong menu cửa sổ.
-Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím.</value>
+Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện hoặc ẩn gợi ý phím. Ctrl+Shift+M bật hoặc tắt góc nhìn bằng chuột.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Nhập</value>
@@ -2946,6 +2946,12 @@ Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện ho
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} điều khiển: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Góc nhìn bằng chuột ({0}, độ nhạy ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (chỉ khi đã bật góc nhìn bằng chuột)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Xuất gán phím</value>
   </data>
@@ -2954,6 +2960,9 @@ Khi chơi, Ctrl+Shift+K bật hoặc tắt gán phím và Ctrl+Shift+H hiện ho
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Gán phím DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Đã bỏ qua {0} điều khiển chưa gán phím hoặc nút chuột vì chúng không làm gì.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Chính sách của tổ chức đã chặn lượt cài đặt này</value>

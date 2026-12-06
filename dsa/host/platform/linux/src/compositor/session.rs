@@ -283,7 +283,13 @@ impl ToMain {
 fn watch_tasks(to_main: ToMain) {
     std::thread::spawn(move || {
         follow_tasks(
-            || connect().and_then(|client| client.watch_tasks().map_err(|error| error.to_string())),
+            || {
+                connect().and_then(|client| {
+                    client
+                        .watch_tasks_as_window_manager()
+                        .map_err(|error| error.to_string())
+                })
+            },
             |feed| {
                 to_main.send(match feed {
                     TaskFeed::Sync(tasks) => Message::Tasks(tasks),
@@ -1189,6 +1195,9 @@ impl Main {
         for note in self.windows.take_notes() {
             log(&note);
         }
+        // A press of `dsa key` that no window can take is answered so.
+        let answers = self.windows.take_key_answers();
+        self.requests(answers);
         self.guest_changes(changes);
     }
 
@@ -1357,6 +1366,10 @@ impl Main {
             }
             // Only a Windows taskbar preview has media buttons; these windows send none.
             FromHost::MediaButton { .. } => {}
+            // How a window took the keys of `dsa key`: the service answers the press.
+            FromHost::KeysAnswered {
+                press_id, outcome, ..
+            } => self.request(TaskRequest::AnswerKeys { press_id, outcome }),
         }
     }
 

@@ -1278,6 +1278,9 @@ impl UserAndroid for UpdatingAndroid {
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         UserAndroid::ime(&*self.session, event)
     }
+    fn captured(&self, event: &crate::input::CaptureInput) -> Result<(), TaskRequestError> {
+        UserAndroid::captured(&*self.session, event)
+    }
     fn share_clipboard(&self, on: bool) {
         UserAndroid::share_clipboard(&*self.session, on)
     }

@@ -1,9 +1,11 @@
-//! `dsa gamepads` and `dsa keymap`: the Games page's controllers and keyboard to touch maps.
+//! `dsa gamepads`, `dsa keymap` and `dsa key`: the Games page's controllers and keyboard to
+//! touch maps, and keys pressed in a game's window from the command line.
 //!
 //! ```text
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
 //!             export <package> <file> | import <file>] [--json]
+//! dsa key <package> <key>... [--hold <ms>] [--json]
 //! ```
 //!
 //! `dsa gamepads` lists every controller the user's window manager sees, whether Android has it
@@ -20,11 +22,33 @@
 //! `on` and `off` turn an app's map on or off; `delete` removes it; `export` writes it to a file
 //! and `import` reads one back, for the app the file names. With `--json`, the list is `maps`,
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
-//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms` and `label`).
+//! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms`, `sensitivity` and `label`).
+//! A `mouse-view` control takes no key: its `label` is the shortcut that turns it on, and its
+//! `sensitivity` the touch pixels it moves for each count of the mouse. A control the left
+//! button works (`mouse_button` 1, `label` `LMB`) works only while the mouse view is on, and
+//! the list says so; otherwise the left button is the app's click. `import` also
+//! says how many of the file's controls it left out because they had no key or mouse button
+//! and would do nothing (`left_out` with `--json`), so the Games page can say so.
+//!
+//! `dsa key` puts into the app's window the same key input the window gets from the keyboard,
+//! without moving the desktop's focus to it, so a game and its key map can be tried without
+//! touching the desktop. With the app's key map on, the keys go through it and become touches;
+//! with it off, they go to the app as key events. Keys are named without regard to case (`W`,
+//! `Space`, `Up`, `F5`, `Num+`), and keys joined by `+` (`Ctrl+C`) or written as separate
+//! words are pressed together, in the order written. `--hold` is how long they stay down, in
+//! milliseconds; without it they are released at once. The window is the app's task that
+//! holds the focus in Android, else its newest. The command ends once the keys are released;
+//! an app with no open window is refused with the reason, and the exit code is not zero. The
+//! key map's shortcuts are never taken from these keys. The window that took the keys answers
+//! how: the command says how many went through the key map and how many as key events. It is
+//! refused, with the reason and an exit code other than zero, when the window refused them
+//! (its key map editor is open), and when no window manager runs or none shows the app's
+//! window. With `--json` it prints `package`, `keys`, `hold_ms`, `mapped` and `key_events`.
 
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
 use dsa_host_core::key_map::{self, KeyMap};
+use dsa_host_core::keys::PressedKeys;
 use serde_json::{json, Value};
 
 use super::{base64, print_line, Invocation};
@@ -49,11 +73,23 @@ pub enum KeyMapAction {
     Import(String),
 }
 
-/// The usage of the two commands, for their errors.
+/// What `dsa key` presses: the app, its keys (the guest's key codes, in the order they go
+/// down) with the names they were written as, and how long they are held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyPress {
+    pub package: String,
+    pub key_codes: Vec<u32>,
+    pub names: Vec<String>,
+    pub hold_ms: u32,
+}
+
+/// The usage of the commands, for their errors.
 pub const GAMEPADS_USAGE: &str =
     "dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]";
 pub const KEYMAP_USAGE: &str = "dsa keymap [list | show <package> | on|off <package> | \
      delete <package> | export <package> <file> | import <file>] [--json]";
+pub const KEY_USAGE: &str =
+    "dsa key <package> <key>... [--hold <ms>] [--json], such as dsa key com.example.game W --hold 500";
 
 fn on_off(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {
@@ -104,6 +140,81 @@ pub fn parse_keymap(words: &[String]) -> Result<KeyMapAction, String> {
         )),
         _ => Err(KEYMAP_USAGE.into()),
     }
+}
+
+/// What the words after `dsa key` press, held for `hold` milliseconds (the value of `--hold`;
+/// without it the keys are released at once): the app's package, then the keys' names, each
+/// word one key or keys joined by `+`, all pressed together.
+pub fn parse_key(words: &[String], hold: Option<&str>) -> Result<KeyPress, String> {
+    let Some((package, names)) = words.split_first() else {
+        return Err(format!(
+            "dsa key needs the app's package and the keys\n{KEY_USAGE}"
+        ));
+    };
+    if !super::is_package_name(package) {
+        return Err(format!(
+            "{package:?} is not a package name, such as com.example.game\n{KEY_USAGE}"
+        ));
+    }
+    if names.is_empty() {
+        return Err(format!("dsa key needs the keys to press\n{KEY_USAGE}"));
+    }
+    let words: Vec<&str> = names.iter().map(String::as_str).collect();
+    let key_codes = dsa_host_core::keys::parse_key_names(&words)?;
+    let hold_ms = match hold {
+        None => 0,
+        Some(value) => value.parse::<u32>().map_err(|_| {
+            format!(
+                "--hold takes the milliseconds to hold the keys, such as --hold 500, not {value:?}"
+            )
+        })?,
+    };
+    Ok(KeyPress {
+        package: package.clone(),
+        key_codes,
+        names: names.to_vec(),
+        hold_ms,
+    })
+}
+
+/// Presses the keys in the app's window through the service, which answers once they are
+/// released, and says what it pressed. An app with no open window is refused with the reason.
+pub fn press_key(
+    invocation: &Invocation,
+    client: HostApiClient,
+    press: KeyPress,
+) -> Result<String, String> {
+    let pressed = client
+        .press_keys(&press.package, &press.key_codes, press.hold_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(key_press_text(&press, pressed, invocation.json))
+}
+
+/// What `dsa key` prints once the keys were released: what was pressed, and how the window
+/// took it, as its answer says.
+pub fn key_press_text(press: &KeyPress, pressed: PressedKeys, json: bool) -> String {
+    if json {
+        return json!({
+            "package": press.package,
+            "keys": press.names,
+            "hold_ms": press.hold_ms,
+            "mapped": pressed.mapped,
+            "key_events": pressed.key_events,
+        })
+        .to_string();
+    }
+    let held = if press.hold_ms > 0 {
+        format!(" for {} ms", press.hold_ms)
+    } else {
+        String::new()
+    };
+    format!(
+        "Pressed {} in {}{held}, and released: {} through the key map, {} as key events",
+        press.names.join(" "),
+        press.package,
+        pressed.mapped,
+        pressed.key_events
+    )
 }
 
 /// The names of the buttons `held` holds, as the Games page's test shows them.
@@ -233,12 +344,65 @@ pub fn gamepads(
     Ok(gamepads_text(&list, invocation.json))
 }
 
+/// How this host writes the key map's shortcuts, which name a mouse view: Command on a Mac,
+/// Ctrl elsewhere, as its windows take them.
+const SHORTCUTS: key_map::ShortcutStyle = if cfg!(target_os = "macos") {
+    key_map::ShortcutStyle::Command
+} else {
+    key_map::ShortcutStyle::Control
+};
+
 fn control_json(control: &key_map::KeyControl) -> Value {
     let mut value = serde_json::to_value(control).unwrap_or(Value::Null);
     if let Value::Object(fields) = &mut value {
-        fields.insert("label".into(), json!(key_map::control_label(control)));
+        fields.insert(
+            "label".into(),
+            json!(key_map::control_label_in(control, SHORTCUTS)),
+        );
     }
     value
+}
+
+/// The maps as `--json` prints them: `maps`, each with its app's name and icon.
+fn key_maps_json(maps: &[KeyMap], apps: &[dsa_host_core::tasks::AppInfo]) -> Value {
+    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
+    let maps: Vec<Value> = maps
+        .iter()
+        .map(|map| {
+            let found = app(&map.package_name);
+            json!({
+                "package": map.package_name,
+                "label": found.map(|app| app.label.clone()).unwrap_or_default(),
+                "icon_png": found.map(|app| base64(&app.icon_png)).unwrap_or_default(),
+                "on": map.on,
+                "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "maps": maps })
+}
+
+/// What `dsa keymap import` prints: the maps, and how many of the file's controls it left out
+/// because they had no key or mouse button (`left_out` with `--json`, a line otherwise).
+pub fn imported_text(
+    maps: &[KeyMap],
+    apps: &[dsa_host_core::tasks::AppInfo],
+    json: bool,
+    left_out: usize,
+) -> String {
+    if json {
+        let mut value = key_maps_json(maps, apps);
+        value["left_out"] = json!(left_out);
+        return value.to_string();
+    }
+    let text = key_maps_text(maps, apps, false);
+    if left_out == 0 {
+        return text;
+    }
+    format!(
+        "{text}\nLeft out {left_out} control(s) with no key or mouse button, which would do \
+         nothing"
+    )
 }
 
 /// The key maps as `dsa keymap` prints them, each named as Android names its app.
@@ -247,23 +411,10 @@ pub fn key_maps_text(
     apps: &[dsa_host_core::tasks::AppInfo],
     json: bool,
 ) -> String {
-    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
     if json {
-        let maps: Vec<Value> = maps
-            .iter()
-            .map(|map| {
-                let found = app(&map.package_name);
-                json!({
-                    "package": map.package_name,
-                    "label": found.map(|app| app.label.clone()).unwrap_or_default(),
-                    "icon_png": found.map(|app| base64(&app.icon_png)).unwrap_or_default(),
-                    "on": map.on,
-                    "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        return json!({ "maps": maps }).to_string();
+        return key_maps_json(maps, apps).to_string();
     }
+    let app = |package: &str| apps.iter().find(|app| app.package_name == package);
     if maps.is_empty() {
         return "No app has a key map yet; open one on the game's window with Ctrl+Shift+E or \
                 its window menu"
@@ -278,11 +429,19 @@ pub fn key_maps_text(
                 .controls
                 .iter()
                 .map(|control| {
-                    format!(
+                    let mut line = format!(
                         "{} {}",
                         control.kind.name(),
-                        key_map::control_label(control)
-                    )
+                        key_map::control_label_in(control, SHORTCUTS)
+                    );
+                    if control.kind == key_map::ControlKind::MouseView {
+                        line.push(' ');
+                        line.push_str(&key_map::sensitivity_label(control.sensitivity));
+                    }
+                    if control.mouse_button == key_map::LEFT_BUTTON {
+                        line.push_str(" (only while the mouse view is on)");
+                    }
+                    line
                 })
                 .collect();
             format!(
@@ -335,8 +494,10 @@ pub fn keymap(
         KeyMapAction::Import(file) => {
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("reading {file}: {e}"))?;
-            let map = key_map::import(&text)?;
-            client.set_key_map(&map).map_err(|e| e.to_string())?
+            let (map, left_out) = key_map::import(&text)?;
+            let maps = client.set_key_map(&map).map_err(|e| e.to_string())?;
+            let apps = client.installed_apps().ok().flatten().unwrap_or_default();
+            return Ok(imported_text(&maps, &apps, invocation.json, left_out));
         }
     };
     // The names and icons are the ones the service keeps; a map is listed without them when
@@ -351,6 +512,79 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn fr44_an_import_says_how_many_controls_without_a_key_it_left_out() {
+        let maps = [KeyMap::empty("com.example.game")];
+        let json: Value = serde_json::from_str(&imported_text(&maps, &[], true, 2)).unwrap();
+        assert_eq!(json["left_out"], 2);
+        assert_eq!(json["maps"][0]["package"], "com.example.game");
+        let none: Value = serde_json::from_str(&imported_text(&maps, &[], true, 0)).unwrap();
+        assert_eq!(none["left_out"], 0);
+        assert!(imported_text(&maps, &[], false, 2).contains("Left out 2 control(s)"));
+        assert!(!imported_text(&maps, &[], false, 0).contains("Left out"));
+    }
+
+    #[test]
+    fn fr44_the_key_map_list_names_a_mouse_view_and_its_sensitivity() {
+        let mut view = key_map::KeyControl::new(key_map::ControlKind::MouseView, 0.6, 0.5);
+        view.sensitivity = 1.5;
+        let map = KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![view],
+        };
+        // The shortcut as this host's windows take it: Command on a Mac, Ctrl elsewhere.
+        let keys = key_map::MapShortcut::View.keys_in(SHORTCUTS);
+        assert_eq!(
+            keys,
+            if cfg!(target_os = "macos") {
+                "\u{21e7}\u{2318}M"
+            } else {
+                "Ctrl+Shift+M"
+            }
+        );
+        let text = key_maps_text(std::slice::from_ref(&map), &[], false);
+        assert!(
+            text.contains(&format!("mouse-view {keys} \u{d7}1.5")),
+            "{text}"
+        );
+        let json: Value =
+            serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
+        let control = &json["maps"][0]["controls"][0];
+        assert_eq!(control["kind"], "mouse-view");
+        assert_eq!(control["sensitivity"], 1.5);
+        assert_eq!(control["label"], keys);
+    }
+
+    #[test]
+    fn fr44_the_key_map_list_says_the_left_button_works_only_with_the_mouse_view() {
+        let fire = key_map::KeyControl {
+            mouse_button: key_map::LEFT_BUTTON,
+            ..key_map::KeyControl::new(key_map::ControlKind::Repeat, 0.8, 0.7)
+        };
+        let map = KeyMap {
+            package_name: "com.example.game".into(),
+            on: true,
+            controls: vec![
+                fire,
+                key_map::KeyControl::new(key_map::ControlKind::MouseView, 0.5, 0.5),
+            ],
+        };
+        let text = key_maps_text(std::slice::from_ref(&map), &[], false);
+        assert!(
+            text.contains("repeat LMB (only while the mouse view is on)"),
+            "{text}"
+        );
+        let json: Value =
+            serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
+        let control = &json["maps"][0]["controls"][0];
+        assert_eq!(control["mouse_button"], 1);
+        assert_eq!(control["label"], "LMB");
+        // Exported and imported as it is.
+        let (imported, left_out) = key_map::import(&key_map::export(&map)).unwrap();
+        assert_eq!((imported, left_out), (map, 0));
     }
 
     #[test]
@@ -375,6 +609,49 @@ mod tests {
         );
         assert!(parse_keymap(&words("on not/a/package")).is_err());
         assert!(parse_keymap(&words("frobnicate")).is_err());
+    }
+
+    #[test]
+    fn fr44_dsa_key_reads_the_app_its_keys_and_the_hold() {
+        use dsa_host_core::keys::keycode;
+        let w = keycode::letter('w').unwrap();
+        let c = keycode::letter('c').unwrap();
+        let press = parse_key(&words("com.example.game W"), None).unwrap();
+        assert_eq!(press.package, "com.example.game");
+        assert_eq!(press.key_codes, vec![w]);
+        assert_eq!(press.hold_ms, 0, "released at once");
+        let press = parse_key(&words("com.example.game ctrl+c space"), Some("500")).unwrap();
+        assert_eq!(press.key_codes, vec![keycode::CTRL_LEFT, c, keycode::SPACE]);
+        assert_eq!(press.hold_ms, 500);
+        let taken = PressedKeys {
+            mapped: 1,
+            key_events: 2,
+        };
+        assert_eq!(
+            key_press_text(&press, taken, false),
+            "Pressed ctrl+c space in com.example.game for 500 ms, and released: 1 through the \
+             key map, 2 as key events"
+        );
+        let json: Value = serde_json::from_str(&key_press_text(&press, taken, true)).unwrap();
+        assert_eq!(json["keys"][0], "ctrl+c");
+        assert_eq!(json["hold_ms"], 500);
+        assert_eq!(json["mapped"], 1);
+        assert_eq!(json["key_events"], 2);
+        for (wrong, hold) in [
+            ("", None),
+            ("com.example.game", None),
+            ("not/a/package W", None),
+            ("com.example.game Jump", None),
+            ("com.example.game W", Some("soon")),
+            ("com.example.game W", Some("-5")),
+        ] {
+            assert!(parse_key(&words(wrong), hold).is_err(), "{wrong} {hold:?}");
+        }
+        let unknown = parse_key(&words("com.example.game Jump"), None).unwrap_err();
+        assert!(
+            unknown.contains("Space"),
+            "names the keys there are: {unknown}"
+        );
     }
 
     #[test]

@@ -2929,7 +2929,7 @@ Grilletti {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Gioca con tastiera e mouse ai giochi che accettano solo il tocco. Apri un gioco e premi Ctrl+Maiusc+E, o scegli Mappatura dei tasti
-nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti.</value>
+nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la mappatura e Ctrl+Maiusc+H mostra o nasconde i tasti. Ctrl+Maiusc+M attiva o disattiva la visuale con il mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Importa</value>
@@ -2946,6 +2946,12 @@ nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la m
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} controlli: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Visuale con il mouse ({0}, sensibilità ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (solo con la visuale con il mouse attivata)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Esporta la mappatura dei tasti</value>
   </data>
@@ -2954,6 +2960,9 @@ nel menu della finestra. Durante il gioco, Ctrl+Maiusc+K attiva o disattiva la m
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Mappature dei tasti DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Sono stati omessi {0} controlli senza tasto né pulsante del mouse, che non farebbero nulla.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Il criterio dell'organizzazione ha bloccato questa installazione</value>

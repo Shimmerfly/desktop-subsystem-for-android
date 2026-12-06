@@ -1397,6 +1397,9 @@ impl UserAndroid for WithProgramStatus {
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         self.android.ime(event)
     }
+    fn captured(&self, event: &crate::input::CaptureInput) -> Result<(), TaskRequestError> {
+        self.android.captured(event)
+    }
     fn share_clipboard(&self, on: bool) {
         self.android.share_clipboard(on)
     }

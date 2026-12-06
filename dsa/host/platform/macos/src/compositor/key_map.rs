@@ -12,7 +12,9 @@
 //!
 //! On a Mac, Command takes Ctrl's place in the shortcuts, as in every Mac app: Command+Shift+K
 //! turns the map on or off, Command+Shift+H shows or hides the key hints, and Command+Shift+E
-//! (or the Window menu's Key Mapping) opens the editor over the game. The events after which a
+//! (or the Window menu's Key Mapping) opens the editor over the game, and Command+Shift+M turns
+//! the mouse view on or off: the task view then locks its pointer (the same lock an app's
+//! pointer capture takes) and hands the mouse's motion back here. The events after which a
 //! window can no longer count on hearing a release (it stops being the key window, the user
 //! moves or resizes it, a menu of the window takes the pointer, it closes) lift the map's
 //! touches once. AppKit gives a button's release to the view that saw its press, wherever the
@@ -20,8 +22,8 @@
 //!
 //! The hints, the editor and the notes are painted by core into a layer over the task's frame,
 //! with Core Text's text, which exists only while something shows on it. The touches that come
-//! later (a tap's lift, a swipe's steps, a repeat's taps) and a note's end are due at the times
-//! core says, and the main queue is woken for the earliest of them, never on a timer of its own.
+//! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
+//! and the main queue is woken for the earliest of them, never on a timer of its own.
 //!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
 
@@ -301,6 +303,42 @@ pub fn ended(task_id: i32, why: MapEnd) {
     call(|host, frame| host.ended(task_id, why, frame));
 }
 
+/// The mouse moved by (`dx`, `dy`) of its own counts while the window's pointer is locked for
+/// the mouse view: the view's touch drags by it.
+pub fn view_motion(task_id: i32, dx: f32, dy: f32) {
+    call(|host, frame| host.view_motion(task_id, dx, dy, frame));
+}
+
+/// The window's pointer lock took the mouse's motion from the mouse view (an app took pointer
+/// capture): the view's touch lifts, and the view stays on.
+pub fn view_lost(task_id: i32) {
+    call(|host, frame| host.view_lost(task_id, frame));
+}
+
+/// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
+/// would there: through the window's key map, which touches for a key it takes and sends the
+/// others to the app as key events. How the window took them, for the press's answer; `None`
+/// when no key map runs for the window, and the caller sends the keys to the app itself.
+pub fn press_keys(
+    task_id: i32,
+    key_codes: &[u32],
+    down: bool,
+) -> Option<dsa_host_core::keys::KeysOutcome> {
+    with_state(|state| {
+        if !state.host.has(task_id) {
+            return None;
+        }
+        let (outcome, out) = {
+            let State { host, windows, .. } = &mut *state;
+            let frame = |task_id: i32| frame_of(windows, task_id);
+            host.press_keys(task_id, key_codes, down, &frame, Instant::now())
+        };
+        state.apply(out);
+        Some(outcome)
+    })
+    .flatten()
+}
+
 /// The window changed size or scale, or was minimized or shown again: its overlay follows.
 pub fn window_changed(task_id: i32) {
     with_state(|state| {
@@ -358,9 +396,11 @@ pub fn key(task_id: i32, code: u32, down: bool, flags: u64) -> bool {
 }
 
 /// The bit of [`dsa_host_core::input::buttons`] of AppKit's button `number`, for the buttons a
-/// map can work: the right one, the middle one, back and forward.
+/// map can work: the right one, the middle one, back and forward, and the left one, which works
+/// its control only while the mouse view is on and is the app's click otherwise.
 pub fn map_button(number: isize) -> Option<u32> {
     match number {
+        0 => Some(1),
         1 => Some(2),
         2 => Some(4),
         3 => Some(8),
@@ -370,8 +410,9 @@ pub fn map_button(number: isize) -> Option<u32> {
 }
 
 /// A mouse button of the window (a bit of [`dsa_host_core::input::buttons`]) went down or up:
-/// whether the map took it.
-pub fn mouse(task_id: i32, button: u32, down: bool) -> bool {
+/// whether the map took it. `view_has_mouse` says whether the window's pointer is locked for
+/// the mouse view now, which the left button's control needs.
+pub fn mouse(task_id: i32, button: u32, down: bool, view_has_mouse: bool) -> bool {
     with_state(|state| {
         let (taken, out) = {
             let State { host, windows, .. } = &mut *state;
@@ -380,7 +421,10 @@ pub fn mouse(task_id: i32, button: u32, down: bool) -> bool {
                 task_id,
                 button,
                 down,
-                MouseState::default(),
+                MouseState {
+                    view_has_mouse,
+                    ..MouseState::default()
+                },
                 &frame,
                 Instant::now(),
             )
@@ -489,6 +533,10 @@ impl State {
             // The sender ends only when the window host stops; input then has nowhere to go.
             let _ = self.events.send(InputEvent::Pointer(*event));
         }
+        // The keys of `dsa key` the map did not take, after its touches.
+        for event in &out.keys {
+            let _ = self.events.send(InputEvent::Key(*event));
+        }
     }
 
     /// Does what the map asked for after a call. AppKit gives a button's release to the view
@@ -497,6 +545,12 @@ impl State {
         self.send(&out);
         if let Some(map) = out.save {
             self.saver.save(map);
+        }
+        // The touches the mouse view lifted are out first; then its pointer lock follows.
+        for (task_id, on) in &out.view_lock {
+            if let Some(window) = self.windows.get(task_id) {
+                view::mouse_view(&window.view, *on);
+            }
         }
         if !out.timers.is_empty() || !out.redraw.is_empty() {
             self.schedule();

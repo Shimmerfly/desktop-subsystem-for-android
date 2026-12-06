@@ -809,6 +809,38 @@ struct ImeSetComposingRegionDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ImeSetComposingRegionDefaultTypeInternal _ImeSetComposingRegion_default_instance_;
+PROTOBUF_CONSTEXPR PointerCapture::PointerCapture(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.captured_)*/false
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct PointerCaptureDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR PointerCaptureDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~PointerCaptureDefaultTypeInternal() {}
+  union {
+    PointerCapture _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PointerCaptureDefaultTypeInternal _PointerCapture_default_instance_;
+PROTOBUF_CONSTEXPR CapturedPointer::CapturedPointer(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.dx_)*/0
+  , /*decltype(_impl_.dy_)*/0
+  , /*decltype(_impl_.buttons_)*/0u
+  , /*decltype(_impl_.scroll_x_)*/0
+  , /*decltype(_impl_.scroll_y_)*/0
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct CapturedPointerDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR CapturedPointerDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~CapturedPointerDefaultTypeInternal() {}
+  union {
+    CapturedPointer _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 CapturedPointerDefaultTypeInternal _CapturedPointer_default_instance_;
 PROTOBUF_CONSTEXPR ScreenState::ScreenState(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.on_)*/false
@@ -21772,6 +21804,576 @@ void ImeSetComposingRegion::InternalSwap(ImeSetComposingRegion* other) {
 
 std::string ImeSetComposingRegion::GetTypeName() const {
   return "dsa.control.v1.ImeSetComposingRegion";
+}
+
+
+// ===================================================================
+
+class PointerCapture::_Internal {
+ public:
+};
+
+PointerCapture::PointerCapture(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.PointerCapture)
+}
+PointerCapture::PointerCapture(const PointerCapture& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  PointerCapture* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){}
+    , decltype(_impl_.captured_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.captured_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.captured_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.PointerCapture)
+}
+
+inline void PointerCapture::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){0}
+    , decltype(_impl_.captured_){false}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+PointerCapture::~PointerCapture() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.PointerCapture)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void PointerCapture::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void PointerCapture::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void PointerCapture::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.PointerCapture)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.captured_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.captured_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* PointerCapture::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // int32 task_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool captured = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.captured_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* PointerCapture::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.PointerCapture)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+  }
+
+  // bool captured = 2;
+  if (this->_internal_captured() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(2, this->_internal_captured(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.PointerCapture)
+  return target;
+}
+
+size_t PointerCapture::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.PointerCapture)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  }
+
+  // bool captured = 2;
+  if (this->_internal_captured() != 0) {
+    total_size += 1 + 1;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void PointerCapture::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const PointerCapture*>(
+      &from));
+}
+
+void PointerCapture::MergeFrom(const PointerCapture& from) {
+  PointerCapture* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.PointerCapture)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_task_id() != 0) {
+    _this->_internal_set_task_id(from._internal_task_id());
+  }
+  if (from._internal_captured() != 0) {
+    _this->_internal_set_captured(from._internal_captured());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void PointerCapture::CopyFrom(const PointerCapture& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.PointerCapture)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool PointerCapture::IsInitialized() const {
+  return true;
+}
+
+void PointerCapture::InternalSwap(PointerCapture* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PointerCapture, _impl_.captured_)
+      + sizeof(PointerCapture::_impl_.captured_)
+      - PROTOBUF_FIELD_OFFSET(PointerCapture, _impl_.task_id_)>(
+          reinterpret_cast<char*>(&_impl_.task_id_),
+          reinterpret_cast<char*>(&other->_impl_.task_id_));
+}
+
+std::string PointerCapture::GetTypeName() const {
+  return "dsa.control.v1.PointerCapture";
+}
+
+
+// ===================================================================
+
+class CapturedPointer::_Internal {
+ public:
+};
+
+CapturedPointer::CapturedPointer(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.CapturedPointer)
+}
+CapturedPointer::CapturedPointer(const CapturedPointer& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  CapturedPointer* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){}
+    , decltype(_impl_.dx_){}
+    , decltype(_impl_.dy_){}
+    , decltype(_impl_.buttons_){}
+    , decltype(_impl_.scroll_x_){}
+    , decltype(_impl_.scroll_y_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.scroll_y_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.scroll_y_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.CapturedPointer)
+}
+
+inline void CapturedPointer::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.task_id_){0}
+    , decltype(_impl_.dx_){0}
+    , decltype(_impl_.dy_){0}
+    , decltype(_impl_.buttons_){0u}
+    , decltype(_impl_.scroll_x_){0}
+    , decltype(_impl_.scroll_y_){0}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+CapturedPointer::~CapturedPointer() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.CapturedPointer)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void CapturedPointer::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void CapturedPointer::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void CapturedPointer::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.CapturedPointer)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.scroll_y_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.scroll_y_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* CapturedPointer::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // int32 task_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // float dx = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 21)) {
+          _impl_.dx_ = ::PROTOBUF_NAMESPACE_ID::internal::UnalignedLoad<float>(ptr);
+          ptr += sizeof(float);
+        } else
+          goto handle_unusual;
+        continue;
+      // float dy = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 29)) {
+          _impl_.dy_ = ::PROTOBUF_NAMESPACE_ID::internal::UnalignedLoad<float>(ptr);
+          ptr += sizeof(float);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 buttons = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          _impl_.buttons_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // float scroll_x = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 45)) {
+          _impl_.scroll_x_ = ::PROTOBUF_NAMESPACE_ID::internal::UnalignedLoad<float>(ptr);
+          ptr += sizeof(float);
+        } else
+          goto handle_unusual;
+        continue;
+      // float scroll_y = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 53)) {
+          _impl_.scroll_y_ = ::PROTOBUF_NAMESPACE_ID::internal::UnalignedLoad<float>(ptr);
+          ptr += sizeof(float);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* CapturedPointer::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.CapturedPointer)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+  }
+
+  // float dx = 2;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dx = this->_internal_dx();
+  uint32_t raw_dx;
+  memcpy(&raw_dx, &tmp_dx, sizeof(tmp_dx));
+  if (raw_dx != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteFloatToArray(2, this->_internal_dx(), target);
+  }
+
+  // float dy = 3;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dy = this->_internal_dy();
+  uint32_t raw_dy;
+  memcpy(&raw_dy, &tmp_dy, sizeof(tmp_dy));
+  if (raw_dy != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteFloatToArray(3, this->_internal_dy(), target);
+  }
+
+  // uint32 buttons = 4;
+  if (this->_internal_buttons() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_buttons(), target);
+  }
+
+  // float scroll_x = 5;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_x = this->_internal_scroll_x();
+  uint32_t raw_scroll_x;
+  memcpy(&raw_scroll_x, &tmp_scroll_x, sizeof(tmp_scroll_x));
+  if (raw_scroll_x != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteFloatToArray(5, this->_internal_scroll_x(), target);
+  }
+
+  // float scroll_y = 6;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_y = this->_internal_scroll_y();
+  uint32_t raw_scroll_y;
+  memcpy(&raw_scroll_y, &tmp_scroll_y, sizeof(tmp_scroll_y));
+  if (raw_scroll_y != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteFloatToArray(6, this->_internal_scroll_y(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.CapturedPointer)
+  return target;
+}
+
+size_t CapturedPointer::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.CapturedPointer)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // int32 task_id = 1;
+  if (this->_internal_task_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  }
+
+  // float dx = 2;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dx = this->_internal_dx();
+  uint32_t raw_dx;
+  memcpy(&raw_dx, &tmp_dx, sizeof(tmp_dx));
+  if (raw_dx != 0) {
+    total_size += 1 + 4;
+  }
+
+  // float dy = 3;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dy = this->_internal_dy();
+  uint32_t raw_dy;
+  memcpy(&raw_dy, &tmp_dy, sizeof(tmp_dy));
+  if (raw_dy != 0) {
+    total_size += 1 + 4;
+  }
+
+  // uint32 buttons = 4;
+  if (this->_internal_buttons() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_buttons());
+  }
+
+  // float scroll_x = 5;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_x = this->_internal_scroll_x();
+  uint32_t raw_scroll_x;
+  memcpy(&raw_scroll_x, &tmp_scroll_x, sizeof(tmp_scroll_x));
+  if (raw_scroll_x != 0) {
+    total_size += 1 + 4;
+  }
+
+  // float scroll_y = 6;
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_y = this->_internal_scroll_y();
+  uint32_t raw_scroll_y;
+  memcpy(&raw_scroll_y, &tmp_scroll_y, sizeof(tmp_scroll_y));
+  if (raw_scroll_y != 0) {
+    total_size += 1 + 4;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void CapturedPointer::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const CapturedPointer*>(
+      &from));
+}
+
+void CapturedPointer::MergeFrom(const CapturedPointer& from) {
+  CapturedPointer* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.CapturedPointer)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_task_id() != 0) {
+    _this->_internal_set_task_id(from._internal_task_id());
+  }
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dx = from._internal_dx();
+  uint32_t raw_dx;
+  memcpy(&raw_dx, &tmp_dx, sizeof(tmp_dx));
+  if (raw_dx != 0) {
+    _this->_internal_set_dx(from._internal_dx());
+  }
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_dy = from._internal_dy();
+  uint32_t raw_dy;
+  memcpy(&raw_dy, &tmp_dy, sizeof(tmp_dy));
+  if (raw_dy != 0) {
+    _this->_internal_set_dy(from._internal_dy());
+  }
+  if (from._internal_buttons() != 0) {
+    _this->_internal_set_buttons(from._internal_buttons());
+  }
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_x = from._internal_scroll_x();
+  uint32_t raw_scroll_x;
+  memcpy(&raw_scroll_x, &tmp_scroll_x, sizeof(tmp_scroll_x));
+  if (raw_scroll_x != 0) {
+    _this->_internal_set_scroll_x(from._internal_scroll_x());
+  }
+  static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
+  float tmp_scroll_y = from._internal_scroll_y();
+  uint32_t raw_scroll_y;
+  memcpy(&raw_scroll_y, &tmp_scroll_y, sizeof(tmp_scroll_y));
+  if (raw_scroll_y != 0) {
+    _this->_internal_set_scroll_y(from._internal_scroll_y());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void CapturedPointer::CopyFrom(const CapturedPointer& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.CapturedPointer)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool CapturedPointer::IsInitialized() const {
+  return true;
+}
+
+void CapturedPointer::InternalSwap(CapturedPointer* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(CapturedPointer, _impl_.scroll_y_)
+      + sizeof(CapturedPointer::_impl_.scroll_y_)
+      - PROTOBUF_FIELD_OFFSET(CapturedPointer, _impl_.task_id_)>(
+          reinterpret_cast<char*>(&_impl_.task_id_),
+          reinterpret_cast<char*>(&other->_impl_.task_id_));
+}
+
+std::string CapturedPointer::GetTypeName() const {
+  return "dsa.control.v1.CapturedPointer";
 }
 
 
@@ -87981,6 +88583,8 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::ImeEditor& ime_editor(const Envelope* msg);
   static const ::dsa::control::v1::ImeSetSelection& ime_set_selection(const Envelope* msg);
   static const ::dsa::control::v1::ImeSetComposingRegion& ime_set_composing_region(const Envelope* msg);
+  static const ::dsa::control::v1::PointerCapture& pointer_capture(const Envelope* msg);
+  static const ::dsa::control::v1::CapturedPointer& captured_pointer(const Envelope* msg);
   static const ::dsa::control::v1::RequestGuestMemory& request_guest_memory(const Envelope* msg);
   static const ::dsa::control::v1::GuestMemory& guest_memory(const Envelope* msg);
   static const ::dsa::control::v1::InstalledApp& installed_app(const Envelope* msg);
@@ -88304,6 +88908,14 @@ Envelope::_Internal::ime_set_selection(const Envelope* msg) {
 const ::dsa::control::v1::ImeSetComposingRegion&
 Envelope::_Internal::ime_set_composing_region(const Envelope* msg) {
   return *msg->_impl_.body_.ime_set_composing_region_;
+}
+const ::dsa::control::v1::PointerCapture&
+Envelope::_Internal::pointer_capture(const Envelope* msg) {
+  return *msg->_impl_.body_.pointer_capture_;
+}
+const ::dsa::control::v1::CapturedPointer&
+Envelope::_Internal::captured_pointer(const Envelope* msg) {
+  return *msg->_impl_.body_.captured_pointer_;
 }
 const ::dsa::control::v1::RequestGuestMemory&
 Envelope::_Internal::request_guest_memory(const Envelope* msg) {
@@ -89569,6 +90181,36 @@ void Envelope::set_allocated_ime_set_composing_region(::dsa::control::v1::ImeSet
     _impl_.body_.ime_set_composing_region_ = ime_set_composing_region;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.ime_set_composing_region)
+}
+void Envelope::set_allocated_pointer_capture(::dsa::control::v1::PointerCapture* pointer_capture) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (pointer_capture) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(pointer_capture);
+    if (message_arena != submessage_arena) {
+      pointer_capture = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, pointer_capture, submessage_arena);
+    }
+    set_has_pointer_capture();
+    _impl_.body_.pointer_capture_ = pointer_capture;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.pointer_capture)
+}
+void Envelope::set_allocated_captured_pointer(::dsa::control::v1::CapturedPointer* captured_pointer) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (captured_pointer) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(captured_pointer);
+    if (message_arena != submessage_arena) {
+      captured_pointer = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, captured_pointer, submessage_arena);
+    }
+    set_has_captured_pointer();
+    _impl_.body_.captured_pointer_ = captured_pointer;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.captured_pointer)
 }
 void Envelope::set_allocated_request_guest_memory(::dsa::control::v1::RequestGuestMemory* request_guest_memory) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -93152,6 +93794,16 @@ Envelope::Envelope(const Envelope& from)
           from._internal_ime_set_composing_region());
       break;
     }
+    case kPointerCapture: {
+      _this->_internal_mutable_pointer_capture()->::dsa::control::v1::PointerCapture::MergeFrom(
+          from._internal_pointer_capture());
+      break;
+    }
+    case kCapturedPointer: {
+      _this->_internal_mutable_captured_pointer()->::dsa::control::v1::CapturedPointer::MergeFrom(
+          from._internal_captured_pointer());
+      break;
+    }
     case kRequestGuestMemory: {
       _this->_internal_mutable_request_guest_memory()->::dsa::control::v1::RequestGuestMemory::MergeFrom(
           from._internal_request_guest_memory());
@@ -94479,6 +95131,18 @@ void Envelope::clear_body() {
     case kImeSetComposingRegion: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.ime_set_composing_region_;
+      }
+      break;
+    }
+    case kPointerCapture: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.pointer_capture_;
+      }
+      break;
+    }
+    case kCapturedPointer: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.captured_pointer_;
       }
       break;
     }
@@ -97206,6 +97870,22 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.PointerCapture pointer_capture = 417;
+      case 417:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          ptr = ctx->ParseMessage(_internal_mutable_pointer_capture(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.CapturedPointer captured_pointer = 418;
+      case 418:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          ptr = ctx->ParseMessage(_internal_mutable_captured_pointer(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       // .dsa.control.v1.InstallCheck install_check = 450;
       case 450:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
@@ -99094,6 +99774,20 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::display_size(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.PointerCapture pointer_capture = 417;
+  if (_internal_has_pointer_capture()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(417, _Internal::pointer_capture(this),
+        _Internal::pointer_capture(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.CapturedPointer captured_pointer = 418;
+  if (_internal_has_captured_pointer()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(418, _Internal::captured_pointer(this),
+        _Internal::captured_pointer(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.InstallCheck install_check = 450;
   if (_internal_has_install_check()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -99886,6 +100580,20 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.ime_set_composing_region_);
+      break;
+    }
+    // .dsa.control.v1.PointerCapture pointer_capture = 417;
+    case kPointerCapture: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.pointer_capture_);
+      break;
+    }
+    // .dsa.control.v1.CapturedPointer captured_pointer = 418;
+    case kCapturedPointer: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.captured_pointer_);
       break;
     }
     // .dsa.control.v1.RequestGuestMemory request_guest_memory = 20;
@@ -101639,6 +102347,16 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_ime_set_composing_region());
       break;
     }
+    case kPointerCapture: {
+      _this->_internal_mutable_pointer_capture()->::dsa::control::v1::PointerCapture::MergeFrom(
+          from._internal_pointer_capture());
+      break;
+    }
+    case kCapturedPointer: {
+      _this->_internal_mutable_captured_pointer()->::dsa::control::v1::CapturedPointer::MergeFrom(
+          from._internal_captured_pointer());
+      break;
+    }
     case kRequestGuestMemory: {
       _this->_internal_mutable_request_guest_memory()->::dsa::control::v1::RequestGuestMemory::MergeFrom(
           from._internal_request_guest_memory());
@@ -103023,6 +103741,14 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ImeSetSelection >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ImeSetComposingRegion*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ImeSetComposingRegion >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::ImeSetComposingRegion >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::PointerCapture*
+Arena::CreateMaybeMessage< ::dsa::control::v1::PointerCapture >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::PointerCapture >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::CapturedPointer*
+Arena::CreateMaybeMessage< ::dsa::control::v1::CapturedPointer >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::CapturedPointer >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ScreenState*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ScreenState >(Arena* arena) {

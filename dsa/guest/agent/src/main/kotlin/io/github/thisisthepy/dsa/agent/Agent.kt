@@ -202,6 +202,11 @@ class Agent(
     private val shortcuts: ShortcutSource = ShortcutSource.NONE,
     memory: MemorySource? = null,
     private val inputScheduler: Scheduler = scheduler,
+    /**
+     * The display's frames on [inputScheduler]'s thread, which pace the key map's touches so
+     * an app has each press in a frame before its lift; null sends them at once.
+     */
+    inputFrames: io.github.thisisthepy.dsa.agent.input.FrameSource? = null,
     private val inputTrace: InputTrace = InputTrace(log),
     private val frameTrace: FrameStatsTrace? = null,
     private val touchSounds: TouchSounds = TouchSounds.NONE,
@@ -276,6 +281,9 @@ class Agent(
     /** Android's side of the install verifier, which the host's install policy is applied through. */
     installPolicy: io.github.thisisthepy.dsa.agent.install.InstallPolicyPort =
         io.github.thisisthepy.dsa.agent.install.InstallPolicyPort.NONE,
+    /** The framework's pointer capture: which window holds it, and ending it for the host. */
+    pointerCaptureWindows: io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows =
+        io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows.NONE,
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -335,6 +343,7 @@ class Agent(
         { taskId -> taskBounds[taskId] },
         log,
         keyMapTouchscreen,
+        inputFrames,
     ) { taskId, keyCode, down ->
         // Keys belong to the scheduler's thread.
         scheduler.post {
@@ -382,6 +391,29 @@ class Agent(
         onFirstScreen = { taskId -> taskId !in pastFirstScreen },
         editorFocused = { editorFocused() },
     )
+
+    /**
+     * The task whose app holds pointer capture, which the host's window holds the mouse for,
+     * and the host's captured mouse, injected on the input thread.
+     */
+    private val pointerCapture = io.github.thisisthepy.dsa.agent.input.PointerCapture(
+        injector,
+        pointerCaptureWindows,
+        focusedTask = reporter::focusedTask,
+        tasks = { reporter.reported },
+        packageOf = reporter::reportedPackage,
+        send = { frame -> channel.send(frame) },
+        log = log,
+    ) { taskId, keyCode, down ->
+        // Keys belong to the scheduler's thread.
+        scheduler.post {
+            try {
+                keys.navigationButton(taskId, keyCode, down)
+            } catch (e: Exception) {
+                log.warn("injecting a captured mouse's back or forward button failed", e)
+            }
+        }
+    }
     private val text = TextInput(
         editor = editor,
         injector = injector,
@@ -719,6 +751,8 @@ class Agent(
             }
             accessibilityExport.start()
             appSound.start { work -> scheduler.post(work) }
+            // The framework's word of a capture is read with the focused task, on this thread.
+            pointerCapture.start { work -> scheduler.post(work) }
             listen()
             lifecycle.start { work -> scheduler.post(work) }
             clipboardSync.start { work -> scheduler.post(work) }
@@ -1031,6 +1065,8 @@ class Agent(
         channel.send(Envelope.newBuilder().setAgentConnected(AgentConnected.getDefaultInstance()).build().toByteArray())
         reporter.resend()
         overlays.resend()
+        // After the tasks, so the host knows the task that holds capture.
+        pointerCapture.resend()
         settingsSync.connected()
         deviceNameSync.connected()
         lifecycle.connected()
@@ -1225,6 +1261,18 @@ class Agent(
         }
         when (envelope.bodyCase) {
             Envelope.BodyCase.POINTER_EVENT -> pointerQueue.add(envelope.pointerEvent)
+            // Each one, in order: its motion counts from the one before, so none is merged or
+            // left out.
+            Envelope.BodyCase.CAPTURED_POINTER -> {
+                val event = envelope.capturedPointer
+                inputScheduler.post {
+                    try {
+                        pointerCapture.handle(event)
+                    } catch (e: Exception) {
+                        log.warn("injecting a captured mouse failed", e)
+                    }
+                }
+            }
             Envelope.BodyCase.RESIZE_TASK, Envelope.BodyCase.SET_TASK_DENSITY -> windowFrame(frame)
             else -> return false
         }
@@ -1320,6 +1368,12 @@ class Agent(
         }
         when (envelope.bodyCase) {
             Envelope.BodyCase.REFRESH_APPS -> requestAppsRefresh(force = true)
+            // The host takes a capture only from the guest; from the host it is always a release.
+            Envelope.BodyCase.POINTER_CAPTURE -> try {
+                if (!envelope.pointerCapture.captured) pointerCapture.hostReleased(envelope.pointerCapture.taskId)
+            } catch (e: Exception) {
+                log.warn("ending a pointer capture the host let go of failed", e)
+            }
             Envelope.BodyCase.KEY_EVENT -> try {
                 // A key is the user acting on the screen on top; Back itself leaves it.
                 val key = envelope.keyEvent

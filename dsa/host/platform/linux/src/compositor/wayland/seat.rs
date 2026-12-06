@@ -8,6 +8,7 @@ use dsa_host_core::compositor::window_hosts::FromHost;
 use dsa_host_core::input::{buttons, ContactPhase, PointerTool, WindowInput};
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_core::keys::{keycode, KeyInput};
+use dsa_host_core::pointer_lock::RawMouse;
 use wayland_client::protocol::{
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
@@ -960,6 +961,14 @@ impl Dispatch<WlPointer, ()> for State {
                     return;
                 }
                 state.seat_state.pointer_focus = task_of(&surface);
+                // A window that holds the pointer for a pointer capture keeps it hidden, and
+                // the app hears no hover.
+                if state.seat_state.pointer_focus.is_some()
+                    && state.locked_task() == state.seat_state.pointer_focus
+                {
+                    state.hide_locked_pointer();
+                    return;
+                }
                 let offset = state
                     .seat_state
                     .pointer_focus
@@ -1018,6 +1027,10 @@ impl Dispatch<WlPointer, ()> for State {
                     state.key_map_pointer(task_id, (surface_x, surface_y));
                     return;
                 }
+                // A locked pointer stands still; its motion comes as relative motion.
+                if state.locked_task().is_some() {
+                    return;
+                }
                 let offset = state.seat_state.offset;
                 state.seat_state.position = (surface_x + offset.0, surface_y + offset.1);
                 if let Some(task_id) = state.seat_state.pointer_focus {
@@ -1031,6 +1044,26 @@ impl Dispatch<WlPointer, ()> for State {
                 ..
             } => {
                 let down = button_state == wl_pointer::ButtonState::Pressed;
+                // While a window holds the pointer for the key map's mouse view, the buttons
+                // the map works touch the game, and the others go nowhere: the pointer is
+                // hidden.
+                if let Some(task_id) = state
+                    .locked_task()
+                    .filter(|task_id| state.view_has_mouse(*task_id))
+                {
+                    state.serial = serial;
+                    state.key_map_mouse(task_id, button, down);
+                    return;
+                }
+                // While a window holds the pointer for a pointer capture, its buttons are the
+                // app's capture's, never the title bar's or the window's.
+                if let Some(task_id) = state.locked_task() {
+                    state.serial = serial;
+                    if let Some(pressed) = mouse_button(button) {
+                        state.locked_raw(task_id, RawMouse::button(pressed, down));
+                    }
+                    return;
+                }
                 if state.seat_state.on_menu {
                     state.serial = serial;
                     let position = state.seat_state.menu_position;
@@ -1069,6 +1102,16 @@ impl Dispatch<WlPointer, ()> for State {
                 let Some(notches) = state.seat_state.scroll.take() else {
                     return;
                 };
+                if let Some(task_id) = state.locked_task() {
+                    state.locked_raw(
+                        task_id,
+                        RawMouse {
+                            wheel: notches,
+                            ..RawMouse::default()
+                        },
+                    );
+                    return;
+                }
                 if state.widget_wheel(notches) {
                     return;
                 }

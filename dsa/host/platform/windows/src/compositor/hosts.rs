@@ -1671,6 +1671,10 @@ impl Manager {
                     None => {}
                 }
             }
+            // How a window took the keys of `dsa key`: the service answers the press.
+            FromHost::KeysAnswered {
+                press_id, outcome, ..
+            } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
             FromHost::MediaButton { task_id, button } => {
                 let window = self.resets.window_of(task_id);
                 let Some(pressed) = self.hosts.media_pressed(window, button) else {
@@ -2057,6 +2061,8 @@ impl Manager {
                         | ToHost::TaskSize { .. }
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
+                        | ToHost::PointerCapture { .. }
+                        | ToHost::Keys { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }
@@ -2103,6 +2109,10 @@ impl Manager {
     /// Tells the frame router which display goes to which window, lists the windows, and
     /// tells the guest when whether any window is shown changed, so it can sleep or wake.
     fn publish(&mut self) {
+        // A press of `dsa key` that no window can take is answered so.
+        let mut answers = self.windows.take_key_answers();
+        answers.extend(self.hosts.take_key_answers());
+        self.request(answers);
         let windows = self.windows.windows();
         if let Some(request) = self.shown.update_tasks(&windows) {
             self.request(vec![request]);

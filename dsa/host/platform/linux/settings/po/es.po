@@ -2013,8 +2013,8 @@ msgstr "Asignación de teclado a toques"
 msgid "Key maps"
 msgstr "Asignaciones de teclas"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Juega con teclado y ratón a juegos que solo aceptan toques. Abre un juego y pulsa Ctrl+Shift+E, o elige Asignación de teclas\nen su menú de ventana. Mientras juegas, Ctrl+Shift+K la activa o desactiva y Ctrl+Shift+H muestra u oculta las teclas. Ctrl+Shift+M activa o desactiva la vista con el ratón."
 
 msgid "Import"
 msgstr "Importar"
@@ -2030,6 +2030,15 @@ msgstr "Ningún juego tiene aún una asignación de teclas."
 
 msgid "{0} controls: {1}"
 msgstr "{0} controles: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Vista con el ratón ({0}, sensibilidad {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (solo con la vista con el ratón activada)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "Se omitieron {0} controles sin tecla ni botón del ratón, que no harían nada."
 
 msgid "Export the key map"
 msgstr "Exportar la asignación de teclas"

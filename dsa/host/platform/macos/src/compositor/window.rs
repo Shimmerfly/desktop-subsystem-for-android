@@ -555,6 +555,15 @@ fn with_events(window: *mut AnyObject, f: impl FnOnce(&mut dyn WindowEvents)) {
     }));
 }
 
+/// The window's content view, the task's input view; `None` for a window without one.
+unsafe fn content_view<'a>(window: *mut AnyObject) -> Option<&'a AnyObject> {
+    if window.is_null() {
+        return None;
+    }
+    let view: *mut AnyObject = msg_send![window, contentView];
+    view.as_ref()
+}
+
 unsafe fn content_pixels(window: *mut AnyObject) -> ((u32, u32), f64) {
     let view: *mut AnyObject = msg_send![window, contentView];
     let frame: CGRect = msg_send![view, frame];
@@ -697,6 +706,9 @@ unsafe extern "C-unwind" fn should_close(
     _: Sel,
     window: *mut AnyObject,
 ) -> Bool {
+    if let Some(view) = content_view(window) {
+        view::close_requested(view);
+    }
     with_events(window, |events| events.close_requested());
     // The window closes when the guest's task finishes, not before.
     Bool::NO
@@ -705,12 +717,20 @@ unsafe extern "C-unwind" fn should_close(
 unsafe extern "C-unwind" fn did_become_key(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     dim_title(window, false);
+    if let Some(view) = content_view(window) {
+        view::activated(view, true);
+    }
     with_events(window, |events| events.focused(true));
 }
 
 unsafe extern "C-unwind" fn did_resign_key(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
     dim_title(window, true);
+    // Another window took the keys (Command-Tab, a click elsewhere): it takes the pointer back
+    // from a pointer capture.
+    if let Some(view) = content_view(window) {
+        view::activated(view, false);
+    }
     with_events(window, |events| events.focused(false));
 }
 
@@ -732,11 +752,17 @@ unsafe extern "C-unwind" fn did_change_screen(_this: &AnyObject, _: Sel, note: *
 
 unsafe extern "C-unwind" fn did_miniaturize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
+    if let Some(view) = content_view(window) {
+        view::minimized(view, true);
+    }
     with_events(window, |events| events.shown(false));
 }
 
 unsafe extern "C-unwind" fn did_deminiaturize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
+    if let Some(view) = content_view(window) {
+        view::minimized(view, false);
+    }
     with_events(window, |events| events.shown(true));
 }
 
@@ -1668,6 +1694,8 @@ impl Drop for TaskWindow {
         TONES.with(|map| map.borrow_mut().remove(&window));
         FILLS.with(|map| map.borrow_mut().remove(&window));
         TITLES.with(|map| map.borrow_mut().remove(&window));
+        // A window that goes frees the pointer it held for a pointer capture, for good.
+        view::closed(&self.view);
         view::forget(&self.view);
         unsafe {
             let _: () = msg_send![&*self.window, setDelegate: std::ptr::null::<AnyObject>()];

@@ -76,6 +76,12 @@ impl UserAndroid for Following {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
     fn share_clipboard(&self, _: bool) {}
     fn host_clipboard(&self, _: String) {}
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
@@ -797,6 +803,54 @@ fn fr44_key_maps_are_kept_by_the_service_and_a_bad_one_is_refused() {
         .set_key_map(&KeyMap::empty("com.example.game"))
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn fr44_a_control_without_a_key_is_refused_and_one_kept_before_is_left_out() {
+    use dsa_host_core::games::GameSettings;
+    use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
+    use dsa_host_core::settings::SettingsStore;
+    let space = KeyControl {
+        keys: vec![dsa_host_core::keys::keycode::SPACE],
+        ..KeyControl::new(ControlKind::Tap, 0.75, 0.5)
+    };
+    let keyless = KeyControl::new(ControlKind::Hold, 0.25, 0.5);
+    let with_keyless = KeyMap {
+        package_name: "com.example.game".into(),
+        on: true,
+        controls: vec![space.clone(), keyless],
+    };
+    // A map kept before such controls were refused, with a control whose mark shows "?".
+    let store = Arc::new(MemorySettings::default());
+    store
+        .set_games(
+            "test",
+            &GameSettings {
+                key_maps: vec![with_keyless.clone()],
+                ..GameSettings::default()
+            },
+        )
+        .unwrap();
+    let (listener, mut connector) = local::pair();
+    let android = Arc::new(Following::default());
+    let androids = Arc::new(PerUser::new(move |_: &str| {
+        Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
+    }));
+    let service = HostApiService::new(androids, "test service").with_settings(
+        Arc::clone(&store) as Arc<dyn SettingsStore>,
+        ServiceFacts::default(),
+    );
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut client = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
+    // Read, it is left out, and the settings are kept without it.
+    let kept = KeyMap {
+        controls: vec![space],
+        ..with_keyless.clone()
+    };
+    assert_eq!(client.key_maps().unwrap(), vec![kept.clone()]);
+    assert_eq!(store.games("test").unwrap().key_maps, vec![kept]);
+    // Sent, it is refused.
+    assert!(client.set_key_map(&with_keyless).is_err());
 }
 
 #[test]

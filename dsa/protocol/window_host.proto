@@ -263,6 +263,52 @@ message ImeEditor {
   uint32 composition_end = 8;
 }
 
+// Window manager to window host: whether a view of the task's app holds pointer capture
+// (View.requestPointerCapture), as a game that turns its view with the mouse asks for. While it
+// does and the window is the active one, the window hides the pointer over itself, keeps it
+// inside its client area, and sends the mouse's own motion, buttons and wheel to Android as
+// captured pointer input instead of its pointer events. When the window loses the focus, is
+// minimized or closes while the app holds capture, the window asks Android to end it, so the user
+// always gets the pointer back. Sent on each change; a window opens without it.
+message SetPointerCapture {
+  int32 task_id = 1;
+  bool captured = 2;
+}
+
+// Window manager to window host: keys `dsa key` presses in the task's window (`down`), or
+// releases. The window runs them through its app's key map as the keyboard's keys, so they
+// become touches where the map takes them and key events for the app otherwise, with the
+// modifiers among them held; the map's shortcuts are never taken from them. The window is not
+// activated or focused. Released in the reverse order of `key_codes` (the guest's key codes).
+// The window host answers each press (`down`) with WindowKeysAnswered naming `press_id`.
+message PressWindowKeys {
+  int32 task_id = 1;
+  repeated uint32 key_codes = 2;
+  bool down = 3;
+  uint64 press_id = 4;
+}
+
+// How a window took the keys of a press.
+enum KeysOutcome {
+  KEYS_OUTCOME_UNSPECIFIED = 0;
+  // Pressed: `mapped` of them through the app's key map, `key_events` as key events.
+  KEYS_OUTCOME_PRESSED = 1;
+  // Refused: the key map editor is open over the window.
+  KEYS_OUTCOME_EDITOR_OPEN = 2;
+  // Refused: the window host shows no window for the task.
+  KEYS_OUTCOME_NO_WINDOW = 3;
+}
+
+// Window host to window manager: how the task's window took the keys of PressWindowKeys
+// `press_id`.
+message WindowKeysAnswered {
+  int32 task_id = 1;
+  uint64 press_id = 2;
+  KeysOutcome outcome = 3;
+  uint32 mapped = 4;
+  uint32 key_events = 5;
+}
+
 // Window host to window manager: the task's window was minimized (`shown` false), or shown
 // again after it was. A window that opens is shown until it says otherwise.
 message WindowShown {
@@ -652,5 +698,8 @@ message Envelope {
     SurfaceAnswer surface_answer = 68;
     WindowHeld window_held = 69;
     WindowRoom window_room = 70;
+    SetPointerCapture set_pointer_capture = 71;
+    PressWindowKeys press_window_keys = 72;
+    WindowKeysAnswered window_keys_answered = 73;
   }
 }

@@ -22,7 +22,7 @@ data class InjectedKey(
     val metaState: Int,
     /** KeyEvent.FLAG_*: FLAG_CANCELED on a release the user did not make. */
     val flags: Int,
-    /** Which device the key came from: the framework's full virtual keyboard. */
+    /** Which device the key came from: the guest's keyboard, or the framework's virtual one. */
     val deviceId: Int = KeyCharacterMap.VIRTUAL_KEYBOARD,
     /** InputDevice.SOURCE_*. */
     val source: Int = InputDevice.SOURCE_KEYBOARD,
@@ -39,9 +39,12 @@ data class InjectedKey(
  * moving between host windows with the keyboard alone needs: the guest has seen no click to
  * move its focus.
  *
- * The keys come from the framework's virtual keyboard, whose key character map is a full
- * US keyboard, so a key code with its meta state types the character a US layout gives it:
- * letters, digits and punctuation reach a text field as typed. A held key keeps the time it
+ * The keys come from the guest's keyboard ([InputInjector.keyboardDevice]), a physical
+ * alphabetic keyboard the control daemon makes, so an app that asks a key for its device finds
+ * a real keyboard (some games take keys only from one). Its key character map is the generic
+ * full US keyboard, as the virtual keyboard's is, so a key code with its meta state types the
+ * character a US layout gives it: letters, digits and punctuation reach a text field as typed.
+ * Without that device the keys come from the virtual keyboard, as before. A held key keeps the time it
  * went down, and its repeats and its release are placed after it by the time the host saw
  * them. A release for a key this class never saw go down is dropped, and a release the host
  * marks canceled carries FLAG_CANCELED, so the app lets the key go without acting on it.
@@ -231,8 +234,9 @@ class KeyInput(
     }
 
     private fun inject(key: InjectedKey) {
+        val device = injector.keyboardDevice()
         val injected = try {
-            injector.injectKey(key)
+            injector.injectKey(if (device != null) key.copy(deviceId = device) else key)
         } catch (e: RuntimeException) {
             if (!failing) log.warn("the framework refused key input", e)
             failing = true

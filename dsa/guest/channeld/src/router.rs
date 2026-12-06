@@ -633,7 +633,7 @@ impl Router {
     /// The host went away: no window it showed lifts the key map's touches any more.
     pub fn host_lost(&self) {
         if let Some(touchscreen) = &self.key_map_touches {
-            touchscreen.cancel_all("lost the host");
+            touchscreen.host_lost();
         }
     }
 
@@ -1055,6 +1055,10 @@ impl Router {
         // A host that connects again gives its controllers anew.
         if let Some(devices) = &self.gamepads {
             devices.reset();
+        }
+        // Its key map's touches go down again.
+        if let Some(touchscreen) = &self.key_map_touches {
+            touchscreen.host_connected();
         }
         let mut state = self.lock();
         // The host takes the screen to be on when it connects, and says so if not; it says

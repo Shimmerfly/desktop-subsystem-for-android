@@ -2929,7 +2929,7 @@ Android 会拒绝安装它。</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。
-游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。</value>
+游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。鼠标视角用 Ctrl+Shift+M 开启或关闭。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>导入</value>
@@ -2946,6 +2946,12 @@ Android 会拒绝安装它。</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} 个控件: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>鼠标视角（{0}，灵敏度 ×{1}）</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}（仅在鼠标视角开启时）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>导出按键映射</value>
   </data>
@@ -2954,6 +2960,9 @@ Android 会拒绝安装它。</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按键映射 (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>组织策略阻止了此安装</value>

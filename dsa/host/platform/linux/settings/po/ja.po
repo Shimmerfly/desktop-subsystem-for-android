@@ -2013,8 +2013,8 @@ msgstr "キーボードのタッチ割り当て"
 msgid "Key maps"
 msgstr "キー割り当て"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。"
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "タッチだけのゲームをキーボードとマウスで遊べます。ゲームを開いて Ctrl+Shift+E を押すか、ウィンドウ メニューの\nキー割り当てを選びます。プレイ中は Ctrl+Shift+K でオン/オフ、Ctrl+Shift+H でキー表示の表示/非表示を切り替えます。マウス視点は Ctrl+Shift+M でオン・オフします。"
 
 msgid "Import"
 msgstr "インポート"
@@ -2030,6 +2030,15 @@ msgstr "キー割り当てのあるゲームはまだありません。"
 
 msgid "{0} controls: {1}"
 msgstr "コントロール {0} 個: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "マウス視点（{0}、感度 {1}）"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}（マウス視点がオンのときのみ）"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "キーもマウスボタンもなく何もしないコントロール {0} 個は読み込みませんでした。"
 
 msgid "Export the key map"
 msgstr "キー割り当てのエクスポート"

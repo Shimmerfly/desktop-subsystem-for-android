@@ -95,6 +95,22 @@ pub enum WindowChange {
         task_id: i32,
         editor: crate::ime::ImeEditor,
     },
+    /// Whether a view of the task's app holds pointer capture: while it does and the window is
+    /// the active one, the window hides the pointer, keeps it inside and sends the mouse's own
+    /// motion ([`crate::pointer_lock`]). Comes with every change, and after the window's
+    /// [`WindowChange::Open`] for a task that holds it already.
+    PointerCapture { task_id: i32, captured: bool },
+    /// Keys `dsa key` presses in the window (`down`), or releases: the window runs them through
+    /// its app's key map as the keyboard's keys
+    /// ([`crate::key_map_windows::KeyMapWindows::press_keys`]), without activating itself.
+    /// The window answers a press (`down`) with how it took them
+    /// ([`super::window_hosts::FromHost::KeysAnswered`]).
+    Keys {
+        task_id: i32,
+        key_codes: Vec<u32>,
+        down: bool,
+        press_id: u64,
+    },
     /// The tone the app asked its status bar's icons to take, which the window's caption
     /// buttons take, or `None` when the app expressed nothing and the window reads the tone
     /// from the pixels under its band ([`super::caption::shown_tone`]). Comes with every
@@ -559,6 +575,8 @@ pub struct TaskWindows {
     /// Where the guest last said the cursor of each task's focused editor is, in the task's
     /// pixels: shown again at a window's new scale, since the window has it in its own.
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
+    /// The tasks a view of whose app holds pointer capture, as the guest last said.
+    captures: BTreeSet<i32>,
     /// The title bar band each window last reported, in its pixels, with the scale its
     /// caption inset was given to the task at: given again at a window's new scale, since the
     /// task has it in its own pixels. With them, whether the band was last given as none,
@@ -566,6 +584,9 @@ pub struct TaskWindows {
     bands: BTreeMap<i32, (CaptionBand, Scale, bool)>,
     /// What the window manager logs, until it takes it ([`TaskWindows::take_notes`]).
     notes: Vec<String>,
+    /// The answers to presses of `dsa key` for a task that has no window, until the window
+    /// manager takes them ([`TaskWindows::take_key_answers`]).
+    key_answers: Vec<TaskRequest>,
     /// The app overlay windows the guest reported. They are kept apart from the tasks: none
     /// of what the host asks of a task (a size, a density, a title bar, an end) is ever asked
     /// of an overlay, whose app alone moves, sizes and removes it. The one thing asked of an
@@ -634,6 +655,12 @@ impl TaskWindows {
     /// guest gave a task in place of the one its window asked for.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// The answers to presses of `dsa key` for tasks that have no window, since this was last
+    /// asked: the window manager sends them to the service, which refuses the press.
+    pub fn take_key_answers(&mut self) -> Vec<TaskRequest> {
+        std::mem::take(&mut self.key_answers)
     }
 
     /// The windows that closed since this was last asked, each with its app and the size it
@@ -1179,16 +1206,27 @@ impl TaskWindows {
         self.drawn = Some(drawn);
     }
 
-    /// Notes which windows open, and so have no frame yet, and which close.
+    /// Notes which windows open, and so have no frame yet, and which close. A window that
+    /// opens for a task that holds pointer capture is told so right after it opens.
     fn track_frames(&mut self, changes: &[WindowChange]) -> Vec<WindowChange> {
+        let mut tracked = Vec::with_capacity(changes.len());
         for change in changes {
+            tracked.push(change.clone());
             match change {
-                WindowChange::Open { task_id, .. } => self.frame_requests.opened(*task_id),
+                WindowChange::Open { task_id, .. } => {
+                    self.frame_requests.opened(*task_id);
+                    if self.captures.contains(task_id) {
+                        tracked.push(WindowChange::PointerCapture {
+                            task_id: *task_id,
+                            captured: true,
+                        });
+                    }
+                }
                 WindowChange::Close { task_id } => self.frame_requests.closed(*task_id),
                 _ => {}
             }
         }
-        changes.to_vec()
+        tracked
     }
 
     /// The requests that ask the guest for the frame of each window that has none yet: once
@@ -1238,6 +1276,7 @@ impl TaskWindows {
             TaskEvent::Removed { task_id } if self.overlays.contains_key(task_id) => {
                 self.displays.remove(task_id);
                 self.cursors.remove(task_id);
+                self.captures.remove(task_id);
                 match self.overlays.remove(task_id) {
                     Some(overlay) if overlay.window => {
                         vec![WindowChange::Close { task_id: *task_id }]
@@ -1400,6 +1439,7 @@ impl TaskWindows {
                 self.told_sizes.remove(task_id);
                 self.told_modes.remove(task_id);
                 self.cursors.remove(task_id);
+                self.captures.remove(task_id);
                 self.bands.remove(task_id);
                 self.told_full_screen.remove(task_id);
                 self.returns.remove(task_id);
@@ -1460,8 +1500,42 @@ impl TaskWindows {
                     editor: editor.clone(),
                 }]
             }
+            // Kept for a window that opens later; passed on to one that is open.
+            TaskEvent::PointerCapture { task_id, captured } => {
+                let changed = if *captured {
+                    self.captures.insert(*task_id)
+                } else {
+                    self.captures.remove(task_id)
+                };
+                if !changed || !self.has_window(*task_id) {
+                    return Vec::new();
+                }
+                vec![WindowChange::PointerCapture {
+                    task_id: *task_id,
+                    captured: *captured,
+                }]
+            }
             // The window manager asks the user about it apart from the windows.
             TaskEvent::PinShortcut(_) => Vec::new(),
+            // Only a window that is open takes them; nothing of them is kept.
+            TaskEvent::WindowKeys(keys) if self.has_window(keys.task_id) => {
+                vec![WindowChange::Keys {
+                    task_id: keys.task_id,
+                    key_codes: keys.key_codes.clone(),
+                    down: keys.down,
+                    press_id: keys.press_id,
+                }]
+            }
+            // No window takes them: a press is answered so at once.
+            TaskEvent::WindowKeys(keys) => {
+                if keys.down {
+                    self.key_answers.push(TaskRequest::AnswerKeys {
+                        press_id: keys.press_id,
+                        outcome: crate::keys::KeysOutcome::NoWindow,
+                    });
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -2342,6 +2416,7 @@ impl TaskWindows {
         self.queued.clear();
         self.told_modes.clear();
         self.cursors.clear();
+        self.captures.clear();
         self.bands.clear();
         self.told_full_screen.clear();
         self.returns.clear();
@@ -2381,6 +2456,20 @@ impl TaskWindows {
         self.told_modes
             .retain(|task_id, _| present.contains(task_id));
         self.cursors.retain(|task_id, _| present.contains(task_id));
+        // A new watch says again which tasks hold pointer capture, right after its tasks: until
+        // it does, no window holds the pointer for one.
+        let released: Vec<i32> = std::mem::take(&mut self.captures)
+            .into_iter()
+            .filter(|task_id| present.contains(task_id) && self.has_window(*task_id))
+            .collect();
+        changes.extend(
+            released
+                .into_iter()
+                .map(|task_id| WindowChange::PointerCapture {
+                    task_id,
+                    captured: false,
+                }),
+        );
         self.bands.retain(|task_id, _| present.contains(task_id));
         self.overlays.retain(|task_id, _| present.contains(task_id));
         self.frame_requests
@@ -3133,6 +3222,46 @@ mod tests {
             windows.apply(&described),
             vec![WindowChange::ImeEditor { task_id: 1, editor }]
         );
+    }
+
+    #[test]
+    fn fr44_dsa_keys_reach_an_open_window_of_the_task_only() {
+        let mut windows = TaskWindows::new();
+        let keys = |down, press_id| {
+            TaskEvent::WindowKeys(crate::keys::WindowKeys {
+                task_id: 1,
+                key_codes: vec![crate::keys::keycode::SPACE],
+                down,
+                press_id,
+            })
+        };
+        let no_window = |press_id| TaskRequest::AnswerKeys {
+            press_id,
+            outcome: crate::keys::KeysOutcome::NoWindow,
+        };
+        // A press with no window to take it is answered so at once.
+        assert!(windows.apply(&keys(true, 4)).is_empty(), "no window yet");
+        assert_eq!(windows.take_key_answers(), vec![no_window(4)]);
+        windows.apply(&updated(1, "Game"));
+        assert_eq!(
+            windows.apply(&keys(true, 5)),
+            vec![WindowChange::Keys {
+                task_id: 1,
+                key_codes: vec![crate::keys::keycode::SPACE],
+                down: true,
+                press_id: 5,
+            }]
+        );
+        assert!(windows.take_key_answers().is_empty(), "the window answers");
+        windows.user_closed(1);
+        assert!(
+            windows.apply(&keys(true, 6)).is_empty(),
+            "the window closed"
+        );
+        assert_eq!(windows.take_key_answers(), vec![no_window(6)]);
+        // A release needs no answer.
+        windows.apply(&keys(false, 6));
+        assert!(windows.take_key_answers().is_empty());
     }
 
     #[test]

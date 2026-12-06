@@ -2017,8 +2017,8 @@ msgstr "키보드 키 터치 매핑"
 msgid "Key maps"
 msgstr "키 매핑"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "터치만 받는 게임을 키보드와 마우스로 합니다. 게임을 열고 Ctrl+Shift+E를 누르거나 창 메뉴에서 키 매핑을 고르십시오.\n게임 중에 Ctrl+Shift+K로 매핑을 켜고 끄며, Ctrl+Shift+H로 키 표시를 보이거나 감춥니다. 마우스 시점은 Ctrl+Shift+M로 켜고 끕니다."
 
 msgid "Import"
 msgstr "가져오기"
@@ -2034,6 +2034,15 @@ msgstr "아직 키 매핑이 있는 게임이 없습니다."
 
 msgid "{0} controls: {1}"
 msgstr "컨트롤 {0}개: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "마우스 시점({0}, 감도 {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}(마우스 시점이 켜져 있을 때만)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "키나 마우스 단추가 없어 아무 일도 하지 않는 컨트롤 {0}개는 가져오지 않았습니다."
 
 msgid "Export the key map"
 msgstr "키 매핑 내보내기"

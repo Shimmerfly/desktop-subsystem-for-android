@@ -261,6 +261,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.ImeSetComposingRegion getImeSetComposingRegion();
 
   /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   * @return Whether the pointerCapture field is set.
+   */
+  boolean hasPointerCapture();
+  /**
+   * <code>.dsa.control.v1.PointerCapture pointer_capture = 417;</code>
+   * @return The pointerCapture.
+   */
+  io.github.thisisthepy.dsa.control.v1.PointerCapture getPointerCapture();
+
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   * @return Whether the capturedPointer field is set.
+   */
+  boolean hasCapturedPointer();
+  /**
+   * <code>.dsa.control.v1.CapturedPointer captured_pointer = 418;</code>
+   * @return The capturedPointer.
+   */
+  io.github.thisisthepy.dsa.control.v1.CapturedPointer getCapturedPointer();
+
+  /**
    * <code>.dsa.control.v1.RequestGuestMemory request_guest_memory = 20;</code>
    * @return Whether the requestGuestMemory field is set.
    */

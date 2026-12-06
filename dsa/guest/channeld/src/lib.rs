@@ -53,6 +53,8 @@ pub mod gamepad;
 pub mod gapps;
 pub mod google_device_id;
 pub mod google_id_reader;
+pub mod guest_keyboard;
+pub mod guest_mouse;
 pub mod host_memory;
 pub mod image_store;
 pub mod key_map_touch;

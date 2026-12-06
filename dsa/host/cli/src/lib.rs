@@ -30,6 +30,7 @@
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
 //!     export <package> <file> | import <file>]
+//! dsa key <package> <key>... [--hold <ms>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
@@ -139,8 +140,9 @@
 //! they print `apps`, each with `package`, `label`, `game`, `added`, `removable`,
 //! `keep_focus` and `icon_png` (base64).
 //!
-//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps
-//! ([`game_controls`]).
+//! `dsa gamepads` and `dsa keymap` are the Games page's controllers and keyboard to touch maps,
+//! and `dsa key` presses keys in an app's window as the keyboard would there, without moving
+//! the desktop's focus ([`game_controls`]).
 //!
 //! It acts on the Android of the user who runs it: the service learns that user from the
 //! operating system, so there is no option to name another one.
@@ -590,6 +592,7 @@ pub const USAGE: &str =
      gamepads [list | watch | android <key> on|off | rumble <key>] | \
      keymap [list | show <package> | on|off <package> | delete <package> | \
      export <package> <file> | import <file>] | \
+     key <package> <key>... [--hold <ms>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
      files [open] | gapps [status | install [--progress] | remove] | \
@@ -690,6 +693,8 @@ pub enum Command {
     Gamepads,
     /// List, turn on or off, export or import the apps' key maps ([`Invocation::keymap`]).
     KeyMap,
+    /// Press keys in an app's window as the keyboard would there ([`Invocation::key`]).
+    Key,
     /// Say where the host's file manager shows Android's shared storage.
     Files,
     /// Open Android's shared storage in the host's file manager.
@@ -1213,6 +1218,8 @@ pub struct Invocation {
     pub gamepads: Option<game_controls::GamepadsAction>,
     /// What to do with the key maps, for `dsa keymap`.
     pub keymap: Option<game_controls::KeyMapAction>,
+    /// The keys `dsa key` presses, and in which app.
+    pub key: Option<game_controls::KeyPress>,
     /// Print the answer as JSON.
     pub json: bool,
     /// Print each step of `dsa install` as it happens.
@@ -1296,6 +1303,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut app_window: Option<AppWindowAction> = None;
     let mut games: Option<GamesAction> = None;
     let mut game_words: Vec<String> = Vec::new();
+    let mut hold: Option<String> = None;
     let mut json = false;
     let mut yes = false;
     let mut android = None;
@@ -1324,10 +1332,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "games" if command.is_none() => command = Some(Command::Games),
             "gamepads" if command.is_none() => command = Some(Command::Gamepads),
             "keymap" if command.is_none() => command = Some(Command::KeyMap),
-            word if matches!(command, Some(Command::Gamepads) | Some(Command::KeyMap))
-                && !word.starts_with("--") =>
+            "key" if command.is_none() => command = Some(Command::Key),
+            word if matches!(
+                command,
+                Some(Command::Gamepads) | Some(Command::KeyMap) | Some(Command::Key)
+            ) && !word.starts_with("--") =>
             {
                 game_words.push(word.to_string());
+            }
+            "--hold" if command == Some(Command::Key) => {
+                let value = args
+                    .next()
+                    .ok_or("--hold needs the milliseconds to hold the keys, such as --hold 500")?;
+                hold = Some(value.clone());
             }
             "list" if command == Some(Command::Games) && games.is_none() => {
                 games = Some(GamesAction::List);
@@ -2094,6 +2111,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         Command::KeyMap => Some(game_controls::parse_keymap(&game_words)?),
         _ => None,
     };
+    let key = match command {
+        Command::Key => Some(game_controls::parse_key(&game_words, hold.as_deref())?),
+        _ => None,
+    };
     let background =
         (command == Command::Background).then(|| background.unwrap_or(BackgroundAction::List));
     if command == Command::Install && file.is_none() {
@@ -2184,6 +2205,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         games,
         gamepads,
         keymap,
+        key,
         json,
         progress,
         log_filter,
@@ -6758,12 +6780,7 @@ fn open_file(
 
 /// The task of `package` that `dsa tap` presses in: its focused task, else its newest.
 pub fn tap_task<'a>(list: &'a TaskList, package: &str) -> Option<&'a Task> {
-    let mut tasks = list
-        .tasks
-        .iter()
-        .filter(|task| task.package_name == package);
-    let newest = tasks.clone().max_by_key(|task| task.task_id);
-    tasks.find(|task| task.focused).or(newest)
+    dsa_host_core::tasks::app_task(&list.tasks, package)
 }
 
 /// How long `dsa tap` holds the button down: about as long as a quick click.
@@ -7141,6 +7158,13 @@ pub fn run_with_starter(
                 .clone()
                 .unwrap_or(game_controls::KeyMapAction::List);
             return game_controls::keymap(invocation, client, action);
+        }
+        Command::Key => {
+            let press = invocation
+                .key
+                .clone()
+                .ok_or_else(|| game_controls::KEY_USAGE.to_string())?;
+            return game_controls::press_key(invocation, client, press);
         }
         Command::Open | Command::Share => {
             return open_file(invocation, client, connector);

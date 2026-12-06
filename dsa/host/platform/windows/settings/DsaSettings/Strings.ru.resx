@@ -2929,7 +2929,7 @@ Android его отклонит.</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Ctrl+Shift+E или выберите
-Назначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки.</value>
+Назначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки. Ctrl+Shift+M включает и выключает обзор мышью.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Импорт</value>
@@ -2946,6 +2946,12 @@ Android его отклонит.</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>Элементов: {0}: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Обзор мышью ({0}, чувствительность ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (только при включенном обзоре мышью)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Экспорт назначения клавиш</value>
   </data>
@@ -2954,6 +2960,9 @@ Android его отклонит.</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Назначения клавиш DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Политика организации заблокировала эту установку</value>

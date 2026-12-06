@@ -2929,7 +2929,7 @@ Pemicu {5}, {6}</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>Mainkan game yang hanya menerima sentuhan dengan keyboard dan mouse. Buka game lalu tekan Ctrl+Shift+E, atau pilih
-Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol.</value>
+Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau mematikan dan Ctrl+Shift+H menampilkan petunjuk tombol. Ctrl+Shift+M mengaktifkan atau menonaktifkan pandangan mouse.</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>Impor</value>
@@ -2946,6 +2946,12 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} kontrol: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>Pandangan mouse ({0}, sensitivitas ×{1})</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0} (hanya saat pandangan mouse aktif)</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>Ekspor pemetaan tombol</value>
   </data>
@@ -2954,6 +2960,9 @@ Pemetaan tombol di menu jendelanya. Saat bermain, Ctrl+Shift+K menyalakan atau m
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>Pemetaan tombol DSA (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>{0} kontrol tanpa tombol keyboard atau mouse dilewati karena tidak akan melakukan apa pun.</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>Kebijakan organisasi memblokir pemasangan ini</value>

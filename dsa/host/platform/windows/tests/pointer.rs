@@ -9,18 +9,22 @@ use dsa_host_windows::app_window::pointer::{
     contact_phase, made_from_touch_or_pen, message_point, mouse_button, pen_input, pen_tilt,
     pen_tool_and_buttons, pressure, touch_input, wheel_notches,
 };
+use dsa_host_windows::app_window::pointer_lock::{RawDecoder, RawMouseReport};
 use dsa_protocol::control;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
     POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
 };
+use windows_sys::Win32::UI::Input::MOUSE_MOVE_ABSOLUTE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE, PEN_MASK_TILT_X,
-    PEN_MASK_TILT_Y, PT_PEN, PT_TOUCH, TOUCH_MASK_PRESSURE, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POINTERCAPTURECHANGED,
-    WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP,
+    PEN_MASK_TILT_Y, PT_PEN, PT_TOUCH, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_WHEEL, TOUCH_MASK_PRESSURE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 fn lparam(x: i16, y: i16) -> isize {
@@ -73,8 +77,15 @@ fn fr5_the_wheel_turns_in_notches() {
     let delta = |value: i16| (value as u16 as usize) << 16;
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(120)), Some((0.0, 1.0)));
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(-240)), Some((0.0, -2.0)));
-    // A precise touchpad turns it by less than a notch.
+    // A precise touchpad or a high resolution wheel turns it by less than a notch, which
+    // goes as that part of a notch.
     assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(30)), Some((0.0, 0.25)));
+    assert_eq!(wheel_notches(WM_MOUSEWHEEL, delta(60)), Some((0.0, 0.5)));
+    assert_eq!(
+        wheel_notches(WM_MOUSEWHEEL, delta(-1)),
+        Some((0.0, -1.0 / 120.0))
+    );
+    assert_eq!(wheel_notches(WM_MOUSEHWHEEL, delta(-60)), Some((-0.5, 0.0)));
     assert_eq!(wheel_notches(WM_MOUSEHWHEEL, delta(120)), Some((1.0, 0.0)));
     assert_eq!(wheel_notches(WM_MOUSEMOVE, delta(120)), None);
 }
@@ -463,4 +474,169 @@ fn fr5_a_pens_tilt_is_read_only_on_the_axes_it_measures() {
     assert_eq!(pen_tilt(&pen), (40.0, -20.0));
     pen.tiltX = 300;
     assert_eq!(pen_tilt(&pen), (90.0, -20.0));
+}
+
+#[test]
+fn fr5_a_windows_touch_is_a_touch_and_a_pen_a_pen_on_the_control_channel() {
+    // A finger's and a pen's pointer messages, as Windows gives a touch screen's contacts,
+    // reach the control channel as the touch tool and the pen tool, which the guest's agent
+    // injects as SOURCE_TOUCHSCREEN with TOOL_TYPE_FINGER and as TOOL_TYPE_STYLUS.
+    let origin = (300, 200);
+    let geometry = WindowGeometry::one_to_one((800, 600), (800, 600));
+    let mut mapper = PointerMapper::new(4);
+    let mut sent = Vec::new();
+    let finger = touch_input(WM_POINTERDOWN, &touch_info(41, DOWN, (340, 260)), origin)
+        .expect("a touching finger");
+    sent.extend(mapper.handle(finger, geometry).events);
+    let lifted = touch_input(WM_POINTERUP, &touch_info(41, LIFTED, (340, 260)), origin)
+        .expect("a lifted finger");
+    sent.extend(mapper.handle(lifted, geometry).events);
+    // SAFETY: plain data, for which all zero is a valid value.
+    let mut pen: POINTER_PEN_INFO = unsafe { std::mem::zeroed() };
+    pen.pointerInfo.pointerType = PT_PEN;
+    pen.pointerInfo.pointerId = 42;
+    pen.pointerInfo.pointerFlags = DOWN;
+    pen.pointerInfo.ptPixelLocation = POINT { x: 360, y: 280 };
+    pen.penMask = PEN_MASK_PRESSURE;
+    pen.pressure = 512;
+    let pen_down = pen_input(WM_POINTERDOWN, &pen, origin).expect("a touching pen");
+    sent.extend(mapper.handle(pen_down, geometry).events);
+
+    let sent: Vec<_> = sent.iter().map(|event| event.to_control()).collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0].tool, control::PointerTool::Touch as i32);
+    assert_eq!(sent[0].action, control::PointerAction::Down as i32);
+    assert_eq!((sent[0].x, sent[0].y), (40.0, 60.0));
+    assert_eq!(sent[1].tool, control::PointerTool::Touch as i32);
+    assert_eq!(sent[1].action, control::PointerAction::Up as i32);
+    assert_eq!(sent[2].tool, control::PointerTool::Pen as i32);
+    assert_eq!(sent[2].action, control::PointerAction::Down as i32);
+    assert_eq!(sent[2].pressure, 0.5);
+    assert!(sent
+        .iter()
+        .all(|event| event.task_id == 4 && event.buttons == 0));
+}
+
+/// A raw mouse report as Windows gives it while a window locks the pointer for a pointer capture.
+fn raw(button_flags: u32, button_data: i16, motion: (i32, i32)) -> RawMouseReport {
+    RawMouseReport {
+        flags: 0,
+        button_flags: button_flags as u16,
+        button_data: button_data as u16,
+        last_x: motion.0,
+        last_y: motion.1,
+    }
+}
+
+#[test]
+fn fr5_a_raw_mouse_report_is_the_mouses_own_motion_buttons_and_wheel() {
+    let mut decoder = RawDecoder::default();
+    let screen = (1920, 1080);
+    // The motion as the device counts it, with no acceleration and no place.
+    let moved = decoder.decode(raw(0, 0, (7, -3)), false, screen);
+    assert_eq!((moved.dx, moved.dy), (7.0, -3.0));
+    assert_eq!(
+        (moved.pressed, moved.released, moved.wheel),
+        (0, 0, (0.0, 0.0))
+    );
+    // Each button's press and release, the side buttons as back and forward.
+    let pressed = decoder.decode(
+        raw(
+            RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN,
+            0,
+            (0, 0),
+        ),
+        false,
+        screen,
+    );
+    assert_eq!(
+        pressed.pressed,
+        buttons::PRIMARY | buttons::TERTIARY | buttons::BACK
+    );
+    let released = decoder.decode(
+        raw(RI_MOUSE_RIGHT_BUTTON_UP | RI_MOUSE_BUTTON_5_UP, 0, (0, 0)),
+        false,
+        screen,
+    );
+    assert_eq!(released.released, buttons::SECONDARY | buttons::FORWARD);
+    // The wheel in notches, a part of a notch as it comes: up and away is positive.
+    let turned = decoder.decode(raw(RI_MOUSE_WHEEL, 60, (0, 0)), false, screen);
+    assert_eq!(turned.wheel, (0.0, 0.5));
+    let down = decoder.decode(raw(RI_MOUSE_WHEEL, -240, (0, 0)), false, screen);
+    assert_eq!(down.wheel, (0.0, -2.0));
+    let right = decoder.decode(raw(RI_MOUSE_HWHEEL, 120, (0, 0)), false, screen);
+    assert_eq!(right.wheel, (1.0, 0.0));
+}
+
+#[test]
+fn fr5_swapped_buttons_swap_in_raw_reports_too() {
+    let mut decoder = RawDecoder::default();
+    let left = decoder.decode(
+        raw(RI_MOUSE_LEFT_BUTTON_DOWN, 0, (0, 0)),
+        true,
+        (1920, 1080),
+    );
+    assert_eq!(left.pressed, buttons::SECONDARY);
+    let right = decoder.decode(raw(RI_MOUSE_RIGHT_BUTTON_UP, 0, (0, 0)), true, (1920, 1080));
+    assert_eq!(right.released, buttons::PRIMARY);
+}
+
+#[test]
+fn fr5_an_absolute_mouse_moves_by_the_way_between_its_places() {
+    let mut decoder = RawDecoder::default();
+    let report = |x, y| RawMouseReport {
+        flags: MOUSE_MOVE_ABSOLUTE,
+        last_x: x,
+        last_y: y,
+        ..RawMouseReport::default()
+    };
+    // The first place is where it is, not a motion.
+    let first = decoder.decode(report(32768, 32768), false, (1920, 1080));
+    assert_eq!((first.dx, first.dy), (0.0, 0.0));
+    // A sixth of the range across a 1920 pixel screen is 320 pixels.
+    let next = decoder.decode(report(32768 + 10922, 32768), false, (1920, 1080));
+    assert!((next.dx - 320.0).abs() < 0.1, "{}", next.dx);
+    assert_eq!(next.dy, 0.0);
+}
+
+#[test]
+fn fr5_pointer_capture_hides_the_cursor_and_sends_relative_motion_from_raw_reports() {
+    use dsa_host_core::input::{CaptureInput, InputEvent};
+    use dsa_host_core::pointer_lock::PointerLock;
+    // The raw reports a window reads while the pointer is locked become the app's captured
+    // mouse, with the buttons held after each.
+    let mut decoder = RawDecoder::default();
+    let mut mapper = PointerMapper::new(4);
+    let mut lock = PointerLock::new(4, true);
+    assert_eq!(lock.guest_capture(true, &mut mapper).lock, Some(true));
+    let screen = (1920, 1080);
+    let mut sent = Vec::new();
+    for report in [
+        raw(0, 0, (5, 2)),
+        raw(RI_MOUSE_LEFT_BUTTON_DOWN, 0, (1, 0)),
+        raw(RI_MOUSE_WHEEL, -120, (0, 0)),
+        raw(RI_MOUSE_LEFT_BUTTON_UP, 0, (0, 0)),
+    ] {
+        sent.extend(lock.raw(decoder.decode(report, false, screen)));
+    }
+    let captured: Vec<(f32, f32, u32, f32)> = sent
+        .iter()
+        .map(|event| match event {
+            InputEvent::Capture(CaptureInput::Pointer(pointer)) => {
+                (pointer.dx, pointer.dy, pointer.buttons, pointer.scroll_y)
+            }
+            other => panic!("expected a captured mouse, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        captured,
+        vec![
+            (5.0, 2.0, 0, 0.0),
+            (1.0, 0.0, buttons::PRIMARY, 0.0),
+            (0.0, 0.0, buttons::PRIMARY, -1.0),
+            (0.0, 0.0, 0, 0.0),
+        ]
+    );
+    // The window's own mouse messages go nowhere meanwhile.
+    assert!(!lock.passes_pointer());
 }

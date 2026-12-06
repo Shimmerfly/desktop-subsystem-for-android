@@ -2929,7 +2929,7 @@ Android 會拒絕安裝。</value>
   </data>
   <data name="GamesKeyMapCard.Description" xml:space="preserve">
     <value>用鍵盤和滑鼠玩只支援觸控的遊戲。開啟遊戲後按 Ctrl+Shift+E，或在視窗功能表中選擇按鍵對應。
-遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。</value>
+遊戲時按 Ctrl+Shift+K 開啟或關閉對應，按 Ctrl+Shift+H 顯示或隱藏按鍵提示。滑鼠視角用 Ctrl+Shift+M 開啟或關閉。</value>
   </data>
   <data name="GamesKeyMapImportButton.Content" xml:space="preserve">
     <value>匯入</value>
@@ -2946,6 +2946,12 @@ Android 會拒絕安裝。</value>
   <data name="GamesKeyMap_Detail" xml:space="preserve">
     <value>{0} 個控制項: {1}</value>
   </data>
+  <data name="GamesKeyMap_MouseView" xml:space="preserve">
+    <value>滑鼠視角（{0}，靈敏度 ×{1}）</value>
+  </data>
+  <data name="GamesKeyMap_LeftButton" xml:space="preserve">
+    <value>{0}（僅在滑鼠視角開啟時）</value>
+  </data>
   <data name="GamesKeyMap_ExportTitle" xml:space="preserve">
     <value>匯出按鍵對應</value>
   </data>
@@ -2954,6 +2960,9 @@ Android 會拒絕安裝。</value>
   </data>
   <data name="GamesKeyMap_FileFilter" xml:space="preserve">
     <value>DSA 按鍵對應 (*.json)</value>
+  </data>
+  <data name="GamesKeyMap_LeftOut" xml:space="preserve">
+    <value>已略過 {0} 個未指派按鍵或滑鼠按鈕的控制項，它們不會有作用。</value>
   </data>
   <data name="ApkWindow_PolicyTitle" xml:space="preserve">
     <value>組織原則已封鎖此安裝</value>

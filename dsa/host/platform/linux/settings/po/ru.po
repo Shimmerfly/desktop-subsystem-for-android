@@ -2013,8 +2013,8 @@ msgstr "Назначение клавиш на касания"
 msgid "Key maps"
 msgstr "Назначения клавиш"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Ctrl+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки."
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "Играйте с клавиатурой и мышью в игры, которые понимают только касания. Откройте игру и нажмите Ctrl+Shift+E или выберите\nНазначение клавиш в меню окна. Во время игры Ctrl+Shift+K включает и выключает назначение, Ctrl+Shift+H показывает подсказки. Ctrl+Shift+M включает и выключает обзор мышью."
 
 msgid "Import"
 msgstr "Импорт"
@@ -2030,6 +2030,15 @@ msgstr "Пока ни у одной игры нет назначения кла�
 
 msgid "{0} controls: {1}"
 msgstr "Элементов: {0}: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "Обзор мышью ({0}, чувствительность {1})"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0} (только при включенном обзоре мышью)"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "Пропущено элементов без клавиши или кнопки мыши: {0}. Они ничего бы не делали."
 
 msgid "Export the key map"
 msgstr "Экспорт назначения клавиш"

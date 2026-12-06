@@ -2013,8 +2013,8 @@ msgstr "键盘触控映射"
 msgid "Key maps"
 msgstr "按键映射"
 
-msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints."
-msgstr "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。"
+msgid "Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."
+msgstr "用键盘和鼠标玩只支持触控的游戏。打开游戏后按 Ctrl+Shift+E，或在窗口菜单中选择按键映射。\n游戏时按 Ctrl+Shift+K 开启或关闭映射，按 Ctrl+Shift+H 显示或隐藏按键提示。鼠标视角用 Ctrl+Shift+M 开启或关闭。"
 
 msgid "Import"
 msgstr "导入"
@@ -2030,6 +2030,15 @@ msgstr "还没有游戏设置按键映射。"
 
 msgid "{0} controls: {1}"
 msgstr "{0} 个控件: {1}"
+
+msgid "Mouse view ({0}, sensitivity {1})"
+msgstr "鼠标视角（{0}，灵敏度 {1}）"
+
+msgid "{0} (only while the mouse view is on)"
+msgstr "{0}（仅在鼠标视角开启时）"
+
+msgid "Left out {0} controls with no key or mouse button, which would do nothing."
+msgstr "已略过 {0} 个未分配按键或鼠标按钮的控件，它们不会起作用。"
 
 msgid "Export the key map"
 msgstr "导出按键映射"
