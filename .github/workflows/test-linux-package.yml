@@ -22,6 +22,7 @@ on:
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
   #     - ".github/scripts/linux-vm/**"
+  #     - ".github/actions/linux-packages/**"
   workflow_dispatch:
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
   workflow_call:
@@ -56,22 +57,6 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Keep the VM programs between runs
-        uses: actions/cache@v4
-        with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
-
-      # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
-      - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
-
-      - name: Install the packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm desktop-file-utils gnupg dpkg-dev apt-utils createrepo-c appstream \
-            libgtk-4-dev libadwaita-1-dev gettext libxml2-utils
-
       # A key made for this run only. The real one is a repository secret that only the
       # release workflow reads.
       - name: Make a throwaway repository key
@@ -85,34 +70,6 @@ jobs:
             --armor --export-secret-keys > .scratch/repo-secret.asc
           gpgconf --kill all
 
-      # The release build's dependencies come from this job's target folder of the last
-      # develop run.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: dsa -> target
-          key: package-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      - name: Build the host programs
-        working-directory: dsa
-        run: cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux
-
-      # The lock file the build resolved, so a dependency added without one can be checked
-      # in from here.
-      - name: Keep the resolved lock file
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock-${{ matrix.arch }}
-          path: dsa/Cargo.lock
-
-      - name: Make the licence bundle with crosvm's crates
-        run: |
-          uv run dsa/host/platform/windows/installer/generate-licenses.py --workspace dsa \
-            --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt
-          cp .scratch/vm-programs/libgfxstream_backend.so dsa/target/release/
-
       - name: Make a stand-in image
         run: |
           dir=.scratch/stand-in-image
@@ -125,14 +82,34 @@ jobs:
             "files": { "disk.img": {}, "initrd.img": {}, "NOTICE.txt": {} } }
           EOF
 
-      - name: Build the packages
+      # The build steps the image release runs too (.github/actions/linux-packages), with the
+      # placeholder kernel, the stand-in image and the throwaway key.
+      - name: Read the version
+        id: version
+        run: echo "version=$(grep -m1 '^version' dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the host programs and the packages
+        uses: ./.github/actions/linux-packages
+        with:
+          version: ${{ steps.version.outputs.version }}
+          arch: ${{ matrix.arch }}
+          out: .scratch/packages
+          image-dir: .scratch/stand-in-image
+          repo-key: .scratch/repo-key.asc
+          repo-url: http://127.0.0.1:8080
+          channel: stable
+
+      # The lock file the build resolved, so a dependency added without one can be checked
+      # in from here.
+      - name: Keep the resolved lock file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock-${{ matrix.arch }}
+          path: dsa/Cargo.lock
+
+      - name: Check the packages register both channels
         run: |
-          version="$(grep -m1 '^version' dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)"
-          dsa/host/platform/linux/packaging/build-packages.sh \
-            --bin-dir dsa/target/release --version "$version" --arch "${{ matrix.arch }}" \
-            --placeholder-kernel --image-dir .scratch/stand-in-image --out .scratch/packages \
-            --repo-key .scratch/repo-key.asc --repo-url http://127.0.0.1:8080 --channel stable \
-            --vm-programs .scratch/vm-programs --licenses .scratch/licenses
           ls -l .scratch/packages
           # A first installation writes the entry of the package's channel, and an upgrade
           # keeps the channel the entry has: both channels' entries are in the scripts.
