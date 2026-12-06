@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds what the Linux host's VM runs, for CI: gfxstream's host renderer, then crosvm linked
-# with it, and passt (dsa/host/platform/linux/crosvm/build.sh). Everything lands in one
-# folder, which the KVM test and the packages take:
+# Builds what the Linux host's programs need, for CI: crosvm and passt
+# (dsa/host/platform/linux/crosvm/build.sh), and gfxstream's host renderer as the static library
+# dsa-gfx links (in gfxstream/, with its link list). Everything lands in one folder, which the
+# KVM test and the packages take:
 #
 #   build-vm-programs.sh <out folder>
 #
@@ -14,7 +15,7 @@ out="${1:?name the output folder}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
-if [[ -x "$out/crosvm" && -x "$out/passt" && -f "$out/libgfxstream_backend.so" &&
+if [[ -x "$out/crosvm" && -x "$out/passt" && -f "$out/gfxstream/libdsa_gfx_backend.a" &&
       -f "$out/crosvm-crates.txt" && -f "$out/passt-source.tar.gz" ]]; then
     echo "the VM programs are already built"
     ls -l "$out"
@@ -29,6 +30,8 @@ sudo apt-get install -y --no-install-recommends \
 
 bash "$root/dsa/graphics/host/fetch.sh" "$root/.scratch"
 bash "$root/dsa/graphics/host/build.sh" "$root/.scratch" "$root/.scratch/build-host"
-install -m 0755 "$root/.scratch/build-host/dist/bin/libgfxstream_backend.so" "$out/"
+mkdir -p "$out/gfxstream"
+install -m 0644 "$root/.scratch/build-host/dist/lib/libdsa_gfx_backend.a" \
+    "$root/.scratch/build-host/dist/lib/dsa_gfx_backend.link" "$out/gfxstream/"
 
-bash "$root/dsa/host/platform/linux/crosvm/build.sh" --out "$out" --gfxstream "$out"
+bash "$root/dsa/host/platform/linux/crosvm/build.sh" --out "$out"

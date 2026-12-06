@@ -7,8 +7,9 @@ crosvm's crates come from `cargo metadata` for the features DSA builds, followin
 dependencies that are linked into the program (build scripts and dev dependencies are not
 shipped). A crate inside crosvm's own tree that names no licence is under crosvm's LICENSE
 (BSD-3-Clause), as minijail's crates are under minijail's. The shared libraries the program
-needs come from its dynamic section: each must be one the system provides, or gfxstream's
-renderer, which DSA ships under Apache-2.0.
+needs come from its dynamic section: each must be one the system provides. DSA ships no
+library beside crosvm: gfxstream's renderer is linked into dsa-gfx, and crosvm is built without
+it.
 
 Anything GPL, LGPL or AGPL that cannot be chosen away (an `OR` with a permissive licence
 can) fails the check. The list is written for the package's licence notices.
@@ -30,7 +31,9 @@ SYSTEM_LIBRARIES = {
     "libgcc_s.so.1", "libstdc++.so.6", "libcap.so.2", "libwayland-client.so.0",
     "libdrm.so.2", "libgbm.so.1", "libepoxy.so.0",
 }
-SHIPPED_LIBRARIES = {"libgfxstream_backend.so": "Apache-2.0"}
+# Libraries DSA would ship beside crosvm, with their licences: none. A crosvm that needs one
+# (gfxstream's renderer, for one) fails the check.
+SHIPPED_LIBRARIES: dict = {}
 LOADERS = re.compile(r"^ld-linux[-\w.]*\.so\.\d+$")
 
 COPYLEFT = re.compile(r"^(A|L)?GPL-")
