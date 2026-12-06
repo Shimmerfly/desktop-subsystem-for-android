@@ -889,7 +889,7 @@ pub fn starts_below_title_bar(window: Option<&AppWindow>, by_default: bool) -> b
 
 /// Whether an app's "Draw in the title bar" switch shows on: the app's own setting, or, for an
 /// app the user chose nothing for, whether it is on DSA's built-in list of apps that draw in the
-/// title bar (`by_default`, Firefox).
+/// title bar (`by_default`, Firefox and Chrome).
 pub fn draws_in_title_bar(window: Option<&AppWindow>, by_default: bool) -> bool {
     window.map_or(by_default, |window| window.title_bar_contract)
 }

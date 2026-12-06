@@ -100,9 +100,9 @@
 //! `--title-bar-contract on|off` lets the app draw in the title bar: its tasks are treated as if
 //! the app had asked for a transparent caption bar background, so its top bar, such as a
 //! browser's tab strip, moves up under the title bar and the empty space there drags the window.
-//! It is on by default for the apps of the built-in list (Firefox) and off for the others,
-//! `--below-title-bar on` wins over it, and it counts from the next time a window of the app
-//! opens.
+//! It is on by default for the apps of the built-in list (Firefox and Chrome) and off for the
+//! others, `--below-title-bar on` wins over it, and it counts from the next time a window of the
+//! app opens.
 //! `--keep-focus on|off` keeps the app's focus while another app's window has it: while its
 //! window is visible, Android does not tell the app that it lost the focus, so a game that
 //! pauses when it loses the focus keeps running while the user works in another app's window.
@@ -120,7 +120,7 @@
 //! `system_scaled_by_default`, the packages whose `auto` is `system`,
 //! `below_title_bar_by_default`, the packages that start below the title bar unless the user
 //! says otherwise (none for now), `title_bar_contract_by_default`, the packages that draw in the
-//! title bar unless the user says otherwise (Firefox), and `defaults`,
+//! title bar unless the user says otherwise (Firefox and Chrome), and `defaults`,
 //! the `fullscreen` and `immersive` choices and the `top_edge_reveal` switch every app without
 //! its own follows.
 //!

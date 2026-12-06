@@ -891,7 +891,7 @@ pub struct AppWindows {
     /// otherwise. Empty from a `dsa` that does not name it.
     pub below_title_bar_by_default: Vec<String>,
     /// DSA's built-in list of apps that draw in the title bar unless the user chose otherwise
-    /// (Firefox). Empty from a `dsa` that does not name it.
+    /// (Firefox and Chrome). Empty from a `dsa` that does not name it.
     pub title_bar_contract_by_default: Vec<String>,
     /// Where every app without its own choice shows a clear full screen request, and its bars
     /// hidden alone: DSA's own defaults (the whole screen, inside the window) from a `dsa` that

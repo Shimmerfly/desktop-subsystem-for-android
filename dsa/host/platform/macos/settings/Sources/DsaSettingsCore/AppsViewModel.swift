@@ -279,7 +279,7 @@ public final class AppsService {
     /// run. A dsa that does not say counts as one whose Android cannot, and with no such list.
     /// `belowTitleBarByDefault` is the apps that start below the title bar unless the user
     /// chose otherwise, and `titleBarContractByDefault` the apps that draw in it unless the user
-    /// chose otherwise (Firefox); none from a dsa that does not name the list.
+    /// chose otherwise (Firefox and Chrome); none from a dsa that does not name the list.
     public func windowSettingsList() async throws
         -> (apps: [String: AppWindowSetting], systemForcedAvailable: Bool, systemScaledByDefault: Set<String>,
             belowTitleBarByDefault: Set<String>, titleBarContractByDefault: Set<String>) {
@@ -462,7 +462,8 @@ public final class AppsViewModel: ObservableObject {
     @Published public private(set) var systemScaledByDefault: Set<String> = []
     /// The apps DSA starts below the title bar unless the user chose otherwise.
     @Published public private(set) var belowTitleBarByDefault: Set<String> = []
-    /// The apps DSA lets draw in the title bar unless the user chose otherwise (Firefox).
+    /// The apps DSA lets draw in the title bar unless the user chose otherwise (Firefox and
+    /// Chrome).
     @Published public private(set) var titleBarContractByDefault: Set<String> = []
     /// Where every app without its own choice shows a clear full screen request and its bars
     /// hidden alone, as indexes of `defaultFullScreenPlaces`.

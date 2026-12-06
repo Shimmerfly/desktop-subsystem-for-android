@@ -436,11 +436,17 @@ pub enum TaskRequest {
     /// and counts at once. And the apps that draw in the title bar (`title_bar_contract`):
     /// a task of one of them is treated as if its app had asked for a transparent caption bar
     /// background, gets no top inset, and has its controls in the band found from its
-    /// accessibility nodes. That list counts when a task starts, as the first does.
+    /// accessibility nodes. That list counts when a task starts, as the first does. And the
+    /// apps that draw in the title bar by Android's desktop caption contract themselves
+    /// (`desktop_caption`): a task of one of them gets the caption bar inset of Android's own
+    /// desktop windows, with the host's icon cell and caption buttons as its bounding
+    /// rectangles and no status bar inset, so the app finds room in the title bar and asks for
+    /// the transparent caption itself. That list counts when a task starts too.
     CaptionCompat {
         below_title_bar: Vec<String>,
         keep_focus: Vec<String>,
         title_bar_contract: Vec<String>,
+        desktop_caption: Vec<String>,
     },
     /// The user closed the task's window; the agent ends the task.
     Close { task_id: i32 },
@@ -543,11 +549,13 @@ impl TaskRequest {
                 below_title_bar,
                 keep_focus,
                 title_bar_contract,
+                desktop_caption,
             } => format!(
                 "start the tasks of {} apps below the title bar, let {} apps draw in the title \
-                 bar, and keep the focus of {} apps",
+                 bar, give {} apps the desktop caption insets, and keep the focus of {} apps",
                 below_title_bar.len(),
                 title_bar_contract.len(),
+                desktop_caption.len(),
                 keep_focus.len()
             ),
             TaskRequest::Launch { package_name } => format!("launch {package_name}"),

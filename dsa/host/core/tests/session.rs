@@ -3104,6 +3104,7 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
             title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -3116,6 +3117,7 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
             below_title_bar: vec!["com.example.player".into()],
             keep_focus: Vec::new(),
             title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3126,10 +3128,15 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
     );
     // The same list again is not news; an emptied one is.
     session
-        .caption_compat(vec!["com.example.player".into()], Vec::new(), Vec::new())
+        .caption_compat(
+            vec!["com.example.player".into()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
     session
-        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
         .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
@@ -3141,6 +3148,7 @@ fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_
             below_title_bar: Vec::new(),
             keep_focus: Vec::new(),
             title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
+            desktop_caption: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -3153,6 +3161,7 @@ fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_
             below_title_bar: Vec::new(),
             keep_focus: Vec::new(),
             title_bar_contract: vec!["org.mozilla.firefox".into()],
+            desktop_caption: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3163,10 +3172,15 @@ fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_
     );
     // The same list again is not news; the user turning Firefox off is.
     session
-        .caption_compat(Vec::new(), Vec::new(), vec!["org.mozilla.firefox".into()])
+        .caption_compat(
+            Vec::new(),
+            Vec::new(),
+            vec!["org.mozilla.firefox".into()],
+            Vec::new(),
+        )
         .unwrap();
     session
-        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
         .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }
@@ -3181,6 +3195,7 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
                 .map(|package| package.to_string())
                 .collect(),
             title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
     };
     let launcher = FakeLauncher::default();
@@ -3192,6 +3207,7 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
             below_title_bar: Vec::new(),
             keep_focus: vec!["com.ustwo.monumentvalley".into()],
             title_bar_contract: Vec::new(),
+            desktop_caption: Vec::new(),
         })
         .unwrap();
     session.start();
@@ -3206,10 +3222,11 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
             Vec::new(),
             vec!["com.ustwo.monumentvalley".into()],
             Vec::new(),
+            Vec::new(),
         )
         .unwrap();
     session
-        .caption_compat(Vec::new(), Vec::new(), Vec::new())
+        .caption_compat(Vec::new(), Vec::new(), Vec::new(), Vec::new())
         .unwrap();
     assert_eq!(next_caption_compat(&mut daemon), compat(&[]));
 }

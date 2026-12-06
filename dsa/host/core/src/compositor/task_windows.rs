@@ -20,8 +20,9 @@ use super::window_sizing::{
     ScalingMode, WindowSizing, BASE_DENSITY, DENSITY_AT_BASE_DPI, SETTLE,
 };
 use crate::app_windows::{
-    below_title_bar_packages, full_screen_place, keep_focus_packages, title_bar_contract_packages,
-    top_edge_reveals, AppWindowSettings, DpiScaling, FullScreenDefaults, FullScreenPlace,
+    below_title_bar_packages, desktop_caption_packages, full_screen_place, keep_focus_packages,
+    title_bar_contract_packages, top_edge_reveals, AppWindowSettings, DpiScaling,
+    FullScreenDefaults, FullScreenPlace,
 };
 use crate::tasks::{Bounds, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest};
 
@@ -511,10 +512,10 @@ pub struct TaskWindows {
     /// Whether the user's window settings were read yet. Until then nothing is known of which
     /// apps start below the title bar, and the guest is told nothing.
     app_windows_known: bool,
-    /// The apps the guest was last told start below the title bar, those it was told keep
-    /// their focus, and those it was told draw in the title bar; `None` when it must be told
-    /// again.
-    told_below_title_bar: Option<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// What the guest was last told of the apps that start below the title bar, keep their
+    /// focus, draw in the title bar with the contract forced, and get the desktop caption
+    /// insets (a [`TaskRequest::CaptionCompat`]); `None` when it must be told again.
+    told_below_title_bar: Option<TaskRequest>,
     /// Where every app without its own choice shows its full screen.
     fullscreen_defaults: FullScreenDefaults,
     /// Whether each task was last told to keep a clear full screen request inside its window.
@@ -1927,7 +1928,8 @@ impl TaskWindows {
     }
 
     /// The request that tells the guest which apps start below the title bar, which draw in it
-    /// (DSA's built-in list with the user's choices over it), and which keep their focus while
+    /// (DSA's built-in list with the user's choices over it, split into the apps the contract
+    /// is forced on and those given the desktop caption insets), and which keep their focus while
     /// another app's window has it ("keep game focus"), when the user's
     /// settings say other lists than the guest was last told. The guest settles a task's
     /// insets when the task starts, so it hears the lists before any window asks for them;
@@ -1937,20 +1939,17 @@ impl TaskWindows {
             return None;
         }
         let apps: Vec<AppWindowSettings> = self.app_windows.values().cloned().collect();
-        let lists = (
-            below_title_bar_packages(&apps),
-            keep_focus_packages(&apps),
-            title_bar_contract_packages(&apps),
-        );
-        if self.told_below_title_bar.as_ref() == Some(&lists) {
+        let request = TaskRequest::CaptionCompat {
+            below_title_bar: below_title_bar_packages(&apps),
+            keep_focus: keep_focus_packages(&apps),
+            title_bar_contract: title_bar_contract_packages(&apps),
+            desktop_caption: desktop_caption_packages(&apps),
+        };
+        if self.told_below_title_bar.as_ref() == Some(&request) {
             return None;
         }
-        self.told_below_title_bar = Some(lists.clone());
-        Some(TaskRequest::CaptionCompat {
-            below_title_bar: lists.0,
-            keep_focus: lists.1,
-            title_bar_contract: lists.2,
-        })
+        self.told_below_title_bar = Some(request.clone());
+        Some(request)
     }
 
     /// The caption inset again, when `task_id`'s window shows its task at another scale than
@@ -2565,6 +2564,7 @@ mod tests {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
             title_bar_contract: vec!["org.mozilla.firefox".to_string()],
+            desktop_caption: desktop_caption_packages(&[]),
         };
         let app = |package: &str, below: bool| AppWindowSettings {
             package_name: package.into(),
@@ -2615,6 +2615,7 @@ mod tests {
                 .map(|package| package.to_string())
                 .collect(),
             title_bar_contract: vec!["org.mozilla.firefox".to_string()],
+            desktop_caption: desktop_caption_packages(&[]),
         };
         let app = |package: &str, keep_focus: bool| AppWindowSettings {
             package_name: package.into(),
@@ -2668,6 +2669,7 @@ mod tests {
             below_title_bar: Vec::new(),
             keep_focus: Vec::new(),
             title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
+            desktop_caption: desktop_caption_packages(&[]),
         };
         let app = |package: &str, contract: Option<bool>| AppWindowSettings {
             package_name: package.into(),
@@ -2703,6 +2705,72 @@ mod tests {
         assert_eq!(windows.reconfigures(now), vec![compat(&[])]);
         windows.reset();
         assert_eq!(windows.reconfigures(now), vec![compat(&[])]);
+    }
+
+    #[test]
+    fn fr22_the_guest_is_told_to_give_chrome_the_desktop_caption_insets() {
+        let now = Instant::now();
+        let compat = |forced: &[&str], desktop: Vec<String>| TaskRequest::CaptionCompat {
+            below_title_bar: Vec::new(),
+            keep_focus: Vec::new(),
+            title_bar_contract: forced.iter().map(|package| package.to_string()).collect(),
+            desktop_caption: desktop,
+        };
+        let without = |gone: &str| -> Vec<String> {
+            desktop_caption_packages(&[])
+                .into_iter()
+                .filter(|package| package != gone)
+                .collect()
+        };
+        let mut windows = TaskWindows::new();
+        windows.set_app_windows(&[]);
+        // By default Chrome draws in the title bar by its own contract: it is in the desktop
+        // caption list, and the contract is forced on Firefox alone.
+        let told = windows.reconfigures(now);
+        assert_eq!(
+            told,
+            vec![compat(
+                &["org.mozilla.firefox"],
+                desktop_caption_packages(&[])
+            )]
+        );
+        let TaskRequest::CaptionCompat {
+            desktop_caption, ..
+        } = &told[0]
+        else {
+            unreachable!()
+        };
+        assert!(desktop_caption.contains(&"com.android.chrome".to_string()));
+        // Off for Chrome: it leaves the list, so its window is the unified title bar with its
+        // tabs in a row below, as before.
+        windows.set_app_windows(&[AppWindowSettings {
+            package_name: "com.android.chrome".into(),
+            fixed_size: true,
+            title_bar_contract: Some(false),
+            ..AppWindowSettings::default()
+        }]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![compat(
+                &["org.mozilla.firefox"],
+                without("com.android.chrome")
+            )]
+        );
+        // Chrome starting below the title bar is told as such; the guest lets that win.
+        windows.set_app_windows(&[AppWindowSettings {
+            package_name: "com.android.chrome".into(),
+            below_title_bar: Some(true),
+            ..AppWindowSettings::default()
+        }]);
+        assert_eq!(
+            windows.reconfigures(now),
+            vec![TaskRequest::CaptionCompat {
+                below_title_bar: vec!["com.android.chrome".to_string()],
+                keep_focus: Vec::new(),
+                title_bar_contract: vec!["org.mozilla.firefox".to_string()],
+                desktop_caption: desktop_caption_packages(&[]),
+            }]
+        );
     }
 
     #[test]
@@ -4188,6 +4256,7 @@ mod tests {
                     below_title_bar: Vec::new(),
                     keep_focus: Vec::new(),
                     title_bar_contract: vec!["org.mozilla.firefox".to_string()],
+                    desktop_caption: desktop_caption_packages(&[]),
                 },
                 TaskRequest::Resize {
                     task_id: 1,
@@ -4374,6 +4443,7 @@ mod tests {
                     below_title_bar: Vec::new(),
                     keep_focus: Vec::new(),
                     title_bar_contract: vec!["org.mozilla.firefox".to_string()],
+                    desktop_caption: desktop_caption_packages(&[]),
                 },
                 TaskRequest::SetFullScreen {
                     task_id: 1,

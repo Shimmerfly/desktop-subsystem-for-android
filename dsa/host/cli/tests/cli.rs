@@ -4193,13 +4193,19 @@ fn fr30_app_window_sets_and_shows_the_title_bar_contract_switch() {
 
     let ((listener, _, _), endpoint) = local_pair();
     let _service = settings_service(listener);
-    // On for Firefox by the built-in list, off for any other app, and the list is shown.
+    // On for Firefox and Chrome by the built-in list, off for any other app, and the list is
+    // shown.
     let firefox = json_of(&dsa(&endpoint, "app-window org.mozilla.firefox --json"));
     assert_eq!(firefox["apps"][0]["title_bar_contract"], true);
     assert_eq!(
         firefox["title_bar_contract_by_default"],
-        serde_json::json!(["org.mozilla.firefox"])
+        serde_json::json!(dsa_host_core::app_windows::TITLE_BAR_CONTRACT_BY_DEFAULT)
     );
+    let listed = firefox["title_bar_contract_by_default"].as_array().unwrap();
+    assert!(listed.contains(&serde_json::json!("org.mozilla.firefox")));
+    assert!(listed.contains(&serde_json::json!("com.android.chrome")));
+    let chrome = json_of(&dsa(&endpoint, "app-window com.android.chrome --json"));
+    assert_eq!(chrome["apps"][0]["title_bar_contract"], true);
     let notes = json_of(&dsa(&endpoint, "app-window com.example.notes --json"));
     assert_eq!(notes["apps"][0]["title_bar_contract"], false);
     // Turned off for Firefox, the choice is stored and read back, and the app's other settings

@@ -904,7 +904,7 @@ public sealed class AppsViewModel : ObservableObject
     public bool BelowTitleBarByDefault(string package) => _belowTitleBarByDefault.Contains(package);
 
     /// <summary>Whether DSA lets <paramref name="package"/> draw in the title bar unless the
-    /// user chose otherwise (DSA's built-in list: Firefox).</summary>
+    /// user chose otherwise (DSA's built-in list: Firefox and Chrome).</summary>
     public bool TitleBarContractByDefault(string package) => _titleBarContractByDefault.Contains(package);
 
     /// <summary>The window settings of an app the user chose nothing for.</summary>
