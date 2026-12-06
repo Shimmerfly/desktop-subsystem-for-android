@@ -21,6 +21,11 @@
  * allocations were never counted. A few allocations made while the renderer started are not
  * seen, and a free of one of them is ignored.
  *
+ * The same wrapped tables carry every pipeline a guest asks for, so a pipeline the driver
+ * refuses is handled here (dsa_pipeline_failure.h): made again without the app's pipeline
+ * cache, or the guest's device reported lost so the app builds its GPU state again, and one log
+ * line per guest process says which.
+ *
  * And the trim: a thread that lets go of what nothing uses any more without waiting for the
  * guest's next call (the color buffers the guest closed whose close delay has passed, the
  * Vulkan objects of destroyed color buffers, whose GPU work has finished, and the staging buffer
@@ -36,6 +41,7 @@
 #include "dsa_gfx_backend.h"
 #include "dsa_gfx_memory.h"
 #include "dsa_graphics_memory.h"
+#include "dsa_pipeline_failure.h"
 #include "dsa_stencil_format.h"
 #include "dsa_trim_wake.h"
 
@@ -48,6 +54,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -101,6 +108,12 @@ struct DeviceEntries {
     PFN_vkFreeMemory free = nullptr;
     PFN_vkCreateGraphicsPipelines graphics = nullptr;
     PFN_vkCreateComputePipelines compute = nullptr;
+    /* For a refused pipeline (dsa_pipeline_failure.h): what a failed try made is destroyed,
+     * a refused cache is forgotten when the app destroys it, and a guest device the driver
+     * cannot make its pipelines on is reported lost through its table. */
+    PFN_vkDestroyPipeline destroy_pipeline = nullptr;
+    PFN_vkDestroyPipelineCache destroy_cache = nullptr;
+    VulkanDispatch* table = nullptr;
 };
 
 /* What a guest process's Vulkan device costs the renderer beside its allocations: the GPU
@@ -141,6 +154,12 @@ std::map<uint64_t, Identity> s_identities;
 /* What each guest process's device costs beside its allocations, by the renderer's number for
  * the process. Under s_mutex; one goes when its process pipe closes. */
 std::map<uint64_t, ProcessCost> s_costs;
+/* The pipeline caches the driver refused a pipeline with, by device; under s_mutex. One goes
+ * when the app destroys it or its device goes. */
+std::set<std::pair<VkDevice, VkPipelineCache>> s_refused_caches;
+/* The guest processes whose refused pipeline is in the log; under s_mutex. One goes when its
+ * process pipe closes. */
+dsa::PipelineFailureLog s_pipeline_failures;
 
 /* The driver's vkDestroyDevice behind the two tables a device is destroyed through: the
  * decoder's (a guest's device) and the renderer's instance table (its own device). */
@@ -273,18 +292,98 @@ void count_pipelines(uint32_t count, uint64_t before, uint64_t after) {
     cost.pipeline_growth += static_cast<int64_t>(after) - static_cast<int64_t>(before);
 }
 
+/* "name (pid N)" for a guest process, defined with the memory report below. Under s_mutex. */
+std::string process_label_locked(uint64_t puid);
+
+/* Writes the one line a guest process gets for a pipeline call that failed or was made only
+ * after the renderer stepped in: the call, the process, what the driver said and what the
+ * renderer did. Later failures of the same process are not written, since a refused pipeline
+ * is usually asked for again every frame. */
+void log_pipeline_failure(const char* call, uint64_t process, int32_t driver_result,
+                          const std::string& what_was_done) {
+    std::string label;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!s_pipeline_failures.first(process)) {
+            return;
+        }
+        label = process_label_locked(process);
+    }
+    char line[768];
+    std::snprintf(line, sizeof(line),
+                  "%s failed for %s with %s: %s. Later pipeline failures of this process are "
+                  "not logged.",
+                  call, label.c_str(), dsa::vkResultName(driver_result), what_was_done.c_str());
+    dsa_gfx_log_line('W', line);
+}
+
+/* A pipeline call on `device`, with the steps of dsa_pipeline_failure.h when the driver refuses
+ * it. `call(cache)` runs the device's driver entry with the pipeline cache the steps chose. */
+template <typename Call>
+VkResult create_pipelines(const char* name, VkDevice device, VkPipelineCache cache,
+                          uint32_t count, const VkAllocationCallbacks* callbacks,
+                          VkPipeline* pipelines, const DeviceEntries& entries, Call&& call) {
+    const uint64_t process = calling_process();
+    /* Only a guest's device is reported lost: the renderer's own has its own recovery, and
+     * its pipelines may be made on a guest's render thread too. */
+    VkEmulation* emu = emulation();
+    const bool own_device = emu != nullptr && emu->getDevice() == device;
+    const bool guest_device = process != 0 && !own_device && entries.table != nullptr;
+    bool refused_before = false;
+    if (cache != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        refused_before = s_refused_caches.count({device, cache}) != 0;
+    }
+    const uint64_t before = dsa_gfx_private_bytes();
+    const dsa::PipelineOutcome outcome = dsa::createPipelines(
+        cache != VK_NULL_HANDLE, refused_before, guest_device,
+        [&](bool with_cache) {
+            return static_cast<int32_t>(call(with_cache ? cache : VK_NULL_HANDLE));
+        },
+        [&] {
+            for (uint32_t i = 0; pipelines && i < count; i++) {
+                if (pipelines[i] != VK_NULL_HANDLE && entries.destroy_pipeline) {
+                    entries.destroy_pipeline(device, pipelines[i], callbacks);
+                }
+                pipelines[i] = VK_NULL_HANDLE;
+            }
+        });
+    count_pipelines(count, before, dsa_gfx_private_bytes());
+    if (outcome.recovery == dsa::PipelineRecovery::None) {
+        return static_cast<VkResult>(outcome.result);
+    }
+    if (outcome.recovery == dsa::PipelineRecovery::WithoutCache) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_refused_caches.insert({device, cache});
+    }
+    if (outcome.recovery == dsa::PipelineRecovery::DeviceLost) {
+        /* From now on the device's queue and fence calls answer VK_ERROR_DEVICE_LOST as well,
+         * so an app that does not look at this call's result still sees its device lost at
+         * its next submission or wait, and makes a new one. */
+        gfxstream::vk::makeDispatchLoseDevice(entries.table);
+    }
+    log_pipeline_failure(name, own_device ? 0 : process, outcome.driverResult,
+                         dsa::pipelineRecoveryText(outcome));
+    return static_cast<VkResult>(outcome.result);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL counted_graphics_pipelines(
     VkDevice device, VkPipelineCache cache, uint32_t count,
     const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* callbacks,
     VkPipeline* pipelines) {
     const DeviceEntries entries = entries_of(device);
     if (!entries.graphics) {
+        /* Not the driver's answer: the renderer never saw this device's table. */
+        log_pipeline_failure("vkCreateGraphicsPipelines", calling_process(),
+                             VK_ERROR_INITIALIZATION_FAILED,
+                             "the renderer has no driver entry for this device");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    const uint64_t before = dsa_gfx_private_bytes();
-    const VkResult result = entries.graphics(device, cache, count, infos, callbacks, pipelines);
-    count_pipelines(count, before, dsa_gfx_private_bytes());
-    return result;
+    return create_pipelines("vkCreateGraphicsPipelines", device, cache, count, callbacks,
+                            pipelines, entries, [&](VkPipelineCache with) {
+                                return entries.graphics(device, with, count, infos, callbacks,
+                                                        pipelines);
+                            });
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL counted_compute_pipelines(
@@ -293,12 +392,32 @@ VKAPI_ATTR VkResult VKAPI_CALL counted_compute_pipelines(
     VkPipeline* pipelines) {
     const DeviceEntries entries = entries_of(device);
     if (!entries.compute) {
+        log_pipeline_failure("vkCreateComputePipelines", calling_process(),
+                             VK_ERROR_INITIALIZATION_FAILED,
+                             "the renderer has no driver entry for this device");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    const uint64_t before = dsa_gfx_private_bytes();
-    const VkResult result = entries.compute(device, cache, count, infos, callbacks, pipelines);
-    count_pipelines(count, before, dsa_gfx_private_bytes());
-    return result;
+    return create_pipelines("vkCreateComputePipelines", device, cache, count, callbacks,
+                            pipelines, entries, [&](VkPipelineCache with) {
+                                return entries.compute(device, with, count, infos, callbacks,
+                                                       pipelines);
+                            });
+}
+
+/* The app destroyed a pipeline cache: a refused one is forgotten, so a new cache that gets
+ * the same handle is given to the driver. */
+VKAPI_ATTR void VKAPI_CALL counted_destroy_pipeline_cache(VkDevice device, VkPipelineCache cache,
+                                                          const VkAllocationCallbacks* callbacks) {
+    DeviceEntries entries;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_refused_caches.erase({device, cache});
+        const auto found = s_devices.find(device);
+        entries = found != s_devices.end() ? found->second : s_fallback;
+    }
+    if (entries.destroy_cache) {
+        entries.destroy_cache(device, cache, callbacks);
+    }
 }
 
 /* A device is destroyed: what it still held goes with it. */
@@ -310,6 +429,10 @@ void forget_device(VkDevice device) {
     }
     s_devices.erase(device);
     s_device_process.erase(device);
+    for (auto it = s_refused_caches.lower_bound({device, VkPipelineCache{}});
+         it != s_refused_caches.end() && it->first == device;) {
+        it = s_refused_caches.erase(it);
+    }
 }
 
 /* Guest devices that went away, for the trim of what they left behind (dsa_device_gone_trim.h). */
@@ -352,6 +475,9 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
         DeviceEntries entries{dispatch->vkAllocateMemory, dispatch->vkFreeMemory};
         entries.graphics = dispatch->vkCreateGraphicsPipelines;
         entries.compute = dispatch->vkCreateComputePipelines;
+        entries.destroy_pipeline = dispatch->vkDestroyPipeline;
+        entries.destroy_cache = dispatch->vkDestroyPipelineCache;
+        entries.table = dispatch;
         s_devices[device] = entries;
         if (!s_fallback.allocate) {
             s_fallback = entries;
@@ -371,6 +497,9 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
     }
     if (dispatch->vkCreateComputePipelines) {
         dispatch->vkCreateComputePipelines = counted_compute_pipelines;
+    }
+    if (dispatch->vkDestroyPipelineCache) {
+        dispatch->vkDestroyPipelineCache = counted_destroy_pipeline_cache;
     }
 }
 
@@ -660,6 +789,7 @@ void dsa_gfx_memory_process_forget(uint64_t puid) {
     std::lock_guard<std::mutex> lock(s_mutex);
     s_identities.erase(puid);
     s_costs.erase(puid);
+    s_pipeline_failures.forget(puid);
 }
 
 namespace {
