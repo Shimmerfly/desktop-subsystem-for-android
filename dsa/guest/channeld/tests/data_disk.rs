@@ -467,6 +467,20 @@ fn nfr9_the_daemon_answers_the_host_and_reports_again_after_a_growth() {
     )));
 }
 
+#[test]
+fn nfr9_the_daemon_tells_the_host_when_it_wrote_to_the_volume_outside_data() {
+    // zram's backing disk is a file on the host's volume, beside the guest's disk: a writeback
+    // run takes room the reserve did not count, and no event on the host says so. The daemon
+    // reports without being asked, and the host answers with the reserve for its volume now.
+    let volume = fake(933 * GIB, 30 * GIB, 600 * GIB);
+    let (to_host, from_daemon) = dsa_guest_channeld::to_host::channel();
+    let disk = DataDisk::new(Box::new(volume), String::new(), to_host, |_| {});
+    disk.tell_host();
+    let told = guest_disk_space(&from_daemon.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(told.total_bytes, 933 * GIB);
+    assert_eq!(told.reserve_bytes, 600 * GIB);
+}
+
 /// The reserve file on a real file system: allocated without writing, and given back.
 #[cfg(target_os = "linux")]
 #[test]

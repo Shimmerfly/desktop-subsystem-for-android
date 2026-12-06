@@ -9,6 +9,8 @@
 //!   lands, and the blocks in use on `/data` and `/metadata`, less the reserve file's and the
 //!   inode tables ext4 never wrote ([`used_bytes`], [`crate::ext4_groups`]): what the host's
 //!   disk file must hold at least, which the host compares the file with after Android stops.
+//!   The daemon also reports without being asked when it wrote to the host's volume outside
+//!   `/data` ([`DataDisk::tell_host`]).
 //! - Once for each build, at the host's first message of the boot, it trims both file systems
 //!   ([`trim_once`]). `discard` gives the host back each block freed while it is mounted, but
 //!   not what was freed before: on a disk from a build without `discard`, or one whose file was
@@ -350,6 +352,17 @@ impl DataDisk {
         DataDisk {
             work: Mutex::new(work),
         }
+    }
+
+    /// Tells the host how `/data` stands without its asking: the guest wrote to the host's
+    /// volume past `/data` (zram's backing disk), so the volume has less free than the reserve
+    /// was sized for, and no event on the host says so.
+    pub fn tell_host(&self) {
+        let _ = self
+            .work
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Body::GuestDiskSpaceQuery(Default::default()));
     }
 
     /// Takes the host's message `body` when it is one about the disk, and says whether it was.

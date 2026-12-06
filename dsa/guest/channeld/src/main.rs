@@ -1259,6 +1259,11 @@ mod daemon {
                 daily_pages: policy.daily_pages,
             };
             last_reads = backing_after.read_kb;
+            if run.written_pages() > 0 {
+                // zram's backing disk is a file on the host's volume, beside the guest's disk:
+                // what the run wrote is room /data's reserve did not count.
+                router.disk_written_elsewhere();
+            }
             let day = writeback.wrote(run.written_pages(), &backing_after);
             if let Err(why) = set_property(WRITEBACK_DAY_PROPERTY, &day.to_property()) {
                 say!("could not keep what the zram writeback wrote today: {why}");

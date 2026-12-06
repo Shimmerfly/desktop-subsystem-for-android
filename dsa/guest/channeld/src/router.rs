@@ -640,6 +640,14 @@ impl Router {
         self
     }
 
+    /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
+    /// told how /data stands, so it sizes the reserve for what its volume has left.
+    pub fn disk_written_elsewhere(&self) {
+        if let Some(disk) = &self.data_disk {
+            disk.tell_host();
+        }
+    }
+
     /// Takes the host's message about /data's space `body`, and says whether it was one. A
     /// guest without the handler answers the host's question with why, so the host leaves its
     /// free space as it is.
