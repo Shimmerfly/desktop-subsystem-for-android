@@ -1403,7 +1403,10 @@ class AgentTest {
         )
         .build().toByteArray()
 
-    private fun startedWith(service: io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility): Agent {
+    private fun startedWith(
+        service: io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility,
+        frames: FrameClock = FrameClock.immediate(scheduler),
+    ): Agent {
         locator.up = daemon
         val agent = Agent(
             AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
@@ -1411,6 +1414,7 @@ class AgentTest {
             inputMethods = { hostInputMethodSelected++ },
             accessibility = service,
             clock = { scheduler.now },
+            frames = frames,
         )
         agent.start()
         scheduler.runDue()
@@ -1500,10 +1504,32 @@ class AgentTest {
         assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
     }
 
+    /** The display's frames, which come only when the test says. */
+    private class HeldFrames(private val scheduler: FakeScheduler) : FrameClock {
+        private val waiting = ArrayList<() -> Unit>()
+
+        /** How many frames were asked for and have not come yet. */
+        val asked: Int
+            get() = waiting.size
+
+        override fun nextFrame(work: () -> Unit) {
+            waiting += work
+        }
+
+        /** The next frame comes. */
+        fun frame() {
+            val due = waiting.toList()
+            waiting.clear()
+            for (work in due) scheduler.post(work)
+            scheduler.runDue()
+        }
+    }
+
     @Test
     fun fr22_the_clickable_nodes_in_the_band_are_the_controls_of_a_forced_task() {
         val service = io.github.thisisthepy.dsa.agent.accessibility.FakeAccessibility()
-        startedWith(service)
+        val frames = HeldFrames(scheduler)
+        startedWith(service, frames)
         daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
         scheduler.runDue()
         tasks.change(listOf(appTask(1, packageName = "org.mozilla.firefox", bounds = TaskBounds(100, 50, 1100, 750))))
@@ -1531,9 +1557,12 @@ class AgentTest {
         val page = node("page", 0, 1000, top = 31, bottom = 700)
         service.windows[1] = listOf(node("root", 0, 1000, bottom = 700, clickable = false).apply { children = listOf(strip, page) })
 
-        // The window's title bar: 31 pixels high, its icon 48 pixels in, its buttons 138.
+        // The window's title bar: 31 pixels high, its icon 48 pixels in, its buttons 138. The
+        // band is read at the next frame.
         daemon.deliver(titleBar(1, 31, 48, 138))
-        scheduler.advance(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityExport.CAPTION_INTERVAL_MILLIS)
+        scheduler.runDue()
+        assertEquals(1, frames.asked)
+        frames.frame()
 
         // The service is on, and the controls are the pressable nodes in the band, less the
         // caption buttons; the strip's empty space, the page and a hidden tab are not.
@@ -1544,14 +1573,49 @@ class AgentTest {
             controls(),
         )
 
-        // A tab closes: the space it leaves drags the window after the next read.
-        strip.children = listOf(firstTab, newTab.apply { info = info.copy(bounds = TaskBounds(at.left + 264, at.top, at.left + 304, at.top + 31)) }, counter)
+        // While nothing changes nothing is read and no frame is asked for, however long.
+        val read = service.reads
+        scheduler.advance(60_000)
+        assertEquals(0, frames.asked)
+        assertEquals(read, service.reads)
+
+        // An event of another task's window, or one that is no content or windows change,
+        // reads nothing.
+        fun content(taskId: Int?) = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange(
+            io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.Kind.CONTENT,
+            caption = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.CaptionCause.CONTENT,
+            windowTask = taskId,
+        )
+        service.onEvent!!.invoke(content(7))
         service.onEvent!!.invoke(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.ANY)
-        scheduler.advance(io.github.thisisthepy.dsa.agent.accessibility.AccessibilityExport.CAPTION_INTERVAL_MILLIS * 2)
+        scheduler.runDue()
+        assertEquals(0, frames.asked)
+
+        // A tab closes: the content events of its window in one frame are one read, at the
+        // frame, and the space the tab leaves drags the window.
+        strip.children = listOf(firstTab, newTab.apply { info = info.copy(bounds = TaskBounds(at.left + 264, at.top, at.left + 304, at.top + 31)) }, counter)
+        repeat(3) { service.onEvent!!.invoke(content(1)) }
+        scheduler.runDue()
+        assertEquals(1, frames.asked)
+        assertEquals(read, service.reads)
+        frames.frame()
+        assertEquals(read + 1, service.reads)
         assertEquals(
             listOf(listOf(60, 0, 260, 31), listOf(264, 0, 304, 31), listOf(820, 0, 862, 31)),
             controls(),
         )
+
+        // A window that went (a menu over the strip) may have shown anything: the band is read
+        // again at the next frame.
+        service.onEvent!!.invoke(
+            io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange(
+                io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.Kind.CONTENT,
+                caption = io.github.thisisthepy.dsa.agent.accessibility.AccessibilityChange.CaptionCause.WINDOWS,
+            ),
+        )
+        scheduler.runDue()
+        frames.frame()
+        assertEquals(read + 2, service.reads)
 
         // Firefox closes: nothing is read any more, and the service goes off.
         tasks.change(emptyList())

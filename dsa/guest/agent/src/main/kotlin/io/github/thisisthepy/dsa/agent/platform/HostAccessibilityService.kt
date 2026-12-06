@@ -52,16 +52,69 @@ class HostAccessibilityService : AccessibilityService() {
         instance = this
         AndroidLog.info("Android bound the agent's accessibility service")
         takeEvents(listening)
-        onEvent?.invoke(AccessibilityChange.ANY)
+        // A title bar read waits for this: which window is whose task is looked up past this
+        // thread, then every band is read.
+        onEvent?.invoke(
+            if (captions) {
+                AccessibilityChange(AccessibilityChange.Kind.CONTENT, resolve = {
+                    refreshWindowTasks()
+                    CONNECTED
+                })
+            } else {
+                CONNECTED
+            },
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val onEvent = onEvent ?: return
-        if (event == null || !listening) {
+        if (event == null) {
             onEvent(AccessibilityChange.ANY)
             return
         }
+        if (!listening) {
+            onEvent((if (captions) captionChange(event) else null) ?: AccessibilityChange.ANY)
+            return
+        }
         onEvent(change(event) ?: return)
+    }
+
+    /**
+     * Without a screen reader, while a title bar is read: what a content or windows event says
+     * for it, which task's window it came from. The tree export takes it as a change of any
+     * window, as it takes every event without a screen reader. Null for another event. Runs on
+     * the agent's UI thread, so it asks Android nothing: a window whose task is not known yet
+     * is looked up past this thread.
+     */
+    private fun captionChange(event: AccessibilityEvent): AccessibilityChange? {
+        if (event.packageName?.toString() == packageName) return null
+        val windowId = event.windowId
+        return when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val known = windowTasks[windowId]
+                if (known != null || windowId < 0) {
+                    AccessibilityChange(AccessibilityChange.Kind.CONTENT, caption = AccessibilityChange.CaptionCause.CONTENT, windowTask = known)
+                } else {
+                    AccessibilityChange(AccessibilityChange.Kind.CONTENT, resolve = {
+                        AccessibilityChange(AccessibilityChange.Kind.CONTENT, caption = AccessibilityChange.CaptionCause.CONTENT, windowTask = taskOf(windowId))
+                    })
+                }
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                // A window that went is no longer in Android's list, so its task is the one
+                // kept for it before the list is read again.
+                val before = windowTasks[windowId]
+                AccessibilityChange(AccessibilityChange.Kind.CONTENT, resolve = {
+                    refreshWindowTasks()
+                    AccessibilityChange(
+                        AccessibilityChange.Kind.CONTENT,
+                        caption = AccessibilityChange.CaptionCause.WINDOWS,
+                        windowTask = before ?: windowTasks[windowId],
+                    )
+                })
+            }
+            else -> null
+        }
     }
 
     /**
@@ -106,8 +159,10 @@ class HostAccessibilityService : AccessibilityService() {
                     event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ->
                         // Which window is whose task is looked up again, past this thread.
                         AccessibilityChange(kind, packageName = packageName, resolve = {
+                            val before = windowTasks[windowId]
                             refreshWindowTasks()
-                            AccessibilityChange(kind, windowTasks[windowId])
+                            val task = windowTasks[windowId]
+                            AccessibilityChange(kind, task, caption = AccessibilityChange.CaptionCause.WINDOWS, windowTask = before ?: task)
                         })
                     kind == AccessibilityChange.Kind.CONTENT && known != null ->
                         // The task is known without asking; the node is found only when the
@@ -116,12 +171,20 @@ class HostAccessibilityService : AccessibilityService() {
                             kind, known, packageName = packageName,
                             lazySource = { copy.source?.let { AndroidNode(it, this) } },
                             eventAt = eventAt, receivedAt = receivedAt,
+                            caption = contentCause(event),
                         )
-                    else -> AccessibilityChange(kind, packageName = packageName, resolve = { resolve(kind, windowId, copy, eventAt, receivedAt) })
+                    else -> {
+                        val cause = contentCause(event)
+                        AccessibilityChange(kind, packageName = packageName, resolve = { resolve(kind, windowId, copy, eventAt, receivedAt).copy(caption = cause) })
+                    }
                 }
             }
         }
     }
+
+    /** Whether a title bar read follows [event]: a window's content changed. */
+    private fun contentCause(event: AccessibilityEvent): AccessibilityChange.CaptionCause? =
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) AccessibilityChange.CaptionCause.CONTENT else null
 
     /**
      * Finds the event's task and node, and for a focus event the node's parent too. Asks
@@ -171,14 +234,17 @@ class HostAccessibilityService : AccessibilityService() {
         serviceInfo = info
         // The windows are looked up once now, past this thread, so the first events already
         // find their task.
-        if (listening) {
-            onEvent?.invoke(
-                AccessibilityChange(AccessibilityChange.Kind.CONTENT, resolve = {
-                    refreshWindowTasks()
-                    null
-                }),
-            )
-        }
+        if (listening) lookUpWindows()
+    }
+
+    /** Looks up which window is whose task, on the export's reader thread. */
+    fun lookUpWindows() {
+        onEvent?.invoke(
+            AccessibilityChange(AccessibilityChange.Kind.CONTENT, resolve = {
+                refreshWindowTasks()
+                null
+            }),
+        )
     }
 
     override fun onInterrupt() = Unit
@@ -200,6 +266,16 @@ class HostAccessibilityService : AccessibilityService() {
         /** Whether a screen reader listens for a watched task. */
         @Volatile
         var listening = false
+
+        /**
+         * Whether the export reads the title bar band of a task, so each content and windows
+         * event says which task's window it came from.
+         */
+        @Volatile
+        var captions = false
+
+        /** Android bound the service: what the export hears, a change of any window besides. */
+        private val CONNECTED = AccessibilityChange(AccessibilityChange.Kind.CONTENT, caption = AccessibilityChange.CaptionCause.CONNECTED)
 
         /** The kinds the tree needs, as res/xml/host_accessibility_service.xml lists them. */
         const val USUAL_EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -257,6 +333,13 @@ class AndroidAccessibilitySource(private val context: Context, private val log: 
         HostAccessibilityService.instance?.takeEvents(listening)
     }
 
+    override fun followCaptions(follow: Boolean) {
+        HostAccessibilityService.captions = follow
+        // The windows are looked up once now, past the UI thread, so the first events already
+        // find their task.
+        if (follow && HostAccessibilityService.instance != null) HostAccessibilityService.instance?.lookUpWindows()
+    }
+
     private fun turnOn() {
         val resolver = context.contentResolver
         val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -307,6 +390,7 @@ class AndroidAccessibilitySource(private val context: Context, private val log: 
     override fun disable() {
         HostAccessibilityService.onEvent = null
         HostAccessibilityService.listening = false
+        HostAccessibilityService.captions = false
         val resolver = context.contentResolver
         val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         val rest = AccessibilityExport.withoutService(enabled, component)

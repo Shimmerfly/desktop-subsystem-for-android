@@ -58,6 +58,7 @@ class AgentApplication : Application() {
         val dragCatcher = AndroidDragCatcher(this, log)
         val installer = AndroidPackageInstaller(this, log)
         val uninstaller = AndroidPackageUninstaller(this, log)
+        val scheduler = HandlerScheduler(thread.looper)
         val agent = Agent(
             ownPackage = packageName,
             tasks = AndroidTaskSource(this, log),
@@ -65,7 +66,9 @@ class AgentApplication : Application() {
             locator = BinderChannelLocator(log),
             windowing = AndroidWindowing(this),
             injector = AndroidInputInjector(this),
-            scheduler = HandlerScheduler(thread.looper),
+            scheduler = scheduler,
+            // The title bars read through accessibility follow the display's frames.
+            frames = ChoreographerFrames(scheduler),
             log = log,
             apps = AndroidAppInfoSource(this, log),
             editor = { HostInputMethod.connection },

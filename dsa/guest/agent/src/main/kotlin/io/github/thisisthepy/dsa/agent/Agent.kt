@@ -240,6 +240,8 @@ class Agent(
         (widgets as? io.github.thisisthepy.dsa.agent.accessibility.WidgetNodes)
             ?: io.github.thisisthepy.dsa.agent.accessibility.WidgetNodes.NONE,
     clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** The display's frames, at which the title bars read through accessibility are read again. */
+    frames: FrameClock = FrameClock.immediate(scheduler),
     diagnostics: DiagnosticsSource = DiagnosticsSource.NONE,
     diagnosticsRunner: (Runnable) -> Unit = { Thread(it, "dsa-diagnostics").start() },
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
@@ -664,10 +666,10 @@ class Agent(
                 requestRefresh()
             }
         },
+        frames = frames,
     )
     /** Where the apps on the display keep system gestures out, as last heard. */
     private var exclusion: List<TaskBounds> = emptyList()
-
 
     /** The tasks past their first screen, as last read: Back has somewhere to go in them. */
     private var pastFirstScreen: Set<Int> = emptySet()

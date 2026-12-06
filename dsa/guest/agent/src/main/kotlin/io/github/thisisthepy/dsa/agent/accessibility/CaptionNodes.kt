@@ -16,14 +16,16 @@ import io.github.thisisthepy.dsa.control.v1.NodeAction
  * clicked, checked, or typed in) is a control where it overlaps the band, and the rest of the band
  * drags the window.
  *
- * The read stays near the band: a node that does not overlap it is not read further down, and a
- * control's children are not read at all, since they lie inside it. At most [MAX_NODES] nodes are
- * read, so an app with a deep tree costs a bounded number of questions per read.
+ * The read is bounded by the band itself, and needs no cap on the nodes it asks about: a node
+ * that does not overlap the band, or that is not visible, is not read further down, and a
+ * control's children are not read at all, since they lie inside it. So a read asks about the
+ * windows' roots, the nodes that overlap the band and their direct children, which an app has
+ * only as many of as its band shows. A cap would drop the controls past it, the last tabs of a
+ * strip with many tabs first. The one input that could make the walk endless is a node that
+ * names one of its own ancestors (or itself) as a child, which a broken virtual view hierarchy
+ * (an AccessibilityNodeProvider) can do; each node is therefore read once, by its key.
  */
 object CaptionNodes {
-    /** The most nodes one read asks about. */
-    const val MAX_NODES = 400
-
     /**
      * The controls in [band] (display pixels) among the windows [roots] of one task, each the
      * part of a pressable node inside the band, in display pixels, in the order the tree gives
@@ -33,11 +35,12 @@ object CaptionNodes {
         if (band.isEmpty()) return emptyList()
         val found = LinkedHashSet<TaskBounds>()
         val pending = ArrayDeque<NodeHandle>()
+        val seen = HashSet<Any>()
         for (root in roots.asReversed()) pending.addLast(root)
-        var read = 0
-        while (pending.isNotEmpty() && read < MAX_NODES) {
+        while (pending.isNotEmpty()) {
             val node = pending.removeLast()
-            read++
+            // A node met again (a cycle in a broken hierarchy) is not read twice.
+            if (!seen.add(node.key)) continue
             val info = node.info()
             if (!info.visible) continue
             val inside = clip(info.bounds, band) ?: continue
