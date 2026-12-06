@@ -49,8 +49,18 @@ service dsa_data_itable /vendor/bin/dsa-channeld --data-itable
     disabled
     stdio_to_kmsg
 
-# post-fs comes before late-fs, where /data (latemount) is mounted; init waits for the helper.
+# post-fs comes before late-fs, where /data (latemount) is mounted; init waits for each step.
+# The helper changes only a file system that was unmounted cleanly, and no stop of the VM unmounts
+# /data: the host's shutdown request reaches the kernel's Hyper-V shutdown driver, which calls
+# orderly_poweroff(true); Android has no /sbin/poweroff, so the kernel syncs and powers off with
+# /data still mounted, and its superblock keeps the journal's needs_recovery flag. A terminated
+# VM or a host crash leaves the same. So the journal is replayed first, by Android's own e2fsck
+# in the platform's fsck domain: -E journal_only replays it, clears the flag and exits without a
+# check, as fs_mgr's own mount and unmount would before its check. A journal
+# that could not be replayed leaves the file system marked not valid, and the helper leaves it
+# alone. fs_mgr then finds the file system clean, so its check at mount is the plain one.
 on post-fs
+    exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata
     exec_start dsa_data_itable
 
 # /data's space. The host grows the guest's disk to the size of the host volume it is on, and

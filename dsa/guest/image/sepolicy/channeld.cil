@@ -285,6 +285,12 @@
 (allow dsa_data_itable block_device (lnk_file (read getattr)))
 (allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))
 (allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))
+;
+; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
+; the platform's fsck domain, which may already read and write userdata_block_device and search
+; /dev/block. It reaches the partition through its by-name link, which is in block_device's
+; folder; reading the link is the one thing added.
+(allow fsck block_device (lnk_file (read getattr)))
 
 ; The host's game controllers: the daemon makes each one a gamepad on /dev/uinput, reports its
 ; buttons, sticks and triggers there, and reads the rumble effects apps play on it.

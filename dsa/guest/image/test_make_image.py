@@ -151,8 +151,8 @@ class ImageLayoutTests(unittest.TestCase):
     # The types the inode table work names, in each supported release's platform policy:
     # /data's partition is userdata_block_device, /dev/block and its links block_device.
     ITABLE_TYPES_BY_ANDROID = {
-        "16": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"},
-        "17": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"},
+        "16": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
+        "17": {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"},
     }
 
     def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
@@ -175,8 +175,15 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
         self.assertIn("user root", helper)
         self.assertIn("oneshot", helper)
-        # Before late-fs, where /data (latemount) is mounted, and waited for.
-        self.assertIn("on post-fs\n    exec_start dsa_data_itable\n", rc)
+        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
+        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
+        # domain, or the helper would never find the file system clean.
+        self.assertIn(
+            "on post-fs\n"
+            "    exec u:r:fsck:s0 root root -- /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata\n"
+            "    exec_start dsa_data_itable\n",
+            rc,
+        )
         daemon = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
         self.assertIn("    file /dev/block/by-name/userdata r\n", daemon)
         cil = (here / "sepolicy" / "channeld.cil").read_text()
@@ -186,6 +193,7 @@ class ImageLayoutTests(unittest.TestCase):
             "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
             "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
             "(allowx dsa_data_itable userdata_block_device (ioctl blk_file (0x1277)))",
+            "(allow fsck block_device (lnk_file (read getattr)))",
         ]
         for rule in rules:
             self.assertIn(rule, cil)
@@ -193,7 +201,7 @@ class ImageLayoutTests(unittest.TestCase):
         # The daemon never opens a block device, and neither domain touches the raw type.
         self.assertFalse(re.search(r"\(allow dsa_channeld userdata_block_device \(blk_file \([^)]*\b(open|write|ioctl)\b", policy))
         self.assertFalse(re.search(r"\(allow dsa_(channeld|data_itable) block_device \(blk_file", policy))
-        named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device"}
+        named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"}
         for android, types in self.ITABLE_TYPES_BY_ANDROID.items():
             with self.subTest(android=android):
                 self.assertEqual(named - types, set(), f"Android {android} does not declare them")
