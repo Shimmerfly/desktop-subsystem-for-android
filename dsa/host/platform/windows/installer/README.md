@@ -95,6 +95,13 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   product to Windows Installer, so it replaces the one before it rather than repairing it.
   `msiexec /i dsa-<version>.msi REINSTALL=ALL REINSTALLMODE=vamus` does the same for a newer
   build, and repairs the build that is installed when it is the same package.
+- Registers nothing for the VMs' Hyper-V sockets under
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`.
+  The service writes who may use each port into each VM's own document instead, for that
+  VM's user alone. Earlier versions registered their ports there for every user of the
+  computer, so every installation, upgrade, repair and uninstall removes those keys. It
+  removes only DSA's service IDs whose `ElementName` is still the one DSA wrote, so another
+  program's key for the same port stays; a key already gone is not an error.
 - Removes the images, the settings and each user's files only on a real uninstall. A repair
   (`msiexec /fa`, or Repair in Installed apps), a reinstall, a change and an upgrade keep
   them.

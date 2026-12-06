@@ -423,71 +423,6 @@
                                Value="&quot;[INSTALLFOLDER]dsa-wm.exe&quot;"
                                KeyPath="yes" />
             </Component>
-            <Component Id="GuestCommunicationCommandService" Guid="6a0a012a-3eb5-44ea-86ad-953e5e01b341">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015be-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Graphics Command Stream"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <Component Id="GuestCommunicationProcessPipeService" Guid="5b1a0e1c-5264-42b4-82a1-547dfaaef758">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015bf-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Graphics Process Pipe"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <Component Id="GuestCommunicationAudioService" Guid="85d8913c-10f8-40b3-a2a1-0967f1b1e59d">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015c0-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Audio"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <!-- The sensor port (5580), where the guest's sensors HAL reads this computer's
-                 sensors from the window manager. -->
-            <Component Id="GuestCommunicationSensorsService" Guid="3f6c2b8e-91d4-4a57-b0e3-7c5d18a9f264">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015cc-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android Sensors"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OICI;GR;;;IU)(A;OICI;GR;;;AU)" />
-                </RegistryKey>
-            </Component>
-            <!-- The KeyMint root key port (5604), where the guest's control daemon asks the
-                 service for KeyMint's root key. Only the service listens on it, so only SYSTEM
-                 and Administrators are let in. -->
-            <Component Id="GuestCommunicationKeyMintService" Guid="c0c956ea-1d99-4e1a-9142-20b8ad16813a">
-                <RegistryKey Root="HKLM"
-                             Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\000015e4-facb-11e6-bd58-64006a7986d3"
-                             ForceCreateOnInstall="yes"
-                             ForceDeleteOnUninstall="yes">
-                    <RegistryValue Name="ElementName"
-                                   Type="string"
-                                   Value="Desktop Subsystem for Android KeyMint Root Key"
-                                   KeyPath="yes" />
-                    <PermissionEx Sddl="D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)" />
-                </RegistryKey>
-            </Component>
             <Component Id="NoticeFile" Guid="*">
                 <File Id="NoticeFile" Source="$(SourceDir)\NOTICE.txt" KeyPath="yes" />
             </Component>
@@ -689,6 +624,19 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- Earlier versions registered their Hyper-V socket ports for the whole machine,
+             under Virtualization in HKLM: the package five of them, the service eight at every
+             start. Nothing is registered now; each VM's own document says who may use each
+             port. On every install, upgrade, repair and uninstall the package's own dsa-hostd
+             removes those keys: only DSA's service IDs, and only where the name DSA wrote is
+             still there, so another program's key for the same port stays. A key already gone
+             is no error, and nothing it finds fails the installation. -->
+        <CustomAction Id="RemoveHvSocketRegistrations"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-hvsocket-registrations"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- The service's settings, logs and tmp folder in DATAFOLDER are not files of this
              package either. A users folder, where the first releases kept each user's Android
              disk, stays if a disk could not be moved out of it. -->
@@ -803,6 +751,9 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <!-- After the old service has stopped, so it cannot register again, and before the
+                 new one starts. Not while a newer version removes this one: it does this itself. -->
+            <Custom Action="RemoveHvSocketRegistrations" After="StopPrograms" Condition="NOT UPGRADINGPRODUCTCODE" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
