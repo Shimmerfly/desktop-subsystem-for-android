@@ -3411,6 +3411,11 @@ enum KeyControlKind {
   KEY_CONTROL_KIND_SWIPE = 4;
   // The key taps the point again and again, every interval, for as long as it is down.
   KEY_CONTROL_KIND_REPEAT = 5;
+  // The mouse's own motion drags a touch inside the circle of radius around (x, y): it presses
+  // at the centre, moves by the motion times the sensitivity, and lifts at the circle's edge to
+  // press at the centre again. A shortcut turns it on and off; it takes no key or mouse
+  // button, and a map holds at most one.
+  KEY_CONTROL_KIND_MOUSE_VIEW = 6;
 }
 
 // One control of a key map. Positions and sizes are fractions of the window's client area
@@ -3427,13 +3432,17 @@ message KeyControl {
   uint32 mouse_button = 3;
   float x = 4;
   float y = 5;
-  // A joystick's reach, and the size of every control's mark on the window.
+  // A joystick's reach, a mouse view's area, and the size of every control's mark on the
+  // window.
   float radius = 6;
   // A swipe's distance and direction.
   float dx = 7;
   float dy = 8;
   // A repeat's time between taps, in milliseconds (at least 20).
   uint32 interval_ms = 9;
+  // A mouse view's touch pixels per count of the mouse's own motion (0.1 to 10); 0 for the
+  // other kinds.
+  float sensitivity = 10;
 }
 
 // The user's key map for one app: keys and mouse buttons that touch its windows.
