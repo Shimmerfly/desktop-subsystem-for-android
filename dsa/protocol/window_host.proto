@@ -113,10 +113,13 @@ message SetTitle {
 }
 
 // Window manager to window host: Android resized the task; the window's client area follows.
+// With `turn`, the window turns instead to the orientation its task's top activity declares, or
+// back from it: it takes the size with its centre kept, within its monitor's work area.
 message SetSize {
   int32 task_id = 1;
   uint32 width = 2;
   uint32 height = 3;
+  bool turn = 4;
 }
 
 // Window manager to window host: the task ended; close its window.
