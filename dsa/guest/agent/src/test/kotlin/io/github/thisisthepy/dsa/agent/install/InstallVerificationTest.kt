@@ -31,7 +31,7 @@ class InstallVerificationTest {
     private val verification = InstallVerification(
         port = port,
         send = { sent += it; connected },
-        connected = { connected },
+        hostConnected = { connected },
         log = RecordingLog(),
     )
 

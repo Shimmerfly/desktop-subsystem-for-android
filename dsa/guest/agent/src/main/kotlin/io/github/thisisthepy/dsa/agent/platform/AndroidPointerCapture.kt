@@ -12,6 +12,9 @@ import io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 
+// The signature permission that guards input injection; the SDK hides its name.
+private const val INJECT_EVENTS = "android.permission.INJECT_EVENTS"
+
 /**
  * The framework's pointer capture. The guest's input manager (framework patch 0027) tells the
  * agent each time a window gains or loses capture with a broadcast to the agent's package that
@@ -51,7 +54,7 @@ class AndroidPointerCapture(private val context: Context, private val log: Log) 
         context.registerReceiver(
             receiver,
             IntentFilter(ACTION),
-            android.Manifest.permission.INJECT_EVENTS,
+            INJECT_EVENTS,
             null,
             Context.RECEIVER_NOT_EXPORTED,
         )

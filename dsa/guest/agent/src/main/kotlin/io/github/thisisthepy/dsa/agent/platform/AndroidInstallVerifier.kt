@@ -12,6 +12,13 @@ import io.github.thisisthepy.dsa.agent.install.InstallToCheck
 import io.github.thisisthepy.dsa.agent.install.InstallVerification
 import java.security.MessageDigest
 
+// PackageManager's extras for a package verifier. The SDK hides them (only a system verifier
+// receives them), so the agent names their values.
+private const val EXTRA_VERIFICATION_PACKAGE_NAME = "android.content.pm.extra.VERIFICATION_PACKAGE_NAME"
+private const val EXTRA_VERIFICATION_LONG_VERSION_CODE = "android.content.pm.extra.VERIFICATION_LONG_VERSION_CODE"
+private const val EXTRA_VERIFICATION_INSTALLER_PACKAGE = "android.content.pm.extra.VERIFICATION_INSTALLER_PACKAGE"
+private const val EXTRA_VERIFICATION_INSTALLER_UID = "android.content.pm.extra.VERIFICATION_INSTALLER_UID"
+
 /**
  * Android's side of the install verifier: answering a verification, and the setting that makes
  * Android verify every install.
@@ -70,10 +77,10 @@ class InstallVerificationReceiver : BroadcastReceiver() {
         if (verificationId < 0) return
         val log = AndroidLog
         val path = intent.data?.path.orEmpty()
-        val packageName = intent.getStringExtra(PackageManager.EXTRA_VERIFICATION_PACKAGE_NAME).orEmpty()
-        val versionCode = intent.getLongExtra(PackageManager.EXTRA_VERIFICATION_LONG_VERSION_CODE, 0)
-        val installerPackage = intent.getStringExtra(PackageManager.EXTRA_VERIFICATION_INSTALLER_PACKAGE).orEmpty()
-        val installerUid = intent.getIntExtra(PackageManager.EXTRA_VERIFICATION_INSTALLER_UID, -1)
+        val packageName = intent.getStringExtra(EXTRA_VERIFICATION_PACKAGE_NAME).orEmpty()
+        val versionCode = intent.getLongExtra(EXTRA_VERIFICATION_LONG_VERSION_CODE, 0)
+        val installerPackage = intent.getStringExtra(EXTRA_VERIFICATION_INSTALLER_PACKAGE).orEmpty()
+        val installerUid = intent.getIntExtra(EXTRA_VERIFICATION_INSTALLER_UID, -1)
         val agent = AgentApplication.agent
         val port = AndroidInstallPolicyPort(context, log)
         // Not restricted: the host allows it, so it goes on at once. Restricted while the agent
