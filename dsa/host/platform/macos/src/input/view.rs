@@ -269,9 +269,17 @@ pub fn minimized(view: &AnyObject, minimized: bool) {
     lock_step(view, |lock, mapper| lock.minimized(minimized, mapper));
 }
 
-/// The view's window closes: a pointer capture it held the pointer for is let go.
-pub fn closing(view: &AnyObject) {
-    lock_step(view, |lock, mapper| lock.closing(mapper));
+/// The user asked the view's window to close: a pointer capture it held the pointer for is
+/// let go, and the pointer is free until the app takes capture again, as it may when the
+/// window stays open.
+pub fn close_requested(view: &AnyObject) {
+    lock_step(view, |lock, mapper| lock.close_requested(mapper));
+}
+
+/// The view's window is gone: a pointer capture it held the pointer for is let go, and it
+/// never holds the pointer again.
+pub fn closed(view: &AnyObject) {
+    lock_step(view, |lock, mapper| lock.closed(mapper));
 }
 
 fn pointer(view: &AnyObject, input: WindowInput) {

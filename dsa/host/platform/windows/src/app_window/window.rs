@@ -1536,7 +1536,7 @@ unsafe extern "system" fn task_window_proc(
         WM_CLOSE => {
             // The window manager asks Android to end the task and closes the window.
             if let Some(data) = window_data(hwnd) {
-                data.pointer.closing(hwnd);
+                data.pointer.close_requested(hwnd);
                 (data.report)(FromHost::Closed {
                     task_id: data.task_id,
                 });
@@ -1575,8 +1575,8 @@ unsafe extern "system" fn task_window_proc(
         WM_NCDESTROY => {
             drop_target::revoke(hwnd as isize);
             if let Some(data) = window_data(hwnd) {
-                // A window that goes without WM_CLOSE frees the pointer too.
-                data.pointer.closing(hwnd);
+                // The window is really gone: it never holds the pointer again.
+                data.pointer.closed(hwnd);
                 data.ime.detach();
                 if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
                     tree.close(hwnd as isize);

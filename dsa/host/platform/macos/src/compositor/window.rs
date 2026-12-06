@@ -637,7 +637,7 @@ unsafe extern "C-unwind" fn should_close(
     window: *mut AnyObject,
 ) -> Bool {
     if let Some(view) = content_view(window) {
-        view::closing(view);
+        view::close_requested(view);
     }
     with_events(window, |events| events.close_requested());
     // The window closes when the guest's task finishes, not before.
@@ -1529,8 +1529,8 @@ impl Drop for TaskWindow {
         TONES.with(|map| map.borrow_mut().remove(&window));
         FILLS.with(|map| map.borrow_mut().remove(&window));
         TITLES.with(|map| map.borrow_mut().remove(&window));
-        // A window that goes frees the pointer it held for a pointer capture.
-        view::closing(&self.view);
+        // A window that goes frees the pointer it held for a pointer capture, for good.
+        view::closed(&self.view);
         view::forget(&self.view);
         unsafe {
             let _: () = msg_send![&*self.window, setDelegate: std::ptr::null::<AnyObject>()];

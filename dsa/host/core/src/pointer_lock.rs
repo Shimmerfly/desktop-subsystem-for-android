@@ -9,7 +9,7 @@
 //! touch, can be added beside it; the app's own capture goes first while both hold.
 //!
 //! [`PointerLock`] decides, for one window, whether the pointer is locked: while a reason holds,
-//! the window is the active one, it is not minimized and it is not closing. While it is locked,
+//! the window is the active one, it is not minimized and it has not closed. While it is locked,
 //! the mouse goes to Android as [`CapturedPointer`]s made from the mouse's raw motion, buttons
 //! and wheel ([`PointerLock::raw`]), and none of the window's ordinary pointer events go out
 //! ([`PointerLock::passes_pointer`]). When the window loses the focus, is minimized or closes
@@ -83,8 +83,12 @@ pub struct PointerLock {
     active: bool,
     /// Whether the window is minimized.
     minimized: bool,
-    /// Whether the window is closing.
-    closing: bool,
+    /// Whether the user asked the window to close, and the app's capture was let go for it:
+    /// the pointer stays free until the guest says the app took capture again, as it may when
+    /// the window stays open because its task did not end.
+    close_asked: bool,
+    /// Whether the window is gone. Nothing locks it again.
+    closed: bool,
     /// Whether the pointer is locked now, as the last step told the platform.
     locked: bool,
     /// The buttons held, as the captured mouse last went to Android.
@@ -99,7 +103,8 @@ impl PointerLock {
             reasons: BTreeSet::new(),
             active,
             minimized: false,
-            closing: false,
+            close_asked: false,
+            closed: false,
             locked: false,
             buttons: 0,
         }
@@ -132,6 +137,8 @@ impl PointerLock {
     /// press and hover there first.
     pub fn guest_capture(&mut self, captured: bool, mapper: &mut PointerMapper) -> LockStep {
         if captured {
+            // A capture the app takes after a close request is a new one: the window stayed.
+            self.close_asked = false;
             self.reasons.insert(LockReason::AppCapture);
         } else {
             self.reasons.remove(&LockReason::AppCapture);
@@ -167,14 +174,32 @@ impl PointerLock {
         step
     }
 
-    /// The window closes. An app's capture is let go, and the pointer is unlocked for good.
-    pub fn closing(&mut self, mapper: &mut PointerMapper) -> LockStep {
-        if self.closing {
+    /// The user asked the window to close (its close button, Alt+F4, the system's close). An
+    /// app's capture is let go and the pointer is freed, but only until the app takes capture
+    /// again: Android may not end the task, and then the window stays open as it was.
+    pub fn close_requested(&mut self, mapper: &mut PointerMapper) -> LockStep {
+        if self.closed {
             return LockStep::default();
         }
-        self.closing = true;
+        self.close_asked = true;
         let mut step = self.settle(mapper);
         self.release_app_capture(&mut step);
+        step
+    }
+
+    /// The window is gone (destroyed, or its task ended). An app's capture is let go, and the
+    /// pointer is unlocked for good.
+    pub fn closed(&mut self, mapper: &mut PointerMapper) -> LockStep {
+        if self.closed {
+            return LockStep::default();
+        }
+        let asked = self.close_asked;
+        self.closed = true;
+        let mut step = self.settle(mapper);
+        // A capture already let go for the close request is not let go twice.
+        if !asked {
+            self.release_app_capture(&mut step);
+        }
         step
     }
 
@@ -230,7 +255,11 @@ impl PointerLock {
 
     /// Locks or unlocks the pointer as the reasons and the window's state now say.
     fn settle(&mut self, mapper: &mut PointerMapper) -> LockStep {
-        let wanted = !self.reasons.is_empty() && self.active && !self.minimized && !self.closing;
+        let wanted = !self.reasons.is_empty()
+            && self.active
+            && !self.minimized
+            && !self.close_asked
+            && !self.closed;
         let mut step = LockStep::default();
         if wanted == self.locked {
             return step;
@@ -369,12 +398,41 @@ mod tests {
         let mut mouse = mapper();
         let mut lock = PointerLock::new(7, true);
         lock.guest_capture(true, &mut mouse);
-        let step = lock.closing(&mut mouse);
+        let step = lock.close_requested(&mut mouse);
         assert_eq!(step.lock, Some(false));
         assert!(released(&step));
-        // A closing window never locks again.
+        // Until the guest says, the capture it still reports locks nothing.
+        assert_eq!(lock.focus(false, &mut mouse).lock, None);
+        assert_eq!(lock.focus(true, &mut mouse).lock, None);
+        assert!(lock.passes_pointer());
+        // The window is gone: it never locks again, and the capture is not let go twice.
+        let gone = lock.closed(&mut mouse);
+        assert!(!released(&gone));
         assert_eq!(lock.guest_capture(true, &mut mouse).lock, None);
         assert!(lock.passes_pointer());
+    }
+
+    #[test]
+    fn fr5_a_window_that_stays_open_after_a_close_request_can_lock_again() {
+        let mut mouse = mapper();
+        let mut lock = PointerLock::new(7, true);
+        lock.guest_capture(true, &mut mouse);
+        assert!(released(&lock.close_requested(&mut mouse)));
+        // Android did not end the task: the app's capture ended, and the app takes it again.
+        assert_eq!(lock.guest_capture(false, &mut mouse).lock, None);
+        assert_eq!(lock.guest_capture(true, &mut mouse).lock, Some(true));
+        assert!(!lock.passes_pointer());
+    }
+
+    #[test]
+    fn fr5_a_window_destroyed_without_a_close_request_lets_the_capture_go() {
+        let mut mouse = mapper();
+        let mut lock = PointerLock::new(7, true);
+        lock.guest_capture(true, &mut mouse);
+        let step = lock.closed(&mut mouse);
+        assert_eq!(step.lock, Some(false));
+        assert!(released(&step));
+        assert_eq!(lock.guest_capture(true, &mut mouse).lock, None);
     }
 
     #[test]

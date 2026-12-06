@@ -54,9 +54,16 @@ impl State {
         self.lock_step(task_id, |lock, mapper| lock.minimized(!shown, mapper));
     }
 
-    /// The task's window closes: a pointer capture it held the pointer for is let go.
-    pub(crate) fn lock_closing(&mut self, task_id: i32) {
-        self.lock_step(task_id, |lock, mapper| lock.closing(mapper));
+    /// The user asked the task's window to close: a pointer capture it held the pointer for
+    /// is let go, and the pointer is free until the app takes capture again, as it may when
+    /// the window stays open.
+    pub(crate) fn lock_close_requested(&mut self, task_id: i32) {
+        self.lock_step(task_id, |lock, mapper| lock.close_requested(mapper));
+    }
+
+    /// The task's window is gone: a pointer capture it held the pointer for is let go.
+    pub(crate) fn lock_closed(&mut self, task_id: i32) {
+        self.lock_step(task_id, |lock, mapper| lock.closed(mapper));
     }
 
     /// The mouse while the task's window holds the pointer: to the app's capture.

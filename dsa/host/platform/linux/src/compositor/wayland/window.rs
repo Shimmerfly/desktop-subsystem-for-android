@@ -441,7 +441,7 @@ impl State {
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
-        self.lock_closing(task_id);
+        self.lock_closed(task_id);
         if let Some(window) = self.windows.remove(&task_id) {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
@@ -923,7 +923,7 @@ impl Dispatch<XdgToplevel, i32> for State {
                 }
             }
             xdg_toplevel::Event::Close => {
-                state.lock_closing(task_id);
+                state.lock_close_requested(task_id);
                 state.report(FromHost::Closed { task_id });
             }
             _ => {}

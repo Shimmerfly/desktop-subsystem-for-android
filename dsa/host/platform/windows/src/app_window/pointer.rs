@@ -377,14 +377,25 @@ impl PointerWindow {
         self.lock_step(hwnd, |lock, mapper| lock.minimized(minimized, mapper));
     }
 
-    /// The window closes (`WM_CLOSE`, or its destruction): a pointer capture it held the
-    /// pointer for is let go, and the pointer is free.
+    /// The user asked the window to close (`WM_CLOSE`): a pointer capture it held the pointer
+    /// for is let go, and the pointer is free until the app takes capture again, as it may
+    /// when the window stays open.
     ///
     /// # Safety
     ///
     /// `hwnd` is the window, on this thread.
-    pub unsafe fn closing(&self, hwnd: HWND) {
-        self.lock_step(hwnd, |lock, mapper| lock.closing(mapper));
+    pub unsafe fn close_requested(&self, hwnd: HWND) {
+        self.lock_step(hwnd, |lock, mapper| lock.close_requested(mapper));
+    }
+
+    /// The window is gone (`WM_NCDESTROY`): a pointer capture it held the pointer for is let
+    /// go, and it never holds the pointer again.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn closed(&self, hwnd: HWND) {
+        self.lock_step(hwnd, |lock, mapper| lock.closed(mapper));
     }
 
     /// The window moved or changed size: a locked pointer is kept inside its new client area.
