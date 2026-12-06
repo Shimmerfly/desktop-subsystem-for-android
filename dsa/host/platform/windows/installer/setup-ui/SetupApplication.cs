@@ -70,6 +70,9 @@ namespace Dsa.Setup
         /// <summary>The newest Android major the release supports, or null when not known.</summary>
         internal string AndroidMajor { get; private set; }
 
+        /// <summary>The platform of the package this bundle carries: x64 or arm64.</summary>
+        internal string PackageArchitecture { get; private set; }
+
         /// <summary>Whether this is a preset setup (a17, a16) that fixes the computer to
         /// AndroidMajor, rather than the default one that follows the newest Android.</summary>
         internal bool AndroidPinned { get; private set; }
@@ -105,6 +108,7 @@ namespace Dsa.Setup
 
             this.Version = this.engine.GetVariableVersion("WixBundleVersion");
             this.AndroidMajor = this.ReadVariable("AndroidMajor");
+            this.PackageArchitecture = this.ReadVariable("PackageArchitecture");
             this.AndroidPinned = this.ReadVariable("AndroidPinned") == "1";
             this.BundledImage = this.ReadVariable("BundledImage") == "1";
 
@@ -269,7 +273,7 @@ namespace Dsa.Setup
                 return false;
             }
 
-            var package = this.ReadVariable("PackageArchitecture");
+            var package = this.PackageArchitecture;
             if (!string.Equals(package, NetFrameworkCheck.PackageArm64, StringComparison.OrdinalIgnoreCase))
             {
                 return false;

@@ -54,7 +54,11 @@ namespace Dsa.Setup
             "Desktop Subsystem for Android™ Kurulumu");
         public const string Title = "Desktop Subsystem for Android™";
         public const string Publisher = "ThisIsThePy";
-        public const string Architecture = "x64";
+        /// <summary>The architecture chip: the platform of the package this setup carries, as the
+        /// bundle names it (x64 or arm64). The setup program itself is always x64, so its own
+        /// process cannot tell.</summary>
+        public static string Architecture(string packageArchitecture) =>
+            string.Equals(packageArchitecture, "arm64", System.StringComparison.OrdinalIgnoreCase) ? "ARM64" : "x64";
         public static string VersionChip => Pick(
             "Version {0}",
             "버전 {0}",
