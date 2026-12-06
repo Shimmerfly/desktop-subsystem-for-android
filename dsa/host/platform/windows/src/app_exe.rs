@@ -64,7 +64,7 @@ use dsa_exe_resources::{
     VersionStrings, CAPTION_ICON_ID, ICON_GROUP_ID, LANG_EN_US, MAX_ICON_IMAGE_SIDE, RT_GROUP_ICON,
     RT_ICON, RT_RCDATA, RT_VERSION, SPLASH_ICON_ID, VERSION_ID,
 };
-use dsa_host_core::compositor::window_hosts::is_valid_package;
+use dsa_host_core::compositor::window_hosts::{is_valid_package, keeps_caption_icon};
 use dsa_host_core::tasks::AppInfo;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -327,33 +327,43 @@ fn plan(current: Option<&Made>, mut wanted: Made) -> Plan {
             wanted.label = current.label.clone();
         }
     }
-    if current.template != wanted.template || current.label != wanted.label {
-        return Plan::Make(wanted);
+    // The same icon without the title bar's: the title bar's icon known for it stays.
+    if keeps_caption_icon(
+        wanted.icon.as_bytes(),
+        wanted.caption_icon.as_bytes(),
+        current.icon.as_bytes(),
+        current.caption_icon.as_bytes(),
+    ) {
+        wanted.caption_icon = current.caption_icon.clone();
     }
-    let kept = |updated: String| {
-        Plan::Keep(Made {
-            updated,
-            ..current.clone()
-        })
-    };
-    if current.icon == wanted.icon && current.caption_icon == wanted.caption_icon {
-        return kept(wanted.updated);
-    }
+    // Whether the program's icons stay, whatever else it is made again for (another window
+    // host, another name): a program made again keeps them, carried over from the program.
+    let same_icons = current.icon == wanted.icon && current.caption_icon == wanted.caption_icon;
     // An icon the guest could not draw this time never takes the place of one it drew.
-    if wanted.icon.is_empty() && !current.icon.is_empty() {
-        return kept(wanted.updated);
-    }
+    let undrawn = wanted.icon.is_empty() && !current.icon.is_empty();
     // The list draws the same icon smaller and without the title bar's icon. A program made
     // from the window's description of the app at the version listed, or before any version
     // was, already shows it.
-    if !from_window
+    let listed_smaller = !from_window
         && current.source == FROM_WINDOW
         && !current.icon.is_empty()
-        && (current.updated.is_empty() || current.updated == wanted.updated)
-    {
-        return kept(wanted.updated);
+        && (current.updated.is_empty() || current.updated == wanted.updated);
+    let icons_stay = same_icons || undrawn || listed_smaller;
+    let same_program = current.template == wanted.template && current.label == wanted.label;
+    if !icons_stay {
+        return Plan::Make(wanted);
     }
-    Plan::Make(wanted)
+    let kept = Made {
+        template: wanted.template,
+        label: wanted.label,
+        updated: wanted.updated,
+        ..current.clone()
+    };
+    if same_program {
+        Plan::Keep(kept)
+    } else {
+        Plan::Make(kept)
+    }
 }
 
 /// What the installed window host at `template` is, as a note records it: its size and its
@@ -407,6 +417,7 @@ pub fn ensure_following(
     follow: Follow<'_>,
 ) -> Result<(PathBuf, Option<String>), String> {
     make(template, apps_dir, package, app, FROM_WINDOW, follow)
+        .map(|ensured| (ensured.program, ensured.left))
 }
 
 /// [`ensure`] for an app as the guest's list of installed apps describes it, for its Start
@@ -436,6 +447,40 @@ pub fn ensure_installed_following(
         FROM_INSTALLED,
         follow,
     )
+    .map(|ensured| (ensured.program, ensured.left))
+}
+
+/// What [`make`] left in place.
+struct Ensured {
+    /// The app's program.
+    program: PathBuf,
+    /// Why something is left to do, in a sentence.
+    left: Option<String>,
+    /// Whether the program shows the icons it was asked for (or richer ones of the same icon):
+    /// false when it runs, or its file is held, and could not be made again with them.
+    shows_app_icon: bool,
+}
+
+/// The icon that goes into a program whose note records `recorded`: the description's
+/// `wanted` (whose digest is `wanted_digest`) when it is that one, else the one recorded,
+/// carried over from the app's earlier program `earlier` (its resource `id`), which holds the
+/// guest's drawing. `None` when the note records none, or the earlier program does not hold it.
+fn icon_for<'a>(
+    wanted: Option<&'a [u8]>,
+    wanted_digest: &str,
+    recorded: &str,
+    earlier: Option<&Path>,
+    id: u16,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if recorded.is_empty() {
+        return None;
+    }
+    if recorded == wanted_digest {
+        return wanted.map(std::borrow::Cow::Borrowed);
+    }
+    earlier
+        .and_then(|program| carried_icon(program, id, recorded).ok().flatten())
+        .map(std::borrow::Cow::Owned)
 }
 
 fn make(
@@ -445,7 +490,7 @@ fn make(
     app: Option<&AppInfo>,
     source: &str,
     follow: Follow<'_>,
-) -> Result<(PathBuf, Option<String>), String> {
+) -> Result<Ensured, String> {
     if !is_valid_package(package) {
         return Err(format!("{package:?} is not an Android package name"));
     }
@@ -488,16 +533,48 @@ fn make(
         },
     };
     let existed = target.exists();
-    let made = match plan(current.as_ref().filter(|_| existed), made) {
+    // The program the note describes, under the name it records, which a rename changes. Its
+    // icons are carried over when it is made again with them.
+    let earlier = current
+        .as_ref()
+        .map(|current| folder.join(format!("{}.exe", program_name(package, &current.label))))
+        .filter(|program| program.is_file());
+    let (wanted_icon, wanted_caption_icon) = (made.icon.clone(), made.caption_icon.clone());
+    let mut made = match plan(current.as_ref().filter(|_| earlier.is_some()), made) {
         Plan::Keep(kept) => {
             if current.as_ref() != Some(&kept) {
                 let _ = fs::write(&note, serde_json::to_string(&kept).unwrap_or_default());
             }
             let left = settle(apps_dir, package, &target, &kept.label, follow);
-            return Ok((target, left));
+            return Ok(Ensured {
+                program: target,
+                left,
+                shows_app_icon: true,
+            });
         }
         Plan::Make(made) => made,
     };
+    let earlier = earlier.as_deref();
+    let mut carried = icon_for(icon, &wanted_icon, &made.icon, earlier, SPLASH_ICON_ID);
+    let mut carried_caption = icon_for(
+        caption_icon,
+        &wanted_caption_icon,
+        &made.caption_icon,
+        earlier,
+        CAPTION_ICON_ID,
+    );
+    if carried.is_none() && !made.icon.is_empty() {
+        // The earlier program holds no drawing its note records: the description's icons go
+        // in, as when there was no earlier program.
+        made.icon = wanted_icon;
+        made.caption_icon = wanted_caption_icon;
+        carried = icon.map(std::borrow::Cow::Borrowed);
+        carried_caption = caption_icon.map(std::borrow::Cow::Borrowed);
+    } else if carried_caption.is_none() && !made.caption_icon.is_empty() {
+        made.caption_icon = wanted_caption_icon;
+        carried_caption = caption_icon.map(std::borrow::Cow::Borrowed);
+    }
+    let (icon, caption_icon) = (carried.as_deref(), carried_caption.as_deref());
     fs::create_dir_all(&folder)
         .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
     let mut fresh = target.clone().into_os_string();
@@ -524,17 +601,22 @@ fn make(
             // The program of the new name is in place: the shortcuts follow it, then the
             // program of the old name goes.
             let left = settle(apps_dir, package, &target, &made.label, follow);
-            Ok((target, left))
+            Ok(Ensured {
+                program: target,
+                left,
+                shows_app_icon: true,
+            })
         }
         Err(e) if target.exists() => {
             let _ = fs::remove_file(&fresh);
-            Ok((
-                target,
-                Some(format!(
+            Ok(Ensured {
+                program: target,
+                left: Some(format!(
                     "{package}'s window program is in use, so it keeps its old name and icon \
                      until its windows close ({e})"
                 )),
-            ))
+                shows_app_icon: false,
+            })
         }
         Err(e) => {
             let _ = fs::remove_file(&fresh);
@@ -1202,12 +1284,33 @@ impl ProgramLauncher {
 
 impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String> {
+        self.start_showing(package, app).map(drop)
+    }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&AppInfo>,
+    ) -> Result<crate::compositor::hosts::ProgramIcon, String> {
+        use crate::compositor::hosts::ProgramIcon;
         self.waiting.remove(package);
-        let (program, note) = ensure(&self.template, &self.apps_dir, package, app)?;
-        if let Some(note) = note {
-            crate::compositor::log::note(self.logger.as_deref(), &note);
+        let ensured = make(
+            &self.template,
+            &self.apps_dir,
+            package,
+            app,
+            FROM_WINDOW,
+            &crate::start_menu::follow_for_user,
+        )?;
+        if let Some(note) = &ensured.left {
+            crate::compositor::log::note(self.logger.as_deref(), note);
         }
-        spawn(&program, package)
+        spawn(&ensured.program, package)?;
+        Ok(if ensured.shows_app_icon {
+            ProgramIcon::AsGiven
+        } else {
+            ProgramIcon::Older
+        })
     }
 
     fn ended(&mut self, package: &str, app: Option<&AppInfo>) {
@@ -1375,12 +1478,80 @@ mod tests {
             label: "Play Store".into(),
             ..made(FROM_INSTALLED, "small", "", "1-1")
         };
-        assert_eq!(plan(Some(&current), renamed.clone()), Plan::Make(renamed));
+        // Made again under the new name, with the icons the window drew for this version.
+        assert_eq!(
+            plan(Some(&current), renamed),
+            Plan::Make(Made {
+                label: "Play Store".into(),
+                ..current.clone()
+            })
+        );
         let upgraded = Made {
             template: "newer".into(),
             ..made(FROM_WINDOW, "large", "caption", "")
         };
         assert!(matches!(plan(Some(&current), upgraded), Plan::Make(_)));
+    }
+
+    #[test]
+    fn fr22_a_window_host_update_followed_by_the_installed_list_keeps_the_caption_icon() {
+        // The window made the program with the title bar's icon; DSA was updated, and the list
+        // of installed apps, which carries no title bar's icon, comes before anything else.
+        let window = made(FROM_WINDOW, "large", "caption", "1-1");
+        let listed = Made {
+            template: "newer".into(),
+            ..made(FROM_INSTALLED, "small", "", "1-1")
+        };
+        assert_eq!(
+            plan(Some(&window), listed),
+            Plan::Make(Made {
+                template: "newer".into(),
+                ..window.clone()
+            })
+        );
+    }
+
+    #[test]
+    fn fr22_the_same_icon_without_its_caption_icon_keeps_the_one_known() {
+        // A description of the same icon without the title bar's icon, for any reason.
+        let current = made(FROM_WINDOW, "large", "caption", "1-1");
+        assert_eq!(
+            plan(Some(&current), made(FROM_WINDOW, "large", "", "")),
+            Plan::Keep(current.clone())
+        );
+        let upgraded = Made {
+            template: "newer".into(),
+            ..made(FROM_WINDOW, "large", "", "")
+        };
+        assert_eq!(
+            plan(Some(&current), upgraded),
+            Plan::Make(Made {
+                template: "newer".into(),
+                ..current.clone()
+            })
+        );
+        let listed = made(FROM_INSTALLED, "icon", "caption", "1-1");
+        assert_eq!(
+            plan(Some(&listed), made(FROM_INSTALLED, "icon", "", "1-1")),
+            Plan::Keep(listed.clone())
+        );
+    }
+
+    #[test]
+    fn fr22_a_changed_app_icon_replaces_both_icons() {
+        let window = made(FROM_WINDOW, "large", "caption", "1-1");
+        // From the list, at a new version, with a new window host: the list's icon alone.
+        let listed = Made {
+            template: "newer".into(),
+            ..made(FROM_INSTALLED, "new", "", "2-2")
+        };
+        assert_eq!(plan(Some(&window), listed.clone()), Plan::Make(listed));
+        // From the window: its new icon and its new title bar's icon, or none.
+        let drawn = made(FROM_WINDOW, "other", "", "");
+        assert_eq!(
+            plan(Some(&window), drawn),
+            Plan::Make(made(FROM_WINDOW, "other", "", "1-1"))
+        );
     }
 
     #[test]
