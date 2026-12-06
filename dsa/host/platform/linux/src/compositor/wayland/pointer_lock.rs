@@ -195,21 +195,51 @@ impl Dispatch<ZwpRelativePointerV1, i32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_relative_pointer_v1::Event::RelativeMotion {
+        if let Some(report) = captured_motion(&event) {
+            state.locked_raw(*task_id, report);
+        }
+    }
+}
+
+/// The mouse's motion in a relative pointer event: the unaccelerated deltas (`dx_unaccel`,
+/// `dy_unaccel`), the counts the mouse itself reported, as Android gives a captured mouse's.
+/// The accelerated ones (`dx`, `dy`) carry the desktop's pointer speed and acceleration, which
+/// a game turning its view by the mouse must not get.
+pub(crate) fn captured_motion(event: &zwp_relative_pointer_v1::Event) -> Option<RawMouse> {
+    match event {
+        zwp_relative_pointer_v1::Event::RelativeMotion {
             dx_unaccel,
             dy_unaccel,
             ..
-        } = event
-        {
-            state.locked_raw(
-                *task_id,
-                RawMouse {
-                    dx: dx_unaccel as f32,
-                    dy: dy_unaccel as f32,
-                    ..RawMouse::default()
-                },
-            );
-        }
+        } => Some(RawMouse {
+            dx: *dx_unaccel as f32,
+            dy: *dy_unaccel as f32,
+            ..RawMouse::default()
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr5_captured_motion_on_linux_is_the_unaccelerated_delta() {
+        // The desktop accelerated a 3, -2 count motion to 7.5, -5: the app gets the counts.
+        let event = zwp_relative_pointer_v1::Event::RelativeMotion {
+            utime_hi: 0,
+            utime_lo: 16_000,
+            dx: 7.5,
+            dy: -5.0,
+            dx_unaccel: 3.0,
+            dy_unaccel: -2.0,
+        };
+        let report = captured_motion(&event).expect("a motion");
+        assert_eq!((report.dx, report.dy), (3.0, -2.0));
+        // Only motion: no button and no wheel.
+        assert_eq!((report.pressed, report.released), (0, 0));
+        assert_eq!(report.wheel, (0.0, 0.0));
     }
 }
 
