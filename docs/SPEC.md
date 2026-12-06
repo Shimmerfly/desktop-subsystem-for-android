@@ -500,7 +500,7 @@ DSA가 실행 중에 만드는 파일은 정해진 두 루트 아래 정해진 �
 | `start-menu.json` | 창 관리자가 만든 시작 메뉴 바로 가기의 목록 | 자기가 만든 것만 고치고 지우기 위해서다 |
 | `tmp\` | 사용자 프로세스의 피할 수 없는 임시 파일 | 아래 임시 파일 규칙 |
 
-- DSA 폴더 밖에는 다음만 둔다: 시작 메뉴 바로 가기(설정 앱, 그리고 앱마다 창 관리자가 만든 것), 설치 프로그램의 레지스트리 키(`HKLM\SOFTWARE\thisisthepy\DSA`), 로그인 때 창 관리자를 시작하는 `Run` 값, `.apk` 연결과 파일 상황에 맞는 메뉴 항목, Hyper-V 소켓 서비스 등록(`GuestCommunicationServices`), 알림을 누르면 실행되는 URL 프로토콜 키(`HKCU\Software\Classes\io.github.thisisthepy.dsa-notification`), 알림에 쓰는 앱별 AppUserModelId 키(`HKCU\Software\Classes\AppUserModelId\Thisisthepy.DSA.<package>`), Windows 설치된 앱 목록에 안드로이드 앱을 올리는 앱별 제거 키(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Thisisthepy.DSA.<package>`). 이 밖에는 아무것도 두지 않는다.
+- DSA 폴더 밖에는 다음만 둔다: 시작 메뉴 바로 가기(설정 앱, 그리고 앱마다 창 관리자가 만든 것), 설치 프로그램의 레지스트리 키(`HKLM\SOFTWARE\thisisthepy\DSA`), 로그인 때 창 관리자를 시작하는 `Run` 값, `.apk` 연결과 파일 상황에 맞는 메뉴 항목, 알림을 누르면 실행되는 URL 프로토콜 키(`HKCU\Software\Classes\io.github.thisisthepy.dsa-notification`), 알림에 쓰는 앱별 AppUserModelId 키(`HKCU\Software\Classes\AppUserModelId\Thisisthepy.DSA.<package>`), Windows 설치된 앱 목록에 안드로이드 앱을 올리는 앱별 제거 키(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Thisisthepy.DSA.<package>`). 이 밖에는 아무것도 두지 않는다.
 - 이름은 Microsoft와 IETF의 관례를 따른다. URL 프로토콜 이름은 다른 프로그램과 겹치지 않도록 프로젝트가 가진 도메인(`thisisthepy.github.io`)을 뒤집어 앞에 붙인다(RFC 7595 3.8절). 패키지 앱의 프로토콜 이름 규칙(소문자, 39자 이하)에도 맞는다. AppUserModelID는 `CompanyName.ProductName.SubProduct` 꼴(`Thisisthepy.DSA.<package>`)이고 128자를 넘지 않는다. 예전 이름(`dsa-notification`, `DSA.<package>`)의 키는 업그레이드 뒤 창 관리자가 처음 시작할 때와 제거할 때 지운다.
 - 제거하면 알림 프로토콜 키, AppUserModelId 키, 앱별 제거 키는 지우고, `android.image-version`은 안드로이드 디스크와 함께 남긴다.
 - 임시 파일은 되도록 만들지 않고 데이터를 메모리나 파이프로 넘긴다. 피할 수 없으면 해당 루트의 `tmp\` 안에만, 프로세스마다 겹치지 않는 이름으로 만들고, 쓴 쪽이 다 쓰면 지운다. 서비스는 시작할 때 이전 실행이 남긴 것을 지운다. 기계 루트의 `tmp\`는 SYSTEM과 Administrators만 쓸 수 있다. 제품 코드는 시스템이나 사용자의 `%TEMP%`, `std::env::temp_dir()`, `Path.GetTempPath()`를 쓰지 않는다(테스트는 예외).
@@ -509,6 +509,7 @@ DSA가 실행 중에 만드는 파일은 정해진 두 루트 아래 정해진 �
 - 수용 기준: `dsa/host`의 제품 코드가 경로 모듈 밖에서 `LOCALAPPDATA`, `ProgramData`, 임시 폴더로 경로를 만들면 실패하는 테스트가 있고, 통과한다.
 - 수용 기준: 제거하면 안드로이드 디스크(`android.vhdx`와 `android.image-version`)를 뺀 DSA의 파일, 폴더, 레지스트리 키, 바로 가기가 모든 사용자 프로필에서 사라진다. (수동 확인)
 - 수용 기준: 예전 위치에 파일이 있는 PC에 설치하면 파일이 새 위치로 옮겨지고, 사용자의 안드로이드 디스크를 그대로 쓴다. 옮기기 전에 확인하고, 안드로이드 디스크는 지우거나 덮어쓰지 않으며, 옮기지 못하면 예전 위치에 두고 로그에 남긴다.
+- 수용 기준: 새로 설치하거나 이전 버전에서 올린 뒤, `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`에 DSA의 서비스 GUID가 없다. (설치 시험)
 
 ### FR-20 개발자 모드와 adb (`Agreed`)
 개발자가 게스트를 adb로 살펴볼 수 있게 한다. WSA처럼 adb는 릴리스 이미지에 들어 있고, 사용자가 설정에서 개발자 모드를 켤 때만 열린다. 게스트에는 SystemUI가 없어 기기 화면에서 adb 연결을 승인할 수 없으므로 승인을 요구하지 않는다. 제어 메시지는 adb로 보내지 않는다(INTENT D3). adb는 개발에만 쓴다.
@@ -1221,9 +1222,15 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 
 ## 5. 경계와 프로토콜 요구사항
 
-### PR-1 전송 계층 (`Done`)
+### PR-1 전송 계층 (`Agreed`)
 - 제어 채널은 게스트의 vsock과 호스트의 hvsocket으로 잇는다. 호스트 코드는 전송 계층을 추상화해서 Linux(유닉스 소켓)와 macOS(vsock)를 같은 인터페이스로 붙일 수 있게 한다.
 - 수용 기준: 같은 프로토콜 테스트가 실제 전송 계층과 메모리 안 가짜 전송 계층에서 모두 통과한다.
+- Windows에서는 hvsocket 포트마다 bind할 수 있는 주체를 VM의 HCS 문서에 적는다(INTENT D19).
+  - 서비스만 쓰는 포트(제어, 로그, 폴더 공유, KeyMint, DNS)는 SYSTEM만 bind한다.
+  - 창 관리자와 렌더러의 포트는 그 VM을 쓰는 사용자만 bind한다.
+  - 목록에 없는 포트는 SYSTEM만 bind한다.
+- 수용 기준: 사용자 권한 프로세스가 서비스 전용 포트에 VM ID로 bind하면 거부된다. (PC 확인)
+- 수용 기준: 레지스트리 등록 없이 창, 소리, 동영상, 카메라, 센서, KeyMint, DNS, 폴더 공유가 동작한다. (PC 확인)
 
 ### PR-2 프로토콜 단일 소스 (`Done`)
 - 제어 채널의 메시지는 한 곳에 정의하고, Rust(동반 서비스), Kotlin 또는 Java(에이전트), C++(합성기의 그래픽 부분)의 타입과 코덱을 생성한다. 손으로 쓴 직렬화 코드를 두지 않는다.
