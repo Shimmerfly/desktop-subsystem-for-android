@@ -159,5 +159,9 @@ public class Nfr1SettingsAppMemoryTests
         Assert.Equal("false", (string?)runtime.Element("gcConcurrent")?.Attribute("enabled"));
         Assert.Null(runtime.Element("gcServer"));
         Assert.Equal("0x5", (string?)runtime.Element("GCConserveMemory")?.Attribute("enabled"));
+        // Precompiled: the installer makes the executable's native image, which takes the
+        // place of ReadyToRun.
+        var installer = File.ReadAllText(Find("..", "installer", "dsa.wxs"));
+        Assert.Contains("NgenInstallSettings", installer);
     }
 }

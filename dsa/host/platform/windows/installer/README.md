@@ -74,7 +74,9 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   Start menu shortcut named "DSA Settings". It is a WPF app with WPF UI's Windows 11 style
   controls (built from `dsa/host/platform/windows/settings/`) for the .NET Framework 4.8 that
   every Windows 10 and 11 has, so it carries no runtime and needs nothing installed first. It
-  is one executable, with its libraries merged in. It changes settings only through the service,
+  is one executable, with its libraries merged in, and the installer makes its native image
+  with the .NET Framework's NGen after copying it (and removes the image on uninstall), so it
+  does not compile itself each time it starts. It changes settings only through the service,
   which keeps them in `C:\ProgramData\DSA\settings` (`settings_dir` in the configuration).
 - Installs the APK Installer (`DsaApkInstaller.exe`) beside it, in the same folder and on the
   same runtime, without a Start menu shortcut. `.apk` files open in it, and Open with lists it

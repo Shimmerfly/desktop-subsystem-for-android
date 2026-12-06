@@ -778,6 +778,36 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- The native images of the settings app and the APK Installer, made by the .NET
+             Framework's own NGen once their files are in place, so neither compiles itself
+             with the JIT each time it starts. Every installation, upgrade and repair makes
+             them again for the executables it has just put in place, and NGen replaces the
+             image of an executable it already knew. A real uninstall removes them first. A
+             failure of NGen never fails the installation: its output and exit code go to the
+             installation's log (WixQuietExec), and the apps still start, compiled as they run.
+             The ARM64 package uses the ARM64 framework's NGen, which .NET Framework 4.8.1
+             brings. -->
+        <?if $(Arch) = "arm64" ?>
+        <?define NgenExe = "[WindowsFolder]Microsoft.NET\FrameworkArm64\v4.0.30319\ngen.exe" ?>
+        <?else?>
+        <?define NgenExe = "[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\ngen.exe" ?>
+        <?endif?>
+        <SetProperty Id="NgenInstallSettings" Sequence="execute" Before="NgenInstallSettings"
+                     Value="&quot;$(NgenExe)&quot; install &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenInstallApkInstaller" Sequence="execute" Before="NgenInstallApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; install &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <SetProperty Id="NgenUninstallSettings" Sequence="execute" Before="NgenUninstallSettings"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#SettingsExe]&quot; /nologo" />
+        <SetProperty Id="NgenUninstallApkInstaller" Sequence="execute" Before="NgenUninstallApkInstaller"
+                     Value="&quot;$(NgenExe)&quot; uninstall &quot;[#ApkInstallerExe]&quot; /nologo" />
+        <CustomAction Id="NgenInstallSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenInstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenUninstallSettings" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="NgenUninstallApkInstaller" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                      Execute="deferred" Impersonate="no" Return="ignore" />
         <!-- A same-version build installs over another build of that version as a major
              upgrade: its product code is new, so for Windows Installer it is a different
              product. REINSTALL on the command line (as in REINSTALL=ALL REINSTALLMODE=vamus,
@@ -805,6 +835,13 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <!-- Native images: made once the executables are in place (installation, upgrade,
+                 repair), removed before the files on a real uninstall. An upgrade removing the
+                 version before it leaves them, as the new version has just made its own. -->
+            <Custom Action="NgenInstallSettings" After="InstallFiles" Condition="$SettingsExe=3" />
+            <Custom Action="NgenInstallApkInstaller" After="NgenInstallSettings" Condition="$ApkInstallerExe=3" />
+            <Custom Action="NgenUninstallSettings" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?SettingsExe=3 AND $SettingsExe=2" />
+            <Custom Action="NgenUninstallApkInstaller" After="NgenUninstallSettings" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?ApkInstallerExe=3 AND $ApkInstallerExe=2" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
