@@ -18,6 +18,19 @@
 # the bundle's outer signature is made again. The release names them
 # DSA-v<version>-a<major>-macos-arm64.pkg and .dmg.
 #
+# DSA_IMAGES names a folder of Android image folders (each with its image.json, as
+# dsa/guest/image/make-image.py makes them and a release publishes them). With it, each
+# package also installs into the computer's DSA folder (/Library/Application Support/DSA) the
+# image of its Android major, under images/<image version>, and the service's configuration,
+# dsa-hostd.json, which names that image as the first one: the agent reads both when it
+# starts, and ends at once without them. The default package takes the image of
+# DSA_ANDROID_MAJOR, each preset package the image of its own major. DSA_IMAGE_LIST_URL and
+# DSA_TRUSTED_KEY (the signed image list for ARM64 hosts and the public key that signs it)
+# and DSA_CHANNEL (stable or prerelease) go into the configuration, so the service takes
+# image updates as it does on every host. The image goes in a component package of its own,
+# made once per major and shared by every package of that major. The disk image holds
+# DSA.app alone, as dragging an app cannot put files outside it.
+#
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
 # dsa/host/core/geodata/build-geodata.py filled, or made here by that script, which downloads
@@ -279,14 +292,96 @@ installer_identity=()
 if [[ -n "${DSA_INSTALLER_IDENTITY:-}" ]]; then
     installer_identity=(--sign "$DSA_INSTALLER_IDENTITY")
 fi
+
+# The Android images the packages install, when DSA_IMAGES names them.
+images_root="${DSA_IMAGES:-}"
+if [[ -n "$images_root" ]]; then
+    [[ -d "$images_root" ]] || { echo "DSA_IMAGES names $images_root, which is no folder" >&2; exit 1; }
+    images_root="$(cd "$images_root" && pwd)"
+    if [[ ! "${DSA_ANDROID_MAJOR:-}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "DSA_IMAGES needs DSA_ANDROID_MAJOR, the Android major the default package installs" >&2
+        exit 1
+    fi
+    if [[ -n "${DSA_IMAGE_LIST_URL:-}" && ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "DSA_IMAGE_LIST_URL needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
+        exit 1
+    fi
+    case "${DSA_CHANNEL:-}" in
+        "" | stable | prerelease) ;;
+        *) echo "DSA_CHANNEL is stable or prerelease, not $DSA_CHANNEL" >&2; exit 1 ;;
+    esac
+    command -v jq >/dev/null || { echo "jq reads the images' image.json and is not installed" >&2; exit 1; }
+    rm -rf "$out/components"
+fi
+# image_for <major>: the image folder under DSA_IMAGES whose image.json names that major.
+image_for() {
+    local dir
+    for dir in "$images_root"/*/; do
+        dir="${dir%/}"
+        [[ -f "$dir/image.json" ]] || continue
+        if [[ "$(jq -r .android_major "$dir/image.json")" == "$1" ]]; then
+            printf '%s\n' "$dir"
+            return
+        fi
+    done
+    echo "DSA_IMAGES has no image of Android $1" >&2
+    return 1
+}
+# image_component <major>: the component package that puts Android <major>'s image and the
+# service's configuration in the computer's DSA folder. Made once per major; its path is
+# printed.
+image_component() {
+    local major="$1"
+    local component="$out/components/DSA-image-a$major.pkg"
+    if [[ -f "$component" ]]; then
+        printf '%s\n' "$component"
+        return
+    fi
+    local dir image_version build root
+    dir="$(image_for "$major")" || return 1
+    image_version="$(jq -r .version "$dir/image.json")"
+    build="$(jq -r .build "$dir/image.json")"
+    root="$out/image-root-a$major"
+    rm -rf "$root"
+    mkdir -p "$root/images/$image_version" "$out/components"
+    # Hard links where the image is on the same disk, as it is gigabytes.
+    local file
+    for file in "$dir"/*; do
+        ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
+            || cp "$file" "$root/images/$image_version/"
+        chmod 0644 "$root/images/$image_version/$(basename "$file")"
+    done
+    local update=""
+    if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
+        update=",
+  \"update\": {
+    \"list_url\": \"$DSA_IMAGE_LIST_URL\",
+    \"trusted_keys\": [\"$DSA_TRUSTED_KEY\"]${DSA_CHANNEL:+,
+    \"channel\": \"$DSA_CHANNEL\"}
+  }"
+    fi
+    cat > "$root/dsa-hostd.json" <<JSON
+{
+  "images_dir": "/Library/Application Support/DSA",
+  "first_image": { "version": "$image_version", "android_major": $major, "build": $build }$update
+}
+JSON
+    jq -e .first_image "$root/dsa-hostd.json" >/dev/null
+    pkgbuild --root "$root" --install-location "/Library/Application Support/DSA" \
+        --identifier org.thisisthepy.dsa.image --version "$version" "$component" >&2
+    rm -rf "$root"
+    printf '%s\n' "$component"
+}
 # make_package <app> <package>: the component package (the app and its postinstall) goes
 # inside a product archive that carries the installer's design: the artwork, the welcome and
 # conclusion pages in every language the Windows installer speaks, and the licence. Only the
 # product archive is signed. The component always replaces /Applications/DSA.app, also over a
 # higher version (a development build over a release, or an older Android preset), and never
-# goes into a copy of DSA.app found elsewhere on the disk.
+# goes into a copy of DSA.app found elsewhere on the disk. With an image component (its path as
+# the third argument), the product archive installs it first, so the configuration and the
+# image are in place before the app's postinstall starts the agent.
 make_package() {
-    local bundle="$1" target="$2"
+    local bundle="$1" target="$2" image_pkg="${3:-}"
     local work="$out/pkg"
     rm -rf "$work"
     mkdir -p "$work/root"
@@ -302,6 +397,15 @@ make_package() {
     cp -R "$here/installer/resources" "$work/resources"
     cp "$root/LICENSE" "$work/resources/LICENSE.txt"
     sed "s/@VERSION@/$version/" "$here/installer/Distribution.xml" > "$work/Distribution.xml"
+    if [[ -n "$image_pkg" ]]; then
+        ln -f "$image_pkg" "$work/DSA-image.pkg" 2>/dev/null || cp "$image_pkg" "$work/DSA-image.pkg"
+        sed -i '' \
+            -e 's|<!-- @IMAGE_CHOICE@ -->|<pkg-ref id="org.thisisthepy.dsa.image" />|' \
+            -e "s|<!-- @IMAGE_PKG_REF@ -->|<pkg-ref id=\"org.thisisthepy.dsa.image\" version=\"$version\" onConclusion=\"none\">DSA-image.pkg</pkg-ref>|" \
+            "$work/Distribution.xml"
+        grep -Fq 'DSA-image.pkg</pkg-ref>' "$work/Distribution.xml" \
+            || { echo "Distribution.xml has no place for the image component" >&2; exit 1; }
+    fi
     productbuild --distribution "$work/Distribution.xml" --resources "$work/resources" \
         --package-path "$work" \
         ${installer_identity[@]+"${installer_identity[@]}"} "$target"
@@ -335,8 +439,12 @@ make_image() {
     rm -f "$writable"
 }
 
+default_image_pkg=""
+if [[ -n "$images_root" ]]; then
+    default_image_pkg="$(image_component "$DSA_ANDROID_MAJOR")"
+fi
 package="$out/DSA-$version.pkg"
-make_package "$app" "$package"
+make_package "$app" "$package" "$default_image_pkg"
 image="$out/DSA-$version.dmg"
 make_image "$app" "$image" "DSA $version"
 
@@ -357,11 +465,17 @@ for major in ${DSA_PRESET_MAJORS:-}; do
     printf '{\n  "android_major": %s\n}\n' "$major" > "$preset_app/Contents/Resources/installer-preset.json"
     sign "$preset_app"
     codesign --verify --strict --verbose=2 "$preset_app"
+    preset_image_pkg=""
+    if [[ -n "$images_root" ]]; then
+        preset_image_pkg="$(image_component "$major")"
+    fi
     preset_package="$out/DSA-$version-a$major.pkg"
-    make_package "$preset_app" "$preset_package"
+    make_package "$preset_app" "$preset_package" "$preset_image_pkg"
     preset_image="$out/DSA-$version-a$major.dmg"
     make_image "$preset_app" "$preset_image" "DSA $version (Android $major)"
     rm -rf "$preset_root"
     echo "Built $preset_package"
     echo "Built $preset_image"
 done
+# The image components are inside the packages now.
+rm -rf "$out/components"
