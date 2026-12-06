@@ -1878,7 +1878,6 @@ jobs:
           program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-stable.json
           prerelease-program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-prerelease.json
           channel: ${{ needs.channel.outputs.channel }}
-          windows-renderer-only: "true"
           avb-key: ${{ needs.channel.outputs.avb_key }}
 
       # Named as a release names its setup file, with the kernel's source beside it, since
@@ -2041,13 +2040,24 @@ jobs:
           Copy-Item $source.FullName (Join-Path $kept kernel-source-arm64.tar.gz)
           "KERNEL_SOURCE=$(Join-Path $kept kernel-source-arm64.tar.gz)" >> $env:GITHUB_ENV
 
-      # The ARM64 renderer's static library, which dsa-gfx.exe links.
-      - name: Take the ARM64 graphics renderer from the newest graphics build
+      # The ARM64 renderer's static library, which dsa-gfx.exe links: from a Graphics test run
+      # of this commit's renderer sources, never merely the newest
+      # (.github/scripts/graphics/find-renderer-run.sh says why).
+      - name: Find the ARM64 graphics renderer built from this commit's renderer sources
+        shell: bash
         run: |
-          $run = gh run list --repo ${{ github.repository }} --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { throw "no graphics build has succeeded" }
-          gh run download $run --repo ${{ github.repository }} --name host-gfxstream-windows-arm64 --dir .scratch\host-gfxstream
-          if ($LASTEXITCODE -ne 0) { throw "downloading host-gfxstream-windows-arm64 from run $run failed" }
+          found="$(.github/scripts/graphics/find-renderer-run.sh "${{ github.repository }}" \
+            host-gfxstream-windows-arm64 'Build the host graphics renderer (windows, ARM64)')"
+          read -r run artifact <<< "$found"
+          echo "RENDERER_RUN=$run" >> "$GITHUB_ENV"
+          echo "RENDERER_ARTIFACT=$artifact" >> "$GITHUB_ENV"
+
+      - name: Take the ARM64 graphics renderer
+        run: |
+          $run = $env:RENDERER_RUN
+          New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
+          Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
+          Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
           $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
           if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsa_gfx_backend.lib" }
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
@@ -2191,14 +2201,19 @@ jobs:
           done
           du -sh .scratch/macos-images/* .scratch/kernel-source/kernel-source-arm64.tar.gz
 
-      # The renderer's static library the newest passing graphics build made, which dsa-gfx
-      # links, as the ARM64 Windows installer takes its own; with the Vulkan loader and MoltenVK
-      # it runs on, which build-app.sh bundles.
-      - name: Take the macOS graphics renderer from the newest graphics build
+      # The renderer's static library, which dsa-gfx links, from a Graphics test run of this
+      # commit's renderer sources, never merely the newest
+      # (.github/scripts/graphics/find-renderer-run.sh says why), as the ARM64 Windows installer
+      # takes its own; with the Vulkan loader and MoltenVK it runs on, which build-app.sh
+      # bundles.
+      - name: Take the macOS graphics renderer built from this commit's renderer sources
         run: |
-          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test-graphics.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-          [[ -n "$run" ]] || { echo "::error::no graphics build has succeeded, so there is no renderer to link into dsa-gfx" >&2; exit 1; }
-          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name host-gfxstream-macos --dir .scratch/host-gfxstream-macos
+          found="$(.github/scripts/graphics/find-renderer-run.sh "$GITHUB_REPOSITORY" \
+            host-gfxstream-macos 'Build the host graphics renderer (macos, arm64)')"
+          read -r run artifact <<< "$found"
+          mkdir -p .scratch/host-gfxstream-macos
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > .scratch/host-gfxstream-macos.zip
+          unzip -q -o .scratch/host-gfxstream-macos.zip -d .scratch/host-gfxstream-macos
           renderer="$(find .scratch/host-gfxstream-macos -name libdsa_gfx_backend.a -type f | head -1)"
           [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsa_gfx_backend.a" >&2; exit 1; }
           echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"

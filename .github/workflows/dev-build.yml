@@ -21,6 +21,12 @@
 # stable -15): newer than the installed image, and older than the pre-release of that
 # revision.
 #
+# The installer links the host graphics renderer of a Graphics test run made from this commit's
+# renderer sources (dsa/graphics/host, include and patches), never merely the newest run
+# (.github/scripts/graphics/find-renderer-run.sh). After a change there, run the Graphics test
+# on develop first (gh workflow run test-graphics.yml --ref develop); without such a run the
+# installer fails and says so.
+#
 # By default it makes only what changed since the last Development build that made each
 # part (.github/scripts/release/dev-build-plan.sh): a host change makes the installer alone
 # (about ten minutes), a guest change the image alone (about twenty-five), both about
