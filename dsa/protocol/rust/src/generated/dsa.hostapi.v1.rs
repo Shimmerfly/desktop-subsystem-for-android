@@ -1964,6 +1964,21 @@ pub struct SetRootApproval {
     #[prost(string, tag = "2")]
     pub account: ::prost::alloc::string::String,
 }
+/// Sets the computer's install policy: the mode ("open", "no-sideload" or "allowlist") and the
+/// whole allowlist (entries as Settings.install_allowlist writes them). Tightening (a more
+/// restricted mode, fewer entries) needs no approval. Loosening (a freer mode, or an entry the
+/// allowlist does not have) needs the approval of one of the computer's administrators: an
+/// administrator caller gives it by asking, and a caller that is not one is asked for it in
+/// its own session, as root elevation asks. A part the organization's policy decides cannot be
+/// changed. The service answers Done, or an error that says why not (NOT_ALLOWED for a refused
+/// approval or a managed part, INVALID_SETTING for a value that does not read).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetInstallPolicy {
+    #[prost(string, tag = "1")]
+    pub mode: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "2")]
+    pub allowlist: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
 /// The answer to SetAppRoot.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppRootResult {
@@ -2584,6 +2599,31 @@ pub struct Settings {
     /// the value it read. It applies at once, to the windows open already.
     #[prost(bool, tag = "47")]
     pub app_top_edge_reveal: bool,
+    /// The computer's install policy: "open" (the default: every install goes through),
+    /// "no-sideload" (installs a store app makes, and APKs signed by a certificate on the
+    /// allowlist) or "allowlist" (only APKs signed by a certificate on the allowlist). The
+    /// organization's policy, when it sets one, wins. A client changes it with SetInstallPolicy;
+    /// SetSettings leaves it as it is.
+    #[prost(string, tag = "90")]
+    pub install_policy: ::prost::alloc::string::String,
+    /// The allowlist: each entry a signing certificate's SHA-256 (64 hex digits), then
+    /// optionally a space and the one package it allows. Changed with SetInstallPolicy.
+    #[prost(string, repeated, tag = "91")]
+    pub install_allowlist: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The settings the organization's policy decides on this computer, by the names
+    /// `dsa settings set` takes ("install-policy", "install-allowlist", "root-elevation",
+    /// "root-approval", "developer-mode", "alternative-stores", "google-play"). A client shows
+    /// them locked, as managed by the organization, and the service refuses to change them.
+    #[prost(string, repeated, tag = "92")]
+    pub managed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Whether the alternative stores and microG may be installed: true unless the
+    /// organization's policy does not allow them. A client cannot change it.
+    #[prost(bool, tag = "93")]
+    pub alternative_stores_allowed: bool,
+    /// Whether Google Play may be installed and used: true unless the organization's policy does
+    /// not allow it. A client cannot change it.
+    #[prost(bool, tag = "94")]
+    pub google_play_allowed: bool,
 }
 /// One root certificate the service found added to the computer's trust stores.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3918,7 +3958,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 740, 741, 760, 761, 762, 763, 764, 765, 766, 800, 810, 820, 821"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4078,6 +4118,8 @@ pub mod request {
         SetAppRoot(super::SetAppRoot),
         #[prost(message, tag = "342")]
         SetRootApproval(super::SetRootApproval),
+        #[prost(message, tag = "343")]
+        SetInstallPolicy(super::SetInstallPolicy),
         #[prost(message, tag = "350")]
         ReportTouchGestures(super::ReportTouchGestures),
         #[prost(message, tag = "351")]
